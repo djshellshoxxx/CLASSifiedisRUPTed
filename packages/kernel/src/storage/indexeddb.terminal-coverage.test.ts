@@ -181,4 +181,53 @@ describe('IndexedDB terminal settlement follow-on coverage (PS-119)', () => {
     try { expect((await reopened.snapshot()).meta).toEqual([['saved', { value: 18 }]]); }
     finally { await reopened.close(); }
   });
+
+  it('TEST-PS-119-09.T08 drains a snapshot scheduling failure after a key request is queued and permits retry', async () => {
+    const factory = new IDBFactory();
+    const name = 'snapshot-terminal-scheduling-failure';
+    const failure = new Error('fixture value request scheduling failure');
+    const events: string[] = [];
+    let inject = true;
+    const observed = observeOpen(factory, db => {
+      const transaction = db.transaction.bind(db);
+      db.transaction = (...args: Parameters<IDBDatabase['transaction']>) => {
+        const tx = transaction(...args);
+        if (inject && args[1] === 'readonly') {
+          tx.addEventListener('abort', () => events.push('abort'));
+          const objectStore = tx.objectStore.bind(tx);
+          tx.objectStore = (storeName: string) => {
+            const store = objectStore(storeName);
+            if (storeName === 'meta') {
+              const getAllKeys = store.getAllKeys.bind(store);
+              store.getAllKeys = (...keyArgs: Parameters<IDBObjectStore['getAllKeys']>) => {
+                const request = getAllKeys(...keyArgs);
+                events.push('key-request-queued');
+                return request;
+              };
+              store.getAll = () => {
+                inject = false;
+                events.push('value-request-rejected');
+                throw failure;
+              };
+            }
+            return store;
+          };
+        }
+        return tx;
+      };
+    });
+    const connection = await openIndexedDbConnection({ name, indexedDB: observed });
+    try {
+      await connection.persist([{ table: 'meta', key: 'saved', row: { value: 17 } }]);
+      // The native key request exists before scheduling the paired values
+      // request throws. The rejection must preserve the primary error and
+      // drain the whole transaction, without an orphaned rejected promise.
+      await expect(connection.snapshot()).rejects.toBe(failure);
+      expect(events).toEqual(['key-request-queued', 'value-request-rejected', 'abort']);
+      expect((await connection.snapshot()).meta).toEqual([['saved', { value: 17 }]]);
+    } finally { await connection.close(); }
+    const reopened = await openIndexedDbConnection({ name, indexedDB: factory });
+    try { expect((await reopened.snapshot()).meta).toEqual([['saved', { value: 17 }]]); }
+    finally { await reopened.close(); }
+  });
 });

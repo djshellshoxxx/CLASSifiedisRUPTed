@@ -230,4 +230,65 @@ describe('IndexedDB terminal settlement follow-on coverage (PS-119)', () => {
     try { expect((await reopened.snapshot()).meta).toEqual([['saved', { value: 17 }]]); }
     finally { await reopened.close(); }
   });
+
+  it('TEST-PS-119-09.T08 drains a native request error before returning a failed fenced write', async () => {
+    const factory = new IDBFactory();
+    const name = 'fenced-terminal-native-error';
+    const events: string[] = [];
+    let inject = false;
+    const observed = observeOpen(factory, db => {
+      const transaction = db.transaction.bind(db);
+      db.transaction = (...args: Parameters<IDBDatabase['transaction']>) => {
+        const tx = transaction(...args);
+        if (inject && args[1] === 'readwrite') {
+          tx.addEventListener('abort', () => events.push('abort'));
+          const objectStore = tx.objectStore.bind(tx);
+          tx.objectStore = (storeName: string) => {
+            const store = objectStore(storeName);
+            if (storeName === 'meta') {
+              const put = store.put.bind(store);
+              store.put = (...putArgs: Parameters<IDBObjectStore['put']>) => {
+                const [value, key] = putArgs;
+                if (key === 'saved') {
+                  inject = false;
+                  // A duplicate native add schedules successfully but later
+                  // produces a real asynchronous ConstraintError. No synthetic
+                  // error event or explicit abort stands in for IDB settlement.
+                  const request = store.add(value, key);
+                  request.addEventListener('error', () => events.push(
+                    'request-error:' + request.error?.name,
+                  ));
+                  return request;
+                }
+                const request = put(...putArgs);
+                if (key === 'partial') {
+                  request.addEventListener('success', () => events.push('first-put-success'));
+                }
+                return request;
+              };
+            }
+            return store;
+          };
+        }
+        return tx;
+      };
+    });
+    const connection = await openIndexedDbConnection({ name, indexedDB: observed });
+    try {
+      await connection.persist([{ table: 'meta', key: 'saved', row: { value: 17 } }]);
+      inject = true;
+      await expect(connection.persist([
+        { table: 'meta', key: 'partial', row: { value: 99 } },
+        { table: 'meta', key: 'saved', row: { value: 18 } },
+      ])).rejects.toMatchObject({ name: 'ConstraintError' });
+      expect(events).toEqual(['first-put-success', 'request-error:ConstraintError', 'abort']);
+      // Inspect the native snapshot before a retry can conceal any partial
+      // commit. The same writer remains usable after the terminal abort.
+      expect((await connection.snapshot()).meta).toEqual([['saved', { value: 17 }]]);
+      await connection.persist([{ table: 'meta', key: 'saved', row: { value: 19 } }]);
+    } finally { await connection.close(); }
+    const reopened = await openIndexedDbConnection({ name, indexedDB: factory });
+    try { expect((await reopened.snapshot()).meta).toEqual([['saved', { value: 19 }]]); }
+    finally { await reopened.close(); }
+  });
 });

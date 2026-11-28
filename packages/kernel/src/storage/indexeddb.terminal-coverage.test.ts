@@ -243,9 +243,13 @@ describe('IndexedDB terminal settlement follow-on coverage (PS-119)', () => {
         if (inject && args[1] === 'readwrite') {
           tx.addEventListener('abort', () => events.push('abort'));
           const objectStore = tx.objectStore.bind(tx);
+          const instrumented = new WeakSet<IDBObjectStore>();
           tx.objectStore = (storeName: string) => {
             const store = objectStore(storeName);
-            if (storeName === 'meta') {
+            // IndexedDB returns the same store object for repeated lookups
+            // in a transaction (including the fence read). Wrap it only once.
+            if (storeName === 'meta' && !instrumented.has(store)) {
+              instrumented.add(store);
               const put = store.put.bind(store);
               store.put = (...putArgs: Parameters<IDBObjectStore['put']>) => {
                 const [value, key] = putArgs;
@@ -281,7 +285,7 @@ describe('IndexedDB terminal settlement follow-on coverage (PS-119)', () => {
         { table: 'meta', key: 'partial', row: { value: 99 } },
         { table: 'meta', key: 'saved', row: { value: 18 } },
       ])).rejects.toMatchObject({ name: 'ConstraintError' });
-      expect(events).toEqual(['first-put-success', 'request-error:ConstraintError', 'abort']);
+      expect(events, JSON.stringify(events)).toEqual(['first-put-success', 'request-error:ConstraintError', 'abort']);
       // Inspect the native snapshot before a retry can conceal any partial
       // commit. The same writer remains usable after the terminal abort.
       expect((await connection.snapshot()).meta).toEqual([['saved', { value: 17 }]]);

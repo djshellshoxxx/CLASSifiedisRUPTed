@@ -145,3 +145,48 @@ source scope. Storage/backup/protocol formats, identity/signature contracts,
 operation bounds, private-session revocation, and the literal disabled
 production BlindMatch preview gate are preserved. No remote branch or PR was
 created or changed by this local preparation.
+
+## Terminal-regression synchronization receipt — November 28, 2026 (Pacific)
+
+Existing #174 head `b673bab87e179fc37d47f732c9292b6b04b3d7f0` was synchronized by a normal
+two-parent merge with prepared #173 `9384a44550bffd8d62a5144bd20b68bcc7671293`
+(tree `6e727544402c8c2f13dcfb23cc89543bd70a8796`). The merge required no
+conflict resolution or source/test edits. The corrected four-case test blob
+`01edacfccd734597fb84ec6ffd3e94674ede44e5` and its full original parent
+history are preserved, including the per-transaction object-store `WeakSet`
+fixture correction. The original failed-run evidence remains in the #174 PR
+record; this receipt does not replace or reinterpret it. All sixteen inherited
+prerequisite paths matched prepared #173 exactly before this receipt.
+
+The tested pre-receipt tree is `b8c0ed47320636cafb04908a2222cc1c1e6b3bbf`. Preparation used
+Node `v24.22.3`, Corepack `0.36.0`, and pnpm `10.28.0`. Offline frozen installation
+passed with 55 packages reused and zero downloaded. The existing ignored
+esbuild-build-script warning was disclosed; the esbuild `0.27.0` executable
+worked. All 152 discovered workspace package links resolved into this isolated
+#174 worktree. No new dependency or lockfile change was needed.
+
+TypeScript passed. The bounded Vitest run passed **20/20 tests in four files**
+in 1.87 seconds, exit 0, including all four added terminal-settlement cases:
+
+```sh
+COREPACK_ENABLE_NETWORK=0 corepack pnpm typecheck
+COREPACK_ENABLE_NETWORK=0 corepack pnpm exec vitest run packages/kernel/src/storage/indexeddb.terminal-coverage.test.ts packages/kernel/src/storage/indexeddb.invalidation.test.ts packages/kernel/src/storage/indexeddb.test.ts tests/integration/indexeddb-native-attachment-abort.test.ts --maxWorkers=2
+```
+
+The cases check unfenced partial-write rollback, failed writer-claim settlement,
+paired snapshot scheduling failure, and asynchronous request error, including
+durable state before retry and recovery after reopen. Existing native-adapter
+invalidation, IndexedDB and attachment-abort regressions passed in the same run.
+Output was captured with `set -o pipefail` and `2>&1 | tee`; tool-reported exits,
+commands and source mapping are recorded in the local `pr174-qualification/`
+package. This appended receipt is the only post-test change.
+
+This is Node/fake-IndexedDB evidence, not fresh native-browser or real browser
+process-failure execution. No full suite, physical-device or native Web Locks
+acceptance was claimed. Production source, schema, storage/backup/identity
+contracts, localization and the disabled production BlindMatch gate remain
+unchanged. Independent review mapping and current-source hosted qualification
+remain coordinator gates. After #165, #166, #172 and #173 complete their serial
+integration and actual-main checks, refresh current heads/owners, reconcile this
+candidate if necessary, and update the existing #174 branch with an expected-head
+guard. No new PR, remote branch or branch deletion is needed.

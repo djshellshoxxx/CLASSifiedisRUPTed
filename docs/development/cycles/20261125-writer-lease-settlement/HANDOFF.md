@@ -1,5 +1,29 @@
 # Await writer lease settlement — November 25, 2026
 
+## November 28, 2026 Pacific — local synchronization and qualification
+
+The existing PR #166 head `9a05e3f211b1a31c1eaa147877b01032a1c0a747` was merged locally with prepared #165 checkpoint `3cc5ae8260708da79961643e0a0f693f47c7907f` using an ordinary two-parent merge. The second parent contains actual main `1b387629298025e7d72ea81c60ff2e4bbb6e3019` and preserves the old #165 head `3b676dd1085370ecf9bf2fba20890ddc57d41f0d`. The merge was conflict-free and required no runtime-source or test changes. Its pre-receipt composed tree is `c55177a50f4c8b48539915dee4d1c9d020e22686`. This local preparation does not establish that #165 or #166 has been published or integrated.
+
+All six original #166 paths and all twelve prerequisite synchronization paths matched their source blobs exactly before this receipt. The five unchanged #166 source/test identities are `indexeddb.test.ts` `31094fbc898bc86b4534712b9a9a47d6ce351e9a`, `indexeddb.ts` `a4ffac754bdc7dafee75a21931f73a54e115b132`, `memory-driver.ts` `d672a2f272f17324013cf335f63837e44df94ece`, `storage.ts` `44529318b4d5bbc12386b3d1661a0db567a56185`, and `encrypted-storage.ts` `5a5cdba10f26493234c3eca7da3bcb9a223dcd45`. Existing blocked-open, terminal-transaction, concurrent-close, and encrypted-close regressions remain intact. No #172 native-invalidation or failed-unlock lifecycle implementation was added.
+
+Dependency preparation completed with Node `v24.22.3`, the declared pnpm `10.28.0`, and `COREPACK_ENABLE_NETWORK=0 corepack pnpm install --offline --frozen-lockfile`: 55 packages reused, zero downloads. The install reported its existing ignored-esbuild-build-script warning and exited successfully. The new checkout's vault-to-kernel, vault-to-identity, and root discovery/i18n workspace links resolve inside this checkout.
+
+Actual validation commands from the isolated #166 checkout:
+
+```sh
+COREPACK_ENABLE_NETWORK=0 corepack pnpm typecheck
+COREPACK_ENABLE_NETWORK=0 corepack pnpm exec vitest run packages/kernel/src/storage/indexeddb.test.ts packages/kernel/src/storage/storage.lifecycle.test.ts packages/vault/src/vault-close-settlement.test.ts packages/vault/src/encrypted-storage-close-interleaving.test.ts packages/vault/src/encrypted-storage.test.ts tests/integration/indexeddb-native-attachment-abort.test.ts tests/integration/vault-session.test.ts --maxWorkers=2
+git diff --cached --check
+```
+
+TypeScript and the whitespace check passed. Vitest passed **7 files / 34 tests** in **48.75 seconds**. The affected checks cover delayed writer-lease release and reopen, repeated/concurrent close rejection, queued-operation close boundaries, encrypted reopen and close interleavings, transaction abort rollback, and session close-error delivery. These are local Node/fake-indexeddb tests; the existing encrypted tests use actual WebCrypto. The integration file's "native transaction abort" name describes the fake-indexeddb transaction path, not a native-browser run. No full-suite, native-browser, or fresh hosted qualification is claimed, and no assertions, limits, or timeouts changed.
+
+This worker's source review confirmed that production connection closes are awaited or returned through the storage driver, that generic and encrypted close callers share settlement, and that initialization/drain failures retain their primary error while cleanup is awaited. Direct connection users still own operation serialization. The original encrypted format, writer-fence behavior, production preview gate, and separately owned feature work are unchanged. Independent source/composition reviews remain a coordinator step; this worker performed no remote mutation.
+
+Next worker: confirm serial #164/#165 integration and passing actual main-push gates, verify the existing #166 remote head before guarded publication, then obtain exact published/prospective-merge Alpha and CLI results and fresh independent reviews. If main changes the composed tree, synchronize normally and requalify the affected surface before a head-pinned integration. Keep #172's broader lifecycle work separate, retain the historical evidence below, and do not treat this local result as release or activation authority.
+
+## Original November 25 record
+
 Base draft #165 at 3f32f3aa876c6c76ed70f7aedd2d253fe51983ff, tree c0a410a02dccd94575c816f93cceb25f5eb399cd; main 2ee8b924a71338617d6166679f3d33282ea17789. Distinct follow-on to #165 comment 7164350161, not another implementation of its three repairs. Existing #162–#165 heads and passing runs remain untouched, submitted reviews are empty. This patch awaits the Web Locks request promise after releasing the callback, shares connection close settlement and propagates it through the unencrypted and encrypted storage wrappers. Cleanup on failed initialization waits for release while preserving the primary error. Driver hook now explicitly permits asynchronous completion. No schema, v1, signing, retention or crypto changes. Native versionchange invalidation remains separate; direct connection users must still serialize operations. #163/#164 transaction lifecycle work must be integrated and requalified before this candidate.
 
 Adds two ordinary fake-indexeddb regression cases via the public storage opener: hold the lock manager after callback completion, ensure close remains pending and reopen preserves data after release; verify settlement error reaches close caller. Authored, not executed locally. Native git ls-remote exit 128 DNS; no local worktree, actual product tests or independent reviews. Source inspection of known wrappers; code search returned no callers, so full call-site and TypeScript review required. No paid external API. No explicit exhausted budget condition. Initial November 19 handoff/qualification, remaining register and latest #162/#165 handoffs inspected, not all historical handoffs. Prior original failed/incomplete evidence remains intact.

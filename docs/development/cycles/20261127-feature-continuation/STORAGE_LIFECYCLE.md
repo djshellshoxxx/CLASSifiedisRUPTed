@@ -106,3 +106,42 @@ attachment retirement, identity rotation/delegation, canonical federation,
 feature controls, private messaging/exchange workflows and the private CLI.
 The public CLI's missing version command is a separate bounded continuation;
 finishing it will not establish standalone packaging or private-vault parity.
+
+## Local synchronization receipt — November 28, 2026 (Pacific)
+
+The existing draft #172 head `457aa68d6c7f834ee827e67d95b58fb94c775d1c`
+was synchronized by a normal two-parent merge with prepared #166 commit
+`3c173be4e4ed39d44181d3ec7d356b7ae5bfe945` (tree
+`ebe977692d7037762e9571f659980c081a271bf0`). Both histories are preserved.
+The merge required no conflict resolution or source/test changes. Before this
+receipt, all twelve original #172 paths and thirteen prerequisite paths matched
+their respective source blobs exactly, including the native-browser selector
+fix and all inherited BlindMatch localization. The tested pre-receipt tree is
+`8561d53a48710445d48afd993166a89dd567f4bb`.
+
+Local preparation used Node `v24.22.3` and the declared pnpm `10.28.0` through
+Corepack. `COREPACK_ENABLE_NETWORK=0 corepack pnpm install --offline
+--frozen-lockfile` completed with 55 packages reused and zero downloaded;
+pnpm reported its existing ignored-esbuild-build-script warning. All 134
+workspace dependency links resolved into this isolated #172 worktree.
+
+`COREPACK_ENABLE_NETWORK=0 corepack pnpm typecheck` passed. The focused Vitest
+run with `--maxWorkers=2` passed **54/54 tests in eleven files** in 55.53 seconds:
+all twenty failed-unlock/native-invalidation regressions, the ten existing
+IndexedDB cases, generic storage lifecycle, vault close settlement, encrypted
+close interleaving and storage coverage, native attachment-abort integration,
+and vault-session integration. No assertion, timeout or source was changed.
+Commands used `set -o pipefail` and `2>&1 | tee`; exact commands and full local
+logs are recorded in `pr172-qualification/` alongside the publication metadata.
+The only post-test change is this handoff receipt.
+
+This checkpoint does not rerun the full suite or execute native browser/Web
+Locks journeys. The existing browser source was inspected and remains
+unchanged; fake-IndexedDB invalidation coverage does not establish real browser
+process-failure behavior. Hosted qualification on the synchronized source,
+independent reviews, serial prerequisite integration, and actual main-push
+checks remain coordinator gates. Historical evidence above retains its original
+source scope. Storage/backup/protocol formats, identity/signature contracts,
+operation bounds, private-session revocation, and the literal disabled
+production BlindMatch preview gate are preserved. No remote branch or PR was
+created or changed by this local preparation.

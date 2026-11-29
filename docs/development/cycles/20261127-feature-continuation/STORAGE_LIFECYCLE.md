@@ -106,3 +106,87 @@ attachment retirement, identity rotation/delegation, canonical federation,
 feature controls, private messaging/exchange workflows and the private CLI.
 The public CLI's missing version command is a separate bounded continuation;
 finishing it will not establish standalone packaging or private-vault parity.
+
+## Local synchronization receipt — November 28, 2026 (Pacific)
+
+The existing draft #172 head `457aa68d6c7f834ee827e67d95b58fb94c775d1c`
+was synchronized by a normal two-parent merge with prepared #166 commit
+`3c173be4e4ed39d44181d3ec7d356b7ae5bfe945` (tree
+`ebe977692d7037762e9571f659980c081a271bf0`). Both histories are preserved.
+The merge required no conflict resolution or source/test changes. Before this
+receipt, all twelve original #172 paths and thirteen prerequisite paths matched
+their respective source blobs exactly, including the native-browser selector
+fix and all inherited BlindMatch localization. The tested pre-receipt tree is
+`8561d53a48710445d48afd993166a89dd567f4bb`.
+
+Local preparation used Node `v24.22.3` and the declared pnpm `10.28.0` through
+Corepack. `COREPACK_ENABLE_NETWORK=0 corepack pnpm install --offline
+--frozen-lockfile` completed with 55 packages reused and zero downloaded;
+pnpm reported its existing ignored-esbuild-build-script warning. All 134
+workspace dependency links resolved into this isolated #172 worktree.
+
+`COREPACK_ENABLE_NETWORK=0 corepack pnpm typecheck` passed. The focused Vitest
+run with `--maxWorkers=2` passed **54/54 tests in eleven files** in 55.53 seconds:
+all twenty failed-unlock/native-invalidation regressions, the ten existing
+IndexedDB cases, generic storage lifecycle, vault close settlement, encrypted
+close interleaving and storage coverage, native attachment-abort integration,
+and vault-session integration. No assertion, timeout or source was changed.
+Commands used `set -o pipefail` and `2>&1 | tee`; exact commands and full local
+logs are recorded in `pr172-qualification/` alongside the publication metadata.
+The only post-test change is this handoff receipt.
+
+This checkpoint does not rerun the full suite or execute native browser/Web
+Locks journeys. The existing browser source was inspected and remains
+unchanged; fake-IndexedDB invalidation coverage does not establish real browser
+process-failure behavior. Hosted qualification on the synchronized source,
+independent reviews, serial prerequisite integration, and actual main-push
+checks remain coordinator gates. Historical evidence above retains its original
+source scope. Storage/backup/protocol formats, identity/signature contracts,
+operation bounds, private-session revocation, and the literal disabled
+production BlindMatch preview gate are preserved. No remote branch or PR was
+created or changed by this local preparation.
+
+## Terminal-regression synchronization receipt — November 28, 2026 (Pacific)
+
+Existing #174 head `b673bab87e179fc37d47f732c9292b6b04b3d7f0` was synchronized by a normal
+two-parent merge with prepared #173 `9384a44550bffd8d62a5144bd20b68bcc7671293`
+(tree `6e727544402c8c2f13dcfb23cc89543bd70a8796`). The merge required no
+conflict resolution or source/test edits. The corrected four-case test blob
+`01edacfccd734597fb84ec6ffd3e94674ede44e5` and its full original parent
+history are preserved, including the per-transaction object-store `WeakSet`
+fixture correction. The original failed-run evidence remains in the #174 PR
+record; this receipt does not replace or reinterpret it. All sixteen inherited
+prerequisite paths matched prepared #173 exactly before this receipt.
+
+The tested pre-receipt tree is `b8c0ed47320636cafb04908a2222cc1c1e6b3bbf`. Preparation used
+Node `v24.22.3`, Corepack `0.36.0`, and pnpm `10.28.0`. Offline frozen installation
+passed with 55 packages reused and zero downloaded. The existing ignored
+esbuild-build-script warning was disclosed; the esbuild `0.27.0` executable
+worked. All 152 discovered workspace package links resolved into this isolated
+#174 worktree. No new dependency or lockfile change was needed.
+
+TypeScript passed. The bounded Vitest run passed **20/20 tests in four files**
+in 1.87 seconds, exit 0, including all four added terminal-settlement cases:
+
+```sh
+COREPACK_ENABLE_NETWORK=0 corepack pnpm typecheck
+COREPACK_ENABLE_NETWORK=0 corepack pnpm exec vitest run packages/kernel/src/storage/indexeddb.terminal-coverage.test.ts packages/kernel/src/storage/indexeddb.invalidation.test.ts packages/kernel/src/storage/indexeddb.test.ts tests/integration/indexeddb-native-attachment-abort.test.ts --maxWorkers=2
+```
+
+The cases check unfenced partial-write rollback, failed writer-claim settlement,
+paired snapshot scheduling failure, and asynchronous request error, including
+durable state before retry and recovery after reopen. Existing native-adapter
+invalidation, IndexedDB and attachment-abort regressions passed in the same run.
+Output was captured with `set -o pipefail` and `2>&1 | tee`; tool-reported exits,
+commands and source mapping are recorded in the local `pr174-qualification/`
+package. This appended receipt is the only post-test change.
+
+This is Node/fake-IndexedDB evidence, not fresh native-browser or real browser
+process-failure execution. No full suite, physical-device or native Web Locks
+acceptance was claimed. Production source, schema, storage/backup/identity
+contracts, localization and the disabled production BlindMatch gate remain
+unchanged. Independent review mapping and current-source hosted qualification
+remain coordinator gates. After #165, #166, #172 and #173 complete their serial
+integration and actual-main checks, refresh current heads/owners, reconcile this
+candidate if necessary, and update the existing #174 branch with an expected-head
+guard. No new PR, remote branch or branch deletion is needed.

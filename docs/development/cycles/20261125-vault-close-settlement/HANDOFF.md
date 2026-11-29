@@ -1,5 +1,24 @@
 # Vault close settlement and inventory publication — Nov 25, 2026
 
+## November 28, 2026 Pacific — synchronized with merged storage prerequisites
+
+The existing PR #165 head `3b676dd1085370ecf9bf2fba20890ddc57d41f0d` was merged locally with actual main `1b387629298025e7d72ea81c60ff2e4bbb6e3019` (tree `a8a7e4f6e5c1c8e66a3bdfe9a313e96cf7bf8dd2`) using an ordinary two-parent merge. Main contains the merged #164 transaction-settlement candidate. This synchronization applied without conflicts or runtime-source edits. The eleven main-only localization paths and all four original #165 paths matched their respective source blobs exactly before this receipt was appended. The pre-receipt composed tree is `62c7edfc65e5adaa64870e795b1f25dd0fb35583`.
+
+The unchanged vault source identities are `encrypted-storage.ts` `fba5993748e8850bbafd0129fb0a838eeee5e5bd`, `encrypted-storage-close-interleaving.test.ts` `6bb9a21ceeccc507c53ea73d89e0b14f9adcb3e1`, and `vault-close-settlement.test.ts` `09efcc13d3fbfbd74cecb9b5dbfcbb666798ba5e`. The source still preserves encrypted v1, signing identities, key derivation, AAD, backup formats, schema version, limits, and the disabled production BlindMatch preview gate. Async lock-manager release settlement (#166) and failed-unlock lifecycle (#172) remain separate work.
+
+Local dependency preparation completed with `COREPACK_ENABLE_NETWORK=0 corepack pnpm install --offline --frozen-lockfile` (55 packages reused, zero downloads). Validation ran from the new checkout with its own workspace package links, Node `v24.22.3` and declared pnpm `10.28.0`:
+
+```sh
+COREPACK_ENABLE_NETWORK=0 corepack pnpm typecheck
+COREPACK_ENABLE_NETWORK=0 corepack pnpm exec vitest run packages/vault/src/vault-close-settlement.test.ts packages/vault/src/encrypted-storage-close-interleaving.test.ts packages/vault/src/encrypted-storage.test.ts packages/kernel/src/storage/indexeddb.test.ts packages/kernel/src/storage/storage.lifecycle.test.ts packages/i18n/src/internationalization/languages/blindmatch/catalogs.test.ts --maxWorkers=2
+```
+
+TypeScript passed. Vitest passed all **6 files / 32 tests** in **53.93 seconds**, including all four close/interleaving cases and the inherited transaction-settlement, encrypted-persistence, close-boundary, and localization catalog checks. The crypto interleavings use actual WebCrypto operations and fake IndexedDB. This local run is not native-browser evidence, a full-suite run, or fresh hosted qualification. No assertions, test timeouts, or limits were weakened.
+
+An independent read-only worker reconstructed both input trees and the composed tree, verified all fifteen source-specific paths and the prerequisite ancestry, and found no blocking composition issue. That review did not execute tests or assess native browsers. The coordinator must confirm actual main-push gates, guard publication against the unchanged existing PR head, obtain fresh checks and any required independent reviews for the published candidate, and keep final integration pinned to the qualified head. No remote write, merge, release, or deployment was performed by this synchronization worker. The original source-specific record below is retained as historical context.
+
+## Original November 25 record
+
 Base: main 2ee8b924a71338617d6166679f3d33282ea17789, tree 9c38520eb99e16bbb360d21e8e3429c88e920063. Frozen original encrypted-storage.ts blob 8059fb936ed5262c88e7a6a9580e69dc8918346a. Separate vault-only branch on the verified main; no changes to #162 (bc6866ddeff17f293a06cc977876d640a6b92d0b), #163 (473bc80396787b0ba6e3471d2bc26715a02e89ed), or #164 (00ecaa044d3b0e62c9f2b275674d4c700bc9731d). Their required Alpha/CLI jobs and main push jobs 45378449716 / 45378449503 completed success; their submitted review lists remain empty. Earlier #57 local exit 137, #161 timeouts/socket failure and #164 cancelled first Alpha stay separate.
 
 Implements three previously documented vault-wrapper corrections: memoize close settlement while synchronously revoking admission and dropping references; do not republish inventory following a successful durable commit if closed (preserve its actual outcome); verify manifest in a local map and check closure after decrypt and digest awaits before publishing. Preserves encrypted v1, key derivation, AAD, identities, caps and storage schema. Native connection invalidation/versionchange and terminal-transaction settlement remain distinct dependencies; no journal/retirement authority. See #164 comments 7158840060, 7160242890, 7161488714 for isolated coordinator evidence.

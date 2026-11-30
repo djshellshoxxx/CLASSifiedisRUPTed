@@ -61,6 +61,7 @@ export interface MetricsOptions {
 function validateSpec(spec: MetricSpec, buckets: readonly number[] | undefined): void {
   if (!NAME_RE.test(spec.name) || RESERVED_SUFFIX.test(spec.name)) throw new Error(`metric name ${spec.name} must match classrup_<slug>_<name>_<unit>`);
   for (const l of spec.labels ?? []) if (!(ALLOWED_LABELS as readonly string[]).includes(l)) throw new Error(`metric ${spec.name}: label ${l} not allowed`);
+  if (new Set(spec.labels ?? []).size !== (spec.labels?.length ?? 0)) throw new Error(`metric ${spec.name}: duplicate label name`);
   if (buckets) {
     if (buckets.length === 0 || buckets.some((b, i) => !Number.isFinite(b) || (i > 0 && b <= (buckets[i - 1] ?? 0)))) throw new Error(`metric ${spec.name}: buckets must be finite and increasing`);
   }
@@ -130,16 +131,18 @@ export function createMetricsRegistry(opts: MetricsOptions = {}): MetricsRegistr
     return s;
   };
   const family = (kind: Kind, spec: MetricSpec, buckets?: readonly number[]): Family => {
-    validateSpec(spec, buckets);
-    const existing = families.get(spec.name);
     const labels = [...(spec.labels ?? [])];
+    const definition = { name: spec.name, help: spec.help, labels };
+    const boundaries = buckets === undefined ? undefined : [...buckets];
+    validateSpec(definition, boundaries);
+    const existing = families.get(definition.name);
     if (existing) {
-      const same = existing.kind === kind && existing.labels.join() === labels.join() && (!buckets || existing.buckets.join() === buckets.join());
-      if (!same) throw new Error(`metric ${spec.name} re-registered with a different definition`);
+      const same = existing.kind === kind && existing.spec.help === definition.help && existing.labels.join() === labels.join() && (!boundaries || existing.buckets.join() === boundaries.join());
+      if (!same) throw new Error(`metric ${definition.name} re-registered with a different definition`);
       return existing;
     }
-    const f: Family = { kind, spec, labels, buckets: buckets ?? [], series: new Map() };
-    families.set(spec.name, f);
+    const f: Family = { kind, spec: { name: definition.name, help: definition.help }, labels, buckets: boundaries ?? [], series: new Map() };
+    families.set(definition.name, f);
     return f;
   };
   const add = (f: Family, labels: Labels, v: number): void => {

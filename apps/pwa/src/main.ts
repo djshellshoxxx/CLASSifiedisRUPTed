@@ -272,6 +272,8 @@ async function connect(session: UnlockedVault): Promise<void> {
     authz: { authorize: (actor, _capability, _resource, context) => context.tenantId === session.principal && actor.kind === 'user' && actor.id === session.principal && unlocked === session ? { allow: true } : { allow: false, code: 'FORBIDDEN' } },
     origin: `vault:${session.principal}` });
   element('access').hidden = true; element('workspace').hidden = false; element('principal').textContent = session.principal;
+  // The access form is now hidden; focus a heading rather than a temporarily disabled button.
+  element('vault-title').focus();
   barter?.destroy();
   const sessionMessage = (text: string) => { if (unlocked === session) message(text); };
   let blindMatchBlockedOwners: readonly string[] = [];
@@ -376,6 +378,7 @@ async function waitForStorageClose(): Promise<void> {
 async function lockSession(session: UnlockedVault, status: string): Promise<void> {
   if (unlocked !== session) return;
   clearVaultViews();
+  element('access-title').focus();
   message(status);
   await finishStorageClose(() => session.lock());
 }

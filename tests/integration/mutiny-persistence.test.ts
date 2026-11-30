@@ -33,6 +33,7 @@ async function realIdentity(): Promise<UnlockedIdentity> {
 interface Peer {
   identity: UnlockedIdentity;
   ids: IdGen;
+  clock: ReturnType<typeof createFakeClock>;
   sign(type: string, payload: unknown, seq?: number, prev?: string | null): Promise<VerifiedEnvelope>;
   command(name: string, input: unknown, key?: string): Promise<Result<CommandOutcome, AppError>>;
   must(name: string, input: unknown): Promise<unknown>;
@@ -43,12 +44,14 @@ interface Peer {
   readonly storage: Storage;
   restart(): Promise<void>;
 }
-async function scenario(size: number, failRelease: () => boolean = () => false) {
+async function scenario(size: number, failRelease: () => boolean = () => false, independentClocks = false) {
   const clock = createFakeClock(NOW - HOUR);
+  const sharedClock = clock;
   const factory = new IDBFactory();
   const identities = await Promise.all(Array.from({ length: size }, realIdentity));
   const peers: Peer[] = [];
   for (const [index, identity] of identities.entries()) {
+    const clock = independentClocks ? createFakeClock(NOW - HOUR) : sharedClock;
     const ids = createDeterministicIds({ seed: index + 41, now: () => clock.now() });
     const name = `review-mutiny-${size}-${index}`;
     let storage = await openIndexedDbStorage({ name, indexedDB: factory, clock });
@@ -111,7 +114,7 @@ async function scenario(size: number, failRelease: () => boolean = () => false) 
     await must('bazaar.listing.create', { listingId, kind: 'sell', title: `Item ${index}`, description: `Public item description number ${index}`, categoryId: CATEGORY, condition: 'good', regionCell: 'c2b2q', barterOptIn: true, value: { amount: '100', currency: 'CAD' } });
     const published = await must('bazaar.listing.publish', { listingId, expectedRevision: 1 }) as { envelope: unknown };
     const listing = await verifyEnvelope(published.envelope, { now: clock.now() });
-    peers.push({ identity, ids, sign, command, must, ingest, record, listingId, listing, get storage() { return storage; },
+    peers.push({ identity, ids, clock, sign, command, must, ingest, record, listingId, listing, get storage() { return storage; },
       async restart() { await storage.close(); openStores.delete(storage); storage = await openIndexedDbStorage({ name, indexedDB: factory, clock }); openStores.add(storage); bus = attach(); },
     });
   }
@@ -124,6 +127,7 @@ async function scenario(size: number, failRelease: () => boolean = () => false) 
     for (const envelope of wants) await peer.must('mutiny.want.retain', { envelope });
   }
   clock.advance(HOUR);
+  if (independentClocks) for (const peer of peers) peer.clock.advance(HOUR);
   const graph = await admitSignedGraph(peers.map(p => p.listing), wants, { now: NOW, localPrincipal: peers[0]!.identity.principal, optedIn: true, includeUnknownIdentities: true });
   const matches = await discoverCycles(graph.edges, { now: NOW, monotonicNow: () => 0 });
   expect(matches.suggestions).toHaveLength(1);
@@ -224,6 +228,50 @@ describe('independent durable signed Mutiny verification', () => {
       const before = saved.state.evidence.length;
       await peer.ingest(consent[0]!);
       expect((await peer.record(f.proposal.snapshot.subjectId))!.state.evidence.length).toBe(before);
+    }
+  });
+
+  // TEST-PS-021-09.T06: local deadline, delayed delivery, and durable hold release.
+  it('does not commit a four-party cycle when final consent arrives after one vault local deadline', async () => {
+    const f = await scenario(4, undefined, true);
+    const { reservations, holds } = await f.reserveAll();
+    const consents = await f.consents();
+    const subjectId = f.proposal.snapshot.subjectId;
+    const late = f.peers[0]!;
+    const finalConsent = consents[3]!;
+    await f.broadcast(reservations);
+    await f.broadcast(consents.slice(0, -1));
+    const pending = (await late.record(subjectId))!.state;
+    expect(pending.status).toBe('proposed');
+    expect(Object.keys(pending.consentCids)).toHaveLength(3);
+    expect(Object.keys(pending.reservationCids)).toHaveLength(4);
+    expect(Date.parse(finalConsent.createdAt)).toBeLessThan(f.proposal.snapshot.consentDeadline);
+    for (const peer of f.peers.slice(1)) {
+      await peer.ingest(finalConsent);
+      expect((await peer.record(subjectId))!.state.status).toBe('committed');
+    }
+
+    late.clock.advance(HOUR + 1);
+    expect(late.clock.now()).toBeGreaterThan(f.proposal.snapshot.consentDeadline);
+    expect(f.peers[3]!.clock.now()).toBeLessThan(f.proposal.snapshot.consentDeadline);
+    await late.ingest(finalConsent);
+    const expired = (await late.record(subjectId))!.state;
+    expect(expired).toMatchObject({ status: 'cancelled', reason: 'consent_timeout', committedLocallyAt: null, commitFeasibility: null });
+    expect(expired.consentCids).toEqual(pending.consentCids);
+    expect(expired.evidence).toEqual(pending.evidence);
+    const hold = () => late.storage.read(tx => tx.records.get(late.identity.principal, inventoryHoldRepo.type, holds[0]!));
+    expect((await hold())!.data).toMatchObject({ state: 'released' });
+
+    await late.restart();
+    await late.must('mutiny.coordination.refresh', {});
+    await late.ingest(finalConsent);
+    expect((await late.record(subjectId))!.state).toEqual(expired);
+    expect((await hold())!.data).toMatchObject({ state: 'released' });
+    for (const [index, peer] of f.peers.entries()) {
+      if (index === 0) continue;
+      expect((await peer.record(subjectId))!.state.status).toBe('committed');
+      const active = await peer.storage.read(tx => tx.records.get(peer.identity.principal, inventoryHoldRepo.type, holds[index]!));
+      expect(active!.data).toMatchObject({ state: 'active' });
     }
   });
 

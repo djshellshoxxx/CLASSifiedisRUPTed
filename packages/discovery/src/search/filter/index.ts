@@ -158,7 +158,7 @@ export function validateFilter(input: unknown, ports: FilterPorts): Result<Valid
   if (f.price) {
     let registered: Result<boolean, AppError>;
     try { registered = ports.currencies.isRegistered(f.price.currency); } catch { return unavailable(); }
-    if (!registered.ok) return registered;
+    if (!registered.ok) return unavailable();
     if (!registered.value) return fail('DISCOVERY_FILTER_CURRENCY_REQUIRED', 'price.currency');
   }
   let center: string | undefined;
@@ -178,7 +178,7 @@ export function validateFilter(input: unknown, ports: FilterPorts): Result<Valid
       const id = f.categoryIds[i] as string;
       let r: Result<readonly string[] | null, AppError>;
       try { r = ports.categories.expand(id); } catch { return unavailable(); }
-      if (!r.ok) return r;
+      if (!r.ok) return unavailable();
       if (r.value === null) return fail('DISCOVERY_FILTER_INVALID', `categoryIds[${i}]`);
       set.add(id);
       if (set.size > MAX_EXPANDED_CATEGORY_IDS) return fail('DISCOVERY_FILTER_INVALID', 'categoryIds');

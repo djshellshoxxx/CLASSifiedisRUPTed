@@ -287,6 +287,27 @@ test('local notification preferences survive reload, backup and lock without ext
   await page.getByRole('button', { name: 'Save notification preferences' }).click();
   await expect(page.locator('#status')).toHaveText('Local notification preferences saved.');
   await expect(page.locator('#notification-delivery-status')).toBeEmpty();
+
+  // Exercise the confirmed reset against a saved, non-default preference while offline.
+  await page.getByLabel('Barter updates', { exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Save notification preferences' }).click();
+  await expect(page.locator('#status')).toHaveText('Local notification preferences saved.');
+  await expect(page.getByLabel('Barter updates', { exact: true })).not.toBeChecked();
+  const reset = page.getByRole('button', { name: 'Reset notification preferences to defaults', exact: true });
+  page.once('dialog', dialog => dialog.dismiss());
+  await reset.click();
+  await expect(page.getByLabel('Barter updates', { exact: true })).not.toBeChecked();
+  page.once('dialog', dialog => dialog.accept());
+  await reset.click();
+  await expect(page.locator('#status')).toHaveText('Local notification preferences reset.');
+  await expect(page.getByLabel('Barter updates', { exact: true })).toBeChecked();
+  await expect(page.getByLabel('Security notifications (always enabled)')).toBeChecked();
+  await expect(page.getByLabel('Security notifications (always enabled)')).toBeDisabled();
+  await expect(page.locator('#notification-delivery-status')).toBeEmpty();
+  await context.setOffline(false);
+  await page.reload(); await unlock(page, 'restored-inbox');
+  await expect(page.getByLabel('Barter updates', { exact: true })).toBeChecked();
+  await expect(page.getByLabel('Security notifications (always enabled)')).toBeDisabled();
 });
 
 test('listing edits preserve exact amounts, publish public fields, and clear drafts on lock', async ({ page }) => {

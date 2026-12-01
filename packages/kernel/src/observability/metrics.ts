@@ -116,7 +116,8 @@ export function createMetricsRegistry(opts: MetricsOptions = {}): MetricsRegistr
 
   const seriesKey = (f: Family, labels: Labels): string => {
     for (const k of Object.keys(labels)) if (!f.labels.includes(k as LabelName)) throw new Error(`metric ${f.spec.name}: unexpected label ${k}`);
-    return f.labels.map((n) => `${n}=${labels[n] ?? ''}`).join('\u0001');
+    // Encode the ordered values without delimiter ambiguity; missing and empty remain equivalent.
+    return JSON.stringify(f.labels.map((n) => labels[n] ?? ''));
   };
   const seriesOf = (f: Family, labels: Labels) => {
     const key = seriesKey(f, labels);

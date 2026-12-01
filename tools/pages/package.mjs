@@ -1,0 +1,81 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+export const LANDING_ASSETS = Object.freeze(['index.html', 'styles.css', 'icon.svg']);
+export const APP_ASSETS = Object.freeze(['index.html', 'app.js', 'matching-worker.js', 'styles.css', 'manifest.webmanifest', 'icon.svg', 'sw.js']);
+export const PAGES_ASSETS = Object.freeze([...LANDING_ASSETS, ...APP_ASSETS.map(name => `app/${name}`), '.nojekyll']);
+export const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'";
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+
+async function directory(name) {
+  const stat = await fs.lstat(name);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Pages inputs and output must use real directories.');
+}
+
+async function publicFiles(folder, names) {
+  await directory(folder);
+  const files = new Map();
+  for (const name of names) {
+    const file = path.join(folder, name);
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Pages public asset must be a regular file: ${name}`);
+    files.set(name, await fs.readFile(file));
+  }
+  return files;
+}
+
+function demoHtml(source) {
+  if (!source.includes('<head>') || !source.includes('<main id="main">')) throw new Error('The app shell changed; review the Pages demo notice insertion.');
+  if (/http-equiv=["']Content-Security-Policy/i.test(source) || /name=["']referrer/i.test(source)) throw new Error('The app shell already declares a hosting policy; reconcile it before packaging.');
+  return source.replace('<head>', `<head>\n<meta http-equiv="Content-Security-Policy" content="${APP_CSP}">\n<meta name="referrer" content="no-referrer">`)
+    .replace('<main id="main">', `<main id="main">\n<section id="pages-demo-notice" aria-labelledby="pages-demo-title">\n<h2 id="pages-demo-title">Development demo · fictional data only</h2>\n<p>Try the real local app with a separate demo vault and fictional listings. Your vault is saved in this browser. Publishing downloads a signed file; it does not send it to a marketplace. This unfinished alpha is for evaluation.</p>\n<p><a href="../">Back to the demo guide</a></p>\n</section>`);
+}
+
+/** Package only named public assets; never recurse through build/config/export folders. */
+export async function packagePages(root = ROOT) {
+  await directory(root);
+  await directory(path.join(root, 'apps'));
+  const landing = await publicFiles(path.join(root, 'apps/demo'), LANDING_ASSETS);
+  const app = await publicFiles(path.join(root, 'dist'), APP_ASSETS);
+  app.set('index.html', Buffer.from(demoHtml(app.get('index.html').toString('utf8'))));
+
+  // The public app cache identity must describe the final, hosted HTML as well as its assets.
+  const worker = app.get('sw.js').toString('utf8');
+  const identity = /const BUILD_ID = '(?:__BUILD_ID__|[0-9a-f]{64})';/g;
+  if ([...worker.matchAll(identity)].length !== 1) throw new Error('The service-worker build identity changed; review Pages packaging.');
+  const normalizedWorker = worker.replace(identity, "const BUILD_ID = '__BUILD_ID__';");
+  const hash = createHash('sha256').update(normalizedWorker);
+  for (const name of APP_ASSETS.filter(name => name !== 'sw.js')) hash.update(name).update(app.get(name));
+  const buildId = hash.digest('hex');
+  app.set('sw.js', Buffer.from(normalizedWorker.replace('__BUILD_ID__', buildId)));
+
+  const work = path.join(root, '.classrup');
+  await fs.mkdir(work, { recursive: true });
+  await directory(work);
+  const stage = await fs.mkdtemp(path.join(work, 'pages-'));
+  const output = path.join(root, 'dist-pages');
+  const previous = path.join(work, `pages-previous-${randomUUID()}`);
+  let hadPrevious = false;
+  try {
+    await fs.mkdir(path.join(stage, 'app'));
+    for (const [name, content] of landing) await fs.writeFile(path.join(stage, name), content);
+    for (const [name, content] of app) await fs.writeFile(path.join(stage, 'app', name), content);
+    await fs.writeFile(path.join(stage, '.nojekyll'), '');
+    try {
+      await directory(output);
+      await fs.rename(output, previous);
+      hadPrevious = true;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    try { await fs.rename(stage, output); }
+    catch (error) { if (hadPrevious) await fs.rename(previous, output); throw error; }
+    if (hadPrevious) await fs.rm(previous, { recursive: true, force: true });
+  } finally { await fs.rm(stage, { recursive: true, force: true }); }
+  return { output, buildId, files: [...PAGES_ASSETS] };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const result = await packagePages();
+  console.log(`Packaged ${result.files.length} public files in dist-pages/. App cache: ${result.buildId}`);
+}

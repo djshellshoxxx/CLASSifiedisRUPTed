@@ -4,6 +4,10 @@ Local-first classifieds and cyclic barter, with user-held identities and optiona
 
 **Development alpha, not a completed milestone or production release.** This branch adds real domain implementations and a browser composition on top of the Stage 3/4 kernel. Automated domain tests and builds are separate from browser acceptance; see the [current project status](docs/status/PROJECT_STATUS.md) for evidence and blockers.
 
+## Browser demo
+
+[Open the GitHub Pages demo](https://djshellshoxxx.github.io/CLASSifiedisRUPTed/) for a short walkthrough and the real local app. Use a new demo vault and fictional listings. Publishing downloads a signed file for explicit sharing; no public marketplace, payment service or automatic delivery is configured. BlindMatch remains disabled. See the [demo build and deployment guide](docs/GITHUB_PAGES_DEMO.md) for hosting boundaries and verification.
+
 ## Run from a terminal
 
 Requires Node >=22.18.0 and the pinned pnpm 10.28.0. See the [CLI setup guide](docs/CLI_SETUP.md) for Windows, macOS and Linux prerequisites, configuration, troubleshooting and static hosting.

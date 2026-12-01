@@ -58,9 +58,12 @@ delivery history are excluded; see `packages/vault/README.md`.
 The alpha uses explicitly versioned `classrup.alpha.*` want, proposal, consent,
 reservation, withdrawal and tombstone payloads. Listing publication chains are
 per subject; full CTR-FED-001 author-global gap buffering and tombstone retention
-are incomplete. The discovery boundary has bounded records and rejects invalid
-or missing references instead of substituting guessed edges. Only one canonical
-edge per ordered pair is selected by the current matching engine.
+are incomplete. The discovery boundary has bounded records. Invalid signatures and unauthorized
+present offered listings fail closed. Signed wants with missing listing references
+(such as a replaced or withdrawn retained head) are individually excluded;
+no edge is guessed or redirected to a newer listing. Unrelated eligible wants
+remain usable. Only one canonical edge per ordered pair is selected by the
+current matching engine.
 
 Automatic relay transport, proposal revision/counteroffer editor, manual
 conflict adjudication, complete device recovery and execution/handover workflows

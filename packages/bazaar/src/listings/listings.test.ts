@@ -27,6 +27,31 @@ function setup(alter?: (seq: number, prev: string | null, unrelatedCid: string) 
   return { k, input, actor, cmd };
 }
 describe('LocalBazaar persistent command path', () => {
+  // PS-002-06.R01: focused create-key replay slice; not full T08 acceptance.
+  it('replays a create key exactly once and rejects a different draft under that key', async () => {
+    const { k, input, actor } = setup();
+    const idempotencyKey = k.ids.next();
+    const first = await k.cmd('bazaar.listing.create', input, { actor, idempotencyKey });
+    if (!first.ok) throw new Error(first.error.code);
+    expect(first.value.replayed).toBe(false);
+    const rows = () => k.storage.read(tx => tx.records.query({
+      tenant: k.tenantId, type: 'bazaar.listing', filters: [], orderSlot: 0, dir: 'asc', limit: 100,
+    }));
+    const initial = await rows();
+    expect(initial).toHaveLength(1);
+    expect(initial[0]).toMatchObject({ id: input.listingId, revision: 1,
+      data: { ownerId: actor.id, kind: input.kind, title: input.title, status: 'draft' } });
+    const events = [...k.events];
+    expect(events.filter(e => e.type === 'bazaar.listing.changed')).toHaveLength(1);
+
+    const replay = await k.cmd('bazaar.listing.create', input, { actor, idempotencyKey });
+    expect(replay.ok && replay.value).toMatchObject({ replayed: true, value: first.value.value, events: [] });
+    const other = { ...input, listingId: k.ids.next(), title: 'Different bicycle' };
+    const conflict = await k.cmd('bazaar.listing.create', other, { actor, idempotencyKey });
+    expect(!conflict.ok && conflict.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    expect(await rows()).toEqual(initial);
+    expect(k.events).toEqual(events);
+  });
   it('creates, publishes signed public data, unpublishes and archives with atomic revision events', async () => {
     const { k, input, cmd } = setup();
     expect((await cmd('bazaar.listing.create', input)).ok).toBe(true);

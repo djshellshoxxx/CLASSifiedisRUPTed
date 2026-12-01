@@ -37,6 +37,13 @@ describe('signed exact-item alpha graph admission', () => {
     const bad = await signEnvelope(f.a, { type: WANT_TYPE, createdAt: old, seq: 1, prev: null, payload: f.wb.payload });
     await expect(admitSignedGraph([f.la, f.lb], [bad], f.options)).rejects.toThrow('unauthorized');
   });
+  it('excludes missing references without accepting an unauthorized present offer', async () => {
+    const f = await fixture();
+    expect(await admitSignedGraph([f.la], [f.wa, f.wb], f.options)).toMatchObject({ edges: [], rejected: 2, oldestProjectionAt: null });
+    const bad = await signEnvelope(f.a, { type: WANT_TYPE, createdAt: old, seq: 1, prev: null, payload: f.wb.payload });
+    await expect(admitSignedGraph([f.lb], [bad], f.options)).rejects.toThrow('unauthorized');
+    await expect(admitSignedGraph([], [{ ...f.wa, author: f.b.principal }], f.options)).rejects.toThrow();
+  });
   it('excludes tombstoned and same revision forked listings', async () => {
     const f = await fixture();
     const tombstone = await signEnvelope(f.a, { type: 'classrup.alpha.tombstone/v1', createdAt: old, seq: 2, prev: f.la.cid, payload: { target: f.la.cid, reason: 'archived', listingId: (f.la.payload as {listingId:string}).listingId, ownerId: f.a.principal, revision: 2 } });

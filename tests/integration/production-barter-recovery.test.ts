@@ -99,6 +99,65 @@ function codec(type: string) {
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
+describe('retained public barter graph lifecycle', () => {
+  it.each(['withdrawal', 'revision'] as const)('preserves unrelated signed cycles after a retained listing %s', async change => {
+    const peers = await Promise.all(Array.from({ length: 4 }, () => peerIdentity()));
+    const storage = createMemoryStorage();
+    try {
+      const clock = createFakeClock(Date.now() - HOUR);
+      const ids = createDeterministicIds({ seed: 199, now: () => clock.now() });
+      const categoryId = ids.next();
+      const app = runtime({ principal: peers[0]!.principal, identity: peers[0]!, storage }, clock, ids, categoryId);
+      const listings = await Promise.all(peers.map((identity, index) => signEnvelope(identity, {
+        type: 'classrup.bazaar.listing/v1', createdAt: clock.iso(), seq: 1, prev: null,
+        payload: { listingId: ids.next(), ownerId: identity.principal, revision: 1, kind: 'sell',
+          title: 'Barter item ' + index, description: 'A signed public listing for the retained graph regression.',
+          categoryId, condition: 'good', tags: [], locale: 'en', regionCell: 'c2b2q', barterOptIn: true,
+          availability: 'available', value: { amount: '100', currency: 'CAD' },
+          expiresAt: new Date(clock.now() + 7 * DAY).toISOString() },
+      })));
+      for (const envelope of listings) await app.command('discovery.listing.retain', { envelope });
+      const wants = await Promise.all(peers.map((identity, index) => signEnvelope(identity, {
+        type: WANT_TYPE, createdAt: clock.iso(), seq: 1, prev: null,
+        payload: { offeringListingCid: listings[index]!.cid, requestedListingCid: listings[index ^ 1]!.cid,
+          expiresAt: new Date(clock.now() + 7 * DAY).toISOString() },
+      })));
+      for (const envelope of wants) await app.command('mutiny.want.retain', { envelope });
+      clock.advance(HOUR);
+      const options = { now: clock.now(), localPrincipal: peers[0]!.principal, optedIn: true, includeUnknownIdentities: true };
+      const matchOptions = { now: clock.now(), monotonicNow: () => 0 };
+      const beforeInput = await app.query<BarterInputs>('mutiny.alpha.inputs', {});
+      const before = await admitSignedGraph(beforeInput.listingStatements, beforeInput.wantStatements, options);
+      expect(before.edges).toHaveLength(4);
+      const beforeCycles = await discoverCycles(before.edges, matchOptions);
+      expect(beforeCycles.suggestions).toHaveLength(2);
+      const target = listings[2]!;
+      const payload = target.payload as Record<string, unknown>;
+      const replacement = await signEnvelope(peers[2]!, {
+        type: change === 'withdrawal' ? 'classrup.alpha.tombstone/v1' : 'classrup.bazaar.listing/v1',
+        createdAt: clock.iso(), seq: 2, prev: target.cid,
+        payload: change === 'withdrawal'
+          ? { target: target.cid, reason: 'archived', listingId: payload.listingId, ownerId: peers[2]!.principal, revision: 2 }
+          : { ...payload, revision: 2, title: 'Updated barter item' },
+      });
+      await app.command('discovery.listing.retain', { envelope: replacement });
+      const afterInput = await app.query<BarterInputs>('mutiny.alpha.inputs', {});
+      expect(afterInput.wantStatements).toEqual(beforeInput.wantStatements);
+      const cids = afterInput.listingStatements.map(e => (e as SignedEnvelope).cid);
+      expect(cids).not.toContain(target.cid);
+      expect(cids).toContain(replacement.cid);
+      const after = await admitSignedGraph(afterInput.listingStatements, afterInput.wantStatements, options);
+      expect(after.rejected).toBe(2);
+      expect(after.edges).toEqual(before.edges.filter(edge => edge.giverId === peers[0]!.principal || edge.giverId === peers[1]!.principal));
+      expect((await discoverCycles(after.edges, matchOptions)).suggestions).toEqual(
+        beforeCycles.suggestions.filter(s => s.legs.some(leg => leg.giverId === peers[0]!.principal)));
+    } finally {
+      for (const identity of peers) identity.lock();
+      await storage.close();
+    }
+  });
+});
+
 describe('production barter record recovery', () => {
   it('preserves signed wants and freezes a real local commitment for review across encrypted restore, reopen and refresh', async () => {
     const indexedDB = new IDBFactory();

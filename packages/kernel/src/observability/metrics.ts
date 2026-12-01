@@ -1,10 +1,10 @@
 // Metrics registry with Prometheus text rendering (CTR-OBS-001 OBS-2/OBS-3). Isomorphic.
-export const ALLOWED_LABELS = ['tenant', 'module', 'code', 'outcome'] as const;
+export const ALLOWED_LABELS = Object.freeze(['tenant', 'module', 'code', 'outcome'] as const);
 export type LabelName = (typeof ALLOWED_LABELS)[number];
 export type Labels = Partial<Readonly<Record<LabelName, string>>>;
 
 /** Millisecond buckets aligned with OBS-4 budgets (150 ms read, 300 ms write). */
-export const DEFAULT_MS_BUCKETS: readonly number[] = [5, 10, 25, 50, 100, 150, 250, 300, 500, 1000, 2500, 5000];
+export const DEFAULT_MS_BUCKETS: readonly number[] = Object.freeze([5, 10, 25, 50, 100, 150, 250, 300, 500, 1000, 2500, 5000]);
 export const PROMETHEUS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8';
 const NAME_RE = /^classrup_[a-z][a-z0-9]*(_[a-z0-9]+)+$/;
 const RESERVED_SUFFIX = /_(bucket|count|sum)$/;

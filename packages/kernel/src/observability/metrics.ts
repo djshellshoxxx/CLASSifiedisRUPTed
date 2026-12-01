@@ -55,6 +55,7 @@ interface Family {
 }
 
 export interface MetricsOptions {
+  /** Positive safe integer; defaults to 1000. Invalid configured limits throw. */
   readonly maxSeriesPerMetric?: number;
 }
 
@@ -111,6 +112,7 @@ function renderFamily(f: Family): string[] {
 
 export function createMetricsRegistry(opts: MetricsOptions = {}): MetricsRegistry {
   const maxSeries = opts.maxSeriesPerMetric ?? 1000;
+  if (!Number.isSafeInteger(maxSeries) || maxSeries <= 0) throw new RangeError('maxSeriesPerMetric must be a positive safe integer');
   const families = new Map<string, Family>();
   let droppedCounter: Counter | undefined;
 

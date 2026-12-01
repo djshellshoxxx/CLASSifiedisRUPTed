@@ -1,0 +1,188 @@
+BASELINE RUNTIME WITH CANDIDATE REGRESSION TESTS
+
+ RUN  v5.1.0 /workspace/scratch/c78d6e90d6f4/classrupted-review183
+
+ ❯ packages/discovery/src/search/filter/dependency-errors.test.ts (5 tests | 3 failed) 57ms
+   × maps a returned currency lookup failure to the same result as a thrown failure 36ms
+   × maps a returned taxonomy lookup failure to the same result as a thrown failure 3ms
+   × repeated dependency failures remain deterministic and produce no partial result 6ms
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 2 passed (5)
+   Start at  02:24:15
+   Duration  1.14s (transform 68%, import 25%, tests 7%, worker 1%)
+
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  packages/discovery/src/search/filter/dependency-errors.test.ts > maps a returned currency lookup failure to the same result as a thrown failure
+AssertionError: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    error: {
++     code: 'INTERNAL',
++     messageKey: 'error.internal',
++     params: {
++       diagnostic: 'synthetic dependency detail'
++     },
+-     code: 'DEPENDENCY_UNAVAILABLE',
+-     messageKey: 'error.dependency_unavailable',
+-     params: {},
+      retryable: true,
++     status: 500
+-     status: 503
+    },
+    ok: false
+  }
+
+
+- Expected
++ Received
+
+  {
+    "error": {
+-     "code": "DEPENDENCY_UNAVAILABLE",
+-     "messageKey": "error.dependency_unavailable",
+-     "params": {},
++     "code": "INTERNAL",
++     "messageKey": "error.internal",
++     "params": {
++       "diagnostic": "synthetic dependency detail",
++     },
+      "retryable": true,
+-     "status": 503,
++     "status": 500,
+    },
+    "ok": false,
+  }
+
+ ❯ packages/discovery/src/search/filter/dependency-errors.test.ts:18:10
+     16| it('maps a returned currency lookup failure to the same result as a th…
+     17|   const input = { price: { currency: 'EUR', min: 10 } };
+     18|   assert.deepEqual(validateFilter(input, { ...ports, currencies: { isR…
+       |          ^
+     19|   assert.deepEqual(validateFilter(input, { ...ports, currencies: { isR…
+     20| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  packages/discovery/src/search/filter/dependency-errors.test.ts > maps a returned taxonomy lookup failure to the same result as a thrown failure
+AssertionError: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    error: {
++     code: 'INTERNAL',
++     messageKey: 'error.internal',
++     params: {
++       diagnostic: 'synthetic dependency detail'
++     },
+-     code: 'DEPENDENCY_UNAVAILABLE',
+-     messageKey: 'error.dependency_unavailable',
+-     params: {},
+      retryable: true,
++     status: 500
+-     status: 503
+    },
+    ok: false
+  }
+
+
+- Expected
++ Received
+
+  {
+    "error": {
+-     "code": "DEPENDENCY_UNAVAILABLE",
+-     "messageKey": "error.dependency_unavailable",
+-     "params": {},
++     "code": "INTERNAL",
++     "messageKey": "error.internal",
++     "params": {
++       "diagnostic": "synthetic dependency detail",
++     },
+      "retryable": true,
+-     "status": 503,
++     "status": 500,
+    },
+    "ok": false,
+  }
+
+ ❯ packages/discovery/src/search/filter/dependency-errors.test.ts:24:10
+     22| it('maps a returned taxonomy lookup failure to the same result as a th…
+     23|   const input = { categoryIds: [categoryId] };
+     24|   assert.deepEqual(validateFilter(input, { ...ports, categories: { exp…
+       |          ^
+     25|   assert.deepEqual(validateFilter(input, { ...ports, categories: { exp…
+     26| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  packages/discovery/src/search/filter/dependency-errors.test.ts > repeated dependency failures remain deterministic and produce no partial result
+AssertionError: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    error: {
++     code: 'INTERNAL',
++     messageKey: 'error.internal',
++     params: {
++       diagnostic: 'synthetic dependency detail'
++     },
+-     code: 'DEPENDENCY_UNAVAILABLE',
+-     messageKey: 'error.dependency_unavailable',
+-     params: {},
+      retryable: true,
++     status: 500
+-     status: 503
+    },
+    ok: false
+  }
+
+
+- Expected
++ Received
+
+  {
+    "error": {
+-     "code": "DEPENDENCY_UNAVAILABLE",
+-     "messageKey": "error.dependency_unavailable",
+-     "params": {},
++     "code": "INTERNAL",
++     "messageKey": "error.internal",
++     "params": {
++       "diagnostic": "synthetic dependency detail",
++     },
+      "retryable": true,
+-     "status": 503,
++     "status": 500,
+    },
+    "ok": false,
+  }
+
+ ❯ packages/discovery/src/search/filter/dependency-errors.test.ts:59:41
+     57|   const input = { categoryIds: [categoryId], price: { currency: 'EUR' …
+     58|   const broken: FilterPorts = { ...ports, categories: { expand: failed…
+     59|   for (let i = 0; i < 1000; i++) assert.deepEqual(validateFilter(input…
+       |                                         ^
+     60| });
+     61|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+RESTORED EXACT CANDIDATE
+
+ RUN  v5.1.0 /workspace/scratch/c78d6e90d6f4/classrupted-review183
+
+
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+   Start at  02:24:18
+   Duration  1.08s (transform 40%, import 36%, tests 22%, worker 1%)
+
+
+
+{"baseline_exit": 1, "candidate_exit": 0, "source_restored": true}

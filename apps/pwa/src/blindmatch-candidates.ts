@@ -68,7 +68,10 @@ export function createLocalCandidateLoader(options: LocalCandidateLoaderOptions)
       // Signature verification yields. Refuse results if a withdrawal, fork, revision,
       // deletion or newly retained record changed the bounded snapshot in the meantime.
       const current = await readSnapshot();
-      if (canonicalJson(current) !== canonicalJson(snapshot)) throw unavailable();
+      if (current.length !== snapshot.length) throw unavailable();
+      for (let index = 0; index < snapshot.length; index++) {
+        if (canonicalJson(current[index]) !== canonicalJson(snapshot[index])) throw unavailable();
+      }
       now();
       guard();
       return snapshot.map(row => row.data);

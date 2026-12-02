@@ -463,6 +463,11 @@ test.describe('localized private matching', () => {
     await expect(panel.getByRole('alert')).toHaveText('Geben Sie ein gültiges Ablaufdatum mit Uhrzeit in UTC ein.');
     await expect(panel.locator('[name="expires"]')).toBeFocused();
     await panel.locator('[name="expires"]').fill('2026-11-28T12:00');
+    await panel.locator('[name="currency"]').fill('uſd');
+    await panel.getByRole('button', { name: 'Private Suche speichern' }).click();
+    await expect(panel.getByRole('alert')).toHaveText("Prüfen Sie Suchfilter, Suchgebiet und Preisgrenzen in ganzen Untereinheiten.");
+    await expect(panel.locator('[name="currency"]')).toHaveValue('uſd');
+    expect((await snapshot(page)).intents).toHaveLength(0);
     await panel.locator('[name="currency"]').fill('CAD');
     await panel.getByRole('button', { name: 'Private Suche speichern' }).click();
     await expect(panel.locator('#blindmatch-intents article')).toHaveCount(1);

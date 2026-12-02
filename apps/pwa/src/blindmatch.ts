@@ -26,7 +26,8 @@ export function privateIntentFormInput(data: FormData, previous?: PrivateIntent)
   if (!Number.isFinite(date.getTime()) || date.toISOString() !== canonicalExpiry) {
     throw new PrivateIntentFormError('invalidExpiry');
   }
-  const currency = text('currency').trim().toUpperCase();
+  // Fold ASCII letters only. Unicode uppercasing can silently turn ſ into S or ﬀ into FF.
+  const currency = text('currency').trim().replace(/[a-z]+/g, letters => letters.toUpperCase());
   const min = text('min'), max = text('max');
   if ((min || max) && !currency) throw new PrivateIntentFormError('needCurrency');
   const criteria = privateIntentCriteriaSchema.safeParse({

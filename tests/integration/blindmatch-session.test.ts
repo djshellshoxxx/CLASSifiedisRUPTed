@@ -204,6 +204,12 @@ describe('private local matching session composition', () => {
     expect(calls).toBe(2);
   });
 
+  it('withholds matches when the configured block policy returns no list', async () => {
+    const h = await setup();
+    const session = h.session({ blockedOwners: () => undefined as unknown as readonly string[] });
+    expect(await session.match(h.request)).toMatchObject({ ok: false, error: { code: 'DEPENDENCY_UNAVAILABLE' } });
+  });
+
   it('contains malformed request getters, adapter errors and policy exceptions', async () => {
     const h = await setup(), loader = vi.fn(async () => [candidate()]);
     const bad = { get id() { throw new Error('private getter canary'); }, expectedRevision: 2 };
@@ -215,6 +221,35 @@ describe('private local matching session composition', () => {
     const failedPolicy = await h.session({ blockedOwners: () => { throw new Error('private policy canary'); } }).match(h.request);
     expect(failedPolicy).toMatchObject({ ok: false, error: { code: 'DEPENDENCY_UNAVAILABLE' } });
     expect(JSON.stringify([malformed, unavailable, failedPolicy])).not.toContain('canary');
+  });
+
+  it('refuses an already expired intent before reading candidates or block policy', async () => {
+    const h = await setup(), loader = vi.fn(async () => [candidate()]), policy = vi.fn(() => []);
+    h.clock.set(EXPIRY);
+    const result = await h.session({ loadCandidates: loader, blockedOwners: policy }).match(h.request);
+    expect(result).toMatchObject({ ok: false, error: { code: 'EXPIRED' } });
+    expect(loader).not.toHaveBeenCalled();
+    expect(policy).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, 0, 1])('checks intent expiry after the final block policy read (expiry offset %i ms)', async offset => {
+    const h = await setup(), expiry = Date.parse(EXPIRY);
+    const session = h.session({
+      loadCandidates: async () => [candidate(new Date(expiry + 60_000).toISOString())],
+      blockedOwners: () => { h.clock.set(expiry + offset); return []; },
+    });
+    const result = await session.match(h.request);
+    if (offset < 0) expect(result).toEqual({ ok: true, value: { mode: 'local', intentRevision: 2, items: refs } });
+    else expect(result).toMatchObject({ ok: false, error: { code: 'EXPIRED' } });
+  });
+
+  it('filters a listing expiring during the final block policy read while the intent remains active', async () => {
+    const h = await setup();
+    const session = h.session({
+      loadCandidates: async () => [candidate(new Date(NOW + 1000).toISOString())],
+      blockedOwners: () => { h.clock.advance(1000); return []; },
+    });
+    expect(await session.match(h.request)).toEqual({ ok: true, value: { mode: 'local', intentRevision: 2, items: [] } });
   });
 
   it.each(['candidate-expiry', 'block'] as const)('applies %s that changes during the final awaited read', async change => {

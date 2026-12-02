@@ -52,19 +52,18 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
     try { return isCurrent() === true; } catch { return false; }
   }
 
-  function validNow(): number | undefined {
-    const now = clock.now();
-    return Number.isSafeInteger(now) && Math.abs(now) <= 8_640_000_000_000_000 ? now : undefined;
-  }
-
-  function usable(data: PrivateIntent, revision: number, expectedRevision: number): AppError | undefined {
+  function intentStateError(data: PrivateIntent, revision: number, expectedRevision: number): AppError | undefined {
     if (data.ownerId !== principal) return appError('FORBIDDEN');
     if (revision !== expectedRevision) return appError('CONFLICT_REVISION');
     if (data.state !== 'active') return appError('PRECONDITION_FAILED');
-    const now = validNow();
-    if (now === undefined) return appError('VALIDATION_FAILED');
-    if (Date.parse(data.expiresAt) <= now) return appError('EXPIRED');
     return undefined;
+  }
+
+  function admissionTime(data: PrivateIntent): Result<number, AppError> {
+    const now = clock.now();
+    if (!Number.isSafeInteger(now) || now < 0 || now > 8_640_000_000_000_000) return err(appError('VALIDATION_FAILED'));
+    if (Date.parse(data.expiresAt) <= now) return err(appError('EXPIRED'));
+    return ok(now);
   }
 
   /** Abort settles locally even if a broken adapter never resolves or ignores its signal. */
@@ -107,8 +106,10 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
         const before = await waitFor(controller, () => intents.read(parsed.data.id));
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
         if (!before.ok) return before;
-        const beforeError = usable(before.value.data, before.value.revision, parsed.data.expectedRevision);
+        const beforeError = intentStateError(before.value.data, before.value.revision, parsed.data.expectedRevision);
         if (beforeError) return err(beforeError);
+        const beforeTime = admissionTime(before.value.data);
+        if (!beforeTime.ok) return beforeTime;
         const snapshot = await waitFor(controller, () => loadCandidates({ signal: controller.signal, limit: 128 }));
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
         // A second controller may have changed the durable intent; check both
@@ -116,13 +117,16 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
         const after = await waitFor(controller, () => intents.read(parsed.data.id));
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
         if (!after.ok) return after;
-        const afterError = usable(after.value.data, after.value.revision, parsed.data.expectedRevision);
+        const afterError = intentStateError(after.value.data, after.value.revision, parsed.data.expectedRevision);
         if (afterError) return err(afterError);
-        const now = validNow();
-        if (now === undefined) return err(appError('VALIDATION_FAILED'));
+        // The policy read can take time. Admit the intent and its listings at the same instant.
+        const blocked = blockedOwners ? blockedOwners() : [];
+        if (!Array.isArray(blocked)) return err(appError('DEPENDENCY_UNAVAILABLE'));
+        const matchTime = admissionTime(after.value.data);
+        if (!matchTime.ok) return matchTime;
         const matched = matchLocalCandidates(after.value.data.criteria, snapshot, {
-          ownerId: principal, now, signal: controller.signal,
-          ...(blockedOwners ? { blockedOwners: blockedOwners() } : {}),
+          ownerId: principal, now: matchTime.value, signal: controller.signal,
+          blockedOwners: blocked,
         });
         if (!matched.ok) return matched;
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));

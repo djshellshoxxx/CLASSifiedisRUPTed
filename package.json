@@ -21,7 +21,7 @@
     "build": "node packages/platform/scripts/gen-registry.mjs --check --strict && node tools/cli/classrup.mjs build",
     "build:pages": "corepack pnpm build && node tools/pages/package.mjs",
     "preview": "node tools/cli/classrup.mjs preview",
-    "preview:pages": "node tools/pages/serve.mjs",
+    "preview:pages": "node tools/pages/serve.mjs",\n    "screenshots:pages": "node tools/pages/capture-screenshots.mjs",
     "test:cli": "node --test tests/cli/*.test.mjs",
     "test:browser": "playwright test",
     "test:browser:crypto": "playwright test --config playwright.crypto.config.ts",

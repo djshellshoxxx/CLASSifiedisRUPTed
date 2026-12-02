@@ -69,6 +69,17 @@ covers supported directives; it cannot enforce the HTTP-only `frame-ancestors`
 directive. The demonstration does not claim identical hosting isolation or
 headers to another deployment.
 
+## Screenshots and documentation
+
+Capture desktop and mobile screenshots of the landing page and real app after building Pages:
+
+```sh
+corepack pnpm run build:pages
+corepack pnpm run screenshots:pages
+```
+
+The PNGs are stored in `docs/assets/` and embedded in the README and wiki source. They show the initial empty-vault state and contain no user data.
+
 ## Verification and publication
 
 ```sh

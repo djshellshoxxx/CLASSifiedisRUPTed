@@ -1,4 +1,4 @@
-# ClassRup navigation
+# ClassRup navigation\n\n- [Home](Home.md)\n- [Installation and setup](Installation-and-Setup.md)\n- [Features and architecture](Features-and-Architecture.md)\n- [Usage guide](Usage-Guide.md)\n- [Troubleshooting and FAQ](Troubleshooting-and-FAQ.md)
 
 - [Home](Home.md)
 - **[User Guide](User-Guide.md)**

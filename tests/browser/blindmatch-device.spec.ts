@@ -99,12 +99,16 @@ test('device qualification requires a click, preserves an existing vault and rep
   const sample = { adapterMs: expect.any(Number), sessionMs: expect.any(Number) };
   expect(report).toEqual({ source: expect.stringMatching(/^[0-9a-f]{40}(?: \(working tree modified\))?$/),
     bundleSha256: createHash('sha256').update(script).digest('hex'), listingCount: 128, first: sample,
-    warm: Array(5).fill(sample), cancellation: { verifiedCount: 64, settleMs: expect.any(Number) }, retry: sample });
+    warm: Array(5).fill(sample), cancellation: { verifiedCount: 64, settleMs: expect.any(Number), adapterDrainMs: expect.any(Number) },
+    reopen: { openMs: expect.any(Number), unlockMs: expect.any(Number) }, retry: sample });
   for (const { adapterMs, sessionMs } of [report.first, ...report.warm, report.retry]) {
     expect(adapterMs).toBeGreaterThanOrEqual(0);
     expect(sessionMs).toBeGreaterThanOrEqual(adapterMs);
   }
-  expect(report.cancellation.settleMs).toBeGreaterThanOrEqual(0);
+  for (const ms of [report.cancellation.settleMs, report.cancellation.adapterDrainMs, report.reopen.openMs, report.reopen.unlockMs]) {
+    expect(Number.isFinite(ms)).toBe(true);
+    expect(ms).toBeGreaterThanOrEqual(0);
+  }
 
   const { opened, deleted } = await page.evaluate(() => (window as unknown as ObservedWindow).storageEvents);
   const fixtures = [...new Set(opened.filter(name => name !== sentinel && !winners.includes(name)))];

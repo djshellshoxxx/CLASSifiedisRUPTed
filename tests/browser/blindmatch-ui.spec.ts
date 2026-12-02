@@ -325,6 +325,77 @@ test('private local editor preserves exact filters, uses verified references and
   expect((await snapshot(page)).intents).toEqual([]);
 });
 
+test('keyboard save and run follow the chosen intent and yield focus to later navigation', async ({ page }) => {
+  const pageErrors: Error[] = [];
+  page.on('pageerror', problem => pageErrors.push(problem));
+  await openFixture(page);
+  const enable = page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true });
+  await enable.check();
+  const form = page.locator('#blindmatch-form');
+  const query = form.locator('[name="query"]');
+  const cards = page.locator('#blindmatch-intents article');
+  for (const text of ['bicycl', 'bicycle']) {
+    await query.fill(text);
+    await form.locator('[name="expires"]').fill('2026-11-28T12:00');
+    await form.getByRole('button', { name: 'Save private intent', exact: true }).press('Enter');
+    await expect(cards.getByRole('heading', { name: text, exact: true })).toBeFocused();
+  }
+  const second = cards.nth(1);
+  const selected = await second.getByRole('heading').innerText();
+  const heading = cards.getByRole('heading', { name: selected, exact: true });
+  const run = second.getByRole('button', { name: 'Run local match', exact: true });
+  const results = page.locator('#blindmatch-results article');
+  await run.press('Enter');
+  await expect(results).toHaveCount(2);
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(second.getByRole('button', { name: 'Edit private intent', exact: true })).toBeFocused();
+
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextLoad());
+  await run.press('Enter');
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.loaderStarted());
+  const language = page.locator('#blindmatch-language');
+  await language.focus();
+  await page.keyboard.press('Tab');
+  await expect(enable).toBeFocused();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseHeldLoad());
+  await expect(results).toHaveCount(2);
+  await expect(enable).toBeFocused();
+
+  await run.click();
+  await expect(page.locator('#blindmatch-status')).toContainText('Local match complete');
+  await expect(heading).not.toBeFocused();
+  // A pointer action on non-focusable content also abandons the pending keyboard destination.
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextWriteReceipt());
+  await query.fill('private draft after pointer movement');
+  await form.locator('[name="expires"]').fill('2026-11-28T12:00');
+  await query.press('Enter');
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.writeCommitted());
+  await page.locator('#blindmatch-title').click();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseWriteReceipt());
+  const thirdHeading = cards.getByRole('heading', { name: 'private draft after pointer movement', exact: true });
+  await expect(thirdHeading).toBeVisible();
+  await expect(thirdHeading).not.toBeFocused();
+  expect((await snapshot(page)).loaderCalls).toBe(3);
+  await query.fill('expired synthetic intent');
+  await form.locator('[name="expires"]').fill('2026-11-26T12:00');
+  const submit = form.getByRole('button', { name: 'Save private intent', exact: true });
+  await submit.press('Enter');
+  const alert = page.locator('#blindmatch-error');
+  await expect(alert).toContainText('expired');
+  await expect(alert).toBeFocused();
+
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextWriteReceipt());
+  await submit.press('Enter');
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.writeCommitted());
+  await language.focus();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseWriteReceipt());
+  await expect(alert).toContainText('expired');
+  await expect(language).toBeFocused();
+  await expect(cards).toHaveCount(3);
+  expect(pageErrors).toEqual([]);
+});
+
 test('live block edits govern visible, pending and fresh matches while barter actions are queued', async ({ page }) => {
   await openFixture(page, true);
   await page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true }).check();
@@ -394,13 +465,20 @@ for (const change of ['cancel', 'disable', 'lock', 'replace-account'] as const) 
     await saveIntent(page);
     const before = await snapshot(page);
     await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextLoad());
-    await page.getByRole('button', { name: 'Run local match', exact: true }).click();
+    await page.getByRole('button', { name: 'Run local match', exact: true }).press('Enter');
     await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.loaderStarted());
     if (change === 'cancel') await page.getByRole('button', { name: 'Cancel local match', exact: true }).click();
     else if (change === 'disable') await enabled.uncheck();
     else if (change === 'lock') await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.lock());
     else await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.replaceAccount());
+    // The main landmark survives lock and account replacement. Choose an explicit
+    // focus destination after exit, independently of native disabled-button blur.
+    const publicLandmark = page.getByRole('main');
+    await publicLandmark.evaluate(element => { element.tabIndex = -1; });
+    await publicLandmark.focus();
+    await expect(publicLandmark).toBeFocused();
     await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseHeldLoad());
+    await expect(publicLandmark).toBeFocused();
     const container = page.locator('#blindmatch');
     for (const candidate of before.candidates) await expect(container).not.toContainText(candidate.listingId);
     expect(await page.evaluate(() => ({

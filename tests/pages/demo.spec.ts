@@ -22,7 +22,7 @@ test('Pages subpath serves the real vault, signed listing, persistence and scope
   await expect(page.getByRole('link', { name: 'Circuit Drift Labs project hub' })).toHaveAttribute('href', 'https://djshellshoxxx.github.io/circuitdriftlabs/');
   const screenshotDir = resolve('docs/assets');
   await mkdir(screenshotDir, { recursive: true });
-  await page.screenshot({ path: resolve(screenshotDir, `classrupted-demo-${testInfo.project.name}.png`) });
+  await page.screenshot({ path: resolve(screenshotDir, `classrupted-demo-${testInfo.project.name}.png`), fullPage: true });
   const initialViewport = page.viewportSize();
   await page.setViewportSize({ width: 320, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
@@ -66,7 +66,7 @@ test('Pages subpath serves the real vault, signed listing, persistence and scope
   await expect(page.locator('#status')).toContainText('nothing was sent');
   await expect(page.locator('#listings')).toContainText('published');
   await page.locator('#listings').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: resolve(screenshotDir, `classrupted-app-${testInfo.project.name}.png`) });
+  await page.screenshot({ path: resolve(screenshotDir, `classrupted-app-${testInfo.project.name}.png`), fullPage: true });
   await page.setViewportSize({ width: 320, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   if (initialViewport) await page.setViewportSize(initialViewport);

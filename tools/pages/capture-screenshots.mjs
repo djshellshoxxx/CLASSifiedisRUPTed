@@ -22,5 +22,5 @@ try{
   {name:'classrupted-app-mobile',path:'./app/',viewport:{width:390,height:844},app:true}
  ].filter(x=>!process.env.SCREENSHOT_TARGET||x.name===process.env.SCREENSHOT_TARGET);
  if(!targets.length)throw Error(`Unknown SCREENSHOT_TARGET: ${process.env.SCREENSHOT_TARGET}`);
- for(const t of targets){const ctx=await browser.newContext({viewport:t.viewport,deviceScaleFactor:1});const page=await ctx.newPage();await page.goto(new URL(t.path,base).href,{waitUntil:'networkidle'});if(t.app){await page.locator('#pages-demo-notice').waitFor({state:'visible'});await page.locator('#access').waitFor({state:'visible'})}const file=path.join(output,`${t.name}.png`);await page.screenshot({path:file});console.log(`Captured ${path.relative(root,file)}`);await ctx.close()}
+ for(const t of targets){const ctx=await browser.newContext({viewport:t.viewport,deviceScaleFactor:1});const page=await ctx.newPage();await page.goto(new URL(t.path,base).href,{waitUntil:'networkidle'});if(t.app){await page.locator('#pages-demo-notice').waitFor({state:'visible'});await page.locator('#access').waitFor({state:'visible'})}const file=path.join(output,`${t.name}.png`);await page.screenshot({path:file,fullPage:true});console.log(`Captured ${path.relative(root,file)}`);await ctx.close()}
 }finally{await browser?.close();server.kill('SIGTERM')}

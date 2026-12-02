@@ -17,7 +17,7 @@ export const ALL_BROWSERS = ['chromium', 'firefox', 'webkit'];
 
 const SHARED = [/^\.github\/workflows\//, /^tools\/ci\//, /^package\.json$/, /^pnpm-lock\.yaml$/, /^pnpm-workspace\.yaml$/, /^\.npmrc$/, /^playwright\.config\.ts$/];
 const OS_SENSITIVE = [...SHARED, /^tools\/cli\//, /^tests\/cli\//, /^apps\/pwa\/public\//];
-const ENGINE_SENSITIVE = [...SHARED, /^apps\/pwa\//, /^tests\/browser\//, /^tools\/cli\//,
+const ENGINE_SENSITIVE = [...SHARED, /^apps\/pwa\//, /^tests\/browser\//, /^tests\/qualification\//, /^tools\/cli\//,
   /^packages\/(?:vault|identity|security|federation)\//, /^packages\/kernel\/src\/storage\//, /^packages\/kernel\/src\/browser\.ts$/];
 
 const touches = (files, patterns) => files.some((file) => patterns.some((pattern) => pattern.test(file)));

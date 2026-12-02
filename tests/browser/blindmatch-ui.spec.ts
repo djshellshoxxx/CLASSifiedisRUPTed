@@ -16,6 +16,9 @@ interface Fixture {
   reopen(): Promise<void>;
   lock(): Promise<void>;
   replaceAccount(): Promise<void>;
+  holdNextWriteReceipt(): void;
+  writeCommitted(): Promise<void>;
+  releaseWriteReceipt(): void;
   holdNextLoad(): void;
   loaderStarted(): Promise<void>;
   heldLoadAborted(): boolean;
@@ -126,6 +129,24 @@ test.beforeAll(async () => {
         const session = current = await vault.create(passphrase);
         mount(session);
       }
+      let committed, resumeWrite;
+      export function holdNextWriteReceipt() {
+        const storage = current.storage;
+        const transaction = storage.transaction;
+        let notify;
+        committed = new Promise(resolve => { notify = resolve; });
+        const waiting = new Promise(resolve => { resumeWrite = resolve; });
+        storage.transaction = async (fn, opts) => {
+          if (opts?.mode !== 'write') return transaction.call(storage, fn, opts);
+          storage.transaction = transaction;
+          const result = await transaction.call(storage, fn, opts);
+          notify();
+          await waiting;
+          return result;
+        };
+      }
+      export function writeCommitted() { return committed; }
+      export function releaseWriteReceipt() { resumeWrite(); }
       let startedPromise, completedPromise;
       export function holdNextLoad() {
         heldSignal = undefined;
@@ -230,6 +251,12 @@ test('private local editor preserves exact filters, uses verified references and
     await expect(page.locator(selector)).toBeEmpty();
   }
   await enabled.check();
+  const query = page.getByLabel('Private search text', { exact: true });
+  await query.fill('discard this synthetic draft');
+  await page.getByRole('button', { name: 'Cancel editing', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(query).toHaveValue('');
+  await expect(query).toBeFocused();
   await saveIntent(page);
   const first = await snapshot(page);
   expect(first.intents).toHaveLength(1);
@@ -278,6 +305,28 @@ test('private local editor preserves exact filters, uses verified references and
   await expect(page.locator('#blindmatch-form')).toBeVisible();
   await expect(page.locator('#blindmatch-intents > article')).toHaveCount(0);
   expect((await snapshot(page)).intents).toEqual([]);
+});
+
+test('cancelling activation allows a fresh explicit match before its delayed receipt returns', async ({ page }) => {
+  await openFixture(page);
+  await page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true }).check();
+  await saveIntent(page);
+  const run = page.getByRole('button', { name: 'Run local match', exact: true });
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextWriteReceipt());
+  await run.click();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.writeCommitted());
+  await page.getByRole('button', { name: 'Cancel local match', exact: true }).click();
+  const saved = await snapshot(page);
+  expect(saved.intents).toMatchObject([{ revision: 2, data: { state: 'active' } }]);
+  expect(saved.loaderCalls).toBe(0);
+  await expect(page.locator('#blindmatch-results')).toBeEmpty();
+  await run.click();
+  const results = page.locator('#blindmatch-results');
+  await expect(results).toContainText(saved.candidates[0]!.cid);
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseWriteReceipt());
+  await expect(results).toContainText(saved.candidates[0]!.cid);
+  expect((await snapshot(page)).loaderCalls).toBe(1);
+  await expect(page.locator('#blindmatch-error')).toBeEmpty();
 });
 
 for (const change of ['cancel', 'disable', 'lock', 'replace-account'] as const) {

@@ -57,7 +57,7 @@ interface BlindMatchPorts {
 /** Local-only composition. Every enablement creates a fresh, revocable view session. */
 export function mountBlindMatch(ports: BlindMatchPorts) {
   type Row = StoredRecord<PrivateIntent>;
-  type Operation = { readonly generation: number; readonly kind: 'load' | 'write' | 'match' };
+  type Operation = { readonly generation: number; readonly kind: 'load' | 'write' | 'match'; activationPending?: boolean };
   const clock = ports.clock ?? createSystemClock();
   const ownerDocument = ports.container.ownerDocument;
   const ownerWindow = ownerDocument.defaultView;
@@ -133,8 +133,20 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   }
   function clearForm(): void { editing = undefined; dirty = false; form.reset(); controls(); }
   function invalidateResults(): void {
+    const refreshActivation = operation?.activationPending === true;
     if (operation?.kind === 'match') operation = undefined;
     matching?.cancel(); results.replaceChildren(); status.textContent = ''; error.textContent = ''; controls();
+    if (refreshActivation && current()) {
+      // Activation was already submitted. A serialized read observes its durable outcome
+      // even if the cancelled caller has not received the write acknowledgement.
+      ++renderVersion; rowButtons.length = 0; rows.replaceChildren();
+      void perform('load', async (ticket, store) => {
+        const saved = await store.list();
+        if (!admitted(ticket)) return;
+        if (!saved.ok) throw saved.error;
+        renderRows(saved.value, ticket.generation);
+      });
+    }
   }
   function failure(problem: unknown): void {
     const code = problem && typeof problem === 'object' && 'code' in problem ? problem.code : undefined;
@@ -199,6 +211,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
           message(status, 'preparing');
           let selected = row;
           if (selected.data.state !== 'active') {
+            ticket.activationPending = true;
             const activated = await store.setState({ id: row.id, expectedRevision: row.revision, state: 'active' });
             if (!admitted(ticket)) return;
             if (!activated.ok) throw activated.error;
@@ -208,6 +221,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
           if (!admitted(ticket)) return;
           if (!saved.ok) throw saved.error;
           renderRows(saved.value, ticket.generation);
+          ticket.activationPending = false;
           message(status, 'matching');
           const matched = await matcher.match({ id: selected.id, expectedRevision: selected.revision });
           if (!admitted(ticket)) return;
@@ -313,9 +327,11 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
       renderRows(all.value, ticket.generation); message(status, 'saved');
     });
   });
-  cancelEdit.addEventListener('click', () => {
+  cancelEdit.addEventListener('click', event => {
     if (!current() || operation) return;
     invalidateResults(); clearForm(); message(status, 'cleared');
+    // Keyboard or assistive activation hides its own button. Keep focus in the editor.
+    if (event.detail === 0) query.focus();
   });
   cancelMatch.addEventListener('click', () => {
     if (!current() || operation?.kind !== 'match') return;

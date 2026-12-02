@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { mkdir, readFile } from 'node:fs/promises';\nimport { resolve } from 'node:path';
+import { mkdir, readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { verifyEnvelope } from '../../packages/federation/src/envelope.ts';
 
 test('Pages subpath serves the real vault, signed listing, persistence and scoped offline app', async ({ page, context }, testInfo) => {
@@ -17,7 +18,11 @@ test('Pages subpath serves the real vault, signed listing, persistence and scope
 
   await page.goto('./');
   await expect(page).toHaveTitle(/ClassRupted Demo/);
-  await expect(page.locator('.alpha-label')).toHaveText('Development alpha');\n  await expect(page.getByRole('link', { name: 'Circuit Drift Labs project hub' })).toHaveAttribute('href', 'https://djshellshoxxx.github.io/circuitdriftlabs/');\n  const screenshotDir = resolve('docs/assets');\n  await mkdir(screenshotDir, { recursive: true });\n  await page.screenshot({ path: resolve(screenshotDir, `classrupted-demo-${testInfo.project.name}.png`) });
+  await expect(page.locator('.alpha-label')).toHaveText('Development alpha');
+  await expect(page.getByRole('link', { name: 'Circuit Drift Labs project hub' })).toHaveAttribute('href', 'https://djshellshoxxx.github.io/circuitdriftlabs/');
+  const screenshotDir = resolve('docs/assets');
+  await mkdir(screenshotDir, { recursive: true });
+  await page.screenshot({ path: resolve(screenshotDir, `classrupted-demo-${testInfo.project.name}.png`) });
   const initialViewport = page.viewportSize();
   await page.setViewportSize({ width: 320, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
@@ -59,7 +64,9 @@ test('Pages subpath serves the real vault, signed listing, persistence and scope
   expect(envelope.payload).toMatchObject({ title: 'Edited fictional record crate', value: { amount: '2500', currency: 'CAD' } });
   expect(text).not.toContain('PAGES_PRIVATE_NOTE_CANARY');
   await expect(page.locator('#status')).toContainText('nothing was sent');
-  await expect(page.locator('#listings')).toContainText('published');\n  await page.locator('#listings').scrollIntoViewIfNeeded();\n  await page.screenshot({ path: resolve(screenshotDir, `classrupted-app-${testInfo.project.name}.png`) });
+  await expect(page.locator('#listings')).toContainText('published');
+  await page.locator('#listings').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: resolve(screenshotDir, `classrupted-app-${testInfo.project.name}.png`) });
   await page.setViewportSize({ width: 320, height: 812 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   if (initialViewport) await page.setViewportSize(initialViewport);

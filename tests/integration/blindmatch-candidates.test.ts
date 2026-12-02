@@ -114,6 +114,24 @@ describe('BlindMatch authenticated local public-candidate adapter', () => {
     } finally { await f.storage.close(); }
   });
 
+  it('authenticates and matches all 128 signed public listings at the admission limit', async () => {
+    const f = await fixture();
+    try {
+      const refs = [{ ownerId: f.projection.ownerId, listingId: f.projection.listingId, revision: 1, cid: f.envelope.cid }];
+      while (refs.length < 128) {
+        const projection = { ...f.projection, listingId: f.ids.next() };
+        const envelope = await signEnvelope(peer.identity, { type: 'classrup.bazaar.listing/v1',
+          payload: projection, createdAt: f.clock.iso(), seq: 1, prev: null });
+        await f.retain(envelope);
+        refs.push({ ownerId: projection.ownerId, listingId: projection.listingId, revision: 1, cid: envelope.cid });
+      }
+      const loaded = await f.load();
+      expect(loaded).toHaveLength(128);
+      const matched = unwrap(matchLocalCandidates({ query: 'bicycle' }, loaded, { ownerId: principal, now: f.clock.now() }));
+      expect(matched).toEqual(refs.sort((a, b) => a.listingId.localeCompare(b.listingId, 'en')));
+    } finally { await f.storage.close(); }
+  });
+
   it('rejects overflow before signature work instead of silently truncating retained candidates', async () => {
     const f = await fixture();
     try {
@@ -133,7 +151,7 @@ describe('BlindMatch authenticated local public-candidate adapter', () => {
     } finally { await f.storage.close(); }
   });
 
-  it('rejects a revision changed after the authenticated snapshot was read', async () => {
+  it.each(['revision', 'addition'] as const)('rejects a retained %s after the authenticated snapshot was read', async change => {
     const f = await fixture();
     try {
       const row = await f.read();
@@ -141,8 +159,14 @@ describe('BlindMatch authenticated local public-candidate adapter', () => {
       let reads = 0;
       vi.spyOn(f.storage, 'read').mockImplementation(async callback => {
         if (++reads === 2) {
-          unwrap(await f.storage.transaction(tx => tx.records.put({ tenant: principal, type: retainedListingRepo.type,
-            id: row.id, data: row.data, idx: [row.data.ownerId, null, null, null], expectedRevision: row.revision, now: f.clock.now() })));
+          if (change === 'revision') {
+            unwrap(await f.storage.transaction(tx => tx.records.put({ tenant: principal, type: retainedListingRepo.type,
+              id: row.id, data: row.data, idx: [row.data.ownerId, null, null, null], expectedRevision: row.revision, now: f.clock.now() })));
+          } else {
+            const projection = { ...f.projection, listingId: f.ids.next() };
+            await f.retain(await signEnvelope(peer.identity, { type: 'classrup.bazaar.listing/v1',
+              payload: projection, createdAt: f.clock.iso(), seq: 1, prev: null }));
+          }
         }
         return originalRead(callback);
       });

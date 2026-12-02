@@ -157,6 +157,19 @@ describe('strict local intent erasure and session guards', () => {
     value(await store.erase({ id: row.id, expectedRevision: 1 }));
   });
 
+  it.each(['false', 1, {}])('revokes a store when its session callback returns %j', async malformed => {
+    let current: unknown = true;
+    const { store, storage, clock } = setup({ isCurrent: () => current as boolean });
+    const row = value(await store.create(input));
+    current = malformed;
+    expect(await store.read(row.id)).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    current = true;
+    expect(await store.erase({ id: row.id, expectedRevision: row.revision }))
+      .toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    const fresh = createLocalIntentStore({ storage, clock, principal: OWNER, isCurrent: () => true });
+    expect(value(await fresh.read(row.id))).toEqual(row);
+  });
+
   it('checks the session again when a queued write actually starts', async () => {
     let current = true;
     const { store, storage } = setup({ isCurrent: () => current });

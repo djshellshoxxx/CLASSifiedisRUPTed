@@ -11,11 +11,16 @@ interface FixtureSnapshot {
   rawHasIntentId: boolean;
 }
 interface Fixture {
-  start(): Promise<void>;
+  start(withBarter: boolean): Promise<void>;
+  queuedBarterActions(): number;
+  resumeBarterActions(): Promise<void>;
   snapshot(): Promise<FixtureSnapshot>;
   reopen(): Promise<void>;
   lock(): Promise<void>;
   replaceAccount(): Promise<void>;
+  holdNextWriteReceipt(): void;
+  writeCommitted(): Promise<void>;
+  releaseWriteReceipt(): void;
   holdNextLoad(): void;
   loaderStarted(): Promise<void>;
   heldLoadAborted(): boolean;
@@ -27,6 +32,7 @@ let bundle = '';
 test.beforeAll(async () => {
   const result = await build({
     stdin: { contents: `
+      import { mountBarter } from './apps/pwa/src/barter.ts';
       import { mountBlindMatch } from './apps/pwa/src/blindmatch.ts';
       import { createLocalCandidateLoader } from './apps/pwa/src/blindmatch-candidates.ts';
       import { productionBackupCodecs } from './apps/pwa/src/backup-codecs.ts';
@@ -43,11 +49,24 @@ test.beforeAll(async () => {
       let activeVaultName = name;
       let vault, current, controller, loaderCalls = 0, waiting, entered, release, completed, heldSignal;
       const candidates = [];
-      function mount(session) {
+      let barter, resumeQueue, queue, queued = 0;
+      export function queuedBarterActions() { return queued; }
+      export async function resumeBarterActions() { resumeQueue(); await queue; }
+      function mount(session, withBarter = false) {
+        if (withBarter) {
+          queue = new Promise(resolve => { resumeQueue = resolve; });
+          const unused = () => { throw new Error('Unexpected barter port call'); };
+          barter = mountBarter({ container: document.getElementById('barter'), session,
+            command: unused, query: unused, download: unused, refreshListings: unused, message: unused,
+            action(fn) { queued++; queue = queue.then(fn); return queue; },
+            setMatchingPolicy() {}, onBlockedOwnersChange() { controller.invalidateResults(); },
+          });
+        }
         const load = createLocalCandidateLoader({ storage: session.storage, principal: session.principal,
           clock, isCurrent: () => current === session });
         controller = mountBlindMatch({ container: document.getElementById('blindmatch'),
           session, clock, isCurrent: () => current === session,
+          ...(withBarter ? { blockedOwners: barter.readBlockedOwners } : {}),
           loadCandidates: async request => {
             loaderCalls++;
             const snapshot = await load(request);
@@ -62,7 +81,7 @@ test.beforeAll(async () => {
           },
         });
       }
-      export async function start() {
+      export async function start(withBarter) {
         vault = await openVault({ name, codecs: productionBackupCodecs });
         const session = current = await vault.create(passphrase);
         const peer = await createIdentity('synthetic public candidate signing passphrase');
@@ -85,7 +104,7 @@ test.beforeAll(async () => {
             candidates.push({ listingId: projection.listingId, cid: envelope.cid });
           }
         } finally { peer.identity.lock(); }
-        mount(session);
+        mount(session, withBarter);
       }
       export async function snapshot() {
         const session = current;
@@ -108,7 +127,7 @@ test.beforeAll(async () => {
       }
       export async function lock() {
         const session = current; current = undefined;
-        controller.destroy();
+        controller.destroy(); barter?.destroy(); barter = undefined;
         await session.lock();
       }
       export async function reopen() {
@@ -126,6 +145,24 @@ test.beforeAll(async () => {
         const session = current = await vault.create(passphrase);
         mount(session);
       }
+      let committed, resumeWrite;
+      export function holdNextWriteReceipt() {
+        const storage = current.storage;
+        const transaction = storage.transaction;
+        let notify;
+        committed = new Promise(resolve => { notify = resolve; });
+        const waiting = new Promise(resolve => { resumeWrite = resolve; });
+        storage.transaction = async (fn, opts) => {
+          if (opts?.mode !== 'write') return transaction.call(storage, fn, opts);
+          storage.transaction = transaction;
+          const result = await transaction.call(storage, fn, opts);
+          notify();
+          await waiting;
+          return result;
+        };
+      }
+      export function writeCommitted() { return committed; }
+      export function releaseWriteReceipt() { resumeWrite(); }
       let startedPromise, completedPromise;
       export function holdNextLoad() {
         heldSignal = undefined;
@@ -141,12 +178,14 @@ test.beforeAll(async () => {
       }
     `, loader: 'ts', resolveDir: fileURLToPath(new URL('../../', import.meta.url)) },
     bundle: true, platform: 'browser', target: 'es2022', format: 'iife', globalName: '__blindmatchUiTest', write: false,
+    // The parser-loaded fixture script and its worker asset share the test page's base directory.
+    define: { 'import.meta.url': 'document.baseURI' },
     footer: { js: "document.documentElement.dataset.blindmatchUiReady = 'true';" },
   });
   bundle = result.outputFiles[0]!.text;
 });
 
-async function openFixture(page: Page) {
+async function openFixture(page: Page, withBarter = false) {
   // This mounts the actual component through a test-only composition. The production
   // launch flag remains off; this does not establish public PWA activation.
   const production = await page.request.get('/');
@@ -158,7 +197,7 @@ async function openFixture(page: Page) {
     + '<meta name="viewport" content="width=device-width,initial-scale=1">'
     + '<title>BlindMatch component acceptance</title><link rel="stylesheet" href="/styles.css">'
     + '<script defer src="/__blindmatch_ui_test.js"></script></head>'
-    + '<body><main><section id="blindmatch"></section></main></body></html>';
+    + '<body><main><section id="blindmatch"></section><section id="barter"></section></main></body></html>';
   await page.route('**/__blindmatch_ui_test.html', route => route.fulfill({ status: 200,
     headers: { ...production.headers(), 'content-length': String(Buffer.byteLength(html)) }, body: html }));
   await page.route('**/__blindmatch_ui_test.js', route => route.fulfill({ contentType: 'application/javascript', body: bundle }));
@@ -170,7 +209,7 @@ async function openFixture(page: Page) {
     controller: navigator.serviceWorker.controller, registrations: (await navigator.serviceWorker.getRegistrations()).length,
   }))).toEqual({ origin: new URL(production.url()).origin, secure: true, crypto: true,
     storage: true, controller: null, registrations: 0 });
-  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.start());
+  await page.evaluate(withBarter => (window as unknown as FixtureWindow).__blindmatchUiTest.start(withBarter), withBarter);
 }
 
 const snapshot = (page: Page) => page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.snapshot());
@@ -230,6 +269,12 @@ test('private local editor preserves exact filters, uses verified references and
     await expect(page.locator(selector)).toBeEmpty();
   }
   await enabled.check();
+  const query = page.getByLabel('Private search text', { exact: true });
+  await query.fill('discard this synthetic draft');
+  await page.getByRole('button', { name: 'Cancel editing', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(query).toHaveValue('');
+  await expect(query).toBeFocused();
   await saveIntent(page);
   const first = await snapshot(page);
   expect(first.intents).toHaveLength(1);
@@ -280,6 +325,138 @@ test('private local editor preserves exact filters, uses verified references and
   expect((await snapshot(page)).intents).toEqual([]);
 });
 
+test('keyboard save and run follow the chosen intent and yield focus to later navigation', async ({ page }) => {
+  const pageErrors: Error[] = [];
+  page.on('pageerror', problem => pageErrors.push(problem));
+  await openFixture(page);
+  const enable = page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true });
+  await enable.check();
+  const form = page.locator('#blindmatch-form');
+  const query = form.locator('[name="query"]');
+  const cards = page.locator('#blindmatch-intents article');
+  for (const text of ['bicycl', 'bicycle']) {
+    await query.fill(text);
+    await form.locator('[name="expires"]').fill('2026-11-28T12:00');
+    await form.getByRole('button', { name: 'Save private intent', exact: true }).press('Enter');
+    await expect(cards.getByRole('heading', { name: text, exact: true })).toBeFocused();
+  }
+  const second = cards.nth(1);
+  const selected = await second.getByRole('heading').innerText();
+  const heading = cards.getByRole('heading', { name: selected, exact: true });
+  const run = second.getByRole('button', { name: 'Run local match', exact: true });
+  const results = page.locator('#blindmatch-results article');
+  await run.press('Enter');
+  await expect(results).toHaveCount(2);
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(second.getByRole('button', { name: 'Edit private intent', exact: true })).toBeFocused();
+
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextLoad());
+  await run.press('Enter');
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.loaderStarted());
+  const language = page.locator('#blindmatch-language');
+  await language.focus();
+  await page.keyboard.press('Tab');
+  await expect(enable).toBeFocused();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseHeldLoad());
+  await expect(results).toHaveCount(2);
+  await expect(enable).toBeFocused();
+
+  await run.click();
+  await expect(page.locator('#blindmatch-status')).toContainText('Local match complete');
+  await expect(heading).not.toBeFocused();
+  // A pointer action on non-focusable content also abandons the pending keyboard destination.
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextWriteReceipt());
+  await query.fill('private draft after pointer movement');
+  await form.locator('[name="expires"]').fill('2026-11-28T12:00');
+  await query.press('Enter');
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.writeCommitted());
+  await page.locator('#blindmatch-title').click();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseWriteReceipt());
+  const thirdHeading = cards.getByRole('heading', { name: 'private draft after pointer movement', exact: true });
+  await expect(thirdHeading).toBeVisible();
+  await expect(thirdHeading).not.toBeFocused();
+  expect((await snapshot(page)).loaderCalls).toBe(3);
+  await query.fill('expired synthetic intent');
+  await form.locator('[name="expires"]').fill('2026-11-26T12:00');
+  const submit = form.getByRole('button', { name: 'Save private intent', exact: true });
+  await submit.press('Enter');
+  const alert = page.locator('#blindmatch-error');
+  await expect(alert).toContainText('expired');
+  await expect(alert).toBeFocused();
+
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextWriteReceipt());
+  await submit.press('Enter');
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.writeCommitted());
+  await language.focus();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseWriteReceipt());
+  await expect(alert).toContainText('expired');
+  await expect(language).toBeFocused();
+  await expect(cards).toHaveCount(3);
+  expect(pageErrors).toEqual([]);
+});
+
+test('live block edits govern visible, pending and fresh matches while barter actions are queued', async ({ page }) => {
+  await openFixture(page, true);
+  await page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true }).check();
+  await saveIntent(page);
+  const run = page.getByRole('button', { name: 'Run local match', exact: true });
+  const results = page.locator('#blindmatch-results');
+  const blocked = page.getByLabel('Blocked signing identities', { exact: false });
+  const cid = (await snapshot(page)).candidates[0]!.cid;
+  await run.click();
+  await expect(results).toContainText(cid);
+  const owner = await results.locator('dd').first().innerText();
+
+  await blocked.fill(owner);
+  // input, before blur/change or the ordinary queued action.
+  await expect(results).toBeEmpty();
+  await run.click();
+  await expect(results).toHaveText('No eligible retained public listings matched this intent.');
+  expect(await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.queuedBarterActions())).toBeGreaterThan(0);
+
+  await blocked.fill('');
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextLoad());
+  await run.click();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.loaderStarted());
+  await blocked.fill(owner);
+  expect(await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.heldLoadAborted())).toBe(true);
+  await blocked.fill(owner + '\nnot-a-signing-identity');
+  await run.click();
+  await expect(page.locator('#blindmatch-error')).toBeVisible();
+  await expect(results).toBeEmpty();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseHeldLoad());
+  await expect(results).toBeEmpty();
+  await blocked.fill('');
+  await run.click();
+  await expect(results).toContainText(cid);
+  await expect(page.locator('#blindmatch-error')).toBeEmpty();
+  expect((await snapshot(page)).loaderCalls).toBe(5);
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.resumeBarterActions());
+});
+
+test('cancelling activation allows a fresh explicit match before its delayed receipt returns', async ({ page }) => {
+  await openFixture(page);
+  await page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true }).check();
+  await saveIntent(page);
+  const run = page.getByRole('button', { name: 'Run local match', exact: true });
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextWriteReceipt());
+  await run.click();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.writeCommitted());
+  await page.getByRole('button', { name: 'Cancel local match', exact: true }).click();
+  const saved = await snapshot(page);
+  expect(saved.intents).toMatchObject([{ revision: 2, data: { state: 'active' } }]);
+  expect(saved.loaderCalls).toBe(0);
+  await expect(page.locator('#blindmatch-results')).toBeEmpty();
+  await run.click();
+  const results = page.locator('#blindmatch-results');
+  await expect(results).toContainText(saved.candidates[0]!.cid);
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseWriteReceipt());
+  await expect(results).toContainText(saved.candidates[0]!.cid);
+  expect((await snapshot(page)).loaderCalls).toBe(1);
+  await expect(page.locator('#blindmatch-error')).toBeEmpty();
+});
+
 for (const change of ['cancel', 'disable', 'lock', 'replace-account'] as const) {
   test(`a delayed authenticated local result stays absent after ${change}`, async ({ page }) => {
     await openFixture(page);
@@ -288,13 +465,20 @@ for (const change of ['cancel', 'disable', 'lock', 'replace-account'] as const) 
     await saveIntent(page);
     const before = await snapshot(page);
     await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextLoad());
-    await page.getByRole('button', { name: 'Run local match', exact: true }).click();
+    await page.getByRole('button', { name: 'Run local match', exact: true }).press('Enter');
     await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.loaderStarted());
     if (change === 'cancel') await page.getByRole('button', { name: 'Cancel local match', exact: true }).click();
     else if (change === 'disable') await enabled.uncheck();
     else if (change === 'lock') await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.lock());
     else await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.replaceAccount());
+    // The main landmark survives lock and account replacement. Choose an explicit
+    // focus destination after exit, independently of native disabled-button blur.
+    const publicLandmark = page.getByRole('main');
+    await publicLandmark.evaluate(element => { element.tabIndex = -1; });
+    await publicLandmark.focus();
+    await expect(publicLandmark).toBeFocused();
     await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseHeldLoad());
+    await expect(publicLandmark).toBeFocused();
     const container = page.locator('#blindmatch');
     for (const candidate of before.candidates) await expect(container).not.toContainText(candidate.listingId);
     expect(await page.evaluate(() => ({
@@ -463,6 +647,11 @@ test.describe('localized private matching', () => {
     await expect(panel.getByRole('alert')).toHaveText('Geben Sie ein gültiges Ablaufdatum mit Uhrzeit in UTC ein.');
     await expect(panel.locator('[name="expires"]')).toBeFocused();
     await panel.locator('[name="expires"]').fill('2026-11-28T12:00');
+    await panel.locator('[name="currency"]').fill('uſd');
+    await panel.getByRole('button', { name: 'Private Suche speichern' }).click();
+    await expect(panel.getByRole('alert')).toHaveText("Prüfen Sie Suchfilter, Suchgebiet und Preisgrenzen in ganzen Untereinheiten.");
+    await expect(panel.locator('[name="currency"]')).toHaveValue('uſd');
+    expect((await snapshot(page)).intents).toHaveLength(0);
     await panel.locator('[name="currency"]').fill('CAD');
     await panel.getByRole('button', { name: 'Private Suche speichern' }).click();
     await expect(panel.locator('#blindmatch-intents article')).toHaveCount(1);

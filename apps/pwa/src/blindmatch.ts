@@ -26,7 +26,8 @@ export function privateIntentFormInput(data: FormData, previous?: PrivateIntent)
   if (!Number.isFinite(date.getTime()) || date.toISOString() !== canonicalExpiry) {
     throw new PrivateIntentFormError('invalidExpiry');
   }
-  const currency = text('currency').trim().toUpperCase();
+  // Fold ASCII letters only. Unicode uppercasing can silently turn ſ into S or ﬀ into FF.
+  const currency = text('currency').trim().replace(/[a-z]+/g, letters => letters.toUpperCase());
   const min = text('min'), max = text('max');
   if ((min || max) && !currency) throw new PrivateIntentFormError('needCurrency');
   const criteria = privateIntentCriteriaSchema.safeParse({
@@ -56,7 +57,7 @@ interface BlindMatchPorts {
 /** Local-only composition. Every enablement creates a fresh, revocable view session. */
 export function mountBlindMatch(ports: BlindMatchPorts) {
   type Row = StoredRecord<PrivateIntent>;
-  type Operation = { readonly generation: number; readonly kind: 'load' | 'write' | 'match' };
+  type Operation = { readonly generation: number; readonly kind: 'load' | 'write' | 'match'; activationPending?: boolean; followFocus?: boolean };
   const clock = ports.clock ?? createSystemClock();
   const ownerDocument = ports.container.ownerDocument;
   const ownerWindow = ownerDocument.defaultView;
@@ -65,6 +66,13 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   let intents: LocalIntentStore | undefined, matching: LocalMatchSession | undefined;
   let editing: Row | undefined, operation: Operation | undefined;
   const rowButtons: HTMLButtonElement[] = [];
+  let keyboardSave = false;
+  // A pending keyboard action may move focus only until the user navigates or points elsewhere.
+  const focusListeners = new AbortController();
+  const yieldFocus = () => { if (operation) operation.followFocus = false; };
+  const focusEvents = { capture: true, signal: focusListeners.signal };
+  for (const event of ['focusin', 'keydown', 'pointerdown']) ownerDocument.addEventListener(event, yieldFocus, focusEvents);
+  ownerWindow?.addEventListener('blur', yieldFocus, { signal: focusListeners.signal });
   const language = mountBlindMatchLanguage(ports.container);
   const { message, translate } = language;
   const node = <K extends keyof HTMLElementTagNameMap>(tag: K, label?: BlindMatchMessage | (() => string)): HTMLElementTagNameMap[K] => {
@@ -132,8 +140,20 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   }
   function clearForm(): void { editing = undefined; dirty = false; form.reset(); controls(); }
   function invalidateResults(): void {
+    const refreshActivation = operation?.activationPending === true;
     if (operation?.kind === 'match') operation = undefined;
     matching?.cancel(); results.replaceChildren(); status.textContent = ''; error.textContent = ''; controls();
+    if (refreshActivation && current()) {
+      // Activation was already submitted. A serialized read observes its durable outcome
+      // even if the cancelled caller has not received the write acknowledgement.
+      ++renderVersion; rowButtons.length = 0; rows.replaceChildren();
+      void perform('load', async (ticket, store) => {
+        const saved = await store.list();
+        if (!admitted(ticket)) return;
+        if (!saved.ok) throw saved.error;
+        renderRows(saved.value, ticket.generation);
+      });
+    }
   }
   function failure(problem: unknown): void {
     const code = problem && typeof problem === 'object' && 'code' in problem ? problem.code : undefined;
@@ -148,7 +168,12 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
     const ticket = { generation, kind };
     operation = ticket; error.textContent = ''; controls();
     try { await work(ticket, intents, matching); }
-    catch (problem) { if (admitted(ticket)) failure(problem); }
+    catch (problem) {
+      if (admitted(ticket)) {
+        failure(problem);
+        focusForKeyboardAction(ticket, error);
+      }
+    }
     finally { if (admitted(ticket)) { operation = undefined; controls(); } }
   }
   function renderReferences(items: readonly LocalMatchSuggestion[]): void {
@@ -164,23 +189,31 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
       card.append(details); results.append(card);
     }
   }
-  function renderRows(items: readonly Row[], at: number): void {
+  function focusForKeyboardAction(ticket: Operation, target?: HTMLElement): void {
+    if (ticket.followFocus && target && admitted(ticket) && ownerDocument.hasFocus()) {
+      target.tabIndex = -1;
+      target.focus();
+    }
+  }
+  function renderRows(items: readonly Row[], at: number, selectedId?: string): HTMLElement | undefined {
     if (!current(at)) return;
     const version = ++renderVersion;
+    let selectedHeading: HTMLElement | undefined;
     rowButtons.length = 0; rows.replaceChildren();
     if (!items.length) rows.append(node('p', 'emptyIntents'));
     for (const row of items) {
       const card = node('article'); card.className = 'card';
       const heading = node('h4', 'intent');
+      if (row.id === selectedId) selectedHeading = heading;
       if (row.data.criteria.query) { heading.textContent = row.data.criteria.query; heading.dir = 'auto'; }
       const { state, expiresAt } = row.data;
       const revision = row.revision;
       card.append(heading, node('p', () => translate('row', { state: translate(state), revision, expiry: expiresAt })));
       const actions = node('div'); actions.className = 'actions';
       const usable = () => current(at) && version === renderVersion && !operation && !dirty && !editing;
-      function button(label: BlindMatchMessage, callback: () => void) {
+      function button(label: BlindMatchMessage, callback: (event: MouseEvent) => void) {
         const control = node('button', label); control.type = 'button';
-        control.addEventListener('click', () => { if (usable()) callback(); });
+        control.addEventListener('click', event => { if (usable()) callback(event); });
         rowButtons.push(control); actions.append(control);
       }
       button('edit', () => {
@@ -192,12 +225,14 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
         expires.value = row.data.expiresAt.slice(0, 19); controls(); query.focus();
         message(status, 'editing');
       });
-      button('run', () => {
+      button('run', event => {
         invalidateResults();
         void perform('match', async (ticket, store, matcher) => {
+          ticket.followFocus = event.detail === 0;
           message(status, 'preparing');
           let selected = row;
           if (selected.data.state !== 'active') {
+            ticket.activationPending = true;
             const activated = await store.setState({ id: row.id, expectedRevision: row.revision, state: 'active' });
             if (!admitted(ticket)) return;
             if (!activated.ok) throw activated.error;
@@ -206,7 +241,8 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
           const saved = await store.list();
           if (!admitted(ticket)) return;
           if (!saved.ok) throw saved.error;
-          renderRows(saved.value, ticket.generation);
+          const heading = renderRows(saved.value, ticket.generation, row.id);
+          ticket.activationPending = false;
           message(status, 'matching');
           const matched = await matcher.match({ id: selected.id, expectedRevision: selected.revision });
           if (!admitted(ticket)) return;
@@ -214,6 +250,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
           renderReferences(matched.value.items);
           const count = matched.value.items.length;
           message(status, () => language.resultCount(count));
+          focusForKeyboardAction(ticket, heading);
         });
       });
       if (row.data.state === 'active') button('pause', () => {
@@ -245,9 +282,11 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
       card.append(actions); rows.append(card);
     }
     controls();
+    return selectedHeading;
   }
 
   function disable(): void {
+    keyboardSave = false;
     generation++; enabled = false; operation = undefined; renderVersion++;
     matching?.cancel(); matching = undefined; intents = undefined;
     rowButtons.length = 0; clearForm(); rows.replaceChildren(); results.replaceChildren();
@@ -283,9 +322,12 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
     if (!current() || operation) return;
     dirty = true; invalidateResults(); controls();
   });
+  // Native implicit submission also clicks the default submit button.
+  save.addEventListener('click', event => { keyboardSave = event.detail === 0; });
   // Preserve native constraints and focus the first invalid field while showing
   // the validation message in the language explicitly chosen for this panel.
   form.addEventListener('invalid', event => {
+    keyboardSave = false;
     event.preventDefault();
     if (!current() || operation) return;
     const invalid = form.querySelector<HTMLInputElement>('input:invalid');
@@ -295,6 +337,8 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   }, true);
   form.addEventListener('submit', event => {
     event.preventDefault();
+    const followFocus = event.submitter === save && keyboardSave;
+    keyboardSave = false;
     if (!current() || operation) return;
     const previous = editing;
     let input: ReturnType<typeof privateIntentFormInput>;
@@ -302,6 +346,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
     catch (problem) { message(error, problem instanceof PrivateIntentFormError ? problem.key : 'invalid'); return; }
     invalidateResults();
     void perform('write', async (ticket, store) => {
+      ticket.followFocus = followFocus;
       const saved = previous ? await store.revise({ id: previous.id, expectedRevision: previous.revision, ...input }) : await store.create(input);
       if (!admitted(ticket)) return;
       if (!saved.ok) throw saved.error;
@@ -309,12 +354,16 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
       const all = await store.list();
       if (!admitted(ticket)) return;
       if (!all.ok) throw all.error;
-      renderRows(all.value, ticket.generation); message(status, 'saved');
+      const heading = renderRows(all.value, ticket.generation, saved.value.id);
+      message(status, 'saved');
+      focusForKeyboardAction(ticket, heading);
     });
   });
-  cancelEdit.addEventListener('click', () => {
+  cancelEdit.addEventListener('click', event => {
     if (!current() || operation) return;
     invalidateResults(); clearForm(); message(status, 'cleared');
+    // Keyboard or assistive activation hides its own button. Keep focus in the editor.
+    if (event.detail === 0) query.focus();
   });
   cancelMatch.addEventListener('click', () => {
     if (!current() || operation?.kind !== 'match') return;
@@ -326,6 +375,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
     destroy() {
       if (!alive) return;
       alive = false;
+      focusListeners.abort();
       language.destroy();
       ownerDocument.removeEventListener('visibilitychange', visibilityChanged);
       ownerWindow?.removeEventListener('pagehide', pageHidden);

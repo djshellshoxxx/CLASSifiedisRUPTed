@@ -1,6 +1,8 @@
 # CLASSifiedisRUPTed (ClassRup)
 
-[![Circuit Drift Labs](https://img.shields.io/badge/Circuit%20Drift%20Labs-CDL-70e4f2?style=for-the-badge)](https://djshellshoxxx.github.io/circuitdriftlabs/) · [Open the ClassRupted demo](https://djshellshoxxx.github.io/CLASSifiedisRUPTed/) · [Source](https://github.com/djshellshoxxx/CLASSifiedisRUPTed)
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="apps/pwa/public/cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Explore Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [Project index](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
 
 ![ClassRupted GitHub Pages demo on desktop](docs/assets/classrupted-demo-desktop.png)
 
@@ -10,7 +12,7 @@ Local-first classifieds and cyclic barter, with user-held identities and optiona
 
 ## Browser demo
 
-[Open the GitHub Pages demo](https://djshellshoxxx.github.io/CLASSifiedisRUPTed/) for a short walkthrough and the real local app. Use a new demo vault and fictional listings. Publishing downloads a signed file for explicit sharing; no public marketplace, payment service or automatic delivery is configured. BlindMatch remains disabled. See the [demo build and deployment guide](docs/GITHUB_PAGES_DEMO.md) for hosting boundaries and verification.
+[Open the GitHub Pages demo](https://djshellshoxxx.github.io/CLASSifiedisRUPTed/) for a walkthrough of the real local app. Use a new demo vault and fictional listings. Publishing downloads a signed file for explicit sharing; there is no public marketplace, payment service or automatic delivery. BlindMatch remains disabled. See the [demo build and deployment guide](docs/GITHUB_PAGES_DEMO.md).
 
 ![ClassRupted GitHub Pages demo on mobile](docs/assets/classrupted-demo-mobile.png)
 

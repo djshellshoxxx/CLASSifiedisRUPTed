@@ -11,7 +11,9 @@ interface FixtureSnapshot {
   rawHasIntentId: boolean;
 }
 interface Fixture {
-  start(): Promise<void>;
+  start(withBarter: boolean): Promise<void>;
+  queuedBarterActions(): number;
+  resumeBarterActions(): Promise<void>;
   snapshot(): Promise<FixtureSnapshot>;
   reopen(): Promise<void>;
   lock(): Promise<void>;
@@ -30,6 +32,7 @@ let bundle = '';
 test.beforeAll(async () => {
   const result = await build({
     stdin: { contents: `
+      import { mountBarter } from './apps/pwa/src/barter.ts';
       import { mountBlindMatch } from './apps/pwa/src/blindmatch.ts';
       import { createLocalCandidateLoader } from './apps/pwa/src/blindmatch-candidates.ts';
       import { productionBackupCodecs } from './apps/pwa/src/backup-codecs.ts';
@@ -46,11 +49,24 @@ test.beforeAll(async () => {
       let activeVaultName = name;
       let vault, current, controller, loaderCalls = 0, waiting, entered, release, completed, heldSignal;
       const candidates = [];
-      function mount(session) {
+      let barter, resumeQueue, queue, queued = 0;
+      export function queuedBarterActions() { return queued; }
+      export async function resumeBarterActions() { resumeQueue(); await queue; }
+      function mount(session, withBarter = false) {
+        if (withBarter) {
+          queue = new Promise(resolve => { resumeQueue = resolve; });
+          const unused = () => { throw new Error('Unexpected barter port call'); };
+          barter = mountBarter({ container: document.getElementById('barter'), session,
+            command: unused, query: unused, download: unused, refreshListings: unused, message: unused,
+            action(fn) { queued++; queue = queue.then(fn); return queue; },
+            setMatchingPolicy() {}, onBlockedOwnersChange() { controller.invalidateResults(); },
+          });
+        }
         const load = createLocalCandidateLoader({ storage: session.storage, principal: session.principal,
           clock, isCurrent: () => current === session });
         controller = mountBlindMatch({ container: document.getElementById('blindmatch'),
           session, clock, isCurrent: () => current === session,
+          ...(withBarter ? { blockedOwners: barter.readBlockedOwners } : {}),
           loadCandidates: async request => {
             loaderCalls++;
             const snapshot = await load(request);
@@ -65,7 +81,7 @@ test.beforeAll(async () => {
           },
         });
       }
-      export async function start() {
+      export async function start(withBarter) {
         vault = await openVault({ name, codecs: productionBackupCodecs });
         const session = current = await vault.create(passphrase);
         const peer = await createIdentity('synthetic public candidate signing passphrase');
@@ -88,7 +104,7 @@ test.beforeAll(async () => {
             candidates.push({ listingId: projection.listingId, cid: envelope.cid });
           }
         } finally { peer.identity.lock(); }
-        mount(session);
+        mount(session, withBarter);
       }
       export async function snapshot() {
         const session = current;
@@ -111,7 +127,7 @@ test.beforeAll(async () => {
       }
       export async function lock() {
         const session = current; current = undefined;
-        controller.destroy();
+        controller.destroy(); barter?.destroy(); barter = undefined;
         await session.lock();
       }
       export async function reopen() {
@@ -162,12 +178,14 @@ test.beforeAll(async () => {
       }
     `, loader: 'ts', resolveDir: fileURLToPath(new URL('../../', import.meta.url)) },
     bundle: true, platform: 'browser', target: 'es2022', format: 'iife', globalName: '__blindmatchUiTest', write: false,
+    // The parser-loaded fixture script and its worker asset share the test page's base directory.
+    define: { 'import.meta.url': 'document.baseURI' },
     footer: { js: "document.documentElement.dataset.blindmatchUiReady = 'true';" },
   });
   bundle = result.outputFiles[0]!.text;
 });
 
-async function openFixture(page: Page) {
+async function openFixture(page: Page, withBarter = false) {
   // This mounts the actual component through a test-only composition. The production
   // launch flag remains off; this does not establish public PWA activation.
   const production = await page.request.get('/');
@@ -179,7 +197,7 @@ async function openFixture(page: Page) {
     + '<meta name="viewport" content="width=device-width,initial-scale=1">'
     + '<title>BlindMatch component acceptance</title><link rel="stylesheet" href="/styles.css">'
     + '<script defer src="/__blindmatch_ui_test.js"></script></head>'
-    + '<body><main><section id="blindmatch"></section></main></body></html>';
+    + '<body><main><section id="blindmatch"></section><section id="barter"></section></main></body></html>';
   await page.route('**/__blindmatch_ui_test.html', route => route.fulfill({ status: 200,
     headers: { ...production.headers(), 'content-length': String(Buffer.byteLength(html)) }, body: html }));
   await page.route('**/__blindmatch_ui_test.js', route => route.fulfill({ contentType: 'application/javascript', body: bundle }));
@@ -191,7 +209,7 @@ async function openFixture(page: Page) {
     controller: navigator.serviceWorker.controller, registrations: (await navigator.serviceWorker.getRegistrations()).length,
   }))).toEqual({ origin: new URL(production.url()).origin, secure: true, crypto: true,
     storage: true, controller: null, registrations: 0 });
-  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.start());
+  await page.evaluate(withBarter => (window as unknown as FixtureWindow).__blindmatchUiTest.start(withBarter), withBarter);
 }
 
 const snapshot = (page: Page) => page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.snapshot());
@@ -305,6 +323,45 @@ test('private local editor preserves exact filters, uses verified references and
   await expect(page.locator('#blindmatch-form')).toBeVisible();
   await expect(page.locator('#blindmatch-intents > article')).toHaveCount(0);
   expect((await snapshot(page)).intents).toEqual([]);
+});
+
+test('live block edits govern visible, pending and fresh matches while barter actions are queued', async ({ page }) => {
+  await openFixture(page, true);
+  await page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true }).check();
+  await saveIntent(page);
+  const run = page.getByRole('button', { name: 'Run local match', exact: true });
+  const results = page.locator('#blindmatch-results');
+  const blocked = page.getByLabel('Blocked signing identities', { exact: false });
+  const cid = (await snapshot(page)).candidates[0]!.cid;
+  await run.click();
+  await expect(results).toContainText(cid);
+  const owner = await results.locator('dd').first().innerText();
+
+  await blocked.fill(owner);
+  // input, before blur/change or the ordinary queued action.
+  await expect(results).toBeEmpty();
+  await run.click();
+  await expect(results).toHaveText('No eligible retained public listings matched this intent.');
+  expect(await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.queuedBarterActions())).toBeGreaterThan(0);
+
+  await blocked.fill('');
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextLoad());
+  await run.click();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.loaderStarted());
+  await blocked.fill(owner);
+  expect(await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.heldLoadAborted())).toBe(true);
+  await blocked.fill(owner + '\nnot-a-signing-identity');
+  await run.click();
+  await expect(page.locator('#blindmatch-error')).toBeVisible();
+  await expect(results).toBeEmpty();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseHeldLoad());
+  await expect(results).toBeEmpty();
+  await blocked.fill('');
+  await run.click();
+  await expect(results).toContainText(cid);
+  await expect(page.locator('#blindmatch-error')).toBeEmpty();
+  expect((await snapshot(page)).loaderCalls).toBe(5);
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.resumeBarterActions());
 });
 
 test('cancelling activation allows a fresh explicit match before its delayed receipt returns', async ({ page }) => {

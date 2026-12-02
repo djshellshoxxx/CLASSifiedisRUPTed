@@ -274,21 +274,20 @@ async function connect(session: UnlockedVault): Promise<void> {
   element('access').hidden = true; element('workspace').hidden = false; element('principal').textContent = session.principal;
   barter?.destroy();
   const sessionMessage = (text: string) => { if (unlocked === session) message(text); };
-  let blindMatchBlockedOwners: readonly string[] = [];
   blindMatch?.destroy(); blindMatch = undefined;
+  const isCurrent = () => unlocked === session;
+  const barterView = mountBarter({ container: element('barter'), session, command, query, action: vaultAction, message: sessionMessage,
+    download: (name, content) => download(session, name, content), refreshListings: refresh,
+    setMatchingPolicy: barterRuntime.setMatchingPolicy,
+    onBlockedOwnersChange() { if (isCurrent()) blindMatch?.invalidateResults(); },
+  });
+  barter = barterView;
   if (ENABLE_LOCAL_BLINDMATCH_PREVIEW) {
     const clock = createSystemClock();
-    const isCurrent = () => unlocked === session;
     blindMatch = mountBlindMatch({ container: element('blindmatch'), session, clock, isCurrent,
       loadCandidates: createLocalCandidateLoader({ storage: session.storage, principal: session.principal, clock, isCurrent }),
-      blockedOwners: () => blindMatchBlockedOwners });
+      blockedOwners: barterView.readBlockedOwners });
   }
-  barter = mountBarter({ container: element('barter'), session, command, query, action: vaultAction, message: sessionMessage,
-    download: (name, content) => download(session, name, content), refreshListings: refresh, setMatchingPolicy(policy) {
-      barterRuntime.setMatchingPolicy(policy);
-      blindMatchBlockedOwners = [...policy.blockedOwners];
-      blindMatch?.invalidateResults();
-    } });
   notificationOutbox = createOutboxDispatcher({ registry, storage: session.storage, clock: createSystemClock(), ids, origin: `vault:${session.principal}` });
   lastNotificationSweep = 0;
   notifications?.destroy();

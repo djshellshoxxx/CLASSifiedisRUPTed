@@ -17,6 +17,7 @@ export interface BarterMountOptions {
   readonly download: (name: string, content: unknown) => void;
   readonly refreshListings: () => Promise<void>;
   readonly setMatchingPolicy: (policy: MatchingPolicy) => void;
+  readonly onBlockedOwnersChange?: () => void;
 }
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
@@ -45,7 +46,7 @@ function frozenExplanation(reason: string | null): string {
 }
 
 /** Explicit, signed file exchange only. Suggestions never authorize inventory or consent. */
-export function mountBarter(options: BarterMountOptions): { refresh(): Promise<void>; destroy(): void } {
+export function mountBarter(options: BarterMountOptions) {
   const { container, session } = options;
   let destroyed = false;
   const matching = createMatchingWorkerClient();
@@ -59,18 +60,29 @@ export function mountBarter(options: BarterMountOptions): { refresh(): Promise<v
   root.append(trustLabel);
   const blockedLabel = node('label', 'Blocked signing identities (one did:key per line, current session)');
   const blocked = node('textarea'); blocked.rows = 2; blockedLabel.append(blocked); root.append(blockedLabel);
-  const policy = (): MatchingPolicy => {
+  const readBlockedOwners = (): readonly string[] => {
+    live();
     const blockedOwners = blocked.value.split(/\s+/u).filter(Boolean);
     if (blockedOwners.length > 2000) throw new Error('Too many blocked identities');
     for (const principal of blockedOwners) publicKeyFromDid(principal);
-    const current = { enabled: trust.checked, blockedOwners }; options.setMatchingPolicy(current); return current;
+    return blockedOwners;
+  };
+  const policy = (): MatchingPolicy => {
+    const current = { enabled: trust.checked, blockedOwners: readBlockedOwners() };
+    options.setMatchingPolicy(current);
+    return current;
   };
   const policyChanged = (): void => {
+    if (destroyed) return;
     matching.cancel(); suggestions.replaceChildren();
     run(async () => { policy(); });
   };
   trust.addEventListener('change', policyChanged);
-  blocked.addEventListener('change', policyChanged);
+  const invalidateBlockedOwners = (): void => {
+    if (!destroyed) options.onBlockedOwnersChange?.();
+  };
+  blocked.addEventListener('input', invalidateBlockedOwners);
+  blocked.addEventListener('change', () => { invalidateBlockedOwners(); policyChanged(); });
   const wantForm = node('form');
   const offered = node('select'); offered.required = true;
   const requested = node('select'); requested.required = true;
@@ -273,5 +285,5 @@ export function mountBarter(options: BarterMountOptions): { refresh(): Promise<v
     if (state.status === 'frozen') article.append(node('p', frozenExplanation(state.reason)));
     coordinations.append(article);
   }
-  return { refresh, destroy() { destroyed = true; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); inputs = undefined; container.replaceChildren(); } };
+  return { refresh, readBlockedOwners, destroy() { destroyed = true; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); inputs = undefined; container.replaceChildren(); } };
 }

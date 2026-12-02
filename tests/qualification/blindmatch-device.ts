@@ -17,7 +17,8 @@ export interface BlindMatchDeviceResult {
   readonly listingCount: number;
   readonly first: Sample;
   readonly warm: readonly Sample[];
-  readonly cancellation: { readonly settleMs: number; readonly verifiedCount: number };
+  readonly cancellation: { readonly settleMs: number; readonly adapterDrainMs: number; readonly verifiedCount: number };
+  readonly reopen: { readonly openMs: number; readonly unlockMs: number };
   readonly retry: Sample;
 }
 
@@ -56,10 +57,15 @@ async function measure(session: UnlockedVault, clock: ReturnType<typeof createFa
   const request = { id: active.id, expectedRevision: active.revision };
   const load = createLocalCandidateLoader(config);
   let adapterMs = 0;
+  let adapterSettledAt: number | undefined;
   let adapterSettlement: Promise<void> = Promise.resolve();
   const matcher = createLocalMatchSession({ ...config, intents, loadCandidates(input) {
     const start = performance.now();
-    const pending = load(input).finally(() => { adapterMs = performance.now() - start; });
+    adapterSettledAt = undefined;
+    const pending = load(input).finally(() => {
+      adapterSettledAt = performance.now();
+      adapterMs = adapterSettledAt - start;
+    });
     adapterSettlement = pending.then(() => {}, () => {});
     return pending;
   } });
@@ -83,7 +89,7 @@ async function measure(session: UnlockedVault, clock: ReturnType<typeof createFa
   const subtle = crypto.subtle;
   const original = subtle.verify;
   const previous = Object.getOwnPropertyDescriptor(subtle, 'verify');
-  let verifiedCount = 0, cancelledAt: number | undefined, settleMs: number;
+  let verifiedCount = 0, cancelledAt: number | undefined, settleMs: number, adapterDrainMs: number;
   try {
     const verify: SubtleCrypto['verify'] = async (...args) => {
       const valid = await original.call(subtle, ...args);
@@ -97,14 +103,15 @@ async function measure(session: UnlockedVault, clock: ReturnType<typeof createFa
     const cancelled = await matcher.match(request);
     const settledAt = performance.now();
     await adapterSettlement;
-    if (cancelledAt === undefined || cancelled.ok || cancelled.error.code !== 'PRECONDITION_FAILED' || 'value' in cancelled
+    if (cancelledAt === undefined || adapterSettledAt === undefined || adapterSettledAt < cancelledAt || cancelled.ok || cancelled.error.code !== 'PRECONDITION_FAILED' || 'value' in cancelled
       || verifiedCount !== listingCount / 2) throw new Error('Fixture cancellation failed');
     settleMs = settledAt - cancelledAt;
+    adapterDrainMs = adapterSettledAt - cancelledAt;
   } finally {
     if (previous) Object.defineProperty(subtle, 'verify', previous);
     else Reflect.deleteProperty(subtle, 'verify');
   }
-  return { listingCount, first, warm, cancellation: { settleMs, verifiedCount }, retry: await sample() };
+  return { listingCount, first, warm, cancellation: { settleMs, adapterDrainMs, verifiedCount }, retry: await sample() };
 }
 
 // Ownership and the initial schema commit together. A second fixture using the
@@ -149,8 +156,14 @@ export async function runBlindMatchDeviceQualification(warmIterations = 5): Prom
     const refs = await retainListings(session, clock, passphrase);
     await session.lock();
     await vault.close();
+    const openStart = performance.now();
     vault = await openVault(options);
-    return await measure(await vault.unlock(passphrase), clock, refs, warmIterations);
+    const openMs = performance.now() - openStart;
+    const unlockStart = performance.now();
+    const reopened = await vault.unlock(passphrase);
+    const unlockMs = performance.now() - unlockStart;
+    const metrics = await measure(reopened, clock, refs, warmIterations);
+    return { ...metrics, reopen: { openMs, unlockMs } };
   } finally {
     try {
       try { await vault?.close(); }

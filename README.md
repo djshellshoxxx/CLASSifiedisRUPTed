@@ -1,5 +1,9 @@
 # CLASSifiedisRUPTed (ClassRup)
 
+<a href="https://djshellshoxxx.github.io/circuitdriftlabs/"><img src="apps/pwa/public/cdl-mark.svg" alt="Circuit Drift Labs" width="48" height="48"></a>
+
+[Explore Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [Project index](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
+
 Local-first classifieds and cyclic barter, with user-held identities and optional relays. The browser vault is the product; a server account is not required.
 
 **Development alpha, not a completed milestone or production release.** This branch adds real domain implementations and a browser composition on top of the Stage 3/4 kernel. Automated domain tests and builds are separate from browser acceptance; see the [current project status](docs/status/PROJECT_STATUS.md) for evidence and blockers.

@@ -72,7 +72,7 @@ export function createLocalIntentStore(options: LocalIntentStoreOptions): LocalI
   const invalidate = () => { token = Object.freeze({}); };
   function gate(requireEnabled: boolean): Result<number, AppError> {
     try {
-      if (revoked || !isCurrent()) {
+      if (revoked || isCurrent() !== true) {
         if (!revoked) invalidate();
         revoked = true;
         return err(appError('FORBIDDEN'));

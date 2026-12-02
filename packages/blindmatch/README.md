@@ -107,3 +107,17 @@ Source-specific browser acceptance, actual mobile resource/latency checks,
 manual screen-reader/accessibility and activation review remain required before
 user-facing activation. Confidential computation, external disclosure consent
 and cross-domain erasure retain separate implementation and review gates.
+
+### Running the 128-listing device qualification
+
+From the repository root on the commit you intend to qualify, run:
+
+```sh
+corepack pnpm install --frozen-lockfile
+node tests/qualification/build-blindmatch-device.mjs
+python3 -m http.server 4174 --bind 127.0.0.1 --directory .classrup/qualification/blindmatch
+```
+
+Open `http://127.0.0.1:4174/` on the test workstation. For an authorized Android device connected by USB, `adb reverse tcp:4174 tcp:4174` exposes the same loopback URL to its browser. For iOS, serve the generated directory on a dedicated HTTPS test origin trusted by the device. The fixture needs Web Crypto and IndexedDB. Its assets are built outside the production `dist/` directory.
+
+Choose **Run qualification** and keep the page visible. The fixture creates its own synthetic vault, locks and reopens it, checks all 128 expected public references, interrupts verification halfway, retries and removes its test database. Record the JSON alongside the physical device model, OS, browser build and power/thermal conditions. First and warm timings are separate. Record peak memory from a device profiler with its measurement scope and units, or mark memory unavailable. If the browser is terminated mid-run, discard the measurement and clear data only for the dedicated test origin before repeating. Repeat on the same source before comparing devices. A successful run qualifies that workload on that device; the activation decision still requires agreed budgets and manual accessibility acceptance.

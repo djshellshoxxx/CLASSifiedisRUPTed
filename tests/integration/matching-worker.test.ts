@@ -187,3 +187,52 @@ it('reports explicit PWA matching cancellation as ordinary status instead of an 
   expect(nodes.some(n => n.textContent === 'Matching stopped. Discover again to retry.')).toBe(true);
   mount.destroy();
 });
+
+it('invalidates private matches and reads the current block list while workspace actions are queued', async () => {
+  const nodes: NodeStub[] = [];
+  vi.stubGlobal('document', {
+    createElement(tag: string) { const n = new NodeStub(tag); nodes.push(n); return n; },
+    createTextNode(text: string) { const n = new NodeStub(); n.textContent = text; return n; },
+  });
+  const queued: Array<() => Promise<void>> = [];
+  const onBlockedOwnersChange = vi.fn(), setMatchingPolicy = vi.fn();
+  const options = { container: new NodeStub() as unknown as HTMLElement,
+    session: { principal: 'local' } as UnlockedVault, command: vi.fn(), query: vi.fn(),
+    action: async (fn: () => Promise<void>) => { queued.push(fn); },
+    message: vi.fn(), download: vi.fn(), refreshListings: async () => {}, setMatchingPolicy, onBlockedOwnersChange,
+  };
+  const first = mountBarter(options);
+  const field = nodes.find(n => n.tag === 'textarea')!;
+  const owner = (await identity()).principal;
+  field.value = owner;
+  field.fire('input');
+  expect(onBlockedOwnersChange).toHaveBeenCalledTimes(1);
+  expect(first.readBlockedOwners()).toEqual([owner]);
+  expect(queued).toHaveLength(0);
+
+  field.value += '\ninvalid';
+  field.fire('change');
+  expect(onBlockedOwnersChange).toHaveBeenCalledTimes(2);
+  expect(() => first.readBlockedOwners()).toThrow();
+  expect(queued).toHaveLength(1);
+  expect(setMatchingPolicy).not.toHaveBeenCalled();
+  field.value = owner;
+  field.fire('input');
+  expect(first.readBlockedOwners()).toEqual([owner]);
+  await queued.shift()!();
+  expect(setMatchingPolicy).toHaveBeenCalledWith({ enabled: false, blockedOwners: [owner] });
+
+  field.fire('change');
+  first.destroy();
+  const replacement = mountBarter(options);
+  onBlockedOwnersChange.mockClear();
+  setMatchingPolicy.mockClear();
+  field.fire('input'); field.fire('change');
+  expect(onBlockedOwnersChange).not.toHaveBeenCalled();
+  expect(queued).toHaveLength(1);
+  await expect(queued.shift()!()).rejects.toThrow('locked');
+  expect(setMatchingPolicy).not.toHaveBeenCalled();
+  expect(() => first.readBlockedOwners()).toThrow('locked');
+  expect(replacement.readBlockedOwners()).toEqual([]);
+  replacement.destroy();
+});

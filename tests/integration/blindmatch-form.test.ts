@@ -42,6 +42,7 @@ describe('private local intent form', () => {
   it.each([
     { min: '1' }, { currency: 'CAD', min: '2', max: '1' }, { currency: 'CAD', min: '-1' },
     { currency: 'CAD', min: '1.5' }, { currency: 'CAD', min: '01' }, { currency: 'CAD', max: '9'.repeat(79) },
+    { currency: 'uſd', min: '1' }, { currency: 'bıt', max: '10' }, { currency: 'aﬀ' },
     { query: 'private\u0000text' }, { query: 'q'.repeat(121) }, { region: 'c2b2xx' }, { category: 'not-a-category' },
     { expires: '2026-02-30T12:00:00' }, { expires: '' }, { expires: '2026-12-31T12:00:00+01:00' },
   ])('rejects invalid form values before mutation: %j', values => {

@@ -1,0 +1,68 @@
+
+ RUN  v5.1.0 /workspace/scratch/f4a899abcd21/classrup-review184
+
+ ❯ tests/integration/listing-editor.test.ts (21 tests | 4 failed | 17 skipped) 66ms
+   × keeps newer listing inputs during an in-flight edit and saves them against the committed revision 10ms
+   × keeps newer listing inputs during an in-flight remove value and saves them against the committed revision 1ms
+   × keeps listing edits made while the saved-list refresh is pending 52ms
+   × serializes separately submitted listing edits without dropping the later draft or reusing its old revision 1ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/integration/listing-editor.test.ts > keeps newer listing inputs during an in-flight edit and saves them against the committed revision
+ FAIL  tests/integration/listing-editor.test.ts > keeps newer listing inputs during an in-flight remove value and saves them against the committed revision
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ tests/integration/listing-editor.test.ts:174:30
+    172|   finish({ id: row.id, revision: 8, data: committed }); await pending;
+    173|
+    174|   expect(f.container.hidden).toBe(false);
+       |                              ^
+    175|   expect(f.field('title').value).toBe('Newer unsaved bicycle');
+    176|   expect(f.field('notes').value).toBe('Newer private note');
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  tests/integration/listing-editor.test.ts > keeps listing edits made while the saved-list refresh is pending
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ tests/integration/listing-editor.test.ts:198:30
+    196|   f.field('title').value = 'Typed during refresh';
+    197|   refreshed(); await pending;
+    198|   expect(f.container.hidden).toBe(false);
+       |                              ^
+    199|   expect(f.field('title').value).toBe('Typed during refresh');
+    200|   f.submit(); await f.flush();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  tests/integration/listing-editor.test.ts > serializes separately submitted listing edits without dropping the later draft or reusing its old revision
+AssertionError: expected "vi.fn()" to be called 2 times, but got 1 times
+ ❯ tests/integration/listing-editor.test.ts:210:21
+    208|   f.field('title').value = 'Second submitted bicycle'; f.submit();
+    209|   await f.flush();
+    210|   expect(f.command).toHaveBeenCalledTimes(2);
+       |                     ^
+    211|   expect(f.command).toHaveBeenNthCalledWith(1, 'bazaar.listing.edit', …
+    212|   expect(f.command).toHaveBeenNthCalledWith(2, 'bazaar.listing.edit', …
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  4 failed | 17 skipped (21)
+   Start at  18:54:52
+   Duration  526ms (import 44%, transform 35%, tests 20%, worker 1%)
+

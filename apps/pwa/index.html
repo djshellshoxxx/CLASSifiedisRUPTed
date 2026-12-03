@@ -26,7 +26,7 @@
 </p>
 <noscript><p id="requires-javascript" role="alert">JavaScript is required to create, unlock or restore a vault. Vault access stays disabled until scripts initialize; no passphrase is submitted without JavaScript.</p></noscript>
 <section id="access" aria-labelledby="access-title" inert hidden>
-<h2 id="access-title">Open your local vault</h2>
+<h2 id="access-title" tabindex="-1">Open your local vault</h2>
 <form id="unlock-form">
 <label>Vault name<input name="vault" value="personal" required maxlength="64" pattern="[A-Za-z0-9_-]+" autocomplete="off">
 </label>
@@ -54,7 +54,7 @@
 <div id="workspace" hidden>
 <section>
 <div class="section-heading">
-<h2>Your vault</h2>
+<h2 id="vault-title" tabindex="-1">Your vault</h2>
 <button id="lock" class="secondary">Lock vault</button>
 </div>
 <p id="principal" class="mono">

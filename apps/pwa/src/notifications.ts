@@ -73,7 +73,15 @@ export function mountNotifications(ports: InboxPorts) {
   const securityLabel = node('label', 'Security notifications (always enabled)'); securityLabel.className = 'check';
   const security = node('input'); security.type = 'checkbox'; security.checked = true; security.disabled = true; securityLabel.prepend(security);
   const save = node('button', 'Save notification preferences'); save.type = 'submit';
-  settings.append(settingsTitle, cycleLabel, securityLabel, save);
+  const reset = node('button', 'Reset notification preferences to defaults'); reset.type = 'button';
+  reset.addEventListener('click', () => {
+    if (!active || !confirm('Reset local notification preferences to defaults? No external delivery will be enabled.')) return;
+    run(async () => {
+      await ports.command('notify.preference.reset', { confirm: true });
+      resetPage(); await refresh(); ports.message('Local notification preferences reset.');
+    });
+  });
+  settings.append(settingsTitle, cycleLabel, securityLabel, save, reset);
   let cycleRevision = 1;
   settings.addEventListener('submit', event => {
     event.preventDefault();

@@ -1,0 +1,62 @@
+{
+  "checkpoint_date": "2026-12-02",
+  "timezone": "America/Los_Angeles",
+  "initial_main": "a36c69bba1b058e0cace943875d89d3ce299dc9d",
+  "first_candidate": {
+    "pr": 184,
+    "head": "abe1654dfdee8118f4c24760234c6df17fe27ad3",
+    "tree": "50c7e4df91bbfb3586b8658d3ce14a87a16acbea",
+    "prospective_merge": "f18d256eb0343915580156625e60e87c1df51d63",
+    "alpha_run": 47020367504,
+    "alpha_job": 143960334935,
+    "domain_passed": 1207,
+    "browser_passed": 153,
+    "cli_run": 47020367297,
+    "cli_last_gate": "Original macOS Node 24 job cancelled while installing dependencies; only that job rerun; outcome pending at checkpoint."
+  },
+  "alpha_excerpts": [
+    "2026-12-03T02:31:51.4796566Z HEAD is now at f18d256 Merge abe1654dfdee8118f4c24760234c6df17fe27ad3 into a36c69bba1b058e0cace943875d89d3ce299dc9d",
+    "2026-12-03T02:31:59.8519672Z 331 money vectors verified with Python Fraction; format v1; seed 740016",
+    "2026-12-03T02:31:59.9174479Z {\"gzipBytes\":2355,\"gzipBudgetBytes\":12288}",
+    "2026-12-03T02:35:59.6421890Z Executed domain assertions: {\"passed\":1207,\"failed\":0,\"pending\":0,\"skipped\":0,\"todo\":0}",
+    "2026-12-03T02:53:39.9900513Z   153 passed (17.1m)"
+  ],
+  "cancelled_macos_job": {
+    "id": 143960498015,
+    "excerpts": [
+      "2026-12-03T02:43:29.4812140Z HEAD is now at f18d256 Merge abe1654dfdee8118f4c24760234c6df17fe27ad3 into a36c69bba1b058e0cace943875d89d3ce299dc9d",
+      "2026-12-03T02:43:32.3911240Z Progress: resolved 1, reused 0, downloaded 0, added 0",
+      "2026-12-03T02:43:33.3876730Z Progress: resolved 54, reused 0, downloaded 27, added 8",
+      "2026-12-03T02:43:34.3885440Z Progress: resolved 54, reused 0, downloaded 53, added 53",
+      "2026-12-03T02:58:36.7027160Z ##[error]The operation was canceled."
+    ]
+  },
+  "second_candidate_sources": {
+    "pages_head": "6d12cc0dd26ec58729dba9d8a7348411a702367c",
+    "local_branding": "62728aa75932ce123b1f06d9fb145a48ae961bfd",
+    "qualification": "460ade065358679d2e85eba9d3d907b59336813d",
+    "local_editor": "eff8f0bb3511ffa6f87669801baa713275118ca8",
+    "local_type_correction": "cc7814b327879fe4e6b0eb261c8830949b6e0bf1"
+  },
+  "combined_local": {
+    "typecheck": "passed",
+    "build_pages": "passed; 11 public files",
+    "editor_tests": {
+      "passed": 21,
+      "failed": 0
+    },
+    "planner_packaging_tests": {
+      "passed": 24,
+      "failed": 0
+    },
+    "qualification_page_build": "passed",
+    "native_browser": "unavailable; no local execution"
+  },
+  "independent_reviews": {
+    "first_candidate": "No blocker after source/tree/ancestry review and bounded metrics probes.",
+    "branding": "No blocker after canonical SVG/palette, privacy, mobile CSS and smoke-assertion review.",
+    "qualification_followup": "No blocker; 19 actual planner tests passed.",
+    "editor": "Review found additional queued-submission race; repaired and negative-control tested; final 21 tests passed. Browser fixture reviewed and compiled."
+  },
+  "integration": "Not yet claimed at this checkpoint; retain draft until required exact-source hosted gates pass."
+}

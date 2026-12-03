@@ -1,0 +1,344 @@
+
+ RUN  v5.1.0 /workspace/scratch/c78d6e90d6f4/integration-reviewed
+
+ ✓ packages/governance/src/policy/goods/goods.test.ts (17 tests) 2214ms
+   ✓ governance.category authoring (PS-144) (4)
+     ✓ TEST-PS-144-09.T03 random trees and moves keep depth <= 4, no cycles, child limit and restricted-implies-reason 905ms
+     ✓ TEST-PS-144-09.T04 random status changes follow only declared transitions; retired needs mergedInto and never reverts 875ms
+ ✓ tests/integration/production-barter-recovery.test.ts (9 tests) 13339ms
+   ✓ production barter record recovery (7)
+     ✓ preserves signed wants and freezes a real local commitment for review across encrypted restore, reopen and refresh 13196ms
+ ✓ tests/integration/mutiny-persistence.test.ts (18 tests) 42255ms
+   ✓ independent durable signed Mutiny verification (18)
+     ✓ routes only newly verified peer evidence to the local inbox and resumes without duplicate alerts 311ms
+     ✓ 3 actual principals retain signed listings/wants, reserve, consent, commit and survive IndexedDB adapter restart 502ms
+     ✓ 4 actual principals retain signed listings/wants, reserve, consent, commit and survive IndexedDB adapter restart 657ms
+     ✓ does not commit a four-party cycle when final consent arrives after one vault local deadline 753ms
+     ✓ previously committed coordination freezes when its actual local reservation disappears 439ms
+     ✓ a signed participant dropout after the consent deadline cancels committed coordination and releases holds 688ms
+     ✓ releases a committed cycle hold despite an unrelated stale retained want and stays cancelled after reopen 769ms
+     ✓ keeps a withdrawal slot when repeated signed evidence exhausts the ordinary budget 36604ms
+ ✓ packages/moderation/src/antifraud/signals/signals.test.ts (17 tests) 254ms
+ ✓ packages/notify/src/preferences/opt/opt.test.ts (17 tests) 4636ms
+   ✓ F13.S02.M03 channel opt-in/opt-out (10)
+     ✓ TEST-PS-107-09.T08 token guessing run of 10 000 attempts never succeeds and no token reaches the logs 3901ms
+ ✓ packages/moderation/src/antifraud/rate/rate.test.ts (26 tests) 315ms
+ ✓ packages/bazaar/src/listings/listings.test.ts (25 tests) 1788ms
+ ✓ packages/governance/src/policy/prohibited/prohibited.test.ts (11 tests) 317ms
+ ✓ packages/moderation/src/antifraud/limits/limits.test.ts (20 tests) 211ms
+ ✓ tests/integration/alpha-security.test.ts (19 tests) 42072ms
+   ✓ independent signed-statement security (16)
+     ✓ does not unlock a private key under a substituted principal 859ms
+     ✓ rejects wrong recovery material and invalid KDF parameters 854ms
+     ✓ revokes signing capability after lock 1251ms
+     ✓ restores an encrypted signed backup and rejects a bad later record without initializing the target 16302ms
+     ✓ locking a vault during an awaited write rolls the write back before closing persistent storage 9552ms
+     ✓ rejects a forged peer projection inside a correctly signed and encrypted local backup 4574ms
+     ✓ does not trust a restored feasibility boolean to mark authentic consent evidence committed 6768ms
+ ✓ packages/privacy/src/security_boundaries/model/model.test.ts (24 tests) 900ms
+   ✓ contract, assertions, abuse and static analysis (5)
+     ✓ TEST-PS-081-09.T10 40-level nesting and a 5 MiB record are rejected quickly and no values appear in the error 318ms
+ ✓ packages/notify/src/delivery/inapp/inapp.test.ts (12 tests) 2111ms
+   ✓ F13.S01.M03 in-app notifications (12)
+     ✓ TEST-PS-103-09.T03 random event, read and window sequences: count equals collapsed events, read never reopens, a new window creates a new row 408ms
+     ✓ TEST-PS-103-09.T10 the 51st event from one actor in a day only bumps the hidden counter, the 501st row evicts read rows first, and diagnostics hold no content 964ms
+ ✓ packages/discovery/src/ranking/relevance/relevance.test.ts (20 tests) 370ms
+ ✓ packages/notify/src/preferences/in/in.test.ts (12 tests) 595ms
+ ✓ tests/integration/attachment-reference-coverage.test.ts (19 tests) 26041ms
+   ✓ vault diagnostic is principal-bound and revoked with the unlocked session 1809ms
+   ✓ reconstructs encrypted reference coverage on reopen while v1 recovery remains record-only 21907ms
+   ✓ rejects a queued diagnostic once session lock starts 2134ms
+ ✓ packages/i18n/src/internationalization/currencies/currencies.test.ts (23 tests) 645ms
+ ✓ packages/privacy/src/security_boundaries/metadata/metadata.test.ts (21 tests) 550ms
+ ✓ packages/discovery/src/search/filter/filter.test.ts (13 tests) 3051ms
+   ✓ PS-044 search filters (13)
+     ✓ against SQLite (2)
+       ✓ TEST-PS-044-09.T06 compiled filters over 1000 documents return exactly the brute-force result 447ms
+       ✓ TEST-PS-044-09.T07 fuzz strings with SQL metacharacters never alter SQL, oversize lists are rejected and validation stays fast 2236ms
+ ✓ packages/i18n/src/internationalization/languages/languages.test.ts (29 tests) 553ms
+ ✓ packages/commerce/src/valuation/currency/currency.test.ts (15 tests) 700ms
+ ✓ packages/discovery/src/ranking/fairness/fairness.test.ts (22 tests) 19295ms
+   ✓ constraints on random corpora (3)
+     ✓ TEST-PS-050-09.T01 no page exceeds 3 results per author (except flagged only-seller pages), no duplicates, no result dropped across pages 5206ms
+     ✓ TEST-PS-050-09.T02 promoted results per page never exceed floor(0.2 * page size) and each carries a promoted explanation key 4903ms
+     ✓ TEST-PS-050-09.T05 200 runs of the same input are identical and windowed paging never repeats or drops a result 9048ms
+ ✓ packages/kernel/src/bus/bus.test.ts (14 tests) 99ms
+ ✓ packages/vault/src/encrypted-storage.test.ts (12 tests) 101060ms
+   ✓ encrypted domain persistence (12)
+     ✓ revokes retained transaction handles on lock without altering the reopened encrypted vault 8479ms
+     ✓ encrypts row contents and indexes, restores them on unlock, and rejects a wrong passphrase without modifying storage 10208ms
+     ✓ migrates legacy plaintext only after identity verification and preserves revisions 4722ms
+     ✓ rejects swap tampering before exposing a session 9470ms
+     ✓ rejects ciphertext tampering before exposing a session 8324ms
+     ✓ rejects plaintext tampering before exposing a session 9696ms
+     ✓ rolls back a failed encryption without publishing any rows and allows a later write 7781ms
+     ✓ persists binary blobs and private delivery/idempotency rows with fresh ciphertext on every write 6780ms
+     ✓ keeps a legacy database intact when its migration commit fails and permits a clean retry 10890ms
+     ✓ rejects header deletion even if every domain row is replaced with valid legacy plaintext 7084ms
+     ✓ preserves the writer fence and rolls back a superseded encrypted writer 8141ms
+     ✓ rejects deletion of one domain row instead of silently loading partial state 9476ms
+ ✓ packages/platform/src/configuration/feature/feature.test.ts (40 tests) 411ms
+ ✓ packages/kernel/src/storage/indexeddb.test.ts (10 tests) 214ms
+ ✓ packages/bazaar/src/listings/lifecycle.test.ts (15 tests) 1933ms
+ ✓ packages/comms/src/negotiation/consent/consent.test.ts (12 tests) 741ms
+ ✓ tests/integration/backup-coverage.test.ts (20 tests) 40ms
+ ✓ tests/integration/blindmatch-session.test.ts (18 tests) 87ms
+ ✓ tests/integration/attachment-manifest-owner-bound.test.ts (7 tests) 88277ms
+   ✓ separately signed owner-authorized attachment metadata (7)
+     ✓ signs canonical parent and verified blob metadata without changing legacy v1 or exporting bytes 15191ms
+     ✓ retains an authenticated manifest across encrypted IndexedDB reopen 14936ms
+     ✓ reconciles signed attachment parents after ordinary v1 record restore without requiring blob bytes 18610ms
+     ✓ rejects added and removed destination attachment owners without changing stored records 14245ms
+     ✓ rejects unsupported destination record types despite an otherwise matching signed manifest 9747ms
+     ✓ rejects missing referenced bytes and canonical owner-key mismatches 2668ms
+     ✓ admits a complete authenticated blob-byte batch and rejects tampered, swapped or missing members 12873ms
+ ✓ packages/blindmatch/src/intents/local/intent.test.ts (15 tests) 50ms
+ ✓ packages/discovery/src/geoprivacy/coarse/coarse.test.ts (13 tests) 741ms
+ ✓ packages/vault/src/encrypted-storage-unlock-cleanup.test.ts (6 tests) 36307ms
+   ✓ failed encrypted-storage unlock cleanup (6)
+     ✓ keeps only the sealed root after maintenance fails and safely retries the same handle 7867ms
+     ✓ retains a committed legacy migration while refreshing the root before same-handle retry 6338ms
+     ✓ rolls back a rejected retention commit and applies only ordinary expiry rules on retry 7053ms
+     ✓ keeps initialization private while maintenance is pending and honors publish 5364ms
+     ✓ keeps initialization private while maintenance is pending and honors close 4894ms
+     ✓ preserves the maintenance error and fails closed when root refresh also fails 4786ms
+ ✓ packages/kernel/src/storage/indexeddb.terminal-coverage.test.ts (4 tests) 29ms
+ ✓ tests/integration/location-preferences.test.ts (10 tests) 8263ms
+   ✓ persists encrypted owner preferences through reopen and signed encrypted backup without coordinates or foreign-owner admission 8249ms
+ ✓ packages/vault/src/vault.test.ts (8 tests) 25612ms
+   ✓ vault composition (8)
+     ✓ never supersedes an active writer when malformed codecs are rejected without Web Locks 2209ms
+     ✓ retains failed-unlock backoff when the application closes and reopens the same vault 1870ms
+     ✓ survives IndexedDB close/reopen, gates locked storage, and atomically restores signed encrypted records 8313ms
+     ✓ restores older backups after registering additional codecs but rejects unsupported types 4373ms
+     ✓ rejects corrupt restores before creating an identity and rolls back a lock during an awaited write 951ms
+     ✓ rejects noncanonical record keys during backup restore without initializing the destination 3593ms
+     ✓ rechecks canonical keys after restore normalization before any records commit 4280ms
+ ✓ tests/integration/mutiny-oracle.test.ts (12 tests) 456ms
+ ✓ tests/integration/matching-worker.test.ts (11 tests) 216ms
+ ✓ packages/kernel/src/storage/sqlite.test.ts (5 tests) 402ms
+ ✓ tests/integration/production-recovery-readers.test.ts (1 test) 9115ms
+   ✓ normal readers after production-codec recovery (1)
+     ✓ restores command-created owner history, signed publications and peer search, then continues the recovered archive chain 9114ms
+ ✓ tests/integration/production-notification-recovery.test.ts (1 test) 10196ms
+   ✓ production notification record recovery (1)
+     ✓ reopens the local inbox and preferences, then continues dedupe, collapse and read actions 10194ms
+ ✓ packages/bazaar/src/listings/value-removal.test.ts (11 tests) 1109ms
+ ✓ tests/integration/attachment-zero-ref-transition.test.ts (15 tests) 70971ms
+   ✓ authenticated zero-reference transition evidence (15)
+     ✓ accepts repeated verification on a recovered record and releases the read before codec validation 3821ms
+     ✓ issues a verifiable owner assertion from the actual zero-reference record without writing 6002ms
+     ✓ rejects issuance and clears its plaintext if the session locks as sealing completes 4110ms
+     ✓ does not issue an assertion while the signed prior parent still owns the attachment 3079ms
+     ✓ rejects issuance for a parent absent from the authenticated prior manifest 3348ms
+     ✓ rejects an incorrect issuance passphrase without changing the recovered record or retained bytes 7100ms
+     ✓ requires the prior manifest to belong to the unlocked identity even for matching public bytes 9200ms
+     ✓ rejects a signed assertion with a different prior digest 4330ms
+     ✓ rejects a signed assertion with a nonconsecutive revision 3878ms
+     ✓ rejects a signed assertion with a different current digest 4052ms
+     ✓ rejects a signed assertion with a extra field 3961ms
+     ✓ rejects a manifest supplied in place of the transition assertion 2730ms
+     ✓ rejects an assertion signed by another vault using the same passphrase 4117ms
+     ✓ rejects a matching revision and digest if the current record still references the blob 3040ms
+     ✓ rejects an earlier assertion after the attachment is restored at the next revision 2378ms
+ ✓ packages/commerce/src/valuation/precision/precision.test.ts (12 tests) 1560ms
+   ✓ money precision F09.S03.M03 (12)
+     ✓ TEST-PS-074-09.T05 exact allocation sums and ideal-share bounds; seed=740016 runs=10000 384ms
+     ✓ TEST-PS-074-09.T10 TEST-PS-074-09.T14 exact-arithmetic source guard rejects float conversion 655ms
+ ✓ tests/integration/verified-attachment-blob-read.test.ts (14 tests) 42ms
+ ✓ packages/kernel/src/bus/access.test.ts (4 tests) 32ms
+ ✓ packages/vault/src/encrypted-storage-close-interleaving.test.ts (3 tests) 16563ms
+   ✓ encrypted storage close interleavings (3)
+     ✓ does not publish an unlocked session after closing during inventory decrypt 6466ms
+     ✓ does not publish an unlocked session after closing during inventory digest 5848ms
+     ✓ preserves a committed write while every close caller waits for its completion delivery 4246ms
+ ✓ tests/integration/production-future-codec-rejection.test.ts (1 test) 12632ms
+   ✓ production backup compatibility with unknown future record types (1)
+     ✓ rejects a valid mixed future/current v1 backup without installing its supported records 12630ms
+ ✓ packages/blindmatch/src/local_matching/matcher/matcher.test.ts (9 tests) 177ms
+ ✓ tests/integration/blindmatch-candidates.test.ts (12 tests) 597ms
+ ✓ tests/integration/memory-group-compaction.test.ts (8 tests) 16ms
+ ✓ packages/kernel/src/http/server.test.ts (4 tests) 117ms
+ ✓ packages/identity/src/identity.test.ts (23 tests) 5742ms
+   ✓ local identity key protection (23)
+     ✓ recovers after 1 native generation failures and preserves the real identity through lock and unlock 1437ms
+     ✓ recovers after 2 native generation failures and preserves the real identity through lock and unlock 1255ms
+     ✓ does not regenerate when private-key import reports OperationError and clears the exported bytes 719ms
+     ✓ persists only ciphertext and rejects wrong password, substituted principal and locked signing 2317ms
+ ✓ tests/integration/production-codec-compatibility.test.ts (3 tests) 19092ms
+   ✓ production codec backward compatibility and fail-closed recovery (3)
+     ✓ accepts a valid legacy archive-only v1 backup under the expanded production codec registry 8929ms
+     ✓ rejects foreign archive ownership in a legacy mixed-type backup without initializing the new vault 5489ms
+     ✓ rolls back a mixed-record restore after a later write fails, then allows a clean retry 4671ms
+ ✓ packages/kernel/src/storage/indexeddb.invalidation.test.ts (5 tests) 32ms
+ ✓ tests/integration/listing-maintenance.test.ts (9 tests) 719ms
+   ✓ runs real owner-authorized expiry and archive commands while retaining the signed withdrawal 555ms
+ ✓ packages/kernel/src/storage/storage.lifetime.test.ts (31 tests) 72ms
+ ✓ packages/vault/src/backup-coverage.test.ts (6 tests) 18288ms
+   ✓ alpha backup coverage (5)
+     ✓ rejects empty or malformed registered codec names while preserving normal registries 1052ms
+     ✓ blocks unsupported records instead of silently omitting them from an otherwise valid backup 1143ms
+     ✓ reports only current-principal counts and rechecks scope after a successful preview 2698ms
+     ✓ reports type and record overflow without returning record payloads 2712ms
+     ✓ inventories encrypted IndexedDB after close/reopen and retains old backup compatibility 8421ms
+   ✓ provides a single-session record and attachment preview without changing the v1 archive contract 2260ms
+ ✓ tests/integration/barter-want-intent.test.ts (4 tests) 168ms
+ ✓ tests/integration/attachment-public-import.test.ts (3 tests) 21828ms
+   ✓ public attachment import (3)
+     ✓ restores canonical public bytes with authenticated owner references 6944ms
+     ✓ keeps one shared blob with two canonical owner holders across repeat import 6436ms
+     ✓ retires only a stale managed holder while preserving a current owner and unknown holders 8445ms
+ ✓ tests/integration/listing-editor.test.ts (9 tests) 22ms
+ ✓ tests/integration/blindmatch-vault.test.ts (1 test) 27822ms
+   ✓ TEST-PS-149-10-001: encrypted local intents match verified public records, restore inactive and erase across reopen 27819ms
+ ✓ packages/kernel/src/outbox/dispatcher.test.ts (5 tests) 83ms
+ ✓ tests/integration/attachment-owner-retirement-idb-abort.test.ts (1 test) 13325ms
+   ✓ public attachment owner retirement on IndexedDB abort (1)
+     ✓ keeps durable bytes and exact holder labels unchanged after a real IDB transaction abort, then retries 13323ms
+ ✓ tests/integration/attachment-owner-retirement-persist-rollback.test.ts (1 test) 11600ms
+   ✓ public attachment owner retirement persistence rollback (1)
+     ✓ rolls back late persistence rejection and retries the entire authorized import 11597ms
+ ✓ packages/discovery/src/geoprivacy/location/location.test.ts (7 tests) 57ms
+ ✓ packages/discovery/src/search/local-search.test.ts (7 tests) 202ms
+ ✓ tests/integration/mixed-production-backup.test.ts (1 test) 13678ms
+   ✓ mixed production PWA codec recovery (1)
+     ✓ restores mixed signed and local records into encrypted IndexedDB, reopens, and rebuilds canonical indexes 13676ms
+ ✓ tests/integration/verified-attachment-blob-batch.test.ts (5 tests) 55ms
+ ✓ tests/integration/attachment-retirement-authority-boundary.test.ts (1 test) 9820ms
+   ✓ authenticated attachment retirement boundaries (1)
+     ✓ does not infer deletion authority from missing parents, empty refs or absence from the manifest 9818ms
+ ✓ packages/vault/src/vault-invalidation.test.ts (3 tests) 11048ms
+   ✓ vault native invalidation (3)
+     ✓ does not publish a session read invalidated after the underlying storage result settles 1516ms
+     ✓ revokes identity, delayed signatures and cached reads after versionchange; explicit reopen preserves identity and data 4441ms
+     ✓ revokes identity, delayed signatures and cached reads after connection_closed; explicit reopen preserves identity and data 5088ms
+ ✓ packages/kernel/src/storage/storage.invalidation.test.ts (6 tests) 19ms
+ ✓ packages/kernel/src/sync/sender.test.ts (2 tests) 38ms
+ ✓ packages/kernel/src/observability/redact.test.ts (5 tests) 16ms
+ ✓ tests/integration/attachment-owner-retirement-reopen.test.ts (1 test) 13828ms
+   ✓ public attachment owner retirement encrypted reopen (1)
+     ✓ persists retirement, current ownership and unmanaged retention through encrypted reopen 13825ms
+ ✓ tests/integration/verified-attachment-copy-cleanup.test.ts (4 tests) 17ms
+ ✓ tests/integration/production-foreign-codec-isolation.test.ts (1 test) 11887ms
+   ✓ production backup remains principal-scoped across codec versions (1)
+     ✓ exports only the owner despite an unsupported foreign-tenant encrypted record 11884ms
+ ✓ packages/kernel/src/storage/record-incarnation.test.ts (5 tests) 40ms
+ ✓ packages/mutiny/src/cycle_matching/admission.test.ts (6 tests) 90ms
+ ✓ packages/kernel/src/storage/storage.blob-snapshot.test.ts (13 tests) 30ms
+ ✓ tests/integration/production-downgrade-export.test.ts (1 test) 9475ms
+   ✓ downgraded production registry preserves newer encrypted records (1)
+     ✓ blocks a lossy old-app export, then allows unchanged future-app reopening and export 9473ms
+ ✓ packages/vault/src/backup-preflight.test.ts (3 tests) 8076ms
+   ✓ shared backup recovery preflight (3)
+     ✓ validates detached recovery data while preserving exported evidence, live records and signing identity 5181ms
+     ✓ rejects a recovery normalization that would change the canonical record key before export 1455ms
+     ✓ returns no artifact when the session locks during asynchronous recovery preflight 1437ms
+ ✓ tests/integration/privacy-notify.test.ts (3 tests) 3535ms
+   ✓ exported local privacy and notification composition (3)
+     ✓ round-trips owner preferences in an encrypted vault backup without restoring external channel authority 3498ms
+ ✓ packages/vault/src/session-policy.test.ts (7 tests) 14ms
+ ✓ tests/integration/identity-keygen-recovery.test.ts (3 tests) 8080ms
+   ✓ bounded native generation at the vault boundary (3)
+     ✓ leaves no persisted identity after exhaustion and permits a later explicit create 4285ms
+     ✓ preserves concurrent-open and close guards while an eligible generation failure is pending 592ms
+     ✓ preserves the recovered identity through signing, lock and encrypted backup restore without regeneration 3201ms
+ ✓ packages/kernel/src/storage/scope.test.ts (3 tests) 33ms
+ ✓ tests/integration/archive-backup.test.ts (4 tests) 7874ms
+   ✓ production archive backup codec (4)
+     ✓ round-trips archive dates and owner through encrypted backup with rebuilt indexes 3715ms
+     ✓ refuses foreign owner evidence before initializing a backup destination 2954ms
+     ✓ refuses foreign owner evidence during production export before returning an unusable backup 1202ms
+ ✓ tests/integration/backup-inspection-atomic-snapshot.test.ts (3 tests) 1741ms
+   ✓ backup inspection uses one persisted storage snapshot (3)
+     ✓ memory: preserves coherent counts when a writer commits after the snapshot read 532ms
+     ✓ sqlite: preserves coherent counts when a writer commits after the snapshot read 613ms
+     ✓ indexeddb: preserves coherent counts when a writer commits after the snapshot read 594ms
+ ✓ tests/integration/publication-backup.test.ts (1 test) 2986ms
+   ✓ production publication backup codec (1)
+     ✓ preserves CID keys and signed listing, tombstone and reservation evidence through encrypted backup 2984ms
+ ✓ tests/integration/indexeddb-native-attachment-abort.test.ts (1 test) 19ms
+ ✓ packages/mutiny/src/cycle_matching/matching.test.ts (8 tests) 40ms
+ ✓ tests/integration/attachment-public-import-existing-integrity.test.ts (2 tests) 12216ms
+   ✓ public attachment import existing-row integrity (2)
+     ✓ rejects an existing matching-metadata blob with corrupt bytes without attaching it 5857ms
+     ✓ accepts identical existing P0 bytes and keeps repeat imports idempotent 6357ms
+ ✓ packages/kernel/src/outbox/dispatcher.isolation.test.ts (3 tests) 29ms
+ ✓ packages/kernel/src/storage/storage.reference-isolation.test.ts (12 tests) 37ms
+ ✓ tests/integration/backup-inspection-missing-reference-reopen.test.ts (1 test) 12352ms
+   ✓ retains a missing-blob warning after encrypted reopen without inventing attachment recovery 12351ms
+ ✓ tests/integration/retained-backup.test.ts (1 test) 4419ms
+   ✓ production retained listing backup codec (1)
+     ✓ round-trips normal signed retention with the existing key, evidence, indexes and signing identity 4418ms
+ ✓ packages/kernel/src/kernel.meta.test.ts (5 tests) 70ms
+ ✓ packages/kernel/src/observability/metrics.test.ts (3 tests) 13ms
+ ✓ tests/integration/backup-inspection-encrypted-attachment-scope.test.ts (1 test) 8047ms
+   ✓ keeps owner attachment diagnostics after encrypted reopen but excludes bytes and refs from v1 restore 8046ms
+ ✓ packages/discovery/src/search/filter/dependency-errors.test.ts (5 tests) 18ms
+ ✓ tests/integration/attachment-manifest-failed-snapshot-cleanup.test.ts (2 tests) 3033ms
+   ✓ attachment manifest failed snapshot memory lifetime (2)
+     ✓ wipes temporary attachment bytes on missing bytes and preserves stored bytes 1835ms
+     ✓ wipes temporary attachment bytes on read finalization failed and preserves stored bytes 1196ms
+ ✓ tests/integration/vault-session.test.ts (5 tests) 61ms
+ ✓ tests/integration/attachment-manifest-verifier.test.ts (2 tests) 1866ms
+   ✓ attachment manifest receiver boundary (2)
+     ✓ decrypts and verifies the exact author, statement type and signed manifest 1857ms
+ ✓ packages/kernel/src/validation/validation.test.ts (2 tests) 18ms
+ ✓ packages/vault/src/backup-codecs.test.ts (1 test) 3250ms
+   ✓ retains class codec methods, private receiver state and accepted references across export and restore 3249ms
+ ✓ tests/integration/blindmatch-form.test.ts (16 tests) 12ms
+ ✓ tests/integration/attachment-public-import-rollback.test.ts (1 test) 6393ms
+   ✓ atomic public import rollback (1)
+     ✓ does not retain the first inserted blob when a later blob conflicts 6392ms
+ ✓ tests/integration/attachment-public-import-reopen.test.ts (1 test) 8679ms
+   ✓ public attachment import encrypted reopen (1)
+     ✓ persists destination-owned public bytes through a fresh IndexedDB unlock 8677ms
+ ✓ packages/kernel/src/ids/uuidv7.test.ts (3 tests) 421ms
+   ✓ UUIDv7 identifiers (CTR-ID-001) (3)
+     ✓ TEST-PS-117-09.T02 property: IDs are unique and strictly increasing per generator, including same-ms bursts and clock regressions 414ms
+ ✓ tests/integration/attachment-public-import-privacy.test.ts (1 test) 6256ms
+   ✓ public import privacy-preserving deduplication (1)
+     ✓ rejects a matching private destination object without lowering its privacy 6254ms
+ ✓ tests/integration/blob-reference-canonical-admission.test.ts (3 tests) 20ms
+ ✓ packages/kernel/src/observability/metric-series-key.test.ts (8 tests) 5ms
+ ✓ tests/integration/ranking-publication.test.ts (1 test) 1256ms
+   ✓ publishes the first relay ranking config and chains a rollback using the federation signer 1255ms
+ ✓ packages/kernel/src/observability/metrics-histogram-invariants.test.ts (1 test) 79ms
+ ✓ packages/vault/src/vault-close-settlement.test.ts (1 test) 4688ms
+   ✓ all vault close callers await a pending read and release the writer lease before reopening 4687ms
+ ✓ packages/kernel/src/errors/errors.test.ts (1 test) 6ms
+ ✓ tests/integration/notification-delivery.test.ts (2 tests) 40ms
+ ✓ tests/integration/notification-lifecycle.test.ts (4 tests) 9ms
+ ✓ packages/kernel/src/storage/record-types.test.ts (6 tests) 24ms
+ ✓ packages/kernel/src/machine/machine.test.ts (2 tests) 30ms
+ ✓ packages/kernel/src/observability/metric-definition-admission.test.ts (3 tests) 6ms
+ ✓ packages/kernel/src/observability/logger.test.ts (3 tests) 9ms
+ ✓ tests/integration/discovery-i18n-entrypoints.test.ts (2 tests) 11ms
+ ✓ packages/security/src/cryptography/base64url.test.ts (6 tests) 10ms
+ ✓ tests/integration/verified-attachment-blob-snapshot.test.ts (2 tests) 10ms
+ ✓ packages/kernel/src/observability/histogram-bucket-snapshot.test.ts (3 tests) 4ms
+ ✓ packages/kernel/src/observability/metric-definition-snapshot.test.ts (4 tests) 4ms
+ ✓ packages/kernel/src/sync/sender.expiry-boundary.test.ts (1 test) 19ms
+ ✓ packages/kernel/src/observability/metric-cap-configuration.test.ts (12 tests) 8ms
+ ✓ tests/integration/action-queue.test.ts (2 tests) 6ms
+ ✓ packages/kernel/src/bus/perf.test.ts (1 test) 214ms
+ ✓ packages/kernel/src/storage/storage.lifecycle.test.ts (2 tests) 12ms
+ ✓ packages/kernel/src/events/envelope.test.ts (1 test) 7ms
+ ✓ tests/integration/peer-search-form.test.ts (3 tests) 10ms
+ ✓ packages/kernel/src/observability/readiness.test.ts (1 test) 6ms
+ ✓ packages/kernel/src/observability/diagnostic-privacy.test.ts (2 tests) 6ms
+ ✓ packages/kernel/src/observability/metric-constants.test.ts (2 tests) 4ms
+ ✓ packages/kernel/src/observability/perf.test.ts (1 test) 141ms
+ ✓ tests/integration/attachment-bounded-copy.test.ts (2 tests) 5ms
+ ✓ packages/kernel/src/storage/storage.contract.test.ts (114 tests) 350ms
+ ✓ packages/discovery/src/search/retained-key.test.ts (2 tests) 3ms
+ ✓ packages/i18n/src/internationalization/languages/blindmatch/catalogs.test.ts (6 tests) 46ms
+
+ Test Files  142 passed (142)
+      Tests  1192 passed (1192)
+   Start at  02:39:42
+   Duration  900.54s (tests 97%, import 2%, transform 1%)
+
+    Isolate  142 workers spawned · ~171ms startup each (spawn + environment, per file)
+             at least ~24.13s faster with isolate: false — reuses workers across files instead of one per file
+
+JSON report written to /workspace/scratch/c78d6e90d6f4/evidence/consolidated-domain.json

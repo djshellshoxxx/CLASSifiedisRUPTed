@@ -1,5 +1,15 @@
 # Project status
 
+## December 2, 2026 active engineering record
+
+The [current consolidation handoff](../development/CONSOLIDATION_HANDOFF.md),
+[exact-source qualification](../development/cycles/20261201-reviewed-alpha/QUALIFICATION.md)
+and [remaining-work register](../development/REMAINING_WORK.md) supersede the
+dated queue counts and pending-status statements below. They distinguish the
+reviewed candidates, executed checks, integration and demo deployment. The
+product remains a development alpha with separate activation, hardware,
+accessibility and broader recovery/protocol gates.
+
 ## November 20, 2026 recovery and PWA consolidation
 
 PR #63 merged as `449a619f1ae7b66cb42d9cab43dd5493bfe42c2e`. Its actual main-push

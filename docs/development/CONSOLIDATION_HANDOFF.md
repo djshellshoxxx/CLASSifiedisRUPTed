@@ -1,5 +1,39 @@
 # Consolidation completion and provenance
 
+## December 2, 2026 active continuation
+
+The [reviewed-alpha handoff](cycles/20261201-reviewed-alpha/HANDOFF.md) and its
+[qualification receipt](cycles/20261201-reviewed-alpha/QUALIFICATION.md) now carry
+the current execution. Starting main is `a36c69bb`; existing PR #184 carries
+`abe1654d`, preserving the reviewed donor fixes, newer BlindMatch work and CDL
+theme. Its fresh Alpha run passed 1,207 domain assertions and 153 browser
+journeys. The final macOS Node 24 CLI job required an installation-only retry;
+integration still requires its successful result and an unchanged source.
+
+The next complete candidate reuses PR #185 for the demo, official CDL branding,
+the reviewed qualification-measurement/CI-selector follow-up and a newly fixed
+listing-editor save race. Combined local typecheck, build/package, 21 editor
+tests and 24 focused tooling tests pass. Fresh hosted combined qualification
+and actual-main checks remain gates. No new branch or PR is required.
+The dated records below retain their original scope and outcomes.
+
+## December 1, 2026 reviewed alpha continuation
+
+The [current reviewed-alpha handoff](cycles/20261201-reviewed-alpha/HANDOFF.md)
+and [qualification receipt](cycles/20261201-reviewed-alpha/QUALIFICATION.md)
+record the continuation of #177–#184, independent reviews, preserved source
+histories, recovered metrics fixes and the new durable barter interaction
+regression. PR #178 merged as `7a01f8296148371773478afaeea613d4b1a14d9f`;
+its actual-main checks and the remaining consolidated candidate's checks are
+separate gates. Reuse existing PR #184 for the remaining reviewed work.
+
+The dated sections below preserve earlier outcomes. They do not replace the
+new candidate's qualification or enable a deployment, external notification
+delivery or BlindMatch's disabled production gate. #176 remains separately
+owned and #8 remains historical recovery material.
+
+## Earlier combined vault recovery
+
 The [combined vault and PWA handoff](cycles/20261124-combined-vault-recovery/HANDOFF.md)
 records the current integration candidate, its source branches and its verification.
 

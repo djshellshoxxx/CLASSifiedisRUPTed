@@ -1,0 +1,28 @@
+
+ RUN  v5.1.0 /workspace/scratch/f4a899abcd21/classrup-review184
+
+ ❯ tests/integration/listing-editor.test.ts (21 tests | 2 failed | 19 skipped) 69ms
+   × keeps an accepted later save when visible inputs return to an earlier pending command snapshot 15ms
+   × keeps an accepted later save when visible inputs return to an earlier pending refresh snapshot 53ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/integration/listing-editor.test.ts > keeps an accepted later save when visible inputs return to an earlier pending command snapshot
+ FAIL  tests/integration/listing-editor.test.ts > keeps an accepted later save when visible inputs return to an earlier pending refresh snapshot
+AssertionError: expected "vi.fn()" to be called 2 times, but got 1 times
+ ❯ tests/integration/listing-editor.test.ts:229:21
+    227|   f.field('title').value = 'First bicycle';
+    228|   complete(); await pending; await f.flush();
+    229|   expect(f.command).toHaveBeenCalledTimes(2);
+       |                     ^
+    230|   expect(f.command).toHaveBeenLastCalledWith('bazaar.listing.edit', ex…
+    231|   expect(f.field('title').value).toBe('First bicycle'); expect(f.conta…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 19 skipped (21)
+   Start at  18:55:03
+   Duration  613ms (import 46%, transform 36%, tests 16%, worker 1%)
+

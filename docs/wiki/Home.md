@@ -8,6 +8,9 @@
 
 ![ClassRupted mobile Pages demo](https://raw.githubusercontent.com/djshellshoxxx/CLASSifiedisRUPTed/main/docs/assets/classrupted-demo-mobile.png)
 
+These recorded screenshots predate the latest CDL palette update. See the
+[capture provenance and refresh command](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/blob/main/docs/GITHUB_PAGES_DEMO.md#screenshots-and-documentation).
+
 > **Development alpha:** this is not a completed milestone or production release. Use fictional data in the hosted demo. The demo has no public marketplace, payment service, automatic delivery or account server. BlindMatch stays disabled.
 
 ## Start here

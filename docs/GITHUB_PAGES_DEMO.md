@@ -84,6 +84,12 @@ corepack pnpm run screenshots:pages
 
 The PNGs are stored in `docs/assets/` and embedded in the README and wiki source. They show the initial empty-vault state and contain no user data.
 
+The checked-in captures were added in `4e777fae` and predate the current landing
+page's CDL palette and inline mark. They are historical screenshots, not visual
+acceptance of the later branding changes. The capture script is optional and is
+not invoked by the Pages verification workflow. Refresh the images on a host
+with the pinned browser installed before using them as current visual evidence.
+
 ## Verification and publication
 
 ```sh

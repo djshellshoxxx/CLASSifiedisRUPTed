@@ -7,7 +7,37 @@ do not establish completion. The owner has authorized continued incomplete-
 feature work and successive independent audits. See the [current continuation
 checkpoint](cycles/20261127-feature-continuation/CHECKPOINT.md).
 
-## Current continuation — November 27, 2026
+## Current execution checkpoint — December 2, 2026 (Pacific)
+
+Use the [current handoff](cycles/20261201-reviewed-alpha/HANDOFF.md) and
+[qualification receipt](cycles/20261201-reviewed-alpha/QUALIFICATION.md).
+Starting main is `a36c69bb`; 10 open PRs and 193 remote branches were inspected.
+The prepared #184 tree preserves the six open donor heads #177/#179–#183 and
+already merged #178. Do not reimplement or independently merge those donors.
+The original claimed integration holds were released; live refs still need
+expected-head guards. No branch was deleted and unique historical work remains.
+
+1. Finish exact-source #184 CLI qualification (one macOS install-only retry),
+   normal integration, actual-main verification and donor reconciliation. Its
+   fresh Alpha result is 1,207 domain and 153 browser passes.
+2. Complete current-source #185 qualification for the actual Pages app/demo,
+   official CDL branding, listing-editor asynchronous draft preservation and
+   the five-path device-measurement/CI-selection repair. Combined local static,
+   build and focused checks pass; browser, platform and deployment evidence are
+   separate pending gates. These changes retain disabled BlindMatch activation.
+3. Reconcile #176's specifications before generation/integration. Its 144
+   module YAML changes leave the generated registry stale, but regeneration
+   alone does not resolve changed `preference_mirror/v1` and
+   `channel_consent/v1` payloads or unsupported older-client rollback claims.
+   Preserve current v1 signatures/backups; explicitly version/defer breaking
+   proposals, map repaired flow gaps to source evidence, then regenerate and
+   qualify. The old 48-blocker/86-major ledger is unreconciled, not a verified
+   count of current runtime vulnerabilities.
+4. Continue the broader priority register below only with its stated policy,
+   migration and hardware prerequisites. #8 remains selective historical
+   reference. No release-readiness percentage is inferred from specifications.
+
+## Historical continuation — November 27, 2026
 
 The current inspected main is `39cb2c7e35778ea74d8c30935f9a07b41a483262`,
 after normal integration of record-incarnation #162 and blocked-open #163.

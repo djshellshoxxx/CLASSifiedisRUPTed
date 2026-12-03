@@ -89,7 +89,8 @@ async function fixture() {
   function select(index: number) { offered.value = local[index]!.cid; requested.value = remote[index]!; }
   select(0);
   const flush = async () => { for (const work of queued.splice(0)) await work(); };
-  return { local, remote, select, command, read, query, identity, download, message, view,
+  const offeredCids = () => offered.children.map(n => (n as NodeStub).value).filter(Boolean);
+  return { local, remote, select, command, read, query, identity, download, message, view, offeredCids,
     submit: () => nodes.find(n => n.tag === 'form')!.fire('submit'), flush,
     inputs: async () => await read('mutiny.alpha.inputs', {}) as BarterInputs,
   };
@@ -133,4 +134,24 @@ it('drops a queued want after the barter view is destroyed', async () => {
   await expect(f.flush()).rejects.toThrow('This vault is locked');
   expect(f.identity.sign).not.toHaveBeenCalled(); expect(f.download).not.toHaveBeenCalled();
   expect((await f.inputs()).wants).toEqual([]);
+});
+
+it('omits and refuses published items whose local public terms differ from their signed projection', async () => {
+  const f = await fixture();
+  const fields = { title: 'Item 0', description: 'An explicitly selected barter item', categoryId: '', condition: 'good' as const,
+    regionCell: 'c2b2q', barterOptIn: true, tags: [], locale: 'en' };
+  const current = async (id: string) => (await f.read('bazaar.listing.get', { listingId: id }) as { data: typeof fields }).data;
+  fields.categoryId = (await current(f.local[0]!.id)).categoryId;
+  await f.command('bazaar.listing.edit', { ...fields, listingId: f.local[0]!.id, value: { amount: '1', currency: 'CAD' }, expectedRevision: 2 });
+  await f.command('bazaar.listing.edit', { ...fields, title: 'Item 1', listingId: f.local[1]!.id, privateNotes: 'private-only', expectedRevision: 2 });
+  expect((await f.inputs()).unsentListingIds).toEqual([f.local[0]!.id]);
+  await f.view.refresh();
+  expect(f.offeredCids()).toEqual([f.local[1]!.cid]);
+  vi.mocked(f.identity.sign).mockClear();
+  f.select(0); f.submit();
+  await expect(f.flush()).rejects.toThrow('Choose currently published own and peer items.');
+  expect(f.identity.sign).not.toHaveBeenCalled(); expect(f.download).not.toHaveBeenCalled();
+  f.select(1); f.submit(); await f.flush();
+  const envelope = await verifyEnvelope(f.download.mock.calls[0]![1], { expectedType: WANT_TYPE, expectedAuthor: f.identity.principal });
+  expect(envelope.payload).toMatchObject({ offeringListingCid: f.local[1]!.cid });
 });

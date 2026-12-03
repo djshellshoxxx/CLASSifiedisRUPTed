@@ -1,4 +1,5 @@
 import { appError, canonicalJson, defineErrors, defineEvent, defineQuery, defineRepo, err, ok, sha256Hex, timestamp, uuidv7, z, type CommandContext, type QueryContext, type StoredRecord } from '@classrup/kernel';
+import { publicListingSchema } from '@classrup/discovery';
 import { listingRepo, listingSchema, type Listing } from './model.ts';
 
 export const publicEditFields = ['title', 'description', 'categoryId', 'condition', 'tags', 'locale', 'regionCell', 'barterOptIn', 'value'] as const;
@@ -23,6 +24,17 @@ const edited = defineEvent('bazaar.listing.edited', 1, 'P1', z.strictObject({ li
 
 export function changedPublicFields(before: Listing, after: Listing): Array<typeof publicEditFields[number]> {
   return publicEditFields.filter(field => canonicalJson(before[field]) !== canonicalJson(after[field]));
+}
+/**
+ * Public fields whose vault value differs from a signed listing projection. Barter and reservations identify an item by
+ * its publication CID, so any difference means that CID no longer describes what the owner holds locally. Private-only
+ * edits never count; an unparsable projection reports every field so callers fail closed.
+ */
+export function unsentPublicFields(listing: Listing, signedPayload: unknown): Array<typeof publicEditFields[number]> {
+  const signed = publicListingSchema.safeParse(signedPayload);
+  if (!signed.success) return [...publicEditFields];
+  const projected: Record<string, unknown> = signed.data;
+  return publicEditFields.filter(field => canonicalJson(listing[field]) !== canonicalJson(projected[field]));
 }
 function snapshot(data: Listing) {
   const { privateNotes: _notes, status: _status, onHand: _onHand, publicationCid: _cid, expiresAt: _expiry, ...publicData } = data;

@@ -7,7 +7,8 @@ import { publicListingSchema, tombstoneSchema, type PublicListingProjection, typ
 import { fields, listingSchema, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
 export { listingSchema, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
 
-import { changedPublicFields, listingHistoryDefinitions, recordListingRevision } from './history.ts';
+import { listingHistoryDefinitions, recordListingRevision, changedPublicFields, unsentPublicFields } from './history.ts';
+export { unsentPublicFields } from './history.ts';
 export { listingRevisionRepo, listingRevisionSchema, listingRevisionId, validateListingRevision, type ListingRevision } from './history.ts';
 
 const holdChanged = defineEvent('bazaar.inventory.changed', 1, 'P2', z.strictObject({ listingId: z.string(), state: z.enum(['active', 'released']) }));
@@ -170,6 +171,9 @@ export function bazaarDefinitions(options: BazaarOptions) {
       if (r.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
       const expiry = Date.parse(input.expiresAt);
       if (r.data.status !== 'published' || !r.data.barterOptIn || r.data.onHand !== 1 || expiry <= ctx.clock.now() || expiry > ctx.clock.now() + 30 * 86400000 || expiry > Date.parse(r.data.expiresAt ?? '') || held(ctx, r.id)) return err(appError('CONFLICT_STATE'));
+      // A hold must not promise terms the signed projection no longer states; unsent local edits wait for re-publication.
+      const projection = r.data.publicationCid ? ctx.tx.repo(publicationRepo).get(r.data.publicationCid) : undefined;
+      if (!projection || projection.data.listingId !== r.id || unsentPublicFields(r.data, projection.data.envelope['payload']).length) return err(appError('CONFLICT_STATE'));
       const payload = { subjectId: input.subjectId, revisionHash: input.revisionHash, giverId: r.data.ownerId, itemId: r.id, expiresAt: input.expiresAt, holdId: input.holdId };
       const signed = await sign('classrup.alpha.reservation/v1', payload, 1, r.data.ownerId, null);
       if (!signed.ok) return signed;

@@ -4,7 +4,7 @@ import { createTestKernel } from '@classrup/kernel/testing';
 import { createIdentity, type UnlockedIdentity } from '@classrup/identity';
 import { signEnvelope, verifyEnvelope } from '@classrup/federation';
 import { discoveryDefinitions } from '@classrup/discovery';
-import { bazaarDefinitions, releaseSubjectReservations, validateListingRevision, listingRevisionRepo, archiveRecordRepo } from './index.ts';
+import { bazaarDefinitions, releaseSubjectReservations, validateListingRevision, listingRevisionRepo, archiveRecordRepo, unsentPublicFields } from './index.ts';
 
 let identity: UnlockedIdentity;
 beforeAll(async () => { identity = (await createIdentity('correct horse battery staple')).identity; });
@@ -320,6 +320,28 @@ describe('verified retained discovery', () => {
     const edited = k.events.filter(event => event.type === 'bazaar.listing.edited');
     expect(edited.map(event => (event.payload as { material: boolean; status: string })).map(p => [p.material, p.status])).toEqual([[false, 'published'], [true, 'published']]);
     expect(JSON.stringify(edited)).not.toContain('Road bicycle');
+    const listing = await k.ask('bazaar.listing.get', { listingId: input.listingId }, { actor });
+    const data = listing.ok ? (listing.value.value as { data: Parameters<typeof unsentPublicFields>[0] }).data : undefined;
+    const signedPayload = (await verifyEnvelope(first.envelope, { now: k.clock.now() })).payload;
+    expect(data && unsentPublicFields(data, signedPayload)).toEqual(['title', 'value']);
+    expect(data && unsentPublicFields({ ...data, title: 'Mountain bicycle', value: input.value, privateNotes: 'x' }, signedPayload)).toEqual([]);
+    expect(data && unsentPublicFields(data, { title: 'not a projection' })).toHaveLength(9);
+    const events = [...k.events];
+    const reserve = await cmd('bazaar.inventory.reserve', { listingId: input.listingId, expectedRevision: 5, holdId: k.ids.next(), subjectId: k.ids.next(),
+      revisionHash: 'sha256-immutable-proposal', expiresAt: new Date(k.clock.now() + 1000).toISOString() });
+    expect(!reserve.ok && reserve.error.code).toBe('CONFLICT_STATE');
+    expect(k.events).toEqual(events); expect(signs()).toBe(signed);
+  });
+
+  it('keeps reservations available after private-only edits to a published listing', async () => {
+    const { k, input, cmd } = setup();
+    const { kind: _kind, ...edit } = input;
+    await cmd('bazaar.listing.create', input);
+    await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 1 });
+    expect((await cmd('bazaar.listing.edit', { ...edit, privateNotes: 'private-only', expectedRevision: 2 })).ok).toBe(true);
+    const reserve = await cmd('bazaar.inventory.reserve', { listingId: input.listingId, expectedRevision: 3, holdId: k.ids.next(), subjectId: k.ids.next(),
+      revisionHash: 'sha256-immutable-proposal', expiresAt: new Date(k.clock.now() + 1000).toISOString() });
+    expect(reserve.ok).toBe(true);
   });
 
   it('refuses published edits under a hold, on a stale revision, and from the exact expiry instant without signing', async () => {
@@ -342,7 +364,7 @@ describe('verified retained discovery', () => {
     expect((await cmd('bazaar.listing.edit', { ...edit, privateNotes: 'last-millisecond', expectedRevision: 2 })).ok).toBe(true);
     const live = await stored(); const liveEvents = [...k.events];
     k.clock.advance(1);
-    for (const patch of [{ title: 'Expired bicycle' }, { privateNotes: 'expired-private-canary' }, {}]) {
+    for (const patch of [{ title: 'Expired bicycle' }, { privateNotes: 'expired-private-canary' }, { privateNotes: 'last-millisecond' }]) {
       const expired = await cmd('bazaar.listing.edit', { ...edit, ...patch, expectedRevision: 3 });
       expect(!expired.ok && expired.error.code).toBe('CONFLICT_STATE');
     }

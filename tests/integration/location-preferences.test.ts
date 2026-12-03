@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { allowAllAuthz, createBus, createFakeClock, createRegistry, createUuidV7Generator, type Bus } from '../../packages/kernel/src/index.ts';
-import { locationBackupCodecs, locationDefinitions, locationSettingRepo, type LocationSetting } from '../../packages/discovery/src/index.ts';
+import { allowAllAuthz, createBus, createFakeClock, createRegistry, createUuidV7Generator, z, type Bus } from '../../packages/kernel/src/index.ts';
+import { locationBackupCodecs, locationDefinitions, locationSettingRepo, publicLocationCell, type LocationSetting, type LocationView } from '../../packages/discovery/src/index.ts';
 import { backupCodec, openVault, type UnlockedVault } from '../../packages/vault/src/index.ts';
 import { mountLocationPreferences, requestCoarsePosition } from '../../apps/pwa/src/location-preferences.ts';
 import { createActionQueue } from '../../apps/pwa/src/action-queue.ts';
+import { createTestKernel } from '../../packages/kernel/src/testing/index.ts';
 import { NodeStub } from '../support/node-stub.ts';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -88,8 +89,18 @@ function mount(geolocation?: Pick<Geolocation, 'getCurrentPosition'>) {
   const nodes: NodeStub[] = [];
   vi.stubGlobal('document', { createElement(tag: string) { const n = new NodeStub(tag); nodes.push(n); return n; } });
   const queue = createActionQueue(); const tasks: Promise<void>[] = [];
-  const command = vi.fn(async (_name: string, _input: unknown) => undefined);
-  const query = vi.fn(async (_name: string, _input: unknown): Promise<unknown> => ({ publicLevel: 'L1', homeCell5: 'u4pru', publicCell: 'u4pr', revision: 1 }));
+  let current: LocationView = { settingId: '0195aaaa-0000-7000-8000-000000000001', publicLevel: 'L1', homeCell5: 'u4pru', publicCell: 'u4pr', revision: 1 };
+  const command = vi.fn(async (name: string, input: unknown): Promise<unknown> => {
+    const change = z.object({ expectedRevision: z.int(), cell5: z.string().optional(), publicLevel: z.enum(['L0', 'L1', 'L2']).optional() }).parse(input);
+    const next = { settingId: current.settingId, revision: change.expectedRevision + 1,
+      publicLevel: name === 'discovery.location.clear_home' ? 'L0' as const : change.publicLevel ?? 'L0',
+      ...(name !== 'discovery.location.clear_home' && change.cell5 ? { homeCell5: change.cell5 } : {}) };
+    const publicCell = publicLocationCell(next);
+    current = { ...next, ...(publicCell ? { publicCell } : {}) };
+    const { homeCell5: _private, ...receipt } = current;
+    return receipt;
+  });
+  const query = vi.fn(async (_name: string, _input: unknown): Promise<unknown> => structuredClone(current));
   const message = vi.fn(); const applyToListing = vi.fn(); const applyToSearch = vi.fn(); const container = new NodeStub('section');
   const ui = mountLocationPreferences({ container: container as unknown as HTMLElement, command, query, message, applyToListing, applyToSearch, ...(geolocation ? { geolocation } : {}),
     action(fn) { const task = queue(fn); tasks.push(task); return task; } });
@@ -162,7 +173,9 @@ it('preserves edits made during a save and refreshes the revision used by the ne
   const form = f.nodes.find(n => n.tag === 'form')!;
   home.value = 'c2b2q'; home.fire('input');
   let finishSave!: () => void;
-  f.command.mockImplementationOnce(() => new Promise<undefined>(resolve => { finishSave = () => resolve(undefined); }));
+  const wait = new Promise<void>(resolve => { finishSave = resolve; });
+  const save = f.command.getMockImplementation()!;
+  f.command.mockImplementationOnce(async (name, input) => { const receipt = await save(name, input); await wait; return receipt; });
   f.query.mockResolvedValueOnce({ publicLevel: 'L1', homeCell5: 'c2b2q', publicCell: 'c2b2', revision: 2 });
   form.fire('submit'); await Promise.resolve();
   home.value = 'dr5ru'; home.fire('input'); finishSave(); await Promise.all(f.tasks);
@@ -177,7 +190,9 @@ it('saves a second queued edit against the revision from the first save', async 
   const home = f.nodes.find(n => n.id === 'location-home-cell')!;
   const form = f.nodes.find(n => n.tag === 'form')!;
   let finishFirst!: () => void;
-  f.command.mockImplementationOnce(() => new Promise<undefined>(resolve => { finishFirst = () => resolve(undefined); }));
+  const wait = new Promise<void>(resolve => { finishFirst = resolve; });
+  const save = f.command.getMockImplementation()!;
+  f.command.mockImplementationOnce(async (name, input) => { const receipt = await save(name, input); await wait; return receipt; });
   f.query.mockResolvedValueOnce({ publicLevel: 'L1', homeCell5: 'c2b2q', publicCell: 'c2b2', revision: 2 });
   home.value = 'c2b2q'; home.fire('input'); form.fire('submit'); await Promise.resolve();
   home.value = 'dr5ru'; home.fire('input'); form.fire('submit');
@@ -185,4 +200,154 @@ it('saves a second queued edit against the revision from the first save', async 
   expect(f.command).toHaveBeenNthCalledWith(1, 'discovery.location.set_home', expect.objectContaining({ cell5: 'c2b2q', expectedRevision: 1 }));
   expect(f.command).toHaveBeenNthCalledWith(2, 'discovery.location.set_home', expect.objectContaining({ cell5: 'dr5ru', expectedRevision: 2 }));
   f.ui.destroy();
+});
+
+async function locationFixture() {
+  const k = createTestKernel(); const actor = k.user();
+  if (actor.kind !== 'user') throw new Error('Expected a local area owner');
+  k.registry.add(...locationDefinitions({ localPrincipal: () => actor.id }).all);
+  const dispatch = async (name: string, input: unknown) => {
+    const result = await k.cmd(name, input, { actor, tenantId: actor.id });
+    if (!result.ok) throw new Error(result.error.code);
+    return result.value.value;
+  };
+  const query = async (name: string, input: unknown) => {
+    const result = await k.ask(name, input, { actor, tenantId: actor.id });
+    if (!result.ok) throw new Error(result.error.code);
+    return result.value.value;
+  };
+  await dispatch('discovery.location.set_home', { cell5: 'u4pru', publicLevel: 'L2', entryMode: 'map_tile', expectedRevision: 0 });
+  const f = mount(); f.command.mockImplementation(dispatch); f.query.mockImplementation(query);
+  await f.ui.refresh();
+  const field = (id: string) => f.nodes.find(node => node.id === id)!;
+  return { ...f, dispatch, read: () => query('discovery.location.get_own', { includeHomeCell: true }), field,
+    edit(home: string, level = 'L2') {
+      field('location-home-cell').value = home; field('location-home-cell').fire('input');
+      field('location-public-level').value = level; field('location-public-level').fire('change');
+    },
+    submit() { f.nodes.find(node => node.tag === 'form')!.fire('submit'); },
+    flush: () => Promise.all(f.tasks.splice(0)),
+    async close() { f.ui.destroy(); await k.storage.close(); },
+  };
+}
+
+it('revokes cleared area copy actions when the post-commit location refresh fails', async () => {
+  const f = await locationFixture();
+  try {
+    expect(f.field('location-use-listing').hidden).toBe(false);
+    expect(f.field('location-use-search').hidden).toBe(false);
+    f.query.mockRejectedValueOnce(new Error('Area refresh unavailable'));
+    f.field('location-clear').click(); await expect(f.flush()).rejects.toThrow('Area refresh unavailable');
+    expect(await f.read()).toMatchObject({ publicLevel: 'L0', revision: 2 });
+    expect(await f.command.mock.results[0]!.value).not.toHaveProperty('homeCell5');
+    expect(f.field('location-use-listing').hidden).toBe(true);
+    expect(f.field('location-use-search').hidden).toBe(true);
+    expect(f.field('location-home-cell').value).toBe('');
+    f.field('location-use-listing').click(); f.field('location-use-search').click(); await f.flush();
+    expect(f.applyToListing).not.toHaveBeenCalled(); expect(f.applyToSearch).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it('uses a committed location revision for the next save after its refresh failed', async () => {
+  const f = await locationFixture();
+  try {
+    f.query.mockRejectedValueOnce(new Error('Area refresh unavailable'));
+    f.edit('c2b2q', 'L1'); f.submit(); await expect(f.flush()).rejects.toThrow('Area refresh unavailable');
+    expect(await f.read()).toMatchObject({ homeCell5: 'c2b2q', publicLevel: 'L1', publicCell: 'c2b2', revision: 2 });
+    expect(await f.command.mock.results[0]!.value).not.toHaveProperty('homeCell5');
+    f.edit('dr5ru'); f.submit(); await expect(f.flush()).resolves.toBeDefined();
+    expect(f.command).toHaveBeenLastCalledWith('discovery.location.set_home', expect.objectContaining({ cell5: 'dr5ru', expectedRevision: 2 }));
+    expect(await f.read()).toMatchObject({ homeCell5: 'dr5ru', revision: 3 });
+  } finally { await f.close(); }
+});
+
+it('preserves a newer area draft typed after clear was accepted behind another action', async () => {
+  const f = await locationFixture();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const blocked = f.queue(() => wait);
+  try {
+    f.field('location-clear').click();
+    f.edit('c2b2q', 'L1');
+    release(); await blocked; await f.flush();
+    expect(await f.read()).toMatchObject({ publicLevel: 'L0', revision: 2 });
+    expect(f.field('location-home-cell').value).toBe('c2b2q');
+    expect(f.field('location-public-level').value).toBe('L1');
+    expect(f.field('location-use-listing').hidden).toBe(true);
+    expect(f.field('location-use-search').hidden).toBe(true);
+    f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('discovery.location.set_home', expect.objectContaining({ cell5: 'c2b2q', expectedRevision: 2 }));
+  } finally { release(); await f.close(); }
+});
+
+it.each(['save', 'clear'] as const)('preserves a newer private area draft when a committed %s cannot refresh', async action => {
+  const f = await locationFixture();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let committed = false;
+  f.command.mockImplementationOnce(async (name, input) => {
+    const receipt = await f.dispatch(name, input); committed = true; await wait; return receipt;
+  });
+  try {
+    f.query.mockRejectedValueOnce(new Error('Area refresh unavailable'));
+    if (action === 'save') { f.edit('c2b2q', 'L1'); f.submit(); }
+    else f.field('location-clear').click();
+    await vi.waitFor(() => expect(committed).toBe(true));
+    f.edit('dr5ru', 'L0'); release(); await expect(f.flush()).rejects.toThrow('Area refresh unavailable');
+    expect(f.field('location-home-cell').value).toBe('dr5ru');
+    expect(f.field('location-public-level').value).toBe('L0');
+    expect(f.field('location-use-listing').hidden).toBe(true); expect(f.field('location-use-search').hidden).toBe(true);
+    expect(await f.command.mock.results[0]!.value).not.toHaveProperty('homeCell5');
+    expect(await f.read()).toMatchObject({ publicLevel: action === 'save' ? 'L1' : 'L0', revision: 2 });
+    f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('discovery.location.set_home', expect.objectContaining({ cell5: 'dr5ru', publicLevel: 'L0', expectedRevision: 2 }));
+    expect(f.field('location-use-listing').hidden).toBe(true);
+    f.field('location-use-search').click(); await f.flush();
+    expect(f.applyToSearch).toHaveBeenCalledExactlyOnceWith('dr5ru');
+  } finally { release(); await f.close(); }
+});
+
+it('accepts an unchanged public receipt for a genuine location no-op', async () => {
+  const f = await locationFixture();
+  try {
+    f.query.mockRejectedValueOnce(new Error('Area refresh unavailable'));
+    f.submit(); await expect(f.flush()).rejects.toThrow('Area refresh unavailable');
+    expect(await f.command.mock.results[0]!.value).toMatchObject({ revision: 1, publicLevel: 'L2', publicCell: 'u4pru' });
+    expect(f.field('location-home-cell').value).toBe('u4pru');
+    f.edit('c2b2q', 'L1'); f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('discovery.location.set_home', expect.objectContaining({ expectedRevision: 1 }));
+  } finally { await f.close(); }
+});
+
+it.each([
+  { settingId: '0195aaaa-0000-7000-8000-000000000009' }, { revision: 1 }, { revision: 3 },
+  { publicLevel: 'L2', publicCell: 'u4pru' }, { homeCell5: 'u4pru' }, { latitude: 57.64911 },
+])('rejects an invalid clear receipt %j and withholds stale saved-area copy actions', async invalid => {
+  const f = await locationFixture();
+  try {
+    const before = z.object({ settingId: z.string() }).parse(await f.read());
+    f.command.mockResolvedValueOnce({ settingId: before.settingId, revision: 2, publicLevel: 'L0', ...invalid });
+    f.field('location-clear').click(); await expect(f.flush()).rejects.toThrow('does not match');
+    expect(f.field('location-use-listing').hidden).toBe(true); expect(f.field('location-use-search').hidden).toBe(true);
+    f.field('location-use-listing').click(); f.field('location-use-search').click(); await f.flush();
+    expect(f.applyToListing).not.toHaveBeenCalled(); expect(f.applyToSearch).not.toHaveBeenCalled();
+    f.edit('c2b2q', 'L1'); f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('discovery.location.set_home', expect.objectContaining({ expectedRevision: 1 }));
+  } finally { await f.close(); }
+});
+
+it('ignores a committed location receipt after its view is destroyed', async () => {
+  const f = await locationFixture();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let committed = false;
+  f.command.mockImplementationOnce(async (name, input) => {
+    const receipt = await f.dispatch(name, input); committed = true; await wait; return receipt;
+  });
+  try {
+    f.edit('c2b2q', 'L1'); f.submit(); await vi.waitFor(() => expect(committed).toBe(true));
+    f.ui.destroy(); f.query.mockClear(); release(); await f.flush();
+    expect(f.container.children).toEqual([]); expect(f.field('location-home-cell').value).toBe('');
+    expect(f.query).not.toHaveBeenCalled(); expect(f.message).not.toHaveBeenCalled();
+  } finally { release(); await f.close(); }
 });

@@ -7,6 +7,10 @@ real app at `app/`. It includes a short walkthrough with fictional data. Its
 illustrative listing is an example; visitors start with their own empty vault.
 This deployment is an evaluation demo, not production release qualification.
 
+The landing page uses the app's Circuit Drift Labs palette and official inline
+mark, with a direct hub link that remains visible on narrow screens. The mark,
+styles and system fonts need no external asset requests.
+
 ## What visitors can try
 
 Create a new demonstration vault with a passphrase of at least 12 characters,

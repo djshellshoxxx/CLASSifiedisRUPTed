@@ -19,12 +19,16 @@ test('Pages subpath serves the real vault, signed listing, persistence and scope
   await page.goto('./');
   await expect(page).toHaveTitle(/ClassRupted Demo/);
   await expect(page.locator('.alpha-label')).toHaveText('Development alpha');
-  await expect(page.getByRole('link', { name: 'Circuit Drift Labs project hub' })).toHaveAttribute('href', 'https://djshellshoxxx.github.io/circuitdriftlabs/');
+  const hub = page.getByRole('link', { name: 'Circuit Drift Labs project hub' });
+  await expect(hub).toHaveAttribute('href', 'https://djshellshoxxx.github.io/circuitdriftlabs/');
+  await expect(hub).toHaveAttribute('rel', 'noreferrer');
+  await expect(hub.locator('svg')).toBeVisible();
   const screenshotDir = resolve('docs/assets');
   await mkdir(screenshotDir, { recursive: true });
   await page.screenshot({ path: resolve(screenshotDir, `classrupted-demo-${testInfo.project.name}.png`), fullPage: true });
   const initialViewport = page.viewportSize();
   await page.setViewportSize({ width: 320, height: 812 });
+  await expect(hub.locator('svg')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   if (initialViewport) await page.setViewportSize(initialViewport);
   await page.locator('a[href="./app/"]').first().click();

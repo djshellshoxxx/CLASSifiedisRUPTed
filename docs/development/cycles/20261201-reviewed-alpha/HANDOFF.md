@@ -20,6 +20,10 @@ retried. Keep #184 draft until every applicable gate passes, merge with the
 expected head, then verify actual main and reconcile #177/#179–#183 by ancestry.
 
 The second candidate reuses existing PR #185, held draft during qualification.
+Its first uploaded head was `43a4b541203caa5afb42d7bf697849c41cbfa2d9`, tree
+`eaf92ad79c8c2519252a7cce217d1d219e66d90c`; its prospective merge `2d90fac5`
+had the same tree. Alpha `47025323302`, CLI `47025323332` and Pages
+`47025323366` were all queued before the following reviewed continuation.
 It combines the existing demo with reviewed local branding `62728aa7`, prepared
 qualification successor `460ade0`, and listing-save repair `eff8f0bb` plus its
 type-narrowing correction `cc7814b3`. Local source commits may receive different
@@ -31,11 +35,31 @@ and domain commands. The qualification follow-up measures adapter drain and
 reopen separately and selects all engines for BlindMatch/qualification changes.
 BlindMatch's production gate remains false.
 
+A third bounded engineering cycle reproduced notification draft loss with two
+failing real-command tests. The independently reviewed repair is local commit
+`3188f963874b9cb7675d047a5be1e8877ce69c09`, tree
+`aca676d32bf8575e00483abefdb0ec14d9f3c451`, directly above published `43a4b541`.
+It preserves unsaved checkbox choices through command-triggered inbox refresh,
+queued saves and pending resets. Validated receipts advance committed revision
+and reset value even if the subsequent refresh fails. V1 notification contracts,
+security defaults and external delivery behavior stay unchanged. The new full-PWA
+browser case checks native input, unrelated command synchronization, lock discard
+and explicitly saved persistence; native execution is still required.
+
 Combined local verification passes typecheck, strict registry/build, packaging
-11 public files, 21 editor tests, 24 focused planner/packaging tests and the
-synthetic device-page build. Native browser execution is unavailable locally;
+11 public files, 40 editor/notification tests and 24 focused planner/packaging
+tests. The earlier synthetic device-page build also passed before the isolated
+notification delta. A fresh compiler attempt exited 1 without output while the
+shared workspace was 100% full; after removing only completed clean worktrees,
+the combined retry passed. Native browser execution is unavailable locally;
 fresh hosted Alpha/CLI/Pages checks must qualify the final tree. Existing PNGs
 are explicitly historical. Read QUALIFICATION.md for failed/blocked attempts.
+
+All three implementation/review workers have completed their bounded tasks;
+the coordinator owns publication and gate monitoring. No additional remote
+branch or PR was created. Keep using the current #184/#185 heads with explicit
+expected-head guards; a queued run is not a passed gate. Local source commit
+IDs may differ from the immutable GitHub upload, so verify its complete tree.
 
 Next worker: refresh live refs and checks before any write; reuse these existing
 branches. Finish #184 and actual-main verification, then qualify and integrate

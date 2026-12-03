@@ -1,0 +1,6 @@
+{
+  "command": "corepack pnpm typecheck",
+  "exit_code": 1,
+  "output_bytes": 0,
+  "observed_environment": "Shared /workspace at 100% with 0 available bytes immediately after failure; no compiler output. Completed clean worktrees removed before retry."
+}

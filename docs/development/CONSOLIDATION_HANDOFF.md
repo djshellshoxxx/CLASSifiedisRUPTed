@@ -11,9 +11,10 @@ journeys. The final macOS Node 24 CLI job required an installation-only retry;
 integration still requires its successful result and an unchanged source.
 
 The next complete candidate reuses PR #185 for the demo, official CDL branding,
-the reviewed qualification-measurement/CI-selector follow-up and a newly fixed
-listing-editor save race. Combined local typecheck, build/package, 21 editor
-tests and 24 focused tooling tests pass. Fresh hosted combined qualification
+the reviewed qualification-measurement/CI-selector follow-up and newly fixed
+listing-editor and notification-preference draft-loss races. Combined local
+typecheck, build/package, 40 editor/notification tests and 24 focused tooling
+tests pass. Fresh hosted combined qualification
 and actual-main checks remain gates. No new branch or PR is required.
 The dated records below retain their original scope and outcomes.
 

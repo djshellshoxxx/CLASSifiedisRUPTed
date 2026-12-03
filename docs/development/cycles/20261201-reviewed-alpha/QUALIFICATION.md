@@ -65,6 +65,37 @@ tree. Independent reviews are engineering evidence, not formal GitHub-account
 approvals. Actual-main verification, live demo deployment, refreshed screenshots,
 physical devices and human accessibility are separately reported gates.
 
+### Notification continuation on the same PR
+
+The first #185 upload was `43a4b541203caa5afb42d7bf697849c41cbfa2d9`, tree
+`eaf92ad79c8c2519252a7cce217d1d219e66d90c`. GitHub's prospective merge
+`2d90fac517fac752fcbc9683a3a814f73ad3b395` had that same tree and expected
+main/head parents. Its three workflow runs were still queued when the next
+bounded repair was ready; no result is claimed for that superseded source.
+
+Notification repair `3188f963874b9cb7675d047a5be1e8877ce69c09`, tree
+`aca676d32bf8575e00483abefdb0ec14d9f3c451`, directly extends that upload.
+Original runtime reproduces **two failures and four passes**: unrelated inbox
+refresh and delayed preference receipt overwrite newer unsaved choices.
+Independent review found and repaired the additional reset-success/refresh-
+failure display case. The final lifecycle suite passes **19/19**, independently
+rerun with the same result. It covers queued saves, cancelled/confirmed resets,
+rejected commands, failed refreshes, invalid receipts and destroyed views.
+
+The coordinator's combined retry passes full typecheck, production/Pages build
+with all 11 public files, **40/40 editor/notification tests**, and **24/24
+planner/packaging tests**. These selected counts overlap earlier results and
+are not added to the first candidate's full-suite total. One preceding combined
+typecheck attempt exited 1 with zero output while `/workspace` had no free
+space. Only completed clean worktrees and their reproducible output were removed;
+the retry succeeded without source or test changes. Its failure receipt remains
+in `evidence/20261202-notification-diskfull.json`.
+
+The new native notification journey uses the actual PWA command synchronization
+path and original CSP. Separate reviewers approved source and browser fixture;
+browser execution remains pending. The latest PR head's fresh Alpha/CLI/Pages
+runs and exact merge tree must be checked before ordinary integration.
+
 ## Historical December 1 receipt (America/Vancouver)
 
 ## Exact product source

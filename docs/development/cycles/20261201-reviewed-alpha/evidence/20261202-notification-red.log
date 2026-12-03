@@ -1,0 +1,53 @@
+
+ RUN  v5.1.0 /workspace/scratch/f4a899abcd21/classrup-review184
+
+ ❯ tests/integration/notification-lifecycle.test.ts (6 tests | 2 failed) 85ms
+   × keeps an unsaved notification preference through an unrelated inbox refresh 19ms
+   × keeps a newer notification preference while its earlier save receipt is pending 57ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/integration/notification-lifecycle.test.ts > keeps an unsaved notification preference through an unrelated inbox refresh
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ tests/integration/notification-lifecycle.test.ts:92:30
+     90|     expect(f.cycles.checked).toBe(true);
+     91|     f.edit(false); await f.inbox.refresh();
+     92|     expect(f.cycles.checked).toBe(false);
+       |                              ^
+     93|     f.submit(); await f.flush();
+     94|     expect(await f.query('notify.preference.get_matrix', {})).toMatchO…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/integration/notification-lifecycle.test.ts > keeps a newer notification preference while its earlier save receipt is pending
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ tests/integration/notification-lifecycle.test.ts:112:30
+    110|     await vi.waitFor(() => expect(committed).toBe(true));
+    111|     f.edit(true); release(); await f.flush();
+    112|     expect(f.cycles.checked).toBe(true);
+       |                              ^
+    113|     f.submit(); await f.flush();
+    114|     expect(f.command).toHaveBeenLastCalledWith('notify.preference.set'…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 4 passed (6)
+   Start at  19:14:25
+   Duration  590ms (transform 49%, import 30%, tests 21%, worker 1%)
+

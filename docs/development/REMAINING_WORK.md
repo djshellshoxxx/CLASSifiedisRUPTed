@@ -21,9 +21,10 @@ expected-head guards. No branch was deleted and unique historical work remains.
    normal integration, actual-main verification and donor reconciliation. Its
    fresh Alpha result is 1,207 domain and 153 browser passes.
 2. Complete current-source #185 qualification for the actual Pages app/demo,
-   official CDL branding, listing-editor asynchronous draft preservation and
-   the five-path device-measurement/CI-selection repair. Combined local static,
-   build and focused checks pass; browser, platform and deployment evidence are
+   official CDL branding, listing-editor and notification-preference draft
+   preservation, and the five-path device-measurement/CI-selection repair.
+   Combined local typecheck/build, 40 editor/notification tests and 24 focused
+   tooling tests pass; browser, platform and deployment evidence are
    separate pending gates. These changes retain disabled BlindMatch activation.
 3. Reconcile #176's specifications before generation/integration. Its 144
    module YAML changes leave the generated registry stale, but regeneration

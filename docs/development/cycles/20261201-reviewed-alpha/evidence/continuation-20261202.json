@@ -12,7 +12,9 @@
     "domain_passed": 1207,
     "browser_passed": 153,
     "cli_run": 47020367297,
-    "cli_last_gate": "Original macOS Node 24 job cancelled while installing dependencies; only that job rerun; outcome pending at checkpoint."
+    "cli_last_gate": "Original macOS Node 24 job cancelled while installing dependencies; only that job rerun; outcome pending at checkpoint.",
+    "cli_retry_job": 143972927390,
+    "cli_retry_last_observed": "queued; no executed steps"
   },
   "alpha_excerpts": [
     "2026-12-03T02:31:51.4796566Z HEAD is now at f18d256 Merge abe1654dfdee8118f4c24760234c6df17fe27ad3 into a36c69bba1b058e0cace943875d89d3ce299dc9d",
@@ -36,7 +38,13 @@
     "local_branding": "62728aa75932ce123b1f06d9fb145a48ae961bfd",
     "qualification": "460ade065358679d2e85eba9d3d907b59336813d",
     "local_editor": "eff8f0bb3511ffa6f87669801baa713275118ca8",
-    "local_type_correction": "cc7814b327879fe4e6b0eb261c8830949b6e0bf1"
+    "local_type_correction": "cc7814b327879fe4e6b0eb261c8830949b6e0bf1",
+    "uploaded_branding": "7b3d50687b8ef855ee0eceaabab2c4437a9d7a1c",
+    "uploaded_editor": "7160a9a24d7f2902dfac786bfe1a01e90a242ece",
+    "first_uploaded_combination": "43a4b541203caa5afb42d7bf697849c41cbfa2d9",
+    "first_uploaded_tree": "eaf92ad79c8c2519252a7cce217d1d219e66d90c",
+    "local_notification_repair": "3188f963874b9cb7675d047a5be1e8877ce69c09",
+    "notification_source_tree": "aca676d32bf8575e00483abefdb0ec14d9f3c451"
   },
   "combined_local": {
     "typecheck": "passed",
@@ -56,7 +64,55 @@
     "first_candidate": "No blocker after source/tree/ancestry review and bounded metrics probes.",
     "branding": "No blocker after canonical SVG/palette, privacy, mobile CSS and smoke-assertion review.",
     "qualification_followup": "No blocker; 19 actual planner tests passed.",
-    "editor": "Review found additional queued-submission race; repaired and negative-control tested; final 21 tests passed. Browser fixture reviewed and compiled."
+    "editor": "Review found additional queued-submission race; repaired and negative-control tested; final 21 tests passed. Browser fixture reviewed and compiled.",
+    "notification": "No remaining source or browser-test blocker; independent lifecycle rerun 19/19; native browser execution pending."
   },
-  "integration": "Not yet claimed at this checkpoint; retain draft until required exact-source hosted gates pass."
+  "integration": "Not yet claimed at this checkpoint; retain draft until required exact-source hosted gates pass.",
+  "notification_continuation": {
+    "original_runtime": {
+      "failed": 2,
+      "passed": 4,
+      "log": "20261202-notification-red.log"
+    },
+    "final_focused": {
+      "passed": 19,
+      "failed": 0,
+      "independent_rerun_passed": 19,
+      "log": "20261202-notification-green.log"
+    },
+    "combined_source": {
+      "typecheck": "passed",
+      "editor_notification_tests": {
+        "passed": 40,
+        "failed": 0
+      },
+      "build_pages": "passed; 11 public files",
+      "planner_packaging_tests": {
+        "passed": 24,
+        "failed": 0
+      }
+    },
+    "earlier_failed_attempt": {
+      "exit_code": 1,
+      "compiler_output_bytes": 0,
+      "receipt": "20261202-notification-diskfull.json"
+    },
+    "independent_review": "Source and full-PWA browser test approved; confirmed reset display after failed refresh repaired during review.",
+    "native_browser": "Added full-PWA journey; not run locally; current-source hosted execution required.",
+    "evidence_files": [
+      "20261202-notification-red.log",
+      "20261202-notification-green.log",
+      "20261202-notification-combined.log",
+      "20261202-notification-typecheck.log",
+      "20261202-notification-build-pages.log",
+      "20261202-notification-tooling.log",
+      "20261202-notification-diskfull.json"
+    ]
+  },
+  "first_uploaded_second_candidate_runs": {
+    "alpha": 47025323302,
+    "cli": 47025323332,
+    "pages": 47025323366,
+    "observed_status": "all queued before notification successor publication; not passing evidence"
+  }
 }

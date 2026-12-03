@@ -68,15 +68,35 @@ export function bazaarDefinitions(options: BazaarOptions) {
       .refine(input => !input.removeValue || input.value === undefined, { path: ['removeValue'], message: 'Remove or replace the declared value, not both.' }),
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
-      if ((found.value.data.status !== 'draft' && found.value.data.status !== 'unpublished') || held(ctx, input.listingId)) return err(appError('CONFLICT_STATE'));
+      const status = found.value.data.status;
+      // Holds bind a reviewed revision; changing it under a hold needs offer reconfirmation, which is not implemented.
+      if ((status !== 'draft' && status !== 'unpublished' && status !== 'published') || held(ctx, input.listingId)) return err(appError('CONFLICT_STATE'));
       if (!options.categoryAllowed(input.categoryId) || (found.value.data.kind !== 'wanted' && !input.condition)) return err(appError('PRECONDITION_FAILED'));
       const { listingId, expectedRevision, removeValue, value, ...data } = input;
       const next: Listing = { ...found.value.data, ...data };
       // Omission keeps the existing value; only explicit removal deletes it. Zero remains a value.
       if (removeValue) delete next.value;
       else if (value !== undefined) next.value = value;
+      let envelope: SignedEnvelope | undefined;
+      if (status === 'published' && changedPublicFields(found.value.data, next).length) {
+        // Public changes to a live listing are re-signed as the next statement in the subject chain, keeping the
+        // original expiry so editing cannot extend publication. Private-only edits never create a statement.
+        if (found.value.revision !== expectedRevision) return err(appError('CONFLICT_REVISION'));
+        const expiresAt = found.value.data.expiresAt;
+        if (!expiresAt || Date.parse(expiresAt) <= ctx.clock.now()) return err(appError('CONFLICT_STATE'));
+        let projection: PublicListingProjection;
+        try { projection = publicProjection({ ...found.value, data: next }, expiresAt, next.onHand === 1); } catch { return err(appError('VALIDATION_FAILED')); }
+        const signed = await sign('classrup.bazaar.listing/v1', projection, nextSeq(ctx, next.publicationCid), next.ownerId, next.publicationCid ?? null);
+        if (!signed.ok) return signed;
+        envelope = signed.value;
+        next.publicationCid = envelope.cid;
+      }
       const saved = ctx.tx.repo(listingRepo).put(listingId, next, { expectedRevision });
       if (!saved.ok) return saved;
+      if (envelope) {
+        const publication = ctx.tx.repo(publicationRepo).put(envelope.cid, { envelope, listingId }, { expectedRevision: 0 });
+        if (!publication.ok) return publication;
+      }
       const changedFields = changedPublicFields(found.value.data, saved.value.data);
       if (found.value.data.publicationCid && changedFields.length) {
         const revision = await recordListingRevision(ctx, saved.value, 'owner_edit', changedFields);

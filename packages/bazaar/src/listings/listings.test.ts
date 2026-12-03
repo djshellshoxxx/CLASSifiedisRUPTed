@@ -285,6 +285,68 @@ describe('verified retained discovery', () => {
     expect(k.events).toEqual(events);
   });
 
+  // PS-003-02 V03 + PS-003-01.R03: published edits re-sign in-chain, keep expiry, and mark material changes.
+  it('re-signs public edits of a published listing as the next chained statement that discovery accepts', async () => {
+    const { k, input, actor, cmd } = setup();
+    const { kind: _kind, ...edit } = input;
+    await cmd('bazaar.listing.create', input);
+    const published = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 1 });
+    if (!published.ok) throw new Error(published.error.code);
+    const first = (published.value.value as { envelope: { cid: string }; listing: { data: { expiresAt: string } } });
+    expect((await cmd('discovery.listing.retain', { envelope: first.envelope })).ok).toBe(true);
+    k.clock.advance(1000);
+    const renamed = await cmd('bazaar.listing.edit', { ...edit, title: 'Road bicycle', expectedRevision: 2 });
+    if (!renamed.ok) throw new Error(renamed.error.code);
+    const saved = renamed.value.value as { revision: number; data: { status: string; publicationCid: string; expiresAt: string } };
+    expect(saved).toMatchObject({ revision: 3, data: { status: 'published', expiresAt: first.listing.data.expiresAt } });
+    expect(saved.data.publicationCid).not.toBe(first.envelope.cid);
+    const current = await k.ask('bazaar.listing.publication', { listingId: input.listingId }, { actor });
+    if (!current.ok) throw new Error(current.error.code);
+    const envelope = (current.value.value as { envelope: unknown }).envelope;
+    const verified = await verifyEnvelope(envelope, { now: k.clock.now() });
+    expect(verified).toMatchObject({ seq: 2, prev: first.envelope.cid, cid: saved.data.publicationCid });
+    expect(verified.payload).toMatchObject({ title: 'Road bicycle', revision: 3, expiresAt: first.listing.data.expiresAt });
+    expect(JSON.stringify(envelope)).not.toContain('Never publish this');
+    expect((await cmd('discovery.listing.retain', { envelope })).ok).toBe(true);
+    const search = await k.ask('discovery.listing.search', { barterOnly: true }, { actor });
+    expect(JSON.stringify(search)).toContain('Road bicycle');
+    expect(JSON.stringify(search)).not.toContain('Mountain bicycle');
+
+    const repriced = await cmd('bazaar.listing.edit', { ...edit, title: 'Road bicycle', value: { amount: '9000', currency: 'CAD' }, expectedRevision: 3 });
+    expect(repriced.ok).toBe(true);
+    const history = await k.ask('bazaar.listing_revision.list', { listingId: input.listingId }, { actor });
+    const rows = history.ok ? (history.value.value as { items: Array<{ data: { revisionNo: number; material: boolean; wasPublic: boolean; changedFields: string[] } }> }).items : [];
+    expect(rows.map(row => [row.data.revisionNo, row.data.material, row.data.wasPublic, row.data.changedFields])).toEqual([
+      [4, true, true, ['value']], [3, false, true, ['title']], [2, false, true, []]]);
+    const edited = k.events.filter(event => event.type === 'bazaar.listing.edited');
+    expect(edited.map(event => (event.payload as { material: boolean; status: string })).map(p => [p.material, p.status])).toEqual([[false, 'published'], [true, 'published']]);
+
+    const privateOnly = await cmd('bazaar.listing.edit', { ...edit, title: 'Road bicycle', value: { amount: '9000', currency: 'CAD' }, privateNotes: 'still private', expectedRevision: 4 });
+    expect(privateOnly.ok && (privateOnly.value.value as { data: { publicationCid: string } }).data.publicationCid)
+      .toBe((repriced.ok && (repriced.value.value as { data: { publicationCid: string } }).data.publicationCid));
+  });
+
+  it('refuses published edits under an active hold, after expiry, or on a stale revision without signing', async () => {
+    const { k, input, cmd } = setup();
+    const { kind: _kind, ...edit } = input;
+    await cmd('bazaar.listing.create', input);
+    await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 1, expiryDays: 1 });
+    const before = [...k.events];
+    const stale = await cmd('bazaar.listing.edit', { ...edit, title: 'Stale bicycle', expectedRevision: 1 });
+    expect(!stale.ok && stale.error.code).toBe('CONFLICT_REVISION');
+    const hold = await cmd('bazaar.inventory.reserve', { listingId: input.listingId, expectedRevision: 2, holdId: k.ids.next(), subjectId: k.ids.next(),
+      revisionHash: 'sha256-immutable-proposal', expiresAt: new Date(k.clock.now() + 1000).toISOString() });
+    expect(hold.ok).toBe(true);
+    const held = [...k.events];
+    const underHold = await cmd('bazaar.listing.edit', { ...edit, value: { amount: '1', currency: 'CAD' }, expectedRevision: 2 });
+    expect(!underHold.ok && underHold.error.code).toBe('CONFLICT_STATE');
+    expect(k.events).toEqual(held);
+    k.clock.advance(86400001);
+    const expired = await cmd('bazaar.listing.edit', { ...edit, title: 'Expired bicycle', expectedRevision: 2 });
+    expect(!expired.ok && expired.error.code).toBe('CONFLICT_STATE');
+    expect(k.events.filter(event => !before.includes(event)).map(event => event.type)).toEqual(['bazaar.inventory.changed']);
+  });
+
   it('rejects corrupt snapshot hashes on list and get instead of showing them as evidence', async () => {
     const { k, input, actor, cmd } = setup();
     await cmd('bazaar.listing.create', input);

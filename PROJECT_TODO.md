@@ -30,7 +30,8 @@ Current evidence: [project status](docs/status/PROJECT_STATUS.md), [generated fe
 - [ ] Qualify money performance on its specified target; wire consent adapters, wording UI, backup validation and quarantine before enabling it in the PWA.
 - [ ] Complete remaining encrypted-storage load/rotation/recovery contracts after the implemented row-encryption and migration slice.
 - [ ] Finish canonical identity/device rotation, revocation and recovery contracts.
-- [ ] Finish published editing and material-change offer reconfirmation after the owner history slice; complete kind-specific terms, quantity/variant inventory and media workflows.
+- [x] Implement domain published editing: chained re-signing with fixed expiry, material-change revisions/events, and fail-closed refusal under holds or after expiry.
+- [ ] Expose published editing in the PWA and implement material-change offer reconfirmation; complete kind-specific terms, quantity/variant inventory and media workflows.
 - [ ] Implement purchase offers, negotiations, payment claims, settlement evidence and receipts.
 - [ ] Finish barter matching profiles, execution, handover and recovery beyond signed coordination evidence.
 - [ ] Implement private messaging, consent capture/revocation and safe-meetup workflows.

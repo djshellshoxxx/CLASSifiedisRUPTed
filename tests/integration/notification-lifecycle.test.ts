@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createActionQueue } from '../../apps/pwa/src/action-queue.ts';
 import { mountNotifications } from '../../apps/pwa/src/notifications.ts';
+import { createTestKernel } from '../../packages/kernel/src/testing/index.ts';
+import { localNotificationDefinitions } from '../../packages/notify/src/index.ts';
 import { NodeStub } from '../support/node-stub.ts';
 
 // Only event wiring and lifetime are under test here; browser journeys cover the real DOM.
@@ -12,8 +14,8 @@ function mount() {
   vi.stubGlobal('document', { createElement(tag: string) { const node = new NodeStub(tag); nodes.push(node); return node; } });
   const queue = createActionQueue();
   const tasks: Promise<void>[] = [];
-  const command = vi.fn(async () => undefined);
-  const query = vi.fn(async () => undefined);
+  const command = vi.fn(async (_name: string, _input: unknown): Promise<unknown> => undefined);
+  const query = vi.fn(async (_name: string, _input: unknown): Promise<unknown> => undefined);
   const synchronize = vi.fn(async () => undefined);
   const message = vi.fn();
   const container = new NodeStub('section');
@@ -52,4 +54,213 @@ it('runs explicit delivery recovery while the inbox remains active', async () =>
   await Promise.all(f.tasks);
   expect(f.synchronize).toHaveBeenCalledTimes(1);
   f.inbox.destroy();
+});
+
+async function preferencesFixture() {
+  const k = createTestKernel();
+  const actor = k.user();
+  if (actor.kind !== 'user') throw new Error('Expected a local preference owner');
+  k.registry.add(...localNotificationDefinitions({ localPrincipal: () => actor.id,
+    isBlocked: () => false, isThreadMuted: () => false }).all);
+  const f = mount();
+  const dispatch = async (name: string, input: unknown) => {
+    const result = await k.cmd(name, input, { actor });
+    if (!result.ok) throw new Error(result.error.code);
+    return result.value.value;
+  };
+  const query = async (name: string, input: unknown) => {
+    const result = await k.ask(name, input, { actor });
+    if (!result.ok) throw new Error(result.error.code);
+    return result.value.value;
+  };
+  f.command.mockImplementation(dispatch); f.query.mockImplementation(query);
+  f.nodes.find(node => node.id === 'notification-filter')!.value = 'unread';
+  await f.inbox.refresh();
+  const cycles = f.nodes.find(node => node.id === 'notify-cycles')!;
+  return { ...f, dispatch, read: query, cycles, principal: actor.id,
+    edit(enabled: boolean) { cycles.checked = enabled; cycles.fire('change'); },
+    submit() { f.nodes.find(node => node.tag === 'form')!.fire('submit'); },
+    flush: () => Promise.all(f.tasks.splice(0)),
+    async close() { f.inbox.destroy(); await k.storage.close(); },
+  };
+}
+
+it('keeps an unsaved notification preference through an unrelated inbox refresh', async () => {
+  const f = await preferencesFixture();
+  try {
+    expect(f.cycles.checked).toBe(true);
+    f.edit(false); await f.inbox.refresh();
+    expect(f.cycles.checked).toBe(false);
+    f.submit(); await f.flush();
+    expect(await f.query('notify.preference.get_matrix', {})).toMatchObject({
+      cells: expect.arrayContaining([expect.objectContaining({ category: 'cycles', inApp: false, revision: 2 })]),
+    });
+  } finally { await f.close(); }
+});
+
+it('keeps a newer notification preference while its earlier save receipt is pending', async () => {
+  const f = await preferencesFixture();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let committed = false;
+  f.command.mockImplementationOnce(async (name, input) => {
+    const result = await f.dispatch(name, input); committed = true; await wait; return result;
+  });
+  try {
+    f.edit(false); f.submit();
+    await vi.waitFor(() => expect(committed).toBe(true));
+    f.edit(true); release(); await f.flush();
+    expect(f.cycles.checked).toBe(true);
+    f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', {
+      cells: [{ category: 'cycles', inApp: true, expectedRevision: 2 }],
+    });
+    expect(await f.query('notify.preference.get_matrix', {})).toMatchObject({
+      cells: expect.arrayContaining([expect.objectContaining({ category: 'cycles', inApp: true, revision: 3 })]),
+    });
+  } finally { release(); await f.close(); }
+});
+
+it('preserves a checkbox edit made after a background matrix read started', async () => {
+  const f = await preferencesFixture();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let reading = false;
+  f.query.mockImplementation(async (name, input) => {
+    const result = await f.read(name, input);
+    if (name === 'notify.preference.get_matrix') { reading = true; await wait; }
+    return result;
+  });
+  try {
+    const pending = f.inbox.refresh();
+    await vi.waitFor(() => expect(reading).toBe(true));
+    f.edit(false); release(); await pending;
+    expect(f.cycles.checked).toBe(false);
+  } finally { release(); await f.close(); }
+});
+
+it('serializes captured notification preferences against their latest committed revision', async () => {
+  const f = await preferencesFixture();
+  try {
+    f.edit(false); f.submit(); f.edit(true); f.submit(); await f.flush();
+    expect(f.command).toHaveBeenNthCalledWith(1, 'notify.preference.set', { cells: [{ category: 'cycles', inApp: false, expectedRevision: 1 }] });
+    expect(f.command).toHaveBeenNthCalledWith(2, 'notify.preference.set', { cells: [{ category: 'cycles', inApp: true, expectedRevision: 2 }] });
+    expect(f.cycles.checked).toBe(true);
+  } finally { await f.close(); }
+});
+
+it('preserves a cancelled reset draft and applies a confirmed reset without newer edits', async () => {
+  const f = await preferencesFixture();
+  const confirm = vi.fn(() => false); vi.stubGlobal('confirm', confirm);
+  const reset = f.nodes.find(node => node.textContent === 'Reset notification preferences to defaults')!;
+  try {
+    f.edit(false); reset.click(); await f.flush();
+    expect(f.cycles.checked).toBe(false); expect(f.command).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true); reset.click(); await f.flush();
+    expect(f.cycles.checked).toBe(true);
+    expect(f.command).toHaveBeenCalledExactlyOnceWith('notify.preference.reset', { confirm: true });
+  } finally { await f.close(); }
+});
+
+it('preserves newer changes during a confirmed reset and saves them at its committed revision', async () => {
+  const f = await preferencesFixture();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  vi.stubGlobal('confirm', () => true);
+  try {
+    f.edit(false); f.submit(); await f.flush();
+    let committed = false;
+    f.command.mockImplementationOnce(async (name, input) => {
+      const result = await f.dispatch(name, input); committed = true; await wait; return result;
+    });
+    f.nodes.find(node => node.textContent === 'Reset notification preferences to defaults')!.click();
+    await vi.waitFor(() => expect(committed).toBe(true));
+    f.edit(true); f.edit(false); release(); await f.flush();
+    expect(f.cycles.checked).toBe(false);
+    expect(f.message).toHaveBeenLastCalledWith('Local notification preferences reset. Newer preference changes are still unsaved.');
+    f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', { cells: [{ category: 'cycles', inApp: false, expectedRevision: 3 }] });
+  } finally { release(); await f.close(); }
+});
+
+it('keeps the draft and old revision after a rejected preference command', async () => {
+  const f = await preferencesFixture();
+  try {
+    f.command.mockRejectedValueOnce(new Error('CONFLICT_REVISION'));
+    f.edit(false); f.submit(); await expect(f.flush()).rejects.toThrow('CONFLICT_REVISION');
+    await f.inbox.refresh(); expect(f.cycles.checked).toBe(false);
+    f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', { cells: [{ category: 'cycles', inApp: false, expectedRevision: 1 }] });
+  } finally { await f.close(); }
+});
+
+it('keeps the committed preference revision when the following inbox refresh fails', async () => {
+  const f = await preferencesFixture();
+  try {
+    f.query.mockRejectedValueOnce(new Error('Inbox unavailable'));
+    f.edit(false); f.submit(); await expect(f.flush()).rejects.toThrow('Inbox unavailable');
+    expect(f.cycles.checked).toBe(false); expect(f.message).not.toHaveBeenCalled();
+    f.edit(true); f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', { cells: [{ category: 'cycles', inApp: true, expectedRevision: 2 }] });
+    expect(f.cycles.checked).toBe(true);
+  } finally { await f.close(); }
+});
+
+it('shows the committed reset value even when its following inbox refresh fails', async () => {
+  const f = await preferencesFixture(); vi.stubGlobal('confirm', () => true);
+  try {
+    f.edit(false); f.submit(); await f.flush();
+    f.query.mockRejectedValueOnce(new Error('Inbox unavailable'));
+    f.nodes.find(node => node.textContent === 'Reset notification preferences to defaults')!.click();
+    await expect(f.flush()).rejects.toThrow('Inbox unavailable');
+    expect(f.cycles.checked).toBe(true);
+    f.edit(false); f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', { cells: [{ category: 'cycles', inApp: false, expectedRevision: 3 }] });
+  } finally { await f.close(); }
+});
+
+it.each([{ id: 'security' }, { userDid: 'did:key:other-owner' }, { revision: 0 }, { inApp: true }])(
+  'rejects a mismatched preference receipt %j without discarding its draft', async invalid => {
+    const f = await preferencesFixture();
+    try {
+      f.command.mockResolvedValueOnce({ cells: [{ id: 'cycles', revision: 2, userDid: f.principal,
+        category: 'cycles', inApp: false, push: true, email: false, inAppLocked: false,
+        defaultsVersion: 1, mirrorSeq: 0, updatedAtClaim: '2026-12-02T12:00:00.000Z', ...invalid }] });
+      f.edit(false); f.submit(); await expect(f.flush()).rejects.toThrow();
+      await f.inbox.refresh(); expect(f.cycles.checked).toBe(false);
+      expect(f.message).not.toHaveBeenCalled();
+      f.submit(); await f.flush();
+      expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', { cells: [{ category: 'cycles', inApp: false, expectedRevision: 1 }] });
+    } finally { await f.close(); }
+  },
+);
+
+it('ignores a preference receipt that completes after the inbox is destroyed', async () => {
+  const f = await preferencesFixture();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let committed = false;
+  f.command.mockImplementationOnce(async (name, input) => {
+    const result = await f.dispatch(name, input); committed = true; await wait; return result;
+  });
+  try {
+    f.edit(false); f.submit(); await vi.waitFor(() => expect(committed).toBe(true));
+    f.inbox.destroy(); f.query.mockClear(); release(); await f.flush();
+    expect(f.query).not.toHaveBeenCalled(); expect(f.message).not.toHaveBeenCalled();
+    expect(f.container.children).toEqual([]);
+  } finally { release(); await f.close(); }
+});
+
+it('rejects a regressing preference receipt without rolling back the next expected revision', async () => {
+  const f = await preferencesFixture();
+  try {
+    f.edit(false); f.submit(); await f.flush();
+    f.command.mockResolvedValueOnce({ cells: [{ id: 'cycles', revision: 1, userDid: f.principal,
+      category: 'cycles', inApp: true, push: true, email: false, inAppLocked: false,
+      defaultsVersion: 1, mirrorSeq: 0, updatedAtClaim: '2026-12-02T12:00:00.000Z' }] });
+    f.edit(true); f.submit(); await expect(f.flush()).rejects.toThrow('do not match');
+    await f.inbox.refresh(); expect(f.cycles.checked).toBe(true);
+    f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', { cells: [{ category: 'cycles', inApp: true, expectedRevision: 2 }] });
+  } finally { await f.close(); }
 });

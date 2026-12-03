@@ -121,7 +121,7 @@ describe('explicit local declared-value removal', () => {
     if (search.ok) expect((search.value.value as { items: Array<{ projection: unknown }> }).items[0]!.projection).not.toHaveProperty('value');
   });
 
-  it('refuses stale and foreign removal without mutating; published removal re-signs as a material edit', async () => {
+  it('refuses stale and foreign removal without mutating; published removal is a local material edit', async () => {
     const { k, edit, editFields, listing, publish } = await setup();
     const before = await listing(); const events = [...k.events];
     const stale = await edit({ removeValue: true }, 2);
@@ -136,7 +136,7 @@ describe('explicit local declared-value removal', () => {
     const after = await listing();
     expect(after.data).not.toHaveProperty('value');
     expect(after.data).toMatchObject({ status: 'published', privateNotes: 'owner-only-note', expiresAt: published.data.expiresAt });
-    expect(after.data.publicationCid).not.toBe(published.data.publicationCid);
+    expect(after.data.publicationCid).toBe(published.data.publicationCid);
     const change = k.events.filter(event => event.type === 'bazaar.listing.edited').at(-1);
     expect(change?.payload).toMatchObject({ material: true, changedFields: ['value'], status: 'published' });
   });

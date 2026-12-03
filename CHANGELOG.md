@@ -7,12 +7,12 @@ describe what is integrated into main, with the pull request that introduced eac
 
 ### Published listing editing (2026-12-03)
 
-- `bazaar.listing.edit` now accepts published listings. Public-field changes are
-  re-signed as the next chained listing statement, keep the original expiry,
-  and are recorded as owner revisions with the material flag on
-  `bazaar.listing.edited`. Private-only edits sign nothing.
-- Edits are refused with `CONFLICT_STATE` under an active inventory hold or after
-  expiry; offer reconfirmation and PWA exposure remain pending.
+- `bazaar.listing.edit` now accepts published listings as a vault-local edit.
+  It never signs; the stored publication is unchanged. Public-field changes are
+  recorded as owner revisions with the material flag on `bazaar.listing.edited`.
+- Published edits are refused with `CONFLICT_STATE` under an active inventory
+  hold and from the exact expiry instant, including private-only edits. Sending
+  edited projections, offer reconfirmation and PWA exposure remain pending.
 
 ### Public-record CLI continuation (2026-11-18)
 

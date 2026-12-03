@@ -7,6 +7,12 @@ the amount you were editing; cancelling or locking the vault discards the unsave
 removal. An empty amount alone never removes a stored value. An amount of `0`
 remains a declared value, with its exact currency.
 
+You can keep editing while a save is in progress. The submitted changes are saved,
+and newer inputs remain in the editor with an unsaved-changes message. A later
+save uses the confirmed listing revision and the currency displayed by the open
+editor. Adding a value makes an empty amount require explicit removal; a delayed
+save or list refresh does not discard your newer draft.
+
 Saving changes only the local listing. For a listing published before, removal
 creates an owner-only history snapshot marked as a material `value` change. Older
 snapshots and signed files retain their original values. Republishing a wanted

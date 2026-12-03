@@ -36,6 +36,37 @@ function demoHtml(source) {
 /** Package only named public assets; never recurse through build/config/export folders. */
 export async function packagePages(root = ROOT) {
   await directory(root);
+  const work = path.join(root, '.classrup');
+  await fs.mkdir(work, { recursive: true });
+  await directory(work);
+  // A single output directory needs a single writer, including the interval
+  // between parking the old artifact and installing (or restoring) its replacement.
+  const lock = path.join(work, 'pages-package.lock');
+  try { await fs.mkdir(lock); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw Object.assign(new Error(`Pages packaging is busy or interrupted. Inspect ${lock} before retrying.`, { cause: error }),
+      { code: 'PAGES_PACKAGE_BUSY', lockPath: lock });
+  }
+  let failed = false;
+  let failure;
+  try { return await packageLocked(root, work); }
+  catch (error) { failed = true; failure = error; throw error; }
+  finally {
+    // Remove only our empty lock, never recursively delete unknown recovery data.
+    // Do not silently steal a lock left after an interrupted process.
+    try { await fs.rmdir(lock); }
+    catch (releaseError) {
+      if (!failed) throw new Error(`Pages artifact installed, but packaging lock release failed: ${lock}`, { cause: releaseError });
+      const combined = new AggregateError([failure, releaseError],
+        `Pages packaging and lock release failed: ${failure.message}. Inspect ${lock}`);
+      if (failure.recoveryPath) combined.recoveryPath = failure.recoveryPath;
+      throw combined;
+    }
+  }
+}
+
+async function packageLocked(root, work) {
   await directory(path.join(root, 'apps'));
   const landing = await publicFiles(path.join(root, 'apps/demo'), LANDING_ASSETS);
   const app = await publicFiles(path.join(root, 'dist'), APP_ASSETS);
@@ -51,9 +82,6 @@ export async function packagePages(root = ROOT) {
   const buildId = hash.digest('hex');
   app.set('sw.js', Buffer.from(normalizedWorker.replace('__BUILD_ID__', buildId)));
 
-  const work = path.join(root, '.classrup');
-  await fs.mkdir(work, { recursive: true });
-  await directory(work);
   const stage = await fs.mkdtemp(path.join(work, 'pages-'));
   const output = path.join(root, 'dist-pages');
   const previous = path.join(work, `pages-previous-${randomUUID()}`);

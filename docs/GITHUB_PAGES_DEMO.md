@@ -71,8 +71,16 @@ rename the indicated complete directory back to `dist-pages/` within the same
 checkout. If it already exists, preserve both directories and reconcile them
 before replacing anything. If staging cleanup also fails, the error includes that
 failure without hiding the recovery location. A later successful build does not
-authorize deletion of the retained recovery copy. Do not add private material to
-either source directory.
+authorize deletion of the retained recovery copy. Packaging takes an exclusive
+filesystem lock at `.classrup/pages-package.lock` within each checkout. A second
+packager fails with `PAGES_PACKAGE_BUSY` rather than modifying the output or
+its recovery directory. This does not serialize separate app builds that write
+`dist/`, or preview readers. If a process was terminated abruptly, stop and
+verify all packaging/build/preview processes have exited, inspect `dist-pages/`
+and any `pages-previous-*` directories, and recover the complete artifact as
+above before removing the empty lock directory. Never remove an active lock or
+recursively delete its contents. No automatic stale-lock takeover occurs. Do not
+add private material to either source directory.
 
 The generated app HTML gains a direct-entry demo notice, a return link, a
 restrictive CSP meta tag and a no-referrer policy. The source app runtime remains

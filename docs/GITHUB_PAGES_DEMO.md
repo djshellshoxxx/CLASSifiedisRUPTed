@@ -45,7 +45,11 @@ corepack pnpm run preview:pages
 Open `http://127.0.0.1:4187/CLASSifiedisRUPTed/`. This preview serves the actual
 project subpath, including the app at `/CLASSifiedisRUPTed/app/`, so missing
 relative assets cannot hide behind a root-only preview. The preview is a local
-development server, not a production hosting service.
+development server, not a production hosting service. The preview test harness
+sets `CLASSRUP_PAGES_PREVIEW_PORT=0` for an OS-assigned loopback port and reads
+the actual URL from startup output, so multiple isolated verification runs do
+not compete for port 4187. The ordinary preview and browser configuration keep
+the default port 4187.
 
 `build:pages` first runs the normal app build. The packager then creates
 `dist-pages/` using explicit public asset lists:
@@ -58,8 +62,17 @@ development server, not a production hosting service.
 
 The packager does not recursively copy build inputs. Configurations, source
 maps, backups, vaults and unexpected files are excluded. Allowlisted symlinks and
-missing files fail packaging. A failed packaging attempt preserves the previous
-complete output. Do not add private material to either source directory.
+missing files fail packaging. A failed replacement normally restores the previous
+complete output at `dist-pages/`. If both installation and restoration fail, the
+packager reports both errors and the exact retained artifact directory under
+`.classrup/pages-previous-*`. Stop other packaging/preview processes, resolve the
+filesystem error, and inspect the retained artifact. If `dist-pages/` is absent,
+rename the indicated complete directory back to `dist-pages/` within the same
+checkout. If it already exists, preserve both directories and reconcile them
+before replacing anything. If staging cleanup also fails, the error includes that
+failure without hiding the recovery location. A later successful build does not
+authorize deletion of the retained recovery copy. Do not add private material to
+either source directory.
 
 The generated app HTML gains a direct-entry demo notice, a return link, a
 restrictive CSP meta tag and a no-referrer policy. The source app runtime remains
@@ -93,7 +106,7 @@ with the pinned browser installed before using them as current visual evidence.
 ## Verification and publication
 
 ```sh
-node --test tests/tooling/pages-demo.test.mjs
+node --test tests/tooling/pages-demo.test.mjs tests/tooling/pages-publication-policy.test.mjs tests/tooling/pages-main-gate.test.mjs tests/tooling/pages-preview.test.mjs tests/tooling/pages-publication-recovery.test.mjs
 corepack pnpm exec playwright install --with-deps chromium
 corepack pnpm run test:pages
 ```
@@ -111,9 +124,11 @@ reopens the persisted vault, and reloads the scoped app offline. It also checks
 checks complement the existing Alpha and CLI workflows; they do not replace
 them or establish manual hardware/accessibility acceptance.
 
-`.github/workflows/pages-demo.yml` verifies pull requests and main. Only a
-successful main run may upload and deploy the public Pages artifact. Deployment
-also waits for successful **Alpha verification** and **CLI setup** runs on the
+`.github/workflows/pages-demo.yml` verifies pull requests and main pushes without
+uploading or deploying the public Pages artifact. Publication requires an explicit
+manual dispatch on `main` with the full approved commit SHA in `commit_sha`,
+matching the workflow checkout. A mismatched SHA or a different branch skips
+publication. Deployment also waits for successful **Alpha verification** and **CLI setup** runs on the
 exact current main commit. Both push and manually dispatched main verification
 runs qualify; pull-request results and other commits do not. A failed check,
 moved main, unavailable API, or 35-minute wait timeout blocks deployment.
@@ -125,11 +140,16 @@ enable Pages using an administrative token. Its publication permissions
 Ordinary PR jobs have `contents: read` only. No custom deployment secret is
 required.
 
-After checks pass and the workflow is merged, the main push deploys the demo.
-Confirm the deployment job's URL and inspect the live landing page and app.
-Repository settings, a built artifact, or a queued workflow alone are not proof
-of a live deployment. If manually publishing a documentation-only main commit,
-run Alpha verification and CLI setup for that commit first, then run Pages demo.
+After checks pass and the workflow is merged, main pushes still verify the demo
+without publishing it. Obtain separate owner authorization for publication.
+From Actions → Pages demo → Run workflow, select `main` and enter the full
+approved current main SHA. For a documentation-only main commit, run Alpha
+verification and CLI setup for that exact commit first. Confirm the deployment
+job actually succeeds, record its URL and inspect the live landing page and app.
+A build, verification success, skipped deploy job or queued workflow is not
+proof of live publication. Dispatch is restricted by GitHub repository access;
+it is not cryptographic proof of owner authorization. Preserve any existing
+GitHub Pages environment approval requirements.
 
 To update the demo, use the normal reviewed pull-request process. To roll back,
 revert the relevant source change through the same checks and publish the new

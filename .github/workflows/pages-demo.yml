@@ -6,6 +6,11 @@ on:
   pull_request:
     paths-ignore: ['**/*.md', 'docs/**']
   workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: Full SHA of the approved current main commit to publish
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -25,7 +30,7 @@ jobs:
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
       - name: Verify public packaging and deployment gates
-        run: node --test tests/tooling/pages-demo.test.mjs
+        run: node --test tests/tooling/pages-demo.test.mjs tests/tooling/pages-publication-policy.test.mjs tests/tooling/pages-main-gate.test.mjs tests/tooling/pages-preview.test.mjs tests/tooling/pages-publication-recovery.test.mjs
       - name: Set up local build settings
         run: corepack pnpm run setup --non-interactive
       - name: Build the actual app and demo artifact
@@ -49,12 +54,12 @@ jobs:
           path: test-results/pages
           if-no-files-found: ignore
       - name: Package the verified public site
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.commit_sha == github.sha
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
         with:
           path: dist-pages
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.commit_sha == github.sha
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 40

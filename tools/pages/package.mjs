@@ -69,9 +69,33 @@ export async function packagePages(root = ROOT) {
       hadPrevious = true;
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
     try { await fs.rename(stage, output); }
-    catch (error) { if (hadPrevious) await fs.rename(previous, output); throw error; }
+    catch (error) {
+      if (hadPrevious) {
+        try { await fs.rename(previous, output); }
+        catch (rollbackError) {
+          // Keep both failures and identify the retained complete artifact for recovery.
+          // Never remove the parked artifact when restoration fails.
+          const failure = new AggregateError([error, rollbackError],
+            `Pages installation and restoration failed. Previous complete artifact retained at ${previous}`);
+          failure.recoveryPath = previous;
+          throw failure;
+        }
+      }
+      throw error;
+    }
     if (hadPrevious) await fs.rm(previous, { recursive: true, force: true });
-  } finally { await fs.rm(stage, { recursive: true, force: true }); }
+  } catch (error) {
+    try { await fs.rm(stage, { recursive: true, force: true }); }
+    catch (cleanupError) {
+      // A staging cleanup error must not replace the original recovery diagnostic.
+      const failure = new AggregateError([error, cleanupError],
+        `Pages packaging failed and staging cleanup failed: ${error.message}`);
+      if (error.recoveryPath) failure.recoveryPath = error.recoveryPath;
+      throw failure;
+    }
+    throw error;
+  }
+  await fs.rm(stage, { recursive: true, force: true });
   return { output, buildId, files: [...PAGES_ASSETS] };
 }
 

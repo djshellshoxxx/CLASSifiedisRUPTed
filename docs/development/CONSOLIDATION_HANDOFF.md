@@ -1,5 +1,22 @@
 # Consolidation completion and provenance
 
+## December 1, 2026 reviewed alpha continuation
+
+The [current reviewed-alpha handoff](cycles/20261201-reviewed-alpha/HANDOFF.md)
+and [qualification receipt](cycles/20261201-reviewed-alpha/QUALIFICATION.md)
+record the continuation of #177–#184, independent reviews, preserved source
+histories, recovered metrics fixes and the new durable barter interaction
+regression. PR #178 merged as `7a01f8296148371773478afaeea613d4b1a14d9f`;
+its actual-main checks and the remaining consolidated candidate's checks are
+separate gates. Reuse existing PR #184 for the remaining reviewed work.
+
+The dated sections below preserve earlier outcomes. They do not replace the
+new candidate's qualification or enable a deployment, external notification
+delivery or BlindMatch's disabled production gate. #176 remains separately
+owned and #8 remains historical recovery material.
+
+## Earlier combined vault recovery
+
 The [combined vault and PWA handoff](cycles/20261124-combined-vault-recovery/HANDOFF.md)
 records the current integration candidate, its source branches and its verification.
 

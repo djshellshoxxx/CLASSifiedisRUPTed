@@ -1,0 +1,72 @@
+# Reviewed alpha continuation — December 1, 2026
+
+## Scope and integration
+
+Continue the existing reviewed alpha work in PR #184. Preserve the original
+commits and existing PRs; do not recreate their implementations or reopen the
+historical branch census. PR #178 was merged normally as
+`7a01f8296148371773478afaeea613d4b1a14d9f`, with the exact reviewed tree
+`b5bfed3f53ae7688f5fe305020635ae1bdf8821c` and the expected original-main and
+candidate parents. Its actual-main workflows must be inspected separately from
+the previously successful PR workflows.
+
+The remaining compatible fixes are consolidated on the existing
+`codex/metrics-histogram-invariants-20261130` branch. This reduces repeated
+integration builds while retaining every original source head in ancestry.
+The combined source requires its own qualification before an ordinary,
+expected-head merge. Independent review is engineering evidence, not a
+submitted GitHub approval or permission to bypass a repository rule.
+
+| Work | Preserved source |
+| --- | --- |
+| Stale retained barter references, #178 | `94e45e58086e64cdaaa4af3e9cf19b5f1b1ed5d2` |
+| Safe date fallback, #177 | `13b98941965c586bd738a85049f60d4e50e212f9` |
+| #177 synchronized with actual #178 main | `4617fa1d2a167f2863ed8de9f1dd23e1ca7269c3` |
+| Four-party late-consent acceptance, #179 | `ccf1f4bc8c234e42b3fd9ed892f1fb1634c75000` |
+| Vault transition keyboard focus, #180 | `39013879edbc411a54a4e7eb40384674352ecb66` |
+| Confirmed local notification reset, #181 | `eade1906b9e3b84c13ecd5a5249623cd4ba8178c` |
+| Listing creation replay acceptance, #182 | `736ce92638567d278fdf80e7a3ef4312ea93f0de` |
+| Discovery dependency-error normalization, #183 | `87d780766b70bcde62ccc8aba9c0bf475bb813a8` |
+| Published metrics fixes, #184 | `f5a43c29c9d503630d324bb690a7c212ce030cd9` |
+| Recovered cumulative metrics fixes | `f6e47e223d5a2eb6a1028c32e546ba10cab328a1` |
+
+Before the additional interaction regression and review documents, the local
+consolidation was `094d196eaefb756280bdf91bb2d580da66a90726`, tree
+`2e4cf56a82a75610e7644bbec0ca36f0d9612989`. Independent verification found all
+23 changed leaves relative to original main matched their owning reviewed
+source's complete mode, type and blob. No source paths overlapped, and no
+unreviewed resolution was introduced. See QUALIFICATION.md for the eventual
+candidate and actual execution outcomes.
+
+## Boundaries and unresolved work
+
+- Keep BlindMatch's production launch gate disabled. This continuation does not
+  publish the separately held BlindMatch correction or add confidential matching.
+- Keep #176's specification port and #8's historical recovery material separate.
+  Current local notification behavior remains the v1 contract; this is not the
+  proposed v2 migration or external-channel activation.
+- No deployment, release, branch deletion, force push, dependency change,
+  telemetry activation or external notification delivery is part of this work.
+- Metrics still have an existing contract conflict: an absolute per-family
+  series cap also caps the internal per-metric drop counter. More overflowing
+  metric families than that cap cannot all receive a distinct diagnostic series.
+  Both original and corrected registries exhibit this limitation. The recovered
+  fixes do not claim to resolve it. A separate explicit policy must reconcile
+  the diagnostic bound and complete per-family accounting.
+- Manual screen-reader, physical-device, real browser-backgrounding and broader
+  product acceptance remain separate from automated source qualification.
+
+## Next-worker prompt
+
+Refresh main, PR #184, all preserved source refs and current ownership first.
+Read this handoff, QUALIFICATION.md and the independent review records. Reuse
+the existing consolidated candidate. Compare its actual tree and parents with
+the recorded sources, inspect the exact-source Alpha/CLI jobs and the actual
+post-#178 main runs, and preserve failed or blocked executions in the evidence.
+If gates fail, reproduce and repair only the demonstrated failure, then obtain
+independent review of the delta. When all applicable gates pass, merge normally
+with the expected current head; verify the actual resulting main tree and
+post-merge workflows. Reconcile the original PRs by ancestry, not by deleting
+branches or counting the same work twice. Do not activate gated features or
+expand into #176/#8. Record a concise verified outcome and the next concrete
+unresolved task.

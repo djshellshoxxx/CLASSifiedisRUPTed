@@ -1,0 +1,86 @@
+{
+  "date": "2026-12-01",
+  "timezone": "America/Vancouver",
+  "local_product_commit": "40843b2c1f5d25d213802f5805db901ce60cf2a8",
+  "github_product_commit": "bf089772053fcbe741c6e13883605cacd5489e54",
+  "product_tree": "54ce07cb8ad170be57a10d3e80ec788d1fbf9182",
+  "environment": {
+    "node": "24.22.3",
+    "pnpm": "10.28.0",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0",
+    "python": "3.12.14"
+  },
+  "domain": {
+    "command": "corepack pnpm exec vitest run --maxWorkers=1 --reporter=default --reporter=json --outputFile.json=../evidence/consolidated-domain.json",
+    "exit_code": 0,
+    "files": 142,
+    "assertions": {
+      "passed": 1192
+    },
+    "reported_total": 1192,
+    "reported_success": true,
+    "duration_seconds": 900.54
+  },
+  "cli": {
+    "command": "node --test --test-concurrency=1 tests/cli/*.test.mjs",
+    "passed": 53,
+    "failed": 0,
+    "skipped": 0,
+    "duration_ms": 76458.367329
+  },
+  "tooling": {
+    "passed": 27,
+    "failed": 0,
+    "skipped": 0
+  },
+  "static": {
+    "typescript": "passed",
+    "spec_modules": 150,
+    "spec_errors": 0,
+    "spec_warnings": 0,
+    "dependencies": "passed",
+    "generated_registry": "passed",
+    "money_vectors_passed": 331,
+    "money_bundle_gzip_bytes": 2355,
+    "money_bundle_budget_bytes": 12288,
+    "setup": "passed",
+    "production_build": "passed"
+  },
+  "failed_or_incomplete_prior_runs": [
+    {
+      "scope": "combined CLI default file concurrency",
+      "passed": 49,
+      "failed": 4,
+      "failure": "subprocess ETIMEDOUT in unchanged listing tests; later complete serial run passed without timeout/assertion changes"
+    },
+    {
+      "scope": "review of #178+#179 persistence file",
+      "passed": 16,
+      "failed": 1,
+      "failure": "unchanged 60000ms signature-flood timeout; baseline and combined isolated cases later passed; final complete suite also passed"
+    },
+    {
+      "scope": "superseded prepared metrics-only full suite",
+      "exit_code": 130,
+      "complete": false
+    }
+  ],
+  "local_browsers": {
+    "status": "blocked before assertions",
+    "pinned_download_http": 403,
+    "system_wrapper_exit": 127,
+    "passing_native_product_journeys": 0
+  },
+  "hosted_at_prepublication": {
+    "main_sha": "7a01f8296148371773478afaeea613d4b1a14d9f",
+    "alpha_run": 46626304361,
+    "cli_run": 46626304344,
+    "status": "queued; no pass claimed"
+  },
+  "log_sha256": {
+    "consolidated-domain.log": "97f89506029a9f1a50775f5c69d9f96266c57b40cb45d55a95990d98c98f94d5",
+    "consolidated-domain.json": "d4dd2e18202585ab9474b34b80bfa935cd980dd38410705813d585ca1b4a3ba8",
+    "combined-cli-serial.log": "68468b376ed7c5b6cf91adb7569283e321ea4cdb71ce9dd47bf9d8e38e089fd9"
+  }
+}

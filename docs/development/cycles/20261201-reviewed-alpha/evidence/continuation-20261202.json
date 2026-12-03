@@ -12,9 +12,28 @@
     "domain_passed": 1207,
     "browser_passed": 153,
     "cli_run": 47020367297,
-    "cli_last_gate": "Original macOS Node 24 job cancelled while installing dependencies; only that job rerun; outcome pending at checkpoint.",
+    "cli_last_gate": "All six platform/Node cells passed on attempt 2; isolated macOS Node 24 retry passed 53 CLI cases and both native Chromium smoke modes.",
     "cli_retry_job": 143972927390,
-    "cli_retry_last_observed": "queued; no executed steps"
+    "cli_retry_last_observed": "completed: success",
+    "actual_merge": "f54c51a7fcbec5241098caf344f9e309fa0f2c16",
+    "actual_merge_tree": "50c7e4df91bbfb3586b8658d3ce14a87a16acbea",
+    "main_push_runs": {
+      "alpha": 47029243743,
+      "cli": 47029243748,
+      "status_at_checkpoint": "queued"
+    },
+    "donors": {
+      "merged": [
+        177,
+        179,
+        180,
+        181,
+        182,
+        183
+      ],
+      "exact_heads_verified_as_ancestors": true,
+      "branches_deleted": false
+    }
   },
   "alpha_excerpts": [
     "2026-12-03T02:31:51.4796566Z HEAD is now at f18d256 Merge abe1654dfdee8118f4c24760234c6df17fe27ad3 into a36c69bba1b058e0cace943875d89d3ce299dc9d",
@@ -67,7 +86,7 @@
     "editor": "Review found additional queued-submission race; repaired and negative-control tested; final 21 tests passed. Browser fixture reviewed and compiled.",
     "notification": "No remaining source or browser-test blocker; independent lifecycle rerun 19/19; native browser execution pending."
   },
-  "integration": "Not yet claimed at this checkpoint; retain draft until required exact-source hosted gates pass.",
+  "integration": "PR #184 merged normally as f54c51a7; exact-tree and six donor ancestry verified. Actual-main checks and PR #185 qualification/deployment remain pending. No branches deleted.",
   "notification_continuation": {
     "original_runtime": {
       "failed": 2,
@@ -107,12 +126,72 @@
       "20261202-notification-build-pages.log",
       "20261202-notification-tooling.log",
       "20261202-notification-diskfull.json"
-    ]
+    ],
+    "uploaded_runtime": "dbc62791360d813883c6412a34617cd7184bca8f",
+    "uploaded_head": "32cd4d582ce4ad995ed244ad19b331ba540a8430",
+    "uploaded_tree": "8650b738e434cd2bb887c57eae8c63765ca03d6b",
+    "full_domain_attempt": {
+      "exit_code": 1,
+      "signal": "SIGKILL",
+      "complete_report": false,
+      "passed_in_first_file_before_termination": 17,
+      "log": "20261202-full-domain-incomplete.log",
+      "receipt": "20261202-full-domain-incomplete.json"
+    }
   },
   "first_uploaded_second_candidate_runs": {
     "alpha": 47025323302,
     "cli": 47025323332,
     "pages": 47025323366,
     "observed_status": "all queued before notification successor publication; not passing evidence"
+  },
+  "location_continuation": {
+    "local_source": "d476428ae40cda7fba2a3e3f82751a4528f3978c",
+    "local_source_tree": "b5ae362d24d6f0550e6d2763bd31db2ad2395271",
+    "coordinator_composition": "31e0a5cc75eaac17101dcab8d163cda8fe1ba1a9",
+    "coordinator_source_tree": "ac3aba0a06fbe3ebbab1f013a3d99d488adedebd",
+    "original_runtime": {
+      "failed": 3,
+      "skipped": 10,
+      "log": "20261202-location-red.log"
+    },
+    "focused": {
+      "passed": 23,
+      "failed": 0,
+      "independent_rerun_passed": 23
+    },
+    "combined": {
+      "typecheck": "passed",
+      "three_view_tests": {
+        "passed": 63,
+        "failed": 0
+      },
+      "build_pages": "passed; 11 public files",
+      "planner_packaging_tests": {
+        "passed": 24,
+        "failed": 0
+      }
+    },
+    "browser_fixture": {
+      "compiled": true,
+      "bytes": 931320,
+      "native_execution": "pending"
+    },
+    "preserved_authoring_failures": [
+      "fixture tenant mismatch before intended reproduction",
+      "six compiler narrowing diagnostics before final correction"
+    ],
+    "independent_reviews": "Source/privacy and browser fixture approved at the exact local source commit.",
+    "evidence_files": [
+      "20261202-location-fixture-setup-failure.log",
+      "20261202-location-red.log",
+      "20261202-location-green.log",
+      "20261202-location-combined.log",
+      "20261202-location-typecheck.log",
+      "20261202-location-build-pages.log",
+      "20261202-location-tooling.log",
+      "20261202-location-browser-build.log",
+      "20261202-location-typecheck-initial-failure.log"
+    ]
   }
 }

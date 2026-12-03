@@ -22,11 +22,20 @@ journeys across Chromium, Firefox and WebKit**. All 12 new footer contrast
 cases and the six vault keyboard cases executed within that total.
 
 [CLI run 47020367297](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/actions/runs/47020367297)
-passed both Linux and Windows Node versions and macOS Node 22.18. The original
+completed successfully on attempt 2 across all six platform/Node cells. The original
 macOS Node 24 job `143960498015` checked out the same source but stalled at
 53/54 downloaded dependencies and was cancelled at its job limit before tests.
-Only that cancelled job was retried; its final outcome remains a merge gate.
+Only that cancelled job was retried. Retry `143972927390` checked out `f18d256`,
+passed **53 CLI tests, zero failures/skips**, and both real Chromium development
+and production startup/reload/offline smoke checks. Its tracked-tree check passed.
 Windows keeps its existing one intentional POSIX-only skip per version.
+
+Normal expected-head integration produced main
+`f54c51a7fcbec5241098caf344f9e309fa0f2c16`, exact tested tree `50c7e4df` and
+ordered parents [`a36c69bb`, `abe1654d`]. The six donor heads were independently
+checked as ancestors and GitHub marked their PRs merged. Actual-main Alpha
+`47029243743` and CLI `47029243748` were queued at the latest checkpoint;
+the PR results do not substitute for those separate push checks.
 
 Local Node 24.22.3 / pinned pnpm 10.28.0: frozen install, setup, doctor, build,
 typecheck, static/vector/bundle checks passed; CLI 53/53 and tooling 27/27 passed.
@@ -95,6 +104,48 @@ The new native notification journey uses the actual PWA command synchronization
 path and original CSP. Separate reviewers approved source and browser fixture;
 browser execution remains pending. The latest PR head's fresh Alpha/CLI/Pages
 runs and exact merge tree must be checked before ordinary integration.
+
+### Later full-suite attempt and environment interruption
+
+Published notification candidate `32cd4d582ce4ad995ed244ad19b331ba540a8430`
+has the exact locally tested tree `8650b738e434cd2bb887c57eae8c63765ca03d6b`.
+Its fresh one-worker full-domain attempt was terminated by **SIGKILL** after
+the first file's 17 passing assertions. pnpm returned exit 1; no complete JSON
+report was produced. This is an incomplete attempt, not a full-suite pass.
+The raw log and launcher receipt are retained under `evidence/20261202-full-*`.
+The execution environment subsequently disconnected, was reported unavailable,
+and then recovered with the worktree intact. No source change, assertion,
+timeout or retry setting was used to turn either failure into a passing result.
+
+### Location receipt and queued-clear continuation
+
+Reviewed local source `d476428ae40cda7fba2a3e3f82751a4528f3978c`, tree
+`b5ae362d24d6f0550e6d2763bd31db2ad2395271`, directly extends the notification
+runtime. Coordinator composition `31e0a5cc75eaac17101dcab8d163cda8fe1ba1a9`
+retains intervening published documentation and actual main merge `f54c51a7`.
+The location change contains only the UI module, existing integration tests and
+new native browser fixture; no domain schema or GPS/privacy policy changed.
+
+The corrected baseline has **three selected failures and ten intentionally
+skipped existing cases**. Successful clear/save followed by failed `get_own`
+leaves stale copy/revision state; queued clear loses a later draft. Final
+location qualification is **23/23 passed**, independently rerun with the same
+result. Source/privacy review and browser-fixture review found no blocker.
+The public receipt rejects private/precise fields and mismatched identity,
+revision or projection; only the captured local home is restored after a valid
+receipt. Invalid receipts withhold stale copy actions.
+
+Combined source passes full typecheck, **63/63 listing/notification/location
+tests**, strict production/Pages build with **11 public files**, and **24/24
+focused planner/packaging tests**. The two native location cases compile in a
+931,320-byte test-only bundle and preserve production CSP; native execution is
+pending. Selected counts overlap earlier suites and must not be added together.
+
+An initial fixture tenant mismatch failed before the intended regressions and
+was corrected before RED reproduction. An initial compiler run reported six
+narrowing diagnostics; explicit failure returns resolved them before final
+typecheck. Both attempts are preserved separately from the actual RED/GREEN
+logs in `evidence/20261202-location-*`. No source assertion was weakened.
 
 ## Historical December 1 receipt (America/Vancouver)
 

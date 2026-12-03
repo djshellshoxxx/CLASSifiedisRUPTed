@@ -11,19 +11,24 @@ checkpoint](cycles/20261127-feature-continuation/CHECKPOINT.md).
 
 Use the [current handoff](cycles/20261201-reviewed-alpha/HANDOFF.md) and
 [qualification receipt](cycles/20261201-reviewed-alpha/QUALIFICATION.md).
-Starting main is `a36c69bb`; 10 open PRs and 193 remote branches were inspected.
-The prepared #184 tree preserves the six open donor heads #177/#179–#183 and
-already merged #178. Do not reimplement or independently merge those donors.
+Starting main was `a36c69bb`; 10 open PRs and 193 remote branches were inspected.
+PR #184 merged normally as `f54c51a7`, with the exact qualified tree. Its six
+donor PRs #177/#179–#183 are now marked merged and their exact heads were
+verified as ancestors of actual main; #178 was already merged. Three PRs remain
+open: #185, #176 and #8. Do not reimplement or independently merge the donors.
 The original claimed integration holds were released; live refs still need
 expected-head guards. No branch was deleted and unique historical work remains.
 
-1. Finish exact-source #184 CLI qualification (one macOS install-only retry),
-   normal integration, actual-main verification and donor reconciliation. Its
-   fresh Alpha result is 1,207 domain and 153 browser passes.
+1. Finish actual-main verification at `f54c51a7`: Alpha `47029243743` and CLI
+   `47029243748`. The integrated #184 candidate passed 1,207 domain assertions,
+   153 browser journeys and all six CLI platform jobs. Its isolated macOS retry
+   passed 53 CLI cases and both Chromium smoke modes. Preserve the cancelled
+   installation attempt and retained donor branches.
 2. Complete current-source #185 qualification for the actual Pages app/demo,
    official CDL branding, listing-editor and notification-preference draft
-   preservation, and the five-path device-measurement/CI-selection repair.
-   Combined local typecheck/build, 40 editor/notification tests and 24 focused
+   preservation, confirmed location state after failed refreshes, and the
+   five-path device-measurement/CI-selection repair. Combined local typecheck/
+   build, 63 tests across these three views and 24 focused
    tooling tests pass; browser, platform and deployment evidence are
    separate pending gates. These changes retain disabled BlindMatch activation.
 3. Reconcile #176's specifications before generation/integration. Its 144

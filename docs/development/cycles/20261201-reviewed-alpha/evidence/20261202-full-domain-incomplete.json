@@ -1,0 +1,17 @@
+{
+  "command": [
+    "corepack",
+    "pnpm",
+    "exec",
+    "vitest",
+    "run",
+    "--maxWorkers=1",
+    "--reporter=default",
+    "--reporter=json",
+    "--outputFile=/workspace/scratch/f4a899abcd21/notification-draft-evidence/full-domain-final.json"
+  ],
+  "exit_code": 1,
+  "local_head": "14877d92cf7bac9268e6ea5bf50f6f477c524ce7",
+  "tree": "8650b738e434cd2bb887c57eae8c63765ca03d6b",
+  "published_equivalent": "32cd4d582ce4ad995ed244ad19b331ba540a8430"
+}

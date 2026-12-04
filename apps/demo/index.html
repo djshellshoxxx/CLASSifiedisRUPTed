@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0E1116">
+  <meta name="description" content="Try ClassRupted's working development alpha: local listings, signed file exchange, and your own browser vault.">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>ClassRupted Demo — Local exchange, held by you</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header wrap">
+    <a class="brand" href="./" aria-label="ClassRupted demo home">
+      <img src="./icon.svg" alt="" width="42" height="42">
+      <span>CLASS<span class="brand-accent">RUPTED</span><small>Local exchange, held by you.</small></span>
+    </a>
+    <nav aria-label="Main navigation">
+      <a class="cdl-link" href="https://djshellshoxxx.github.io/circuitdriftlabs/" rel="noreferrer" aria-label="Circuit Drift Labs project hub">
+        <svg aria-hidden="true" width="32" height="32" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+          <rect x="2" y="2" width="44" height="44" rx="5" fill="#0B1119" stroke="#35485C"/>
+          <path d="M8 30h8l5-15 7 21 5-12h7" stroke="#607A96" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+          <circle cx="9" cy="30" r="2" fill="#A8B2BC"/><circle cx="40" cy="24" r="2" fill="#A8B2BC"/>
+          <path d="M2 13 13 2" stroke="#27394D" stroke-width="2"/>
+        </svg>
+        CDL <span>Circuit Drift Labs</span>
+      </a>
+      <a class="nav-guide" href="#walkthrough">How to try it</a>
+      <a class="button button-small button-outline" href="./app/">Open the demo</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="alpha-label">Development alpha</span> A working browser demo</p>
+        <h1 id="hero-title">Pass it on.<br><span>Keep control.</span></h1>
+        <p class="hero-intro">Local classifieds and barter, starting with your own vault. Make a listing. Exchange a signed file. Choose what you share.</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="./app/">Open the demo</a>
+          <a class="text-link" href="#walkthrough">Follow the walkthrough</a>
+        </div>
+        <p class="hero-note">Try the real alpha app with fictional data.<br>No account service or payment processing.</p>
+        <ul class="hero-principles" aria-label="How this demo works">
+          <li>Browser-local vault</li>
+          <li>Explicit file exchange</li>
+          <li>No automatic delivery</li>
+        </ul>
+      </div>
+
+      <figure class="exchange-preview">
+        <div class="preview-header">
+          <span>A fictional first listing</span>
+          <span class="draft-label">Local draft</span>
+        </div>
+        <div class="record-art" aria-hidden="true">
+          <div class="record-sleeve">
+            <span class="sleeve-title">SECOND<br>SPIN</span>
+            <span class="sleeve-caption">FOR THE NEXT LISTENER</span>
+          </div>
+          <div class="record"><div class="record-label"><span>CR</span></div></div>
+          <div class="art-caption">Good records.<br>Another round.</div>
+        </div>
+        <div class="listing-summary">
+          <div>
+            <span class="listing-kind">Offer an item · Barter enabled</span>
+            <h2>Weekend record crate</h2>
+            <p>A few favourites, ready for a new shelf.</p>
+          </div>
+          <p class="listing-price"><span>Declared value</span>CAD $25</p>
+        </div>
+        <div class="preview-footer">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" aria-hidden="true"><path d="M6 10V7a6 6 0 0 1 12 0v3M4 10h16v11H4zM12 14v3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Saved locally. You decide when to export.</span>
+        </div>
+        <figcaption>Illustrative only. The demo starts with an empty local vault.</figcaption>
+      </figure>
+    </section>
+
+    <section class="walkthrough-section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <div class="wrap">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Your first exchange</p>
+            <h2 id="walkthrough-title">Start small. See how it works.</h2>
+          </div>
+          <p>You’ll use the same vault and listing controls as the actual app. Bring a made-up item and a passphrase of your own.</p>
+        </div>
+        <ol class="walkthrough">
+          <li>
+            <span class="step-label">Start private</span>
+            <h3>Create a demo vault</h3>
+            <p>Open the demo and choose a new vault name, such as <code>demo-test</code>. Enter your own passphrase of at least 12 characters, then select <strong>Create a new vault</strong>.</p>
+          </li>
+          <li>
+            <span class="step-label">Make it local</span>
+            <h3>Save a fictional listing</h3>
+            <p>Give your made-up item a title and description. Enter <code>2500</code> as its declared value for <strong>CAD $25</strong>, then select <strong>Save local draft</strong>.</p>
+          </li>
+          <li>
+            <span class="step-label">Choose to share</span>
+            <h3>Export a signed file</h3>
+            <p>Select <strong>Publish signed file</strong> to download the listing as JSON. Nothing is sent automatically. Unpublish before editing, or try archiving it. Lock your vault when finished.</p>
+          </li>
+        </ol>
+        <details class="exchange-guide">
+          <summary>Try both sides of a file exchange</summary>
+          <p>Use two browser profiles, each with its own demo vault. In the first, publish a fictional signed listing and save the JSON file. In the second, use <strong>Signed listing file</strong> under <strong>Peer listings</strong> to import it. Search for your made-up title to explore the retained listing.</p>
+          <p>Publishing creates a local signed record and a download. It does not add the listing to a public marketplace. To edit a published listing, unpublish it first.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="capabilities wrap" aria-labelledby="capabilities-title">
+      <div class="capabilities-intro">
+        <p class="eyebrow">Inside the demo</p>
+        <h2 id="capabilities-title">Real workflows.<br>Room to explore.</h2>
+        <p>This is the existing ClassRupted development app. Its data starts on your device; exchanges happen through files you choose to share.</p>
+        <a class="text-link" href="https://github.com/djshellshoxxx/CLASSifiedisRUPTed">Explore the source on GitHub</a>
+      </div>
+      <dl class="capability-list">
+        <div>
+          <dt>Listings through their lifecycle</dt>
+          <dd>Create local drafts, edit unpublished items, inspect their history, and try archive and restore controls.</dd>
+        </div>
+        <div>
+          <dt>Signed file exchange</dt>
+          <dd>Export a listing, import a peer’s signed file, and search or filter the listings retained in your vault.</dd>
+        </div>
+        <div>
+          <dt>Your vault, your controls</dt>
+          <dd>Lock and unlock your local vault, review backup coverage, and restore a supported encrypted backup into a new vault.</dd>
+        </div>
+        <div>
+          <dt>Barter and local coordination</dt>
+          <dd>Explore the barter coordination screen, local inbox, and preferences. Barter trials need compatible listings and explicit signed-file exchange.</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="alpha-section wrap" aria-labelledby="alpha-title">
+      <div class="alpha-panel">
+        <div>
+          <p class="eyebrow">Before you explore</p>
+          <h2 id="alpha-title">A demo, with clear boundaries.</h2>
+          <p>Use fictional data while testing. This alpha has no live public feed, automatic messaging, or payment processing. BlindMatch is not available in this demo.</p>
+          <p>Keep your passphrase if you want to reopen a vault. There is no password reset service; save an encrypted backup before clearing browser data.</p>
+        </div>
+        <div class="alpha-action">
+          <a class="button button-primary" href="./app/">Open the demo</a>
+          <span>Runs in your browser over HTTPS.</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer wrap">
+    <p><strong>CLASSRUPTED</strong><span>Local exchange, held by you.</span></p>
+    <nav aria-label="Footer navigation">
+      <a href="https://github.com/djshellshoxxx/CLASSifiedisRUPTed">GitHub source</a>
+      <a href="https://djshellshoxxx.github.io/circuitdriftlabs/" rel="noreferrer">Circuit Drift Labs hub</a>
+    </nav>
+    <span class="footer-label">Development alpha</span>
+  </footer>
+</body>
+</html>

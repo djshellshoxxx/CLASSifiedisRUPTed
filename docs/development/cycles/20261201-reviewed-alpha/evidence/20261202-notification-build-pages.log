@@ -1,0 +1,11 @@
+
+> classrup@0.0.0-development build:pages /workspace/scratch/f4a899abcd21/classrupted
+> corepack pnpm build && node tools/pages/package.mjs
+
+
+> classrup@0.0.0-development build /workspace/scratch/f4a899abcd21/classrupted
+> node packages/platform/scripts/gen-registry.mjs --check --strict && node tools/cli/classrup.mjs build
+
+registry: 19 features, 150 modules, 568 edges, acyclic, 0 specs missing, 67300 bytes, hash sha256-Tk7-bAT_4M3hUVbBKQcs6b_O3rBp9UDZFIUzm3coa3w, generation_ms 787, up to date
+Built dist/. Publish these public assets over HTTPS.
+Packaged 11 public files in dist-pages/. App cache: 90a0235682b17a6941e740f9a109819a8e7ce49321a26b00eaf2b1ed0c34d591

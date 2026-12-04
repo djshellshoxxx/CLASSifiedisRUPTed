@@ -1,0 +1,68 @@
+
+ RUN  v5.1.0 /workspace/scratch/f4a899abcd21/classrup-review184
+
+ ❯ tests/integration/location-preferences.test.ts (13 tests | 3 failed | 10 skipped) 47ms
+   × revokes cleared area copy actions when the post-commit location refresh fails 31ms
+   × uses a committed location revision for the next save after its refresh failed 9ms
+   × preserves a newer area draft typed after clear was accepted behind another action 6ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/integration/location-preferences.test.ts > revokes cleared area copy actions when the post-commit location refresh fails
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ tests/integration/location-preferences.test.ts:229:52
+    227|     expect(await f.read()).toMatchObject({ publicLevel: 'L0', revision…
+    228|     expect(await f.command.mock.results[0]!.value).not.toHaveProperty(…
+    229|     expect(f.field('location-use-listing').hidden).toBe(true);
+       |                                                    ^
+    230|     expect(f.field('location-use-search').hidden).toBe(true);
+    231|     expect(f.field('location-home-cell').value).toBe('');
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  tests/integration/location-preferences.test.ts > uses a committed location revision for the next save after its refresh failed
+AssertionError: promise rejected "Error: CONFLICT_REVISION" instead of resolving
+ ❯ tests/integration/location-preferences.test.ts:244:57
+    242|     expect(await f.read()).toMatchObject({ homeCell5: 'c2b2q', publicL…
+    243|     expect(await f.command.mock.results[0]!.value).not.toHaveProperty(…
+    244|     f.edit('dr5ru'); f.submit(); await expect(f.flush()).resolves.toBe…
+       |                                                         ^
+    245|     expect(f.command).toHaveBeenLastCalledWith('discovery.location.set…
+    246|     expect(await f.read()).toMatchObject({ homeCell5: 'dr5ru', revisio…
+
+Caused by: Error: CONFLICT_REVISION
+ ❯ Object.dispatch tests/integration/location-preferences.test.ts:197:27
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  tests/integration/location-preferences.test.ts > preserves a newer area draft typed after clear was accepted behind another action
+AssertionError: expected '' to be 'c2b2q' // Object.is equality
+
+- Expected
++ Received
+
+- c2b2q
+
+ ❯ tests/integration/location-preferences.test.ts:260:49
+    258|     release(); await blocked; await f.flush();
+    259|     expect(await f.read()).toMatchObject({ publicLevel: 'L0', revision…
+    260|     expect(f.field('location-home-cell').value).toBe('c2b2q');
+       |                                                 ^
+    261|     expect(f.field('location-public-level').value).toBe('L1');
+    262|     expect(f.field('location-use-listing').hidden).toBe(true);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 10 skipped (13)
+   Start at  19:37:09
+   Duration  602ms (import 47%, transform 40%, tests 12%, worker 1%)
+

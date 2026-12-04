@@ -1,0 +1,43 @@
+
+ RUN  v5.1.0 /workspace/scratch/f4a899abcd21/classrup-review184
+
+ ❯ tests/integration/location-preferences.test.ts (12 tests | 2 failed | 10 skipped) 20ms
+   × revokes cleared area copy actions when the post-commit location refresh fails 16ms
+   × uses a committed location revision for the next save after its refresh failed 3ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/integration/location-preferences.test.ts > revokes cleared area copy actions when the post-commit location refresh fails
+Error: FORBIDDEN
+ ❯ dispatch tests/integration/location-preferences.test.ts:197:27
+    195|   const dispatch = async (name: string, input: unknown) => {
+    196|     const result = await k.cmd(name, input, { actor });
+    197|     if (!result.ok) throw new Error(result.error.code);
+       |                           ^
+    198|     return result.value.value;
+    199|   };
+ ❯ locationFixture tests/integration/location-preferences.test.ts:205:3
+ ❯ tests/integration/location-preferences.test.ts:221:13
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/integration/location-preferences.test.ts > uses a committed location revision for the next save after its refresh failed
+Error: FORBIDDEN
+ ❯ dispatch tests/integration/location-preferences.test.ts:197:27
+    195|   const dispatch = async (name: string, input: unknown) => {
+    196|     const result = await k.cmd(name, input, { actor });
+    197|     if (!result.ok) throw new Error(result.error.code);
+       |                           ^
+    198|     return result.value.value;
+    199|   };
+ ❯ locationFixture tests/integration/location-preferences.test.ts:205:3
+ ❯ tests/integration/location-preferences.test.ts:238:13
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 10 skipped (12)
+   Start at  19:35:54
+   Duration  712ms (transform 58%, import 38%, tests 4%, worker 1%)
+

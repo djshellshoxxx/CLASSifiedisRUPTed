@@ -1,26 +1,30 @@
-# CLASSifiedisRUPTed (ClassRup)
+# ClassRupted (ClassRup)
 
-**Navigation:** [User Guide](User-Guide.md) · [Developer Guide](Developer-Guide.md)
+**Local-first classifieds and cyclic barter. Your identity and records stay in your browser vault.**
 
-ClassRup is a local-first classifieds and cyclic-barter browser application. Users keep their identity keys and records in a local browser vault and exchange signed files explicitly. The default `main` branch contains the runnable **development alpha**. Full feature completion, production security and release qualification remain open.
+[Live demo](https://djshellshoxxx.github.io/CLASSifiedisRUPTed/) · [Source repository](https://github.com/djshellshoxxx/CLASSifiedisRUPTed) · [Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/)
 
-## Choose your path
+![ClassRupted desktop Pages demo](https://raw.githubusercontent.com/djshellshoxxx/CLASSifiedisRUPTed/main/docs/assets/classrupted-demo-desktop.png)
 
-- **[User Guide](User-Guide.md)** — setup, vaults, listings, signed-file exchange, barter, backup and current limitations.
-- **[Developer Guide](Developer-Guide.md)** — architecture, installation, validation, specification sources and integration boundaries.
+![ClassRupted mobile Pages demo](https://raw.githubusercontent.com/djshellshoxxx/CLASSifiedisRUPTed/main/docs/assets/classrupted-demo-mobile.png)
 
-## Current source and evidence
+These recorded screenshots predate the latest CDL palette update. See the
+[capture provenance and refresh command](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/blob/main/docs/GITHUB_PAGES_DEMO.md#screenshots-and-documentation).
 
-These guides were reconciled against main commit [`50abc470139a`](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/commit/50abc470139a613f4404bdb9fb442f4011c13932), which integrated the qualified listing/vault stack through [PR #44](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/44). Later candidates require their own validation. See the [project status](../status/PROJECT_STATUS.md) for test evidence tied to source commits, the [branch ledger](../status/BRANCH_LEDGER.md) for integration history and the [README](../../README.md) for implemented scope.
+> **Development alpha:** this is not a completed milestone or production release. Use fictional data in the hosted demo. The demo has no public marketplace, payment service, automatic delivery or account server. BlindMatch stays disabled.
 
-The alpha includes encrypted local records, listing editing/history/archive recovery, signed-file barter coordination, private coarse-area preferences and local notifications. It does not supply complete live relay federation, private messaging, device recovery, payment settlement, services, rentals or auctions. Some reviewed libraries remain opt-in or unmounted; source presence alone does not establish a usable product workflow.
+## Start here
+- [Installation and setup](Installation-and-Setup.md)
+- [Features and architecture](Features-and-Architecture.md)
+- [Usage guide](Usage-Guide.md)
+- [Troubleshooting and FAQ](Troubleshooting-and-FAQ.md)
 
-## Reference
+## What works today
+The runnable alpha supports an encrypted local browser vault, signed listing files, explicit file exchange, local listing history and archive recovery, bounded barter coordination, coarse-area preferences, an in-app inbox, and read-only public-file CLI tools. See the [current README](https://github.com/djshellshoxxx/CLASSifiedisRUPTed#implemented-scope-and-limits) for detailed scope and qualifications.
 
-- [Project specification](../../PROJECT_SPEC.md) and [project TODO](../../PROJECT_TODO.md)
-- [Local-first architecture, ADR-0016](../../planning/adr/ADR-0016.md)
-- [Canonical contracts](../../planning/CONTRACTS.md)
-- [Barter file-exchange walkthrough](../BARTER_ALPHA.md)
-- [Preserved November 10–11 wiki source](../history/pr-13-20261110/README.md)
+Services, rentals, auctions, live relay delivery, private messaging, payment settlement, complete device recovery and production release qualification remain unfinished. Optional libraries and specification entries do not imply an enabled product workflow.
 
-These are version-controlled wiki source pages. Their presence in the repository does not mean the live GitHub Wiki has been published or updated.
+## Project links
+- [GitHub Pages demo](https://djshellshoxxx.github.io/CLASSifiedisRUPTed/)
+- [Source and current project status](https://github.com/djshellshoxxx/CLASSifiedisRUPTed)
+- [Circuit Drift Labs hub](https://djshellshoxxx.github.io/circuitdriftlabs/)

@@ -1,5 +1,27 @@
 # Consolidation completion and provenance
 
+## December 2, 2026 active continuation
+
+The [reviewed-alpha handoff](cycles/20261201-reviewed-alpha/HANDOFF.md) and its
+[qualification receipt](cycles/20261201-reviewed-alpha/QUALIFICATION.md) now carry
+the current execution. Starting main was `a36c69bb`; PR #184 merged normally as
+`f54c51a7fcbec5241098caf344f9e309fa0f2c16`, preserving the reviewed donor fixes,
+newer BlindMatch work and CDL theme. Its exact source passed 1,207 domain
+assertions, 153 browser journeys and all six CLI platform jobs after one
+installation-only macOS retry. The actual merge tree exactly matches the tested
+candidate. GitHub marked #177/#179–#183 merged; all six exact heads are ancestors
+of actual main and their branches remain. Actual-main Alpha `47029243743` and
+CLI `47029243748` are separate pending qualification gates.
+
+The next complete candidate reuses PR #185 for the demo, official CDL branding,
+the reviewed qualification-measurement/CI-selector follow-up and newly fixed
+listing-editor and notification-preference draft-loss races, plus location
+receipt/revision recovery and immediate revocation of cleared copy actions.
+Combined local typecheck, build/package, 63 tests across the three views and
+24 focused tooling tests pass. Fresh hosted combined qualification
+and actual-main checks remain gates. No new branch or PR is required.
+The dated records below retain their original scope and outcomes.
+
 ## December 1, 2026 reviewed alpha continuation
 
 The [current reviewed-alpha handoff](cycles/20261201-reviewed-alpha/HANDOFF.md)

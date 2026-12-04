@@ -1,0 +1,12 @@
+
+> classrup@0.0.0-development typecheck /workspace/scratch/f4a899abcd21/classrup-review184
+> tsc -p tsconfig.json --noEmit
+
+apps/pwa/src/location-preferences.ts(168,44): error TS18048: 'receipt' is possibly 'undefined'.
+apps/pwa/src/location-preferences.ts(169,11): error TS18048: 'receipt' is possibly 'undefined'.
+apps/pwa/src/location-preferences.ts(169,63): error TS18048: 'receipt' is possibly 'undefined'.
+apps/pwa/src/location-preferences.ts(170,10): error TS18048: 'receipt' is possibly 'undefined'.
+apps/pwa/src/location-preferences.ts(170,49): error TS18048: 'receipt' is possibly 'undefined'.
+apps/pwa/src/location-preferences.ts(177,5): error TS2322: Type '{ settingId?: string | undefined; publicLevel: "L0" | "L1" | "L2"; publicCell?: string | undefined; homeCell5?: string | undefined; revision?: number | undefined; } | undefined' is not assignable to type 'LocationView'.
+  Type 'undefined' is not assignable to type 'LocationView'.
+ ELIFECYCLE  Command failed with exit code 1.

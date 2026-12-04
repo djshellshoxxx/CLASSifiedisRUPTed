@@ -1,0 +1,4 @@
+
+> classrup@0.0.0-development typecheck /workspace/scratch/f4a899abcd21/classrupted
+> tsc -p tsconfig.json --noEmit
+

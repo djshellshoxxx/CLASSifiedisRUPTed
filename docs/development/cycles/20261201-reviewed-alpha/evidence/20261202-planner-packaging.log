@@ -1,0 +1,32 @@
+✔ pushes, manual runs and unknown change lists get every OS and every browser (5.681711ms)
+✔ a domain-only pull request runs the Linux gate with Chromium (2.749877ms)
+✔ CLI, build and toolchain changes bring back Windows and macOS (0.229017ms)
+✔ PWA, browser storage and cryptography changes bring back Firefox and WebKit (0.154607ms)
+✔ the script prints GITHUB_OUTPUT lines and refuses a missing event (339.783188ms)
+✔ workflows parse, pin actions by commit, declare least privilege and cancel stale runs (46.564337ms)
+✔ Pages packaging publishes only public assets, including when build inputs contain private extras (141.613449ms)
+✔ final app HTML and asset changes invalidate its scoped offline cache without changing its allowlist (153.517466ms)
+✔ missing public assets or a changed app shell cannot replace a previously complete Pages artifact (87.48768ms)
+✔ an allowlisted asset cannot be replaced with a symlink to private content (32.872341ms)
+✔ Pages deployment requires successful main runs of the exact commit (0.494427ms)
+✔ qualification-only PR selects every browser: tests/qualification/blindmatch-device.ts (13.545732ms)
+✔ qualification-only PR selects every browser: tests/qualification/blindmatch-device-page.ts (0.153706ms)
+✔ qualification-only PR selects every browser: tests/qualification/build-blindmatch-device.mjs (1.013251ms)
+✔ qualification-only PR selects every browser: tests\qualification\blindmatch-device.ts (0.316927ms)
+✔ unrelated domain and similarly named directories remain Chromium-only (1.672421ms)
+✔ current consolidation CSS and browser tests already select every engine (0.749863ms)
+✔ actual command output selects each browser for isolated qualification change (286.023934ms)
+✔ BlindMatch package-only PR selects every browser: packages/blindmatch/src/intents/local/index.ts (0.277859ms)
+✔ BlindMatch package-only PR selects every browser: packages/blindmatch/src/local_matching/session/index.ts (0.136681ms)
+✔ BlindMatch package-only PR selects every browser: packages/blindmatch/src/local_matching/matcher/index.ts (0.25101ms)
+✔ BlindMatch package-only PR selects every browser: packages\blindmatch\src\index.ts (0.123842ms)
+✔ similarly named packages remain Chromium-only (0.10162ms)
+✔ actual command output includes all engines for a BlindMatch-only change (151.853698ms)
+ℹ tests 24
+ℹ suites 0
+ℹ pass 24
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 932.969562

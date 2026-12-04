@@ -1,6 +1,6 @@
 import { canonicalJson, defineQuery, defineCommand, appError, err, z, type ReadScope, type RepoDef, type StoredRecord, type CommandContext } from '../../../packages/kernel/src/index.ts';
 import { ok } from '../../../packages/kernel/src/index.ts';
-import { listingRepo, publicationRepo, inventoryHoldRepo, ownReservationExists, releaseSubjectReservations } from '../../../packages/bazaar/src/index.ts';
+import { listingRepo, publicationRepo, inventoryHoldRepo, ownReservationExists, releaseSubjectReservations, unsentPublicFields } from '../../../packages/bazaar/src/index.ts';
 import { retainedListingRepo } from '../../../packages/discovery/src/index.ts';
 import { signEnvelope, verifyEnvelope } from '../../../packages/federation/src/index.ts';
 import { backupCodec, type UnlockedVault } from '../../../packages/vault/src/index.ts';
@@ -28,7 +28,14 @@ export function barterInputs(scope: ReadScope) {
     ...publications.map(r => r.data.envelope).filter(e => e.type === 'classrup.bazaar.listing/v1' || e.type === 'classrup.alpha.tombstone/v1'),
     ...retained.flatMap(r => r.data.envelopes),
   ];
-  return { listings, retained, wants, holds, listingStatements, wantStatements: wants.map(r => r.data.envelope) };
+  // Published rows whose public fields differ from their signed projection: their CID no longer names the local terms.
+  const signedById = new Map(publications.map(r => [r.id, r.data]));
+  const unsentListingIds = listings.filter(r => {
+    if (r.data.status !== 'published') return false;
+    const signed = r.data.publicationCid ? signedById.get(r.data.publicationCid) : undefined;
+    return !signed || signed.listingId !== r.id || unsentPublicFields(r.data, signed.envelope['payload']).length > 0;
+  }).map(r => r.id);
+  return { listings, retained, wants, holds, listingStatements, wantStatements: wants.map(r => r.data.envelope), unsentListingIds };
 }
 export type BarterInputs = ReturnType<typeof barterInputs>;
 
@@ -42,6 +49,7 @@ async function feasibility(ctx: CommandContext, proposal: Proposal, principal: s
   const localListing = localLeg && input.listings.find(r => r.id === localLeg.inventoryItemId);
   const ownItemUsable = !!localLeg && !!localListing && localListing.data.ownerId === principal && localListing.data.status === 'published'
     && localListing.data.onHand === 1 && localListing.data.barterOptIn && localListing.data.publicationCid === localLeg.listingCid
+    && !input.unsentListingIds.includes(localListing.id)
     && Date.parse(localListing.data.expiresAt ?? '') >= proposal.snapshot.consentDeadline + proposal.snapshot.executionWindowMs
     && ownReservationExists(ctx, proposal.snapshot.subjectId, proposal.revisionHash, localLeg.inventoryItemId, proposal.snapshot.consentDeadline + proposal.snapshot.executionWindowMs)
     && !input.holds.some(r => r.data.listingId === localLeg.inventoryItemId && r.data.state === 'active' && Date.parse(r.data.expiresAt) > ctx.clock.now() && (r.data.subjectId !== proposal.snapshot.subjectId || r.data.revisionHash !== proposal.revisionHash));

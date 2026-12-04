@@ -15,6 +15,7 @@ interface Fixture {
   queuedBarterActions(): number;
   resumeBarterActions(): Promise<void>;
   snapshot(): Promise<FixtureSnapshot>;
+  seedCapacity(): Promise<number>;
   reopen(): Promise<void>;
   lock(): Promise<void>;
   replaceAccount(): Promise<void>;
@@ -37,7 +38,7 @@ test.beforeAll(async () => {
       import { mountBlindMatch } from './apps/pwa/src/blindmatch.ts';
       import { createLocalCandidateLoader } from './apps/pwa/src/blindmatch-candidates.ts';
       import { productionBackupCodecs } from './apps/pwa/src/backup-codecs.ts';
-      import { createLocalIntentStore } from './packages/blindmatch/src/index.ts';
+      import { createLocalIntentStore, MAX_LOCAL_INTENTS } from './packages/blindmatch/src/index.ts';
       import { allowAllAuthz, createBus, createDeterministicIds, createFakeClock, createRegistry, unwrap } from './packages/kernel/src/index.ts';
       import { discoveryDefinitions } from './packages/discovery/src/index.ts';
       import { createIdentity } from './packages/identity/src/index.ts';
@@ -106,6 +107,16 @@ test.beforeAll(async () => {
           }
         } finally { peer.identity.lock(); }
         mount(session, withBarter);
+      }
+      export async function seedCapacity() {
+        const session = current;
+        const store = createLocalIntentStore({ storage: session.storage, principal: session.principal,
+          clock, isCurrent: () => current === session, enabled: true });
+        for (let i = 0; i < MAX_LOCAL_INTENTS; i++) {
+          unwrap(await store.create({ criteria: { query: 'capacity fixture ' + i },
+            expiresAt: '2026-11-28T12:00:00.000Z' }));
+        }
+        return MAX_LOCAL_INTENTS;
       }
       export async function snapshot() {
         const session = current;
@@ -402,6 +413,62 @@ for (const fault of ['refresh', 'receipt'] as const) for (const action of ['eras
     expect((await snapshot(page)).intents).toEqual(committed.intents);
   });
 }
+
+test('confirmed private-intent capacity permits editing and erasure and survives native reopen', async ({ page }) => {
+  await openFixture(page);
+  const limit = await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.seedCapacity());
+  expect(limit).toBe(50);
+  const enabled = page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true });
+  const form = page.locator('#blindmatch-form');
+  const rows = page.locator('#blindmatch-intents > article');
+  const notice = page.locator('#blindmatch-capacity');
+  const save = form.getByRole('button', { name: 'Save private intent', exact: true });
+  const query = form.getByLabel('Private search text', { exact: true });
+  await enabled.check();
+  await expect(rows).toHaveCount(limit);
+  await expect(notice).toContainText('maximum of 50 private intents');
+  await expect(save).toBeDisabled();
+  await expect(query).toBeDisabled();
+  const before = await snapshot(page);
+  await form.dispatchEvent('submit');
+  expect((await snapshot(page)).intents).toEqual(before.intents);
+  await page.locator('#blindmatch-language').selectOption('es');
+  await expect(notice).toContainText('máximo de 50');
+  await page.locator('#blindmatch-language').selectOption('en');
+  await expect(notice).toContainText('maximum of 50 private intents');
+  const first = rows.filter({ has: page.getByRole('heading', { name: 'capacity fixture 0', exact: true }) });
+  await first.getByRole('button', { name: 'Edit private intent', exact: true }).click();
+  await expect(query).toBeEnabled();
+  await form.getByRole('button', { name: 'Cancel editing', exact: true }).press('Enter');
+  await expect(notice).toBeFocused();
+  await expect(save).toBeDisabled();
+  await first.getByRole('button', { name: 'Edit private intent', exact: true }).click();
+  await query.fill('revised capacity fixture');
+  await form.getByRole('button', { name: 'Save intent changes', exact: true }).click();
+  const revised = rows.filter({ has: page.getByRole('heading', { name: 'revised capacity fixture', exact: true }) });
+  await expect(revised).toHaveCount(1);
+  await expect(rows).toHaveCount(limit);
+  await expect(save).toBeDisabled();
+  page.once('dialog', dialog => dialog.accept());
+  await revised.getByRole('button', { name: 'Erase private intent', exact: true }).click();
+  await expect(rows).toHaveCount(limit - 1);
+  await expect(notice).toBeHidden();
+  await expect(save).toBeEnabled();
+  await query.fill('replacement capacity fixture');
+  await form.getByLabel('Expires at (UTC)', { exact: true }).fill('2026-11-28T12:00');
+  await save.click();
+  await expect(rows).toHaveCount(limit);
+  await expect(save).toBeDisabled();
+  const saved = await snapshot(page);
+  expect(saved.intents).toHaveLength(limit);
+  expect(saved.rawHasIntentId).toBe(false);
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.reopen());
+  await expect(enabled).not.toBeChecked();
+  await enabled.check();
+  await expect(rows).toHaveCount(limit);
+  await expect(save).toBeDisabled();
+  expect((await snapshot(page)).intents).toEqual(saved.intents);
+});
 
 test('keyboard save and run follow the chosen intent and yield focus to later navigation', async ({ page }) => {
   const pageErrors: Error[] = [];

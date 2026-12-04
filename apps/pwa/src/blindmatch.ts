@@ -65,6 +65,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   let alive = true, enabled = false, generation = 0, renderVersion = 0, dirty = false;
   let intents: LocalIntentStore | undefined, matching: LocalMatchSession | undefined;
   let editing: Row | undefined, operation: Operation | undefined;
+  let savedStateKnown = false;
   const rowButtons: HTMLButtonElement[] = [];
   let keyboardSave = false;
   // A pending keyboard action may move focus only until the user navigates or points elsewhere.
@@ -131,8 +132,8 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   }
   const admitted = (ticket: Operation) => current(ticket.generation) && operation === ticket;
   function controls(): void {
-    fields.disabled = !enabled || operation !== undefined;
-    for (const button of rowButtons) button.disabled = operation !== undefined || dirty || editing !== undefined;
+    fields.disabled = !enabled || !savedStateKnown || operation !== undefined;
+    for (const button of rowButtons) button.disabled = !savedStateKnown || operation !== undefined || dirty || editing !== undefined;
     cancelEdit.hidden = !dirty && !editing;
     cancelMatch.hidden = operation?.kind !== 'match';
     message(save, editing ? 'saveChanges' : 'save');
@@ -140,36 +141,43 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   }
   function clearForm(): void { editing = undefined; dirty = false; form.reset(); controls(); }
   function invalidateResults(): void {
-    const refreshActivation = operation?.activationPending === true;
+    const refreshSnapshot = operation?.kind === 'match' && (operation.activationPending === true || !savedStateKnown);
     if (operation?.kind === 'match') operation = undefined;
-    matching?.cancel(); results.replaceChildren(); status.textContent = ''; error.textContent = ''; controls();
-    if (refreshActivation && current()) {
-      // Activation was already submitted. A serialized read observes its durable outcome
-      // even if the cancelled caller has not received the write acknowledgement.
-      ++renderVersion; rowButtons.length = 0; rows.replaceChildren();
-      void perform('load', async (ticket, store) => {
-        const saved = await store.list();
-        if (!admitted(ticket)) return;
-        if (!saved.ok) throw saved.error;
-        renderRows(saved.value, ticket.generation);
-      });
+    matching?.cancel(); results.replaceChildren(); status.textContent = '';
+    if (savedStateKnown) error.textContent = '';
+    controls();
+    if (refreshSnapshot && current()) {
+      // A cancelled activation or in-progress refresh requires a fresh serialized
+      // read, even if the cancelled caller has not received its acknowledgement.
+      void perform('load', async (ticket, store) => { await refreshRows(ticket, store); });
     }
   }
   function failure(problem: unknown): void {
     const code = problem && typeof problem === 'object' && 'code' in problem ? problem.code : undefined;
-    message(error, code === 'EXPIRED' ? 'expired'
+    message(error, !savedStateKnown ? 'unknown'
+      : code === 'EXPIRED' ? 'expired'
       : code === 'VALIDATION_FAILED' ? 'invalid'
       : code === 'CONFLICT_REVISION' ? 'conflict'
       : 'unknown');
     status.textContent = '';
   }
   async function perform(kind: Operation['kind'], work: (ticket: Operation, store: LocalIntentStore, matcher: LocalMatchSession) => Promise<void>): Promise<void> {
-    if (!current() || operation || !intents || !matching) return;
-    const ticket = { generation, kind };
+    if (!current() || operation || !intents || !matching || (kind !== 'load' && !savedStateKnown)) return;
+    const ticket: Operation = { generation, kind };
     operation = ticket; error.textContent = ''; controls();
     try { await work(ticket, intents, matching); }
     catch (problem) {
       if (admitted(ticket)) {
+        const code = problem && typeof problem === 'object' && 'code' in problem ? problem.code : undefined;
+        // An unacknowledged write may already be durable. Conflicts or absence
+        // also invalidate the displayed revision, including during a match.
+        const mutating = kind === 'write' || ticket.activationPending === true;
+        const knownRejection = code === 'EXPIRED' || code === 'VALIDATION_FAILED';
+        if ((mutating && !knownRejection) || code === 'CONFLICT_REVISION' || code === 'NOT_FOUND') {
+          concealSavedState();
+          clearForm();
+          results.replaceChildren();
+        }
         failure(problem);
         focusForKeyboardAction(ticket, error);
       }
@@ -195,6 +203,20 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
       target.focus();
     }
   }
+  function concealSavedState(): void {
+    savedStateKnown = false;
+    ++renderVersion; rowButtons.length = 0; rows.replaceChildren(); controls();
+  }
+  // Once a mutation has committed, the old snapshot is no longer authoritative.
+  // Conceal it before reading; on read failure require fresh opt-in, not a stale retry.
+  async function refreshRows(ticket: Operation, store: LocalIntentStore, selectedId?: string): Promise<HTMLElement | undefined> {
+    if (!admitted(ticket)) return;
+    concealSavedState();
+    const saved = await store.list();
+    if (!admitted(ticket)) return;
+    if (!saved.ok) throw saved.error;
+    return renderRows(saved.value, ticket.generation, selectedId);
+  }
   function renderRows(items: readonly Row[], at: number, selectedId?: string): HTMLElement | undefined {
     if (!current(at)) return;
     const version = ++renderVersion;
@@ -210,7 +232,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
       const revision = row.revision;
       card.append(heading, node('p', () => translate('row', { state: translate(state), revision, expiry: expiresAt })));
       const actions = node('div'); actions.className = 'actions';
-      const usable = () => current(at) && version === renderVersion && !operation && !dirty && !editing;
+      const usable = () => current(at) && version === renderVersion && savedStateKnown && !operation && !dirty && !editing;
       function button(label: BlindMatchMessage, callback: (event: MouseEvent) => void) {
         const control = node('button', label); control.type = 'button';
         control.addEventListener('click', event => { if (usable()) callback(event); });
@@ -238,10 +260,8 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
             if (!activated.ok) throw activated.error;
             selected = activated.value;
           }
-          const saved = await store.list();
+          const heading = await refreshRows(ticket, store, row.id);
           if (!admitted(ticket)) return;
-          if (!saved.ok) throw saved.error;
-          const heading = renderRows(saved.value, ticket.generation, row.id);
           ticket.activationPending = false;
           message(status, 'matching');
           const matched = await matcher.match({ id: selected.id, expectedRevision: selected.revision });
@@ -259,10 +279,9 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
           const paused = await store.setState({ id: row.id, expectedRevision: row.revision, state: 'paused' });
           if (!admitted(ticket)) return;
           if (!paused.ok) throw paused.error;
-          const saved = await store.list();
+          await refreshRows(ticket, store);
           if (!admitted(ticket)) return;
-          if (!saved.ok) throw saved.error;
-          renderRows(saved.value, ticket.generation); message(status, 'pauseDone');
+          message(status, 'pauseDone');
         });
       });
       button('erase', () => {
@@ -273,21 +292,21 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
           const erased = await store.erase({ id: row.id, expectedRevision: row.revision });
           if (!admitted(ticket)) return;
           if (!erased.ok) throw erased.error;
-          const saved = await store.list();
+          await refreshRows(ticket, store);
           if (!admitted(ticket)) return;
-          if (!saved.ok) throw saved.error;
-          renderRows(saved.value, ticket.generation); message(status, 'eraseDone');
+          message(status, 'eraseDone');
         });
       });
       card.append(actions); rows.append(card);
     }
+    savedStateKnown = true;
     controls();
     return selectedHeading;
   }
 
   function disable(): void {
     keyboardSave = false;
-    generation++; enabled = false; operation = undefined; renderVersion++;
+    generation++; enabled = false; operation = undefined; renderVersion++; savedStateKnown = false;
     matching?.cancel(); matching = undefined; intents = undefined;
     rowButtons.length = 0; clearForm(); rows.replaceChildren(); results.replaceChildren();
     status.textContent = ''; error.textContent = ''; content.hidden = true; enable.checked = false;
@@ -312,14 +331,13 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
     content.hidden = false;
     void perform('load', async (ticket, store) => {
       message(status, 'loading');
-      const saved = await store.list();
+      await refreshRows(ticket, store);
       if (!admitted(ticket)) return;
-      if (!saved.ok) throw saved.error;
-      renderRows(saved.value, ticket.generation); message(status, 'enabled');
+      message(status, 'enabled');
     });
   });
   form.addEventListener('input', () => {
-    if (!current() || operation) return;
+    if (!current() || operation || !savedStateKnown) return;
     dirty = true; invalidateResults(); controls();
   });
   // Native implicit submission also clicks the default submit button.
@@ -329,7 +347,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   form.addEventListener('invalid', event => {
     keyboardSave = false;
     event.preventDefault();
-    if (!current() || operation) return;
+    if (!current() || operation || !savedStateKnown) return;
     const invalid = form.querySelector<HTMLInputElement>('input:invalid');
     if (!invalid || invalid !== event.target) return;
     message(error, invalid === expires ? 'invalidExpiry' : 'invalidFilters');
@@ -339,7 +357,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
     event.preventDefault();
     const followFocus = event.submitter === save && keyboardSave;
     keyboardSave = false;
-    if (!current() || operation) return;
+    if (!current() || operation || !savedStateKnown) return;
     const previous = editing;
     let input: ReturnType<typeof privateIntentFormInput>;
     try { input = privateIntentFormInput(new FormData(form), previous?.data); }
@@ -351,16 +369,14 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
       if (!admitted(ticket)) return;
       if (!saved.ok) throw saved.error;
       clearForm();
-      const all = await store.list();
+      const heading = await refreshRows(ticket, store, saved.value.id);
       if (!admitted(ticket)) return;
-      if (!all.ok) throw all.error;
-      const heading = renderRows(all.value, ticket.generation, saved.value.id);
       message(status, 'saved');
       focusForKeyboardAction(ticket, heading);
     });
   });
   cancelEdit.addEventListener('click', event => {
-    if (!current() || operation) return;
+    if (!current() || operation || !savedStateKnown) return;
     invalidateResults(); clearForm(); message(status, 'cleared');
     // Keyboard or assistive activation hides its own button. Keep focus in the editor.
     if (event.detail === 0) query.focus();

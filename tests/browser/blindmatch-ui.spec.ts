@@ -18,6 +18,7 @@ interface Fixture {
   reopen(): Promise<void>;
   lock(): Promise<void>;
   replaceAccount(): Promise<void>;
+  failNextWriteBoundary(mode: 'refresh' | 'receipt'): void;
   holdNextWriteReceipt(): void;
   writeCommitted(): Promise<void>;
   releaseWriteReceipt(): void;
@@ -146,6 +147,26 @@ test.beforeAll(async () => {
         mount(session);
       }
       let committed, resumeWrite;
+      export function failNextWriteBoundary(mode) {
+        const storage = current.storage;
+        const transaction = storage.transaction;
+        let committedWrite = false;
+        storage.transaction = async (fn, opts) => {
+          if (committedWrite && opts?.mode === 'read') {
+            storage.transaction = transaction;
+            throw new Error('Synthetic post-commit refresh failure');
+          }
+          const result = await transaction.call(storage, fn, opts);
+          if (opts?.mode === 'write') {
+            if (mode === 'receipt') {
+              storage.transaction = transaction;
+              throw new Error('Synthetic lost write acknowledgement');
+            }
+            committedWrite = true;
+          }
+          return result;
+        };
+      }
       export function holdNextWriteReceipt() {
         const storage = current.storage;
         const transaction = storage.transaction;
@@ -324,6 +345,63 @@ test('private local editor preserves exact filters, uses verified references and
   await expect(page.locator('#blindmatch-intents > article')).toHaveCount(0);
   expect((await snapshot(page)).intents).toEqual([]);
 });
+
+for (const fault of ['refresh', 'receipt'] as const) for (const action of ['erase', 'pause', 'activate', 'revise', 'create'] as const) {
+  test(`committed ${action} with failed ${fault} requires saved-state review`, async ({ page }) => {
+    await openFixture(page);
+    const enabled = page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true });
+    const form = page.locator('#blindmatch-form');
+    const rows = page.locator('#blindmatch-intents');
+    const error = page.locator('#blindmatch-error');
+    await enabled.check();
+    await saveIntent(page);
+    if (action === 'pause') {
+      await page.getByRole('button', { name: 'Run local match', exact: true }).click();
+      await expect(page.locator('#blindmatch-results > article')).toHaveCount(1);
+    }
+    if (action === 'revise') await page.getByRole('button', { name: 'Edit private intent', exact: true }).click();
+    const before = await snapshot(page);
+    await page.evaluate(mode => (window as unknown as FixtureWindow).__blindmatchUiTest.failNextWriteBoundary(mode), fault);
+    if (action === 'erase') {
+      page.once('dialog', dialog => dialog.accept());
+      await page.getByRole('button', { name: 'Erase private intent', exact: true }).click();
+    } else if (action === 'pause' || action === 'activate') {
+      await page.getByRole('button', { name: action === 'pause' ? 'Pause private intent' : 'Run local match', exact: true }).click();
+    } else {
+      await form.getByLabel('Private search text', { exact: true }).fill('changed synthetic intent');
+      await form.getByLabel('Expires at (UTC)', { exact: true }).fill('2026-11-28T12:00');
+      await form.getByRole('button', { name: /^Save (?:private intent|intent changes)$/ }).click();
+    }
+    await expect(error).toContainText('Reopen this view and review saved state before retrying.');
+    await expect(rows).toBeEmpty();
+    await expect(form.getByLabel('Private search text', { exact: true })).toHaveValue('');
+    await expect(page.locator('#blindmatch-results')).toBeEmpty();
+    await expect(form.getByRole('button', { name: 'Save private intent', exact: true })).toBeDisabled();
+    const committed = await snapshot(page);
+    expect(committed.loaderCalls).toBe(before.loaderCalls);
+    if (action === 'erase') expect(committed.intents).toEqual([]);
+    else if (action === 'create') {
+      expect(committed.intents).toHaveLength(2);
+      expect(committed.intents.some(row => row.data.criteria.query === 'changed synthetic intent')).toBe(true);
+    } else {
+      expect(committed.intents).toHaveLength(1);
+      expect(committed.intents[0]!.revision).toBe(before.intents[0]!.revision + 1);
+      expect(committed.intents[0]!.data.state).toBe(action === 'pause' ? 'paused' : action === 'activate' ? 'active' : 'draft');
+      if (action === 'revise') expect(committed.intents[0]!.data.criteria.query).toBe('changed synthetic intent');
+    }
+    await enabled.uncheck();
+    await enabled.check();
+    await expect(rows.locator('article')).toHaveCount(committed.intents.length);
+    await expect(form.getByRole('button', { name: 'Save private intent', exact: true })).toBeEnabled();
+    await expect(error).toBeEmpty();
+    expect((await snapshot(page)).intents).toEqual(committed.intents);
+    await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.reopen());
+    await expect(enabled).not.toBeChecked();
+    await enabled.check();
+    await expect(rows.locator('article')).toHaveCount(committed.intents.length);
+    expect((await snapshot(page)).intents).toEqual(committed.intents);
+  });
+}
 
 test('keyboard save and run follow the chosen intent and yield focus to later navigation', async ({ page }) => {
   const pageErrors: Error[] = [];

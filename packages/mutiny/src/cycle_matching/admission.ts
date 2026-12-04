@@ -97,7 +97,10 @@ export async function admitSignedGraph(listingStatements: readonly unknown[], wa
     const offered = listings.get(want.offeringListingCid);
     const requested = listings.get(want.requestedListingCid);
     const createdAt = Date.parse(envelope.createdAt);
-    if (!offered || !requested || offered.envelope.author !== envelope.author) throw new TypeError('Want references missing or unauthorized offered listing');
+    // A retained head can replace a valid older listing. Missing references cannot
+    // form an edge, but must not suppress unrelated verified wants.
+    if (offered && offered.envelope.author !== envelope.author) throw new TypeError('Want references unauthorized offered listing');
+    if (!offered || !requested) { rejected++; continue; }
     if (!usable(offered) || !usable(requested) || requested.envelope.author === envelope.author || options.now - createdAt < 15 * 60000 || options.now - createdAt > 30 * 86400000 || Date.parse(want.expiresAt) <= options.now) { rejected++; continue; }
     const giver = requested.projection;
     const receiver = offered.projection;

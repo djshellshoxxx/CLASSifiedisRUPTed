@@ -1,0 +1,44 @@
+BASELINE RUNTIME WITH CANDIDATE REGRESSION TESTS
+
+ RUN  v5.1.0 /workspace/scratch/c78d6e90d6f4/classrupted-review177
+
+ ❯ packages/i18n/src/internationalization/languages/languages.test.ts (29 tests | 1 failed | 27 skipped) 61ms
+   ❯ locale switching (6)
+     × returns an unavailable-date placeholder rather than throwing or inventing a date 56ms
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed | 27 skipped (29)
+   Start at  02:24:15
+   Duration  826ms (transform 52%, import 36%, tests 11%, worker 1%)
+
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  packages/i18n/src/internationalization/languages/languages.test.ts > locale switching > returns an unavailable-date placeholder rather than throwing or inventing a date
+RangeError: Invalid time value
+ ❯ Module.formatDate packages/i18n/src/internationalization/languages/index.ts:60:152
+     58| }
+     59| export function formatDate(locale: string, value: Date | number, optio…
+     60|   try { return new Intl.DateTimeFormat(safeLocale(locale), options).fo…
+       |                                                                                                                                                        ^
+     61| }
+     62| export function formatList(locale: string, items: readonly string[], o…
+ ❯ packages/i18n/src/internationalization/languages/languages.test.ts:274:18
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+RESTORED EXACT CANDIDATE
+
+ RUN  v5.1.0 /workspace/scratch/c78d6e90d6f4/classrupted-review177
+
+
+ Test Files  1 passed (1)
+      Tests  2 passed | 27 skipped (29)
+   Start at  02:24:18
+   Duration  1.39s (transform 53%, import 27%, tests 19%, worker 1%)
+
+
+
+{"baseline_exit": 1, "candidate_exit": 0, "source_restored": true}

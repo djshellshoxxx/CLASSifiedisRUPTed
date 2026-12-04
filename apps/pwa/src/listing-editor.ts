@@ -1,6 +1,8 @@
-import type { Listing } from '../../../packages/bazaar/src/index.ts';
+import { listingSchema, type Listing } from '../../../packages/bazaar/src/index.ts';
+import { z } from '../../../packages/kernel/src/index.ts';
 
 export interface EditableListing { readonly id: string; readonly revision: number; readonly data: Listing }
+const savedListingSchema = z.object({ id: z.string(), revision: z.int().positive(), data: listingSchema });
 
 /** Preserve fields this editor does not expose, including exact currency and private metadata. */
 export function listingEditInput(row: EditableListing, data: FormData) {
@@ -30,7 +32,7 @@ interface EditorPorts {
 }
 export function mountListingEditor(ports: EditorPorts) {
   let active = true;
-  let editing: EditableListing | undefined;
+  let editing: { row: EditableListing; currency: string; hadValue: boolean; latestSubmission: number } | undefined;
   const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] => {
     const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item;
   };
@@ -61,10 +63,13 @@ export function mountListingEditor(ports: EditorPorts) {
   removeLabel.prepend(removeValue); form.append(removeLabel);
   const valueHelp = node('p'); valueHelp.id = 'listing-value-help';
   removeValue.setAttribute('aria-describedby', valueHelp.id); form.append(valueHelp);
-  removeValue.addEventListener('change', () => {
+  function updateValueControls() {
     amount.disabled = removeValue.checked;
-    amount.required = !!editing?.data.value && !removeValue.checked;
-  });
+    amount.required = !!editing?.row.data.value && !removeValue.checked;
+    removeLabel.hidden = !editing?.hadValue;
+    valueHelp.textContent = `${editing?.hadValue ? 'Select Remove declared value to delete it when you save. Uncheck it to keep or edit the amount. ' : ''}${editing?.row.data.kind === 'sell' ? 'Sale listings require a declared value before publication.' : 'A declared value is optional for this listing.'}`;
+  }
+  removeValue.addEventListener('change', updateValueControls);
   const barterLabel = node('label', 'Allow edited listing in barter'); barterLabel.className = 'check';
   const barter = node('input'); barter.name = 'barter'; barter.type = 'checkbox'; barterLabel.prepend(barter); form.append(barterLabel);
   const notes = field('Private listing notes', 'notes', true); notes.maxLength = 2000;
@@ -79,13 +84,29 @@ export function mountListingEditor(ports: EditorPorts) {
   };
   cancel.addEventListener('click', clear);
   form.addEventListener('submit', event => {
-    event.preventDefault(); const row = editing; const data = new FormData(form);
-    if (!active || !row) return;
+    event.preventDefault(); const edit = editing; const data = new FormData(form);
+    const submittedInputs = JSON.stringify([...data]);
+    if (!active || !edit) return;
+    const submission = ++edit.latestSubmission;
     void ports.action(async () => {
-      if (!active || editing !== row) return;
-      await ports.command('bazaar.listing.edit', listingEditInput(row, data));
-      if (!active || editing !== row) return;
-      clear(); await ports.saved(); ports.message('Listing changes saved locally. Publish the updated listing when ready.');
+      if (!active || editing !== edit) return;
+      const row = edit.row;
+      const input = listingEditInput(row, data);
+      // Removing a value does not change the currency shown by this open editor.
+      if ('value' in input) input.value.currency = edit.currency;
+      const response = await ports.command('bazaar.listing.edit', input);
+      if (!active || editing !== edit) return;
+      const saved = savedListingSchema.parse(response);
+      if (saved.id !== row.id || saved.revision !== row.revision + 1 || saved.data.ownerId !== row.data.ownerId
+        || saved.data.kind !== row.data.kind || saved.data.status !== row.data.status) throw new Error('Saved listing does not match the submitted edit.');
+      edit.row = saved; edit.hadValue ||= !!saved.data.value; updateValueControls();
+      await ports.saved();
+      if (!active || editing !== edit) return;
+      // Inputs stay editable during both the save and the list refresh. Only clear
+      // the submitted draft; later submissions use the confirmed new revision.
+      if (submission === edit.latestSubmission && JSON.stringify([...new FormData(form)]) === submittedInputs) {
+        clear(); ports.message('Listing changes saved locally. Publish the updated listing when ready.');
+      } else ports.message('Submitted listing changes saved locally. Newer edits are still unsaved.');
     });
   });
   ports.container.replaceChildren(title, form); clear();
@@ -93,15 +114,13 @@ export function mountListingEditor(ports: EditorPorts) {
     open(row: EditableListing) {
       if (!active) return;
       if (row.data.status !== 'draft' && row.data.status !== 'unpublished') throw new Error('Unpublish this listing before editing it.');
-      editing = structuredClone(row);
+      editing = { row: structuredClone(row), currency: row.data.value?.currency ?? 'CAD', hadValue: !!row.data.value, latestSubmission: 0 };
       name.value = row.data.title; description.value = row.data.description; condition.value = row.data.condition ?? '';
       condition.required = row.data.kind !== 'wanted' || !!row.data.condition;
       condition.options[0]!.disabled = condition.required;
       region.value = row.data.regionCell ?? ''; region.required = !!row.data.regionCell;
-      amount.value = row.data.value?.amount ?? ''; amount.required = !!row.data.value; amount.disabled = false;
-      removeValue.checked = false; removeLabel.hidden = !row.data.value;
+      amount.value = row.data.value?.amount ?? ''; removeValue.checked = false; updateValueControls();
       currency.textContent = `Currency: ${row.data.value?.currency ?? 'CAD'}. Enter the exact amount in minor units.`;
-      valueHelp.textContent = `${row.data.value ? 'Select Remove declared value to delete it when you save. Uncheck it to keep or edit the amount. ' : ''}${row.data.kind === 'sell' ? 'Sale listings require a declared value before publication.' : 'A declared value is optional for this listing.'}`;
       barter.checked = row.data.barterOptIn; notes.value = row.data.privateNotes;
       ports.container.hidden = false; name.focus(); ports.container.scrollIntoView({ block: 'nearest' });
     },

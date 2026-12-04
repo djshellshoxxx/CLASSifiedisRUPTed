@@ -266,6 +266,26 @@ describe('locale switching', () => {
     expect(lib.formatList('###', ['a', 'b'])).toBeTypeOf('string');
     expect(lib.formatDate('de', 0, { timeZone: 'Nope/Zone' })).toBeTypeOf('string');
   });
+  it('returns an unavailable-date placeholder rather than throwing or inventing a date', async () => {
+    const { i18n } = setup();
+    await i18n.setLocale('de');
+    for (const value of [new Date(NaN), NaN, Infinity, -Infinity,
+      -8_640_000_000_000_001, 8_640_000_000_000_001]) {
+      expect(lib.formatDate('de', value)).toBe('—');
+      expect(i18n.formatDate(value)).toBe('—');
+    }
+    expect(lib.formatDate('de', NaN, { timeZone: 'Nope/Zone' })).toBe('—');
+  });
+  it('preserves valid boundary dates, locale options and the existing valid-date fallback', () => {
+    const options: Intl.DateTimeFormatOptions = { timeZone: 'UTC', dateStyle: 'short' };
+    for (const value of [-8_640_000_000_000_000, 0, 8_640_000_000_000_000]) {
+      expect(lib.formatDate('de', value, options)).toBe(new Intl.DateTimeFormat('de', options).format(value));
+    }
+    const date = new Date('2026-11-04T12:00:00Z');
+    expect(lib.formatDate('fr', date, options)).toBe(new Intl.DateTimeFormat('fr', options).format(date));
+    expect(lib.formatDate('###', 0, options)).toBe(new Intl.DateTimeFormat('en', options).format(0));
+    expect(lib.formatDate('de', 0, { timeZone: 'Nope/Zone' })).toBe(new Intl.DateTimeFormat('en', { timeZone: 'UTC' }).format(0));
+  });
 });
 
 describe('library contract', () => {

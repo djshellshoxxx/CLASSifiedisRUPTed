@@ -57,7 +57,9 @@ export function formatNumber(locale: string, value: number | bigint, options?: I
   try { return new Intl.NumberFormat(safeLocale(locale), options).format(value); } catch { return new Intl.NumberFormat('en').format(value); }
 }
 export function formatDate(locale: string, value: Date | number, options?: Intl.DateTimeFormatOptions): string {
-  try { return new Intl.DateTimeFormat(safeLocale(locale), options).format(value); } catch { return new Intl.DateTimeFormat('en', { timeZone: 'UTC' }).format(value); }
+  try { return new Intl.DateTimeFormat(safeLocale(locale), options).format(value); } catch {
+    try { return new Intl.DateTimeFormat('en', { timeZone: 'UTC' }).format(value); } catch { return '—'; }
+  }
 }
 export function formatList(locale: string, items: readonly string[], options?: Intl.ListFormatOptions): string {
   try { return new Intl.ListFormat(safeLocale(locale), options).format(items); } catch { return items.join(', '); }

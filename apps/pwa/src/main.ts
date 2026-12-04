@@ -42,6 +42,7 @@ let listingEditor: ReturnType<typeof mountListingEditor> | undefined;
 let locationPreferences: ReturnType<typeof mountLocationPreferences> | undefined;
 let blindMatch: ReturnType<typeof mountBlindMatch> | undefined;
 let sessionProtection: ReturnType<typeof protectVaultSession> | undefined;
+let removeStorageInvalidation: (() => void) | undefined;
 let closingSession: Promise<void> | undefined;
 let storageCloseFailed = false;
 let listingMaintenance: ReturnType<typeof createListingMaintenance> | undefined;
@@ -237,6 +238,21 @@ async function refreshPeers(): Promise<void> {
 async function connect(session: UnlockedVault): Promise<void> {
   resetPeerSearch();
   unlocked = session;
+  removeStorageInvalidation?.(); removeStorageInvalidation = undefined;
+  const invalidation = session.storage.invalidation;
+  const connectionEnded = () => {
+    // Revoke the visible session immediately; storage drains through the same
+    // close path used by manual and idle locking.
+    void lockSession(session, 'Vault connection ended. Unlock again to continue.').catch(report);
+  };
+  if (invalidation) {
+    invalidation.addEventListener('abort', connectionEnded, { once: true });
+    removeStorageInvalidation = () => invalidation.removeEventListener('abort', connectionEnded);
+    if (invalidation.aborted) {
+      connectionEnded();
+      throw new Error('Vault connection ended. Unlock again to continue.');
+    }
+  }
   sessionProtection?.dispose();
   element<HTMLSelectElement>('vault-idle-minutes').value = '15';
   sessionProtection = protectVaultSession({ document,
@@ -256,23 +272,24 @@ async function connect(session: UnlockedVault): Promise<void> {
     authz: { authorize: (actor, _capability, _resource, context) => context.tenantId === session.principal && actor.kind === 'user' && actor.id === session.principal && unlocked === session ? { allow: true } : { allow: false, code: 'FORBIDDEN' } },
     origin: `vault:${session.principal}` });
   element('access').hidden = true; element('workspace').hidden = false; element('principal').textContent = session.principal;
+  // The access form is now hidden; focus a heading rather than a temporarily disabled button.
+  element('vault-title').focus();
   barter?.destroy();
   const sessionMessage = (text: string) => { if (unlocked === session) message(text); };
-  let blindMatchBlockedOwners: readonly string[] = [];
   blindMatch?.destroy(); blindMatch = undefined;
+  const isCurrent = () => unlocked === session;
+  const barterView = mountBarter({ container: element('barter'), session, command, query, action: vaultAction, message: sessionMessage,
+    download: (name, content) => download(session, name, content), refreshListings: refresh,
+    setMatchingPolicy: barterRuntime.setMatchingPolicy,
+    onBlockedOwnersChange() { if (isCurrent()) blindMatch?.invalidateResults(); },
+  });
+  barter = barterView;
   if (ENABLE_LOCAL_BLINDMATCH_PREVIEW) {
     const clock = createSystemClock();
-    const isCurrent = () => unlocked === session;
     blindMatch = mountBlindMatch({ container: element('blindmatch'), session, clock, isCurrent,
       loadCandidates: createLocalCandidateLoader({ storage: session.storage, principal: session.principal, clock, isCurrent }),
-      blockedOwners: () => blindMatchBlockedOwners });
+      blockedOwners: barterView.readBlockedOwners });
   }
-  barter = mountBarter({ container: element('barter'), session, command, query, action: vaultAction, message: sessionMessage,
-    download: (name, content) => download(session, name, content), refreshListings: refresh, setMatchingPolicy(policy) {
-      barterRuntime.setMatchingPolicy(policy);
-      blindMatchBlockedOwners = [...policy.blockedOwners];
-      blindMatch?.invalidateResults();
-    } });
   notificationOutbox = createOutboxDispatcher({ registry, storage: session.storage, clock: createSystemClock(), ids, origin: `vault:${session.principal}` });
   lastNotificationSweep = 0;
   notifications?.destroy();
@@ -319,6 +336,7 @@ async function connect(session: UnlockedVault): Promise<void> {
   sessionMessage('Vault unlocked. Local changes are persisted in this browser.');
 }
 function clearLocalViews() {
+  removeStorageInvalidation?.(); removeStorageInvalidation = undefined;
   sessionProtection?.dispose(); sessionProtection = undefined;
   listingMaintenance?.dispose(); listingMaintenance = undefined;
   if (maintenanceTimer !== undefined) clearInterval(maintenanceTimer);
@@ -359,6 +377,7 @@ async function waitForStorageClose(): Promise<void> {
 async function lockSession(session: UnlockedVault, status: string): Promise<void> {
   if (unlocked !== session) return;
   clearVaultViews();
+  element('access-title').focus();
   message(status);
   await finishStorageClose(() => session.lock());
 }

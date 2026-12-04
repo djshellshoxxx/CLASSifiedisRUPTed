@@ -1,0 +1,41 @@
+Command: corepack pnpm exec vitest run tests/integration/mutiny-persistence.test.ts --maxWorkers=1 -t unrelated stale retained want
+
+ADMISSION-ONLY BASELINE NEGATIVE CONTROL
+
+ RUN  v5.1.0 /workspace/scratch/c78d6e90d6f4/review-barter-interaction
+
+ ❯ tests/integration/mutiny-persistence.test.ts (18 tests | 1 failed | 17 skipped) 1375ms
+   ❯ independent durable signed Mutiny verification (18)
+     × releases a committed cycle hold despite an unrelated stale retained want and stays cancelled after reopen 1371ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/integration/mutiny-persistence.test.ts > independent durable signed Mutiny verification > releases a committed cycle hold despite an unrelated stale retained want and stays cancelled after reopen
+Error: mutiny.coordination.ingest: {"code":"VALIDATION_FAILED","status":422,"retryable":false,"messageKey":"error.validation_failed","params":{}}
+ ❯ must tests/integration/mutiny-persistence.test.ts:100:29
+     98|     async function must(name: string, input: unknown) {
+     99|       const result = await command(name, input);
+    100|       if (!result.ok) throw new Error(`${name}: ${JSON.stringify(resul…
+       |                             ^
+    101|       return result.value.value;
+    102|     }
+ ❯ tests/integration/mutiny-persistence.test.ts:446:7
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 17 skipped (18)
+   Start at  02:36:52
+   Duration  2.94s (tests 58%, transform 22%, import 19%)
+
+
+RESTORED CANDIDATE
+
+ RUN  v5.1.0 /workspace/scratch/c78d6e90d6f4/review-barter-interaction
+
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 17 skipped (18)
+   Start at  02:36:57
+   Duration  3.37s (tests 51%, transform 29%, import 19%)

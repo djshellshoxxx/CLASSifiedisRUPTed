@@ -1,0 +1,8 @@
+
+ RUN  v5.1.0 /workspace/scratch/c78d6e90d6f4/classrupted-review183
+
+
+ Test Files  2 passed (2)
+      Tests  18 passed (18)
+   Start at  02:23:52
+   Duration  4.89s (tests 54%, transform 26%, import 19%, worker 1%)

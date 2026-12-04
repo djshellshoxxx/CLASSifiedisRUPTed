@@ -1,0 +1,68 @@
+✔ list uses deterministic signed public projections, ignores duplicate CIDs and makes no persistent changes (2058.49654ms)
+✔ show selects owner plus listing ID without conflating two authors and includes an unavailable publication (2232.858226ms)
+✔ search filters match the shared PWA query, including declared currency minor units and coarse regions (2559.931474ms)
+✔ pagination has deterministic bounds and a query-bound snapshot that rejects changed files or filters (3169.239423ms)
+✔ revision replacement and signed withdrawal are order independent and do not revive old selected publications (2845.727415ms)
+✔ same-revision forks and inconsistent withdrawal targets fail the entire invocation without partial results (1696.020837ms)
+✔ a different owner cannot withdraw a listing or substitute its author binding (1452.028378ms)
+✔ each selected record must pass shared admission, including expiry, private-field refusal and unknown types (4440.772777ms)
+✔ human and machine output preserve public text without terminal escapes, bidi controls or raw extensions (877.860037ms)
+✔ invalid arguments, private paths and duplicate singleton flags return stable redacted usage errors (14456.359156ms)
+✔ bounded file count and aggregate bytes reject oversized selections, including repeated files (791.86727ms)
+✔ malformed, unreadable, non-regular and oversized input errors do not disclose paths or input (2728.077161ms)
+✔ queries perform no network, key generation, signing, private-key import or persistent writes (1558.861618ms)
+✔ runtime failures remain domain-specific redacted infrastructure errors (111.42568ms)
+✔ CLI rejects a symbolic link nested in the public asset tree without reading the external file (40.103768ms)
+✔ CLI rejects a linked public directory before touching existing dist output (26.434255ms)
+✔ CLI build rejects linked public assets before reading or modifying external targets (23.824702ms)
+✔ independent Ed25519 listing fixture verifies without configuration, persistence or payload disclosure (309.510364ms)
+✔ human output contains only verified metadata and explicit evidence limits (372.956786ms)
+✔ standalone signed withdrawal verifies without claiming its target or sequence history is known (946.461908ms)
+✔ subprocess rejects tampering, wrong CID, invalid signature and unknown envelope fields (1356.255154ms)
+✔ subprocess rejects correctly signed unsupported types, substituted owners, private fields and expired records (5372.752867ms)
+✔ shared validation preserves PWA retain acceptance and exact rejection codes (109.307741ms)
+✔ malformed JSON, invalid UTF-8, empty input and private input errors are redacted (2543.884887ms)
+✔ input size is bounded and overcomplex signed-domain JSON fails without disclosure (1031.348186ms)
+✔ actual descriptor read cap rejects a file that grows after both metadata checks (26.86375ms)
+✔ directories, final symlinks and missing files fail with stable exits (2682.081216ms)
+✔ FIFO and device inputs fail promptly without opening a stream (1368.276693ms)
+✔ unknown, repeated, missing, network and stdin options never echo supplied values (8052.829047ms)
+✔ runtime dependency failures use the fixed domain infrastructure error (196.139091ms)
+✔ record verification performs no network connection and help needs no setup (855.975666ms)
+✔ worker pre-caches only fixed public assets without credentials (10.838144ms)
+✔ failed precache rejects installation and deletes only the incomplete new cache (2.047657ms)
+✔ activation only removes old versions owned by the same application scope (0.987951ms)
+✔ private paths, queries, other origins and writes never enter worker handling (1.574878ms)
+✔ runtime and package manager compatibility fail closed (15.717356ms)
+✔ setup accepts validated explicit flags only (1.095509ms)
+✔ setup preserves config byte-for-byte and unrelated data on repeat (44.707836ms)
+✔ concurrent setups and interrupted temporary files never corrupt config (17.35652ms)
+✔ invalid existing config is preserved and missing config is actionable (8.341571ms)
+✔ setup fails clearly when config path is not a directory (7.532306ms)
+✔ occupied port is a blocking diagnostic (26.277107ms)
+✔ preview serves only public output with security headers, correct base and methods (107.978364ms)
+✔ CLI failures exit nonzero and help is available without setup (850.41125ms)
+✔ explicit configure changes only validated fields and preserves on failure (32.276968ms)
+✘ [ERROR] Expected ";" but found "is"
+
+    ../../../../tmp/classrup setup with spaces lOaJja/apps/pwa/src/main.ts:1:5:
+      1 │ this is invalid typescript !
+        │      ~~
+        ╵      ;
+
+✔ build failure preserves prior output and successful build removes stale assets (112.995752ms)
+✔ checkout version reports one unreleased version in human and JSON output (428.95904ms)
+✔ version uses checkout metadata from arbitrary paths without setup or node_modules (307.005269ms)
+✔ version runs through a directory alias while an ordinary import remains inert (411.404543ms)
+✔ version accepts only its bounded grammar and never echoes unchecked arguments (1273.092333ms)
+✔ missing and invalid checkout metadata produce fixed version errors (2956.397931ms)
+✔ help documents version and preserves its precedence without metadata (950.419452ms)
+✔ version performs no network, child process, key or persistent-write operations (415.162188ms)
+ℹ tests 53
+ℹ suites 0
+ℹ pass 53
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 76458.367329

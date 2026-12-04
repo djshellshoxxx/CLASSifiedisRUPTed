@@ -1,5 +1,5 @@
-import { snap, type LocationView, type PublicLocationLevel } from '../../../packages/discovery/src/index.ts';
-import { z } from '../../../packages/kernel/src/index.ts';
+import { publicLocationCell, snap, type LocationView, type PublicLocationLevel } from '../../../packages/discovery/src/index.ts';
+import { uuidv7, z } from '../../../packages/kernel/src/index.ts';
 
 type PositionResult = { readonly ok: true; readonly cell5: string } | { readonly ok: false; readonly reason: 'unavailable' | 'cancelled' };
 type PositionProvider = Pick<Geolocation, 'getCurrentPosition'>;
@@ -39,6 +39,7 @@ interface LocationPorts {
 const viewSchema = z.strictObject({ settingId: z.string().optional(), publicLevel: z.enum(['L0', 'L1', 'L2']),
   publicCell: z.string().regex(/^[0123456789bcdefghjkmnpqrstuvwxyz]{4,5}$/).optional(),
   homeCell5: z.string().regex(/^[0123456789bcdefghjkmnpqrstuvwxyz]{5}$/).optional(), revision: z.int().positive().optional() });
+const receiptSchema = viewSchema.omit({ homeCell5: true }).extend({ settingId: uuidv7(), revision: z.int().positive() });
 
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
   const result = document.createElement(tag); if (text !== undefined) result.textContent = text; return result;
@@ -98,12 +99,18 @@ export function mountLocationPreferences(ports: LocationPorts) {
     status.textContent = 'Device position reduced to an area tile. Choose visibility and save to keep it.';
   });
   const submit = node('button', 'Save area preferences'); submit.type = 'submit'; submit.id = 'location-save';
-  const clear = button('Clear saved area', 'location-clear', async () => {
-    if (saved.revision === undefined) return;
+  const clear = node('button', 'Clear saved area'); clear.id = 'location-clear'; clear.type = 'button';
+  clear.addEventListener('click', () => {
     const submittedInputs = inputGeneration;
-    await ports.command('discovery.location.clear_home', { expectedRevision: saved.revision });
-    if (!active) return; await refresh(inputGeneration !== submittedInputs);
-    if (active) ports.message('Saved area cleared. Existing signed listings and previous downloads are unchanged.');
+    run(async () => {
+      const before = saved;
+      if (before.revision === undefined) return;
+      const result = await ports.command('discovery.location.clear_home', { expectedRevision: before.revision });
+      if (!active) return;
+      acceptReceipt(result, before, undefined, 'L0', submittedInputs);
+      await refresh(inputGeneration !== submittedInputs);
+      if (active) ports.message('Saved area cleared. Existing signed listings and previous downloads are unchanged.');
+    });
   });
   const useListing = button('Use visible area for new listing', 'location-use-listing', async () => {
     if (!dirty && saved.publicCell !== undefined) { ports.applyToListing?.(saved.publicCell); ports.message('Visible area copied to the new-listing form. Review before publishing.'); }
@@ -125,15 +132,51 @@ export function mountLocationPreferences(ports: LocationPorts) {
     const selectedEntry = entryMode;
     const submittedInputs = inputGeneration;
     run(async () => {
-      await ports.command('discovery.location.set_home', { ...(home ? { cell5: home } : {}), publicLevel,
-        entryMode: selectedEntry, expectedRevision: saved.revision ?? 0, ...(selectedEntry === 'device_gps_once' ? { fromGpsOnce: true } : {}) });
-      if (!active) return; await refresh(inputGeneration !== submittedInputs);
+      const before = saved;
+      const result = await ports.command('discovery.location.set_home', { ...(home ? { cell5: home } : {}), publicLevel,
+        entryMode: selectedEntry, expectedRevision: before.revision ?? 0, ...(selectedEntry === 'device_gps_once' ? { fromGpsOnce: true } : {}) });
+      if (!active) return;
+      acceptReceipt(result, before, home || undefined, publicLevel, submittedInputs);
+      await refresh(inputGeneration !== submittedInputs);
       if (active) ports.message('Area preferences saved privately. Existing listings are unchanged; use the copy buttons when needed.');
     });
   });
   ports.container.replaceChildren(heading,
     node('p', 'These preferences stay in your encrypted vault and encrypted backup. Saving does not publish or change any listing. You may change the home tile three times in a rolling 24 hours; hiding and clearing remain available.'),
     form, status);
+  function displaySaved(preserveDraft: boolean) {
+    if (!preserveDraft) {
+      cell.value = saved.homeCell5 ?? ''; level.value = saved.publicLevel; entryMode = 'map_tile'; dirty = false;
+    }
+    clear.hidden = saved.homeCell5 === undefined;
+    updateCopyButtons();
+    previewInput(); status.textContent = dirty ? 'Unsaved area preferences. Save before copying an area.'
+      : saved.homeCell5 ? 'Saved area loaded from this vault.' : 'No home area is saved.';
+  }
+  function acceptReceipt(input: unknown, before: LocationView, home: string | undefined, publicLevel: PublicLocationLevel, submittedInputs: number) {
+    const invalid = (): never => {
+      dirty = true; updateCopyButtons();
+      status.textContent = 'Area update could not be confirmed. Reload this vault before copying an area.';
+      throw new Error('Saved area does not match the submitted preferences.');
+    };
+    const parsed = receiptSchema.safeParse(input);
+    if (!parsed.success) return invalid();
+    const receipt = parsed.data;
+    const revision = before.revision ?? 0;
+    const submitted = { publicLevel, ...(home !== undefined ? { homeCell5: home } : {}) };
+    const unchanged = before.homeCell5 === home && before.publicLevel === publicLevel;
+    if ((before.settingId !== undefined && receipt.settingId !== before.settingId)
+      || (receipt.revision !== revision + 1 && !(unchanged && receipt.revision === revision))
+      || receipt.publicLevel !== publicLevel || receipt.publicCell !== publicLocationCell(submitted)) {
+      invalid();
+    }
+    // Public receipts omit the private home. Keep only the submitted local tile,
+    // after validation, so a failed follow-up read cannot revive cleared state.
+    const confirmed = viewSchema.safeParse({ ...receipt, ...submitted });
+    if (!confirmed.success) return invalid();
+    saved = confirmed.data;
+    displaySaved(inputGeneration !== submittedInputs);
+  }
   async function refresh(preserveDraft = false) {
     if (!active) return;
     const request = ++generation;
@@ -141,13 +184,7 @@ export function mountLocationPreferences(ports: LocationPorts) {
     const result = await ports.query('discovery.location.get_own', { includeHomeCell: true });
     if (!active || request !== generation) return;
     saved = viewSchema.parse(result);
-    if (!preserveDraft && inputs === inputGeneration) {
-      cell.value = saved.homeCell5 ?? ''; level.value = saved.publicLevel; entryMode = 'map_tile'; dirty = false;
-    }
-    clear.hidden = saved.homeCell5 === undefined;
-    updateCopyButtons();
-    previewInput(); status.textContent = dirty ? 'Unsaved area preferences. Save before copying an area.'
-      : saved.homeCell5 ? 'Saved area loaded from this vault.' : 'No home area is saved.';
+    displaySaved(preserveDraft || inputs !== inputGeneration);
   }
   return { refresh, destroy() { active = false; generation++; positionRequest?.abort(); positionRequest = undefined;
     saved = { publicLevel: 'L0' }; cell.value = ''; ports.container.replaceChildren(); } };

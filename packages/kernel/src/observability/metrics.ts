@@ -1,10 +1,10 @@
 // Metrics registry with Prometheus text rendering (CTR-OBS-001 OBS-2/OBS-3). Isomorphic.
-export const ALLOWED_LABELS = ['tenant', 'module', 'code', 'outcome'] as const;
+export const ALLOWED_LABELS = Object.freeze(['tenant', 'module', 'code', 'outcome'] as const);
 export type LabelName = (typeof ALLOWED_LABELS)[number];
 export type Labels = Partial<Readonly<Record<LabelName, string>>>;
 
 /** Millisecond buckets aligned with OBS-4 budgets (150 ms read, 300 ms write). */
-export const DEFAULT_MS_BUCKETS: readonly number[] = [5, 10, 25, 50, 100, 150, 250, 300, 500, 1000, 2500, 5000];
+export const DEFAULT_MS_BUCKETS: readonly number[] = Object.freeze([5, 10, 25, 50, 100, 150, 250, 300, 500, 1000, 2500, 5000]);
 export const PROMETHEUS_CONTENT_TYPE = 'text/plain; version=0.0.4; charset=utf-8';
 const NAME_RE = /^classrup_[a-z][a-z0-9]*(_[a-z0-9]+)+$/;
 const RESERVED_SUFFIX = /_(bucket|count|sum)$/;
@@ -55,12 +55,14 @@ interface Family {
 }
 
 export interface MetricsOptions {
+  /** Positive safe integer; defaults to 1000. Invalid configured limits throw. */
   readonly maxSeriesPerMetric?: number;
 }
 
 function validateSpec(spec: MetricSpec, buckets: readonly number[] | undefined): void {
   if (!NAME_RE.test(spec.name) || RESERVED_SUFFIX.test(spec.name)) throw new Error(`metric name ${spec.name} must match classrup_<slug>_<name>_<unit>`);
   for (const l of spec.labels ?? []) if (!(ALLOWED_LABELS as readonly string[]).includes(l)) throw new Error(`metric ${spec.name}: label ${l} not allowed`);
+  if (new Set(spec.labels ?? []).size !== (spec.labels?.length ?? 0)) throw new Error(`metric ${spec.name}: duplicate label name`);
   if (buckets) {
     if (buckets.length === 0 || buckets.some((b, i) => !Number.isFinite(b) || (i > 0 && b <= (buckets[i - 1] ?? 0)))) throw new Error(`metric ${spec.name}: buckets must be finite and increasing`);
   }
@@ -110,12 +112,14 @@ function renderFamily(f: Family): string[] {
 
 export function createMetricsRegistry(opts: MetricsOptions = {}): MetricsRegistry {
   const maxSeries = opts.maxSeriesPerMetric ?? 1000;
+  if (!Number.isSafeInteger(maxSeries) || maxSeries <= 0) throw new RangeError('maxSeriesPerMetric must be a positive safe integer');
   const families = new Map<string, Family>();
   let droppedCounter: Counter | undefined;
 
   const seriesKey = (f: Family, labels: Labels): string => {
     for (const k of Object.keys(labels)) if (!f.labels.includes(k as LabelName)) throw new Error(`metric ${f.spec.name}: unexpected label ${k}`);
-    return f.labels.map((n) => `${n}=${labels[n] ?? ''}`).join('\u0001');
+    // Encode the ordered values without delimiter ambiguity; missing and empty remain equivalent.
+    return JSON.stringify(f.labels.map((n) => labels[n] ?? ''));
   };
   const seriesOf = (f: Family, labels: Labels) => {
     const key = seriesKey(f, labels);
@@ -130,16 +134,18 @@ export function createMetricsRegistry(opts: MetricsOptions = {}): MetricsRegistr
     return s;
   };
   const family = (kind: Kind, spec: MetricSpec, buckets?: readonly number[]): Family => {
-    validateSpec(spec, buckets);
-    const existing = families.get(spec.name);
     const labels = [...(spec.labels ?? [])];
+    const definition = { name: spec.name, help: spec.help, labels };
+    const boundaries = buckets === undefined ? undefined : [...buckets];
+    validateSpec(definition, boundaries);
+    const existing = families.get(definition.name);
     if (existing) {
-      const same = existing.kind === kind && existing.labels.join() === labels.join() && (!buckets || existing.buckets.join() === buckets.join());
-      if (!same) throw new Error(`metric ${spec.name} re-registered with a different definition`);
+      const same = existing.kind === kind && existing.spec.help === definition.help && existing.labels.join() === labels.join() && (!boundaries || existing.buckets.join() === boundaries.join());
+      if (!same) throw new Error(`metric ${definition.name} re-registered with a different definition`);
       return existing;
     }
-    const f: Family = { kind, spec, labels, buckets: buckets ?? [], series: new Map() };
-    families.set(spec.name, f);
+    const f: Family = { kind, spec: { name: definition.name, help: definition.help }, labels, buckets: boundaries ?? [], series: new Map() };
+    families.set(definition.name, f);
     return f;
   };
   const add = (f: Family, labels: Labels, v: number): void => {

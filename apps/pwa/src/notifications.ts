@@ -70,17 +70,35 @@ export function mountNotifications(ports: InboxPorts) {
   const settingsTitle = node('h3', 'Local preferences');
   const cycleLabel = node('label', 'Barter updates'); cycleLabel.className = 'check';
   const cycles = node('input'); cycles.type = 'checkbox'; cycles.id = 'notify-cycles'; cycleLabel.prepend(cycles);
+  let preferenceDraft = 0;
+  let preferenceDirty = false;
+  cycles.addEventListener('change', () => { preferenceDraft++; preferenceDirty = true; });
   const securityLabel = node('label', 'Security notifications (always enabled)'); securityLabel.className = 'check';
   const security = node('input'); security.type = 'checkbox'; security.checked = true; security.disabled = true; securityLabel.prepend(security);
   const save = node('button', 'Save notification preferences'); save.type = 'submit';
-  settings.append(settingsTitle, cycleLabel, securityLabel, save);
+  const reset = node('button', 'Reset notification preferences to defaults'); reset.type = 'button';
+  reset.addEventListener('click', () => {
+    if (!active || !confirm('Reset local notification preferences to defaults? No external delivery will be enabled.')) return;
+    const draft = preferenceDraft;
+    run(async () => {
+      const result = await ports.command('notify.preference.reset', { confirm: true });
+      if (!active) return;
+      acceptPreferenceReceipt(result, draft, true);
+      resetPage(); await refresh(); preferenceMessage('reset');
+    });
+  });
+  settings.append(settingsTitle, cycleLabel, securityLabel, save, reset);
   let cycleRevision = 1;
+  let cycleOwner: string | undefined;
   settings.addEventListener('submit', event => {
     event.preventDefault();
     const enabled = cycles.checked;
+    const draft = preferenceDraft;
     run(async () => {
-      await ports.command('notify.preference.set', { cells: [{ category: 'cycles', inApp: enabled, expectedRevision: cycleRevision }] });
-      resetPage(); await refresh(); ports.message('Local notification preferences saved.');
+      const result = await ports.command('notify.preference.set', { cells: [{ category: 'cycles', inApp: enabled, expectedRevision: cycleRevision }] });
+      if (!active) return;
+      acceptPreferenceReceipt(result, draft, enabled);
+      resetPage(); await refresh(); preferenceMessage('saved');
     });
   });
   filter.addEventListener('change', () => run(async () => { resetPage(); await refresh(); }));
@@ -88,6 +106,22 @@ export function mountNotifications(ports: InboxPorts) {
     node('p', 'Updates come from signed barter evidence accepted by this vault. Review the current exchange before acting. No push or email is sent.'),
     filterField, list, actions, settings, node('p', 'Notifications expire after 30 days. Turning off barter updates removes unread barter notifications.'));
   function resetPage() { cursor = undefined; history.length = 0; }
+  function readCycle(input: unknown) {
+    const cycle = matrixSchema.parse(input).cells.find(cell => cell.category === 'cycles');
+    if (!cycle) throw new Error('Notification preferences are unavailable.');
+    return cycle;
+  }
+  function acceptPreferenceReceipt(input: unknown, draft: number, enabled: boolean) {
+    // The command committed even if the following list refresh fails.
+    const cycle = readCycle(input);
+    if (cycle.id !== 'cycles' || (cycleOwner !== undefined && cycle.userDid !== cycleOwner)
+      || cycle.revision < cycleRevision || cycle.inApp !== enabled) throw new Error('Saved notification preferences do not match the submitted changes.');
+    cycleRevision = cycle.revision; cycleOwner = cycle.userDid;
+    if (draft === preferenceDraft) { preferenceDirty = false; cycles.checked = cycle.inApp; }
+  }
+  function preferenceMessage(action: 'saved' | 'reset') {
+    if (active) ports.message(`Local notification preferences ${action}.${preferenceDirty ? ' Newer preference changes are still unsaved.' : ''}`);
+  }
   async function refresh() {
     const request = ++generation;
     const [pageInput, unreadInput, matrixInput] = await Promise.all([
@@ -98,10 +132,11 @@ export function mountNotifications(ports: InboxPorts) {
     if (!active || request !== generation) return;
     const page = pageSchema.parse(pageInput);
     const unread = z.object({ total: z.int().nonnegative() }).parse(unreadInput);
-    const matrix = matrixSchema.parse(matrixInput);
-    const cycle = matrix.cells.find(cell => cell.category === 'cycles');
-    if (!cycle) throw new Error('Notification preferences are unavailable.');
-    cycleRevision = cycle.revision; cycles.checked = cycle.inApp;
+    const cycle = readCycle(matrixInput);
+    cycleRevision = cycle.revision; cycleOwner = cycle.userDid;
+    // Every domain command may refresh the inbox. Keep unsubmitted input until
+    // its own save/reset succeeds without a newer change to the checkbox.
+    if (!preferenceDirty) cycles.checked = cycle.inApp;
     observedAt = new Date().toISOString();
     count.textContent = `${unread.total} unread notification${unread.total === 1 ? '' : 's'}.`;
     nextCursor = page.nextCursor;

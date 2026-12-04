@@ -17,6 +17,7 @@ export interface BarterMountOptions {
   readonly download: (name: string, content: unknown) => void;
   readonly refreshListings: () => Promise<void>;
   readonly setMatchingPolicy: (policy: MatchingPolicy) => void;
+  readonly onBlockedOwnersChange?: () => void;
 }
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
   const element = document.createElement(tag);
@@ -45,7 +46,7 @@ function frozenExplanation(reason: string | null): string {
 }
 
 /** Explicit, signed file exchange only. Suggestions never authorize inventory or consent. */
-export function mountBarter(options: BarterMountOptions): { refresh(): Promise<void>; destroy(): void } {
+export function mountBarter(options: BarterMountOptions) {
   const { container, session } = options;
   let destroyed = false;
   const matching = createMatchingWorkerClient();
@@ -59,18 +60,29 @@ export function mountBarter(options: BarterMountOptions): { refresh(): Promise<v
   root.append(trustLabel);
   const blockedLabel = node('label', 'Blocked signing identities (one did:key per line, current session)');
   const blocked = node('textarea'); blocked.rows = 2; blockedLabel.append(blocked); root.append(blockedLabel);
-  const policy = (): MatchingPolicy => {
+  const readBlockedOwners = (): readonly string[] => {
+    live();
     const blockedOwners = blocked.value.split(/\s+/u).filter(Boolean);
     if (blockedOwners.length > 2000) throw new Error('Too many blocked identities');
     for (const principal of blockedOwners) publicKeyFromDid(principal);
-    const current = { enabled: trust.checked, blockedOwners }; options.setMatchingPolicy(current); return current;
+    return blockedOwners;
+  };
+  const policy = (): MatchingPolicy => {
+    const current = { enabled: trust.checked, blockedOwners: readBlockedOwners() };
+    options.setMatchingPolicy(current);
+    return current;
   };
   const policyChanged = (): void => {
+    if (destroyed) return;
     matching.cancel(); suggestions.replaceChildren();
     run(async () => { policy(); });
   };
   trust.addEventListener('change', policyChanged);
-  blocked.addEventListener('change', policyChanged);
+  const invalidateBlockedOwners = (): void => {
+    if (!destroyed) options.onBlockedOwnersChange?.();
+  };
+  blocked.addEventListener('input', invalidateBlockedOwners);
+  blocked.addEventListener('change', () => { invalidateBlockedOwners(); policyChanged(); });
   const wantForm = node('form');
   const offered = node('select'); offered.required = true;
   const requested = node('select'); requested.required = true;
@@ -131,7 +143,7 @@ export function mountBarter(options: BarterMountOptions): { refresh(): Promise<v
     const requestedListingCid = requested.value;
     run(async () => {
       const current = await load();
-      const local = current.listings.find(row => row.data.publicationCid === offeringListingCid && row.data.ownerId === session.principal && row.data.status === 'published' && row.data.barterOptIn);
+      const local = current.listings.find(row => row.data.publicationCid === offeringListingCid && row.data.ownerId === session.principal && row.data.status === 'published' && row.data.barterOptIn && !current.unsentListingIds.includes(row.id));
       const peer = current.retained.find(row => row.data.cid === requestedListingCid && row.data.projection && !row.data.conflicted && row.data.ownerId !== session.principal);
       if (!local || !peer || !peer.data.projection || Date.parse(peer.data.projection.expiresAt) <= Date.now()) throw new Error('Choose currently published own and peer items.');
       const envelope = await signed(WANT_TYPE, { offeringListingCid, requestedListingCid, expiresAt: new Date(Date.now() + 7 * 86400000).toISOString() });
@@ -197,7 +209,10 @@ export function mountBarter(options: BarterMountOptions): { refresh(): Promise<v
     offered.replaceChildren(); requested.replaceChildren();
     const placeholder = (select: HTMLSelectElement, label: string) => { const choice = node('option', label); choice.value = ''; select.append(choice); };
     placeholder(offered, 'Select your offered item'); placeholder(requested, 'Select the peer item you want');
+    let unsent = 0;
     for (const row of inputs.listings) if (row.data.ownerId === session.principal && row.data.status === 'published' && row.data.barterOptIn && row.data.publicationCid && row.data.onHand === 1) {
+      // The option value is a signed CID, so a row whose local terms differ from it is omitted rather than mislabelled.
+      if (inputs.unsentListingIds.includes(row.id)) { unsent++; continue; }
       const choice = node('option', row.data.title); choice.value = row.data.publicationCid; offered.append(choice);
     }
     for (const row of inputs.retained) {
@@ -205,7 +220,7 @@ export function mountBarter(options: BarterMountOptions): { refresh(): Promise<v
       if (!p || row.data.conflicted || row.data.ownerId === session.principal || !p.barterOptIn || p.availability !== 'available' || Date.parse(p.expiresAt) <= Date.now()) continue;
       const choice = node('option', `${p.title} — ${short(p.ownerId)}`); choice.value = row.data.cid; requested.append(choice);
     }
-    summary.textContent = `${inputs.wants.length} signed wants retained. Listings and wants remain local until you share their files.`;
+    summary.textContent = `${inputs.wants.length} signed wants retained. Listings and wants remain local until you share their files.${unsent ? ` ${unsent} published item(s) with local edits not yet re-published cannot be offered.` : ''}`;
     coordinations.replaceChildren(node('h3', 'Proposals and coordination'));
     const rows = await coordinationRows();
     for (const row of rows) renderCoordination(row);
@@ -248,7 +263,7 @@ export function mountBarter(options: BarterMountOptions): { refresh(): Promise<v
         const latest = await load();
         const leg = snapshot.legs.find(l => l.giverId === session.principal);
         const listing = leg && latest.listings.find(r => r.id === leg.inventoryItemId);
-        if (!leg || !listing || listing.data.publicationCid !== leg.listingCid) throw new Error('Your proposed item changed. Renegotiate this proposal.');
+        if (!leg || !listing || listing.data.publicationCid !== leg.listingCid || latest.unsentListingIds.includes(listing.id)) throw new Error('Your proposed item changed. Renegotiate this proposal.');
         const result = await options.command('bazaar.inventory.reserve', { listingId: listing.id, expectedRevision: listing.revision, holdId: ids.next(), subjectId: row.id, revisionHash: proposal.revisionHash, expiresAt: new Date(snapshot.consentDeadline + snapshot.executionWindowMs).toISOString() }) as { envelope: unknown };
         options.download(`reservation-${row.id}.json`, result.envelope);
         try { await ingest(result.envelope); }
@@ -273,5 +288,5 @@ export function mountBarter(options: BarterMountOptions): { refresh(): Promise<v
     if (state.status === 'frozen') article.append(node('p', frozenExplanation(state.reason)));
     coordinations.append(article);
   }
-  return { refresh, destroy() { destroyed = true; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); inputs = undefined; container.replaceChildren(); } };
+  return { refresh, readBlockedOwners, destroy() { destroyed = true; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); inputs = undefined; container.replaceChildren(); } };
 }

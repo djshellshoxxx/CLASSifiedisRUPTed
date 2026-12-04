@@ -1,0 +1,92 @@
+{
+  "main": "1b387629298025e7d72ea81c60ff2e4bbb6e3019",
+  "pulls": [
+    {
+      "number": 176,
+      "title": "Specs: port reviewed module specs onto main and repair flow-trace blockers",
+      "head": "c2bc95a8604e80f728587c32eda56a89941b5170",
+      "branch": "claude/flow-gap-repair",
+      "base": "main",
+      "draft": true,
+      "url": "https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/176",
+      "disposition": "SEPARATELY_OWNED"
+    },
+    {
+      "number": 174,
+      "title": "test(storage): qualify unfenced rollback and failed writer-claim settlement",
+      "head": "b673bab87e179fc37d47f732c9292b6b04b3d7f0",
+      "branch": "codex/storage-terminal-coverage-20261127",
+      "base": "codex/cli-checkout-version-20261127",
+      "draft": true,
+      "url": "https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/174",
+      "disposition": "QUALIFICATION_PENDING"
+    },
+    {
+      "number": 173,
+      "title": "feat(cli): report the unreleased checkout version",
+      "head": "a6570fd92fdcb565e34194e059d0110d9205af2d",
+      "branch": "codex/cli-checkout-version-20261127",
+      "base": "codex/storage-lifecycle-completion-20261127",
+      "draft": true,
+      "url": "https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/173",
+      "disposition": "QUALIFICATION_PENDING"
+    },
+    {
+      "number": 172,
+      "title": "fix(storage): complete failed-unlock and native invalidation lifecycle",
+      "head": "457aa68d6c7f834ee827e67d95b58fb94c775d1c",
+      "branch": "codex/storage-lifecycle-completion-20261127",
+      "base": "codex/classrup-writer-lease-settlement-20261125",
+      "draft": true,
+      "url": "https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/172",
+      "disposition": "QUALIFICATION_PENDING"
+    },
+    {
+      "number": 167,
+      "title": "Draft qualification only: combined storage lifecycle rehearsal (#162\u2013#166)",
+      "head": "77cb75a9bc1fc6922f034f0a79e3536651558ce1",
+      "branch": "codex/classrup-storage-lifecycle-rehearsal-20261125",
+      "base": "main",
+      "draft": true,
+      "url": "https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/167",
+      "disposition": "REHEARSAL_ONLY"
+    },
+    {
+      "number": 166,
+      "title": "fix(storage): await writer lease settlement before reopen",
+      "head": "9a05e3f211b1a31c1eaa147877b01032a1c0a747",
+      "branch": "codex/classrup-writer-lease-settlement-20261125",
+      "base": "codex/classrup-vault-close-settlement-20261125",
+      "draft": true,
+      "url": "https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/166",
+      "disposition": "QUALIFICATION_PENDING"
+    },
+    {
+      "number": 165,
+      "title": "fix(vault): share close settlement and guard inventory publication",
+      "head": "3cc5ae8260708da79961643e0a0f693f47c7907f",
+      "branch": "codex/classrup-vault-close-settlement-20261125",
+      "base": "main",
+      "draft": true,
+      "url": "https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/165",
+      "disposition": "QUALIFICATION_PENDING"
+    },
+    {
+      "number": 8,
+      "title": "Draft: reconcile remaining Stage 3/4 foundation work after alpha consolidation",
+      "head": "569fc61e1a61839578b9c34e06aed039a74ccf40",
+      "branch": "claude/bold-mccarthy-qklhl6",
+      "base": "main",
+      "draft": true,
+      "url": "https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/8",
+      "disposition": "REFERENCE_ONLY"
+    }
+  ],
+  "counts": {
+    "SEPARATELY_OWNED": 1,
+    "QUALIFICATION_PENDING": 5,
+    "REHEARSAL_ONLY": 1,
+    "REFERENCE_ONLY": 1
+  },
+  "generatedAt": "2026-11-29T07:49:04Z"
+}

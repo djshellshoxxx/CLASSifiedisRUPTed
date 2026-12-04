@@ -16,6 +16,7 @@ interface Fixture {
   resumeBarterActions(): Promise<void>;
   snapshot(): Promise<FixtureSnapshot>;
   seedCapacity(): Promise<number>;
+  probeCapacitySubmit(): { valid: boolean; query: FormDataEntryValue | null; expires: FormDataEntryValue | null; writeAttempts: number };
   reopen(): Promise<void>;
   lock(): Promise<void>;
   replaceAccount(): Promise<void>;
@@ -117,6 +118,38 @@ test.beforeAll(async () => {
             expiresAt: '2026-11-28T12:00:00.000Z' }));
         }
         return MAX_LOCAL_INTENTS;
+      }
+      // A full vault's disabled fieldset otherwise omits all form values from
+      // FormData. Probe admission with valid synthetic values, and count attempted
+      // write transactions (not just committed rows, which the store also caps).
+      export function probeCapacitySubmit() {
+        const storage = current.storage;
+        const transaction = storage.transaction;
+        const form = document.getElementById('blindmatch-form');
+        const fields = form.querySelector('fieldset');
+        const query = form.elements.namedItem('query');
+        const expires = form.elements.namedItem('expires');
+        const previous = { disabled: fields.disabled, query: query.value, expires: expires.value };
+        let writeAttempts = 0;
+        storage.transaction = function(fn, opts) {
+          if (opts?.mode === 'write') writeAttempts++;
+          return transaction.call(this, fn, opts);
+        };
+        try {
+          fields.disabled = false;
+          query.value = 'capacity admission probe';
+          expires.value = '2026-11-28T12:00';
+          const data = new FormData(form);
+          const valid = form.checkValidity();
+          form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true,
+            submitter: form.querySelector('button[type="submit"]') }));
+          return { valid, query: data.get('query'), expires: data.get('expires'), writeAttempts };
+        } finally {
+          storage.transaction = transaction;
+          query.value = previous.query;
+          expires.value = previous.expires;
+          fields.disabled = previous.disabled;
+        }
       }
       export async function snapshot() {
         const session = current;
@@ -430,10 +463,18 @@ test('confirmed private-intent capacity permits editing and erasure and survives
   await expect(save).toBeDisabled();
   await expect(query).toBeDisabled();
   const before = await snapshot(page);
-  await form.dispatchEvent('submit');
+  expect(await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.probeCapacitySubmit())).toEqual({
+    valid: true, query: 'capacity admission probe', expires: '2026-11-28T12:00', writeAttempts: 0,
+  });
   expect((await snapshot(page)).intents).toEqual(before.intents);
-  await page.locator('#blindmatch-language').selectOption('es');
-  await expect(notice).toContainText('máximo de 50');
+  await expect(save).toBeDisabled();
+  await expect(query).toBeDisabled();
+  for (const [locale, expected] of [['es', 'máximo de 50'], ['de', 'Höchstzahl von 50'], ['fr', 'maximum de 50']] as const) {
+    await page.locator('#blindmatch-language').selectOption(locale);
+    await expect(notice).toContainText(expected);
+    await expect(query).toBeDisabled();
+    await expect(rows).toHaveCount(limit);
+  }
   await page.locator('#blindmatch-language').selectOption('en');
   await expect(notice).toContainText('maximum of 50 private intents');
   const first = rows.filter({ has: page.getByRole('heading', { name: 'capacity fixture 0', exact: true }) });

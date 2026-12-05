@@ -469,10 +469,17 @@ test('confirmed private-intent capacity permits editing and erasure and survives
   expect((await snapshot(page)).intents).toEqual(before.intents);
   await expect(save).toBeDisabled();
   await expect(query).toBeDisabled();
-  for (const [locale, expected] of [['es', 'máximo de 50'], ['de', 'Höchstzahl von 50'], ['fr', 'maximum de 50']] as const) {
+  // Accessible names change with the panel language; assert the translated
+  // controls themselves remain disabled, rather than searching for English.
+  for (const [locale, expected, queryLabel, saveLabel] of [
+    ['es', 'máximo de 50', 'Texto de búsqueda privado', 'Guardar búsqueda privada'],
+    ['de', 'Höchstzahl von 50', 'Privater Suchtext', 'Private Suche speichern'],
+    ['fr', 'maximum de 50', 'Texte de recherche privé', 'Enregistrer la recherche privée'],
+  ] as const) {
     await page.locator('#blindmatch-language').selectOption(locale);
     await expect(notice).toContainText(expected);
-    await expect(query).toBeDisabled();
+    await expect(form.getByLabel(queryLabel, { exact: true })).toBeDisabled();
+    await expect(form.getByRole('button', { name: saveLabel, exact: true })).toBeDisabled();
     await expect(rows).toHaveCount(limit);
   }
   await page.locator('#blindmatch-language').selectOption('en');

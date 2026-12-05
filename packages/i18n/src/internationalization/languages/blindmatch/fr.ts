@@ -30,6 +30,7 @@ export const fr = {
   'blindmatch.saveChanges': "Enregistrer les modifications",
   'blindmatch.cancelEdit': "Annuler la modification",
   'blindmatch.cancelMatch': "Annuler la recherche locale",
+  'blindmatch.capacityReached': "Ce coffre contient le maximum de {limit} recherches privées. Modifiez une recherche existante ou effacez-en une avant d’en créer une autre.",
   'blindmatch.savedList': "Recherches privées enregistrées",
   'blindmatch.results': "Résultats de la recherche locale",
   'blindmatch.resultNotice': "Les résultats correspondent à une copie signée vérifiée localement. La disponibilité repose sur la déclaration de l’autre partie. Une correspondance ne vaut ni autorisation de contact, ni consentement, ni réservation, ni transaction.",

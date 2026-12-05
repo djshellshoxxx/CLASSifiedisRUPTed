@@ -30,6 +30,7 @@ export const de = {
   'blindmatch.saveChanges': "Änderungen speichern",
   'blindmatch.cancelEdit': "Bearbeitung abbrechen",
   'blindmatch.cancelMatch': "Lokalen Abgleich abbrechen",
+  'blindmatch.capacityReached': "Dieser Tresor enthält die Höchstzahl von {limit} privaten Suchen. Bearbeiten Sie eine vorhandene Suche oder löschen Sie eine, bevor Sie eine neue erstellen.",
   'blindmatch.savedList': "Gespeicherte private Suchen",
   'blindmatch.results': "Lokale Suchergebnisse",
   'blindmatch.resultNotice': "Die Ergebnisse beziehen sich auf einen lokal geprüften, signierten Stand. Die Verfügbarkeit beruht auf der Angabe der Gegenseite. Ein Treffer gestattet weder Kontakt noch Reservierung oder Handel und bedeutet keine Einwilligung.",

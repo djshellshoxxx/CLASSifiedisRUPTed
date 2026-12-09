@@ -6,31 +6,92 @@
 //   covered    = requirements with a mapped test ID that PASSED in the supplied results
 // Neither measure is a judgement of quality or release readiness. Without --results,
 // requirement coverage is reported as zero (source references never count as passing).
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT, FEATURES, featureOf, loadCatalog, loadSpecs } from '../specgen/model.mjs';
 import { walk } from '../lib/walk.mjs';
 import { trace } from '../trace/trace.mjs';
 
 const DEFINITION = /define(?:Command|Query|Subscriber)\s*\(/g;
-const NAME = /\bname:\s*['"]([a-z0-9_.]+)['"]/;
-const MODULE = /\bmodule:\s*['"](F\d\d\.S\d\d\.M\d\d)['"]/;
+const NAME_LIT = /\bname:\s*['"]([a-z0-9_.]+)['"]/;
+const NAME_IDENT = /\bname:\s*([A-Z_][A-Z0-9_]*)\b/;
+const MODULE_LIT = /\bmodule:\s*['"](F\d\d\.S\d\d\.M\d\d)['"]/;
+const MODULE_IDENT = /\bmodule:\s*([A-Z_][A-Z0-9_]*)\b/;
+const CONST_STR = /\b(?:export\s+)?const\s+([A-Z_][A-Z0-9_]*)\s*(?::\s*[^=]+)?=\s*['"]([^'"]+)['"]/g;
+const REL_IMPORT = /import\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+)['"]/g;
+const VALID_NAME = /^[a-z0-9_.]+$/;
+const VALID_MODULE = /^F\d\d\.S\d\d\.M\d\d$/;
+
+function isRegularFile(path) {
+  try { return statSync(path).isFile(); } catch { return false; }
+}
+
+function firstMatch(litMatch, idMatch, constants) {
+  const idVal = idMatch ? constants.get(idMatch[1]) : undefined;
+  if (litMatch && idVal !== undefined) return litMatch.index <= idMatch.index ? litMatch[1] : idVal;
+  return litMatch?.[1] ?? idVal;
+}
+
+function collectStringConstants(file, source, cache) {
+  const cached = cache.get(file);
+  if (cached) return cached;
+  const map = new Map();
+  cache.set(file, map);
+  for (const match of source.matchAll(CONST_STR)) map.set(match[1], match[2]);
+  for (const imp of source.matchAll(REL_IMPORT)) {
+    const target = resolve(dirname(file), imp[2]);
+    const candidates = [target, `${target}.ts`, join(target, 'index.ts')];
+    const resolved = candidates.find(isRegularFile) ?? null;
+    if (!resolved) continue;
+    const imported = collectStringConstants(resolved, readFileSync(resolved, 'utf8'), cache);
+    for (const part of imp[1].split(',')) {
+      const cleaned = part.replace(/\btype\b/g, '').trim();
+      if (!cleaned) continue;
+      const [orig, alias] = cleaned.split(/\s+as\s+/).map((s) => s.trim());
+      if (imported.has(orig)) map.set(alias || orig, imported.get(orig));
+    }
+  }
+  return map;
+}
+
+const SPREAD_IDENT = /\.\.\.([a-zA-Z_$][a-zA-Z0-9_$]*)/g;
+const OBJ_CONST = /\bconst\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*\{([^}]+)\}/g;
+
+function collectSpreadModules(source, constants) {
+  const map = new Map();
+  for (const match of source.matchAll(OBJ_CONST)) {
+    const body = match[2];
+    const resolved = firstMatch(MODULE_LIT.exec(body), MODULE_IDENT.exec(body), constants);
+    if (resolved && VALID_MODULE.test(resolved)) map.set(match[1], resolved);
+  }
+  return map;
+}
 
 /** Command/query/subscriber definitions in non-test source: [{ name, module, file }]. */
 export function scanDefinitions(root = ROOT) {
   const found = [];
+  const constCache = new Map();
   for (const dir of ['packages', 'apps']) {
     const base = join(root, dir);
     if (!existsSync(base)) continue;
     for (const file of walk(base, (p) => /\.ts$/.test(p) && !/\.(test|spec)\.ts$/.test(p) && !/\/testing\//.test(p))) {
       const source = readFileSync(file, 'utf8');
+      const constants = collectStringConstants(file, source, constCache);
+      const spreadModules = collectSpreadModules(source, constants);
       for (const match of source.matchAll(DEFINITION)) {
         // The definition header (name, module, capability) sits at the start of the object literal.
         const head = source.slice(match.index, match.index + 800);
-        const name = NAME.exec(head)?.[1];
-        const module = MODULE.exec(head)?.[1];
-        if (name && module) found.push({ name, module, file: relative(root, file) });
+        const rawName = firstMatch(NAME_LIT.exec(head), NAME_IDENT.exec(head), constants);
+        let rawModule = firstMatch(MODULE_LIT.exec(head), MODULE_IDENT.exec(head), constants);
+        if (!rawModule) {
+          for (const sp of head.matchAll(SPREAD_IDENT)) {
+            if (spreadModules.has(sp[1])) { rawModule = spreadModules.get(sp[1]); break; }
+          }
+        }
+        if (rawName && VALID_NAME.test(rawName) && rawModule && VALID_MODULE.test(rawModule)) {
+          found.push({ name: rawName, module: rawModule, file: relative(root, file) });
+        }
       }
     }
   }

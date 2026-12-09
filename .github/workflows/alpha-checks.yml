@@ -7,7 +7,7 @@ on:
     paths-ignore: ['**/*.md', 'docs/**']
   workflow_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -21,6 +21,8 @@ jobs:
       key: ${{ steps.plan.outputs.key }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - id: plan
         name: Decide which browser engines this change needs
         env:
@@ -38,6 +40,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.x
@@ -79,9 +83,23 @@ jobs:
           path: ${{ runner.temp }}/pw-browsers
           key: playwright-${{ runner.os }}-${{ needs.plan.outputs.key }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install browsers
-        run: corepack pnpm exec playwright install --with-deps ${{ needs.plan.outputs.browsers }}
+        env:
+          BROWSERS: ${{ needs.plan.outputs.browsers }}
+        run: |
+          args=()
+          for b in $BROWSERS; do
+            case "$b" in chromium|firefox|webkit) args+=("$b") ;; *) echo "Invalid browser: $b" >&2; exit 1 ;; esac
+          done
+          corepack pnpm exec playwright install --with-deps "${args[@]}"
       - name: Browser journeys
-        run: corepack pnpm exec playwright test ${{ needs.plan.outputs.projects }} --trace off --reporter=line
+        env:
+          PROJECTS: ${{ needs.plan.outputs.projects }}
+        run: |
+          args=()
+          for p in $PROJECTS; do
+            case "$p" in --project=chromium|--project=firefox|--project=webkit) args+=("$p") ;; *) echo "Invalid project: $p" >&2; exit 1 ;; esac
+          done
+          corepack pnpm exec playwright test "${args[@]}" --trace off --reporter=line
       - name: Keep failure screenshots
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

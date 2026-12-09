@@ -97,7 +97,21 @@ export function bazaarDefinitions(options: BazaarOptions) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const record = found.value;
       if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
-      if (record.data.status !== 'draft' && record.data.status !== 'unpublished') return err(appError('CONFLICT_STATE'));
+      const isRepublish = record.data.status === 'published';
+      if (record.data.status !== 'draft' && record.data.status !== 'unpublished' && !isRepublish) return err(appError('CONFLICT_STATE'));
+      if (isRepublish) {
+        if (!(Date.parse(record.data.expiresAt ?? '') > ctx.clock.now()) || held(ctx, record.id)) return err(appError('CONFLICT_STATE'));
+        const priorCid = record.data.publicationCid;
+        const prior = priorCid ? ctx.tx.repo(publicationRepo).get(priorCid) : undefined;
+        if (!prior || prior.data.listingId !== record.id || prior.data.envelope.cid !== priorCid) return err(appError('CONFLICT_STATE'));
+        let verifiedPrior: VerifiedStatement & { readonly prev: string | null };
+        try {
+          await validatePublicationRecord(prior.data, options.verifyProjection);
+          verifiedPrior = await options.verifyProjection(prior.data.envelope);
+          if (verifiedPrior.author !== record.data.ownerId || verifiedPrior.type !== 'classrup.bazaar.listing/v1') return err(appError('VALIDATION_FAILED'));
+        } catch { return err(appError('VALIDATION_FAILED')); }
+        if (unsentPublicFields(record.data, verifiedPrior.payload).length === 0) return err(appError('CONFLICT_STATE'));
+      }
       if (!options.categoryAllowed(record.data.categoryId)) return err(appError('PRECONDITION_FAILED'));
       const expiresAt = new Date(ctx.clock.now() + input.expiryDays * 86400000).toISOString();
       let projection: PublicListingProjection;
@@ -110,7 +124,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
       if (!publication.ok) return publication;
       const history = await recordListingRevision(ctx, saved.value, 'system', []);
       if (!history.ok) return history;
-      emitChange(ctx, saved.value, 'published'); return ok({ listing: saved.value, envelope: signed.value, delivery: 'local-file-exchange' as const });
+      emitChange(ctx, saved.value, isRepublish ? 'republished' : 'published'); return ok({ listing: saved.value, envelope: signed.value, delivery: 'local-file-exchange' as const });
     },
   });
   async function sign(type: string, payload: unknown, revision: number, ownerId: string, prev: string | null) {
@@ -185,21 +199,45 @@ export function bazaarDefinitions(options: BazaarOptions) {
     },
   });
   const release = defineCommand({ name: 'bazaar.inventory.release', module: 'F01.S03.M01', capability: 'bazaar.inventory.reserve', idempotent: true,
-    input: z.strictObject({ holdId: uuidv7(), expectedRevision: z.int().min(1) }),
-    handler(ctx, input) {
+    input: z.strictObject({ holdId: uuidv7(), expectedRevision: z.int().min(1), reason: z.enum(['released', 'withdrawn', 'expired']).default('released') }),
+    async handler(ctx, input) {
       const repo = ctx.tx.repo(inventoryHoldRepo); const hold = repo.get(input.holdId);
       if (!hold || ctx.actor.kind !== 'user' || hold.data.ownerId !== ctx.actor.id) return err(appError('NOT_FOUND'));
       if (hold.data.state !== 'active') return err(appError('CONFLICT_STATE'));
+      if (hold.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      const payload = { subjectId: hold.data.subjectId, revisionHash: hold.data.revisionHash, giverId: hold.data.ownerId, itemId: hold.data.listingId, holdId: hold.id, reason: input.reason };
+      const signed = await sign('classrup.alpha.reservation_release/v1', payload, 1, hold.data.ownerId, null);
+      if (!signed.ok) return signed;
       const saved = repo.put(input.holdId, { ...hold.data, state: 'released' }, { expectedRevision: input.expectedRevision });
       if (!saved.ok) return saved;
+      const pub = ctx.tx.repo(publicationRepo).put(signed.value.cid, { envelope: signed.value, listingId: hold.data.listingId }, { expectedRevision: 0 });
+      if (!pub.ok) return pub;
       ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: input.holdId }, revision: saved.value.revision, payload: { listingId: hold.data.listingId, state: 'released' } });
-      return saved;
+      return ok({ ...saved.value, hold: saved.value, envelope: signed.value });
     },
   });
+  const unsentChanges = defineQuery({ name: 'bazaar.listing.unsent_changes', module: 'F01.S01.M03', capability: 'bazaar.listing.read',
+    input: z.strictObject({ listingId: uuidv7() }), async handler(ctx, input) {
+      const found = owned(ctx, input.listingId); if (!found.ok) return found;
+      const cid = found.value.data.publicationCid;
+      if (found.value.data.status !== 'published' || !cid) {
+        return ok({ hasUnsentChanges: false, unsentFields: [] as ReturnType<typeof unsentPublicFields>, publishedCid: null as string | null });
+      }
+      const current = ctx.tx.repo(publicationRepo).get(cid);
+      if (!current || current.data.listingId !== input.listingId || current.data.envelope.cid !== cid) return err(appError('VALIDATION_FAILED'));
+      let verified: VerifiedStatement & { readonly prev: string | null };
+      try {
+        await validatePublicationRecord(current.data, options.verifyProjection);
+        verified = await options.verifyProjection(current.data.envelope);
+        if (verified.author !== found.value.data.ownerId || verified.type !== 'classrup.bazaar.listing/v1') return err(appError('VALIDATION_FAILED'));
+      } catch { return err(appError('VALIDATION_FAILED')); }
+      const diff = unsentPublicFields(found.value.data, verified.payload);
+      return ok({ hasUnsentChanges: diff.length > 0, unsentFields: diff, publishedCid: cid as string | null });
+    } });
   const history = listingHistoryDefinitions();
   const lifecycle = archiveDefinitions();
-  return { create, edit, publish, unpublish, archive, close, expire, sweep, get, list, publication, reserve, release, history, lifecycle,
-    all: [create, edit, publish, unpublish, get, list, publication, reserve, release, ...endings.all, ...history.all, ...lifecycle.all] as const };
+  return { create, edit, publish, unpublish, archive, close, expire, sweep, get, list, publication, unsentChanges, reserve, release, history, lifecycle,
+    all: [create, edit, publish, unpublish, get, list, publication, unsentChanges, reserve, release, ...endings.all, ...history.all, ...lifecycle.all] as const };
 }
 
 /** Local single-item promise only; never implies a remote/global inventory lock. */
@@ -223,6 +261,9 @@ export async function validatePublicationRecord(input: unknown, verify: BazaarOp
   } else if (envelope.type === 'classrup.alpha.reservation/v1') {
     const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string(), itemId: uuidv7(), expiresAt: timestamp(), holdId: uuidv7() }).parse(envelope.payload);
     if (p.giverId !== envelope.author || p.itemId !== data.listingId) throw new Error('Reservation author or subject mismatch');
+  } else if (envelope.type === 'classrup.alpha.reservation_release/v1') {
+    const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string(), itemId: uuidv7(), holdId: uuidv7(), reason: z.enum(['released', 'withdrawn', 'expired']) }).parse(envelope.payload);
+    if (p.giverId !== envelope.author || p.itemId !== data.listingId) throw new Error('Reservation release author or subject mismatch');
   } else throw new Error('Unsupported publication type');
 }
 

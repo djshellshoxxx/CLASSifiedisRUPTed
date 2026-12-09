@@ -23,6 +23,7 @@ export interface AdmissionOptions {
 }
 export interface AdmittedGraph {
   readonly edges: readonly MatchEdge[];
+  readonly allEdges?: readonly MatchEdge[];
   readonly rejected: number;
   readonly oldestProjectionAt: number | null;
   readonly trust: 'explicitly-including-unknown' | 'known-owners-only';
@@ -87,6 +88,7 @@ export async function admitSignedGraph(listingStatements: readonly unknown[], wa
       && !blocked.has(p.ownerId) && (options.includeUnknownIdentities === true || known.has(p.ownerId));
   }
   const edges = new Map<string, MatchEdge>();
+  const allEdges: MatchEdge[] = [];
   const wants = new Set<string>();
   let oldestProjectionAt: number | null = null;
   for (const input of wantStatements) {
@@ -109,6 +111,7 @@ export async function admitSignedGraph(listingStatements: readonly unknown[], wa
     const distanceBucket = giver.regionCell.length === 5 && giver.regionCell === receiver.regionCell ? 0 : 4;
     if (distanceBucket > maxDistance) { rejected++; continue; }
     const edge: MatchEdge = { giverId: giver.ownerId, receiverId: receiver.ownerId, inventoryItemId: giver.listingId, listingCid: requested.envelope.cid, wantCid: envelope.cid, receiverOfferingListingCid: offered.envelope.cid, valueMinor: giver.value!.amount, currency: giver.value!.currency, distanceBucket, wantCreatedAt: createdAt };
+    allEdges.push(edge);
     const key = JSON.stringify([edge.giverId, edge.receiverId]);
     const existing = edges.get(key);
     // The canonical engine permits one edge per ordered pair; choose lexicographically, independent of delivery order.
@@ -116,12 +119,12 @@ export async function admitSignedGraph(listingStatements: readonly unknown[], wa
     const age = Math.min(createdAt, Date.parse(offered.envelope.createdAt), Date.parse(requested.envelope.createdAt));
     oldestProjectionAt = oldestProjectionAt === null ? age : Math.min(oldestProjectionAt, age);
   }
-  return { edges: [...edges.values()], rejected, oldestProjectionAt, trust: options.includeUnknownIdentities === true ? 'explicitly-including-unknown' : 'known-owners-only' };
+  return { edges: [...edges.values()], allEdges, rejected, oldestProjectionAt, trust: options.includeUnknownIdentities === true ? 'explicitly-including-unknown' : 'known-owners-only' };
 }
 
 /** Recheck every exact directed leg against currently retained signed projections before any local verdict. */
 export async function recheckProposal(proposal: Proposal, listingStatements: readonly unknown[], wantStatements: readonly unknown[], options: AdmissionOptions): Promise<Feasibility> {
   const graph = await admitSignedGraph(listingStatements, wantStatements, options);
-  const admitted = new Set(graph.edges.map(leg => canonicalJson(leg)));
+  const admitted = new Set((graph.allEdges ?? graph.edges).map(leg => canonicalJson(leg)));
   return { revisionHash: proposal.revisionHash, checkedAt: options.now, feasible: proposal.snapshot.legs.every(leg => admitted.has(canonicalJson(leg))) };
 }

@@ -5,6 +5,7 @@ import { canonicalRing, type MatchEdge } from '../cycle_matching/index.ts';
 export const PROPOSAL_TYPE = 'classrup.alpha.proposal_revision/v1';
 export const CONSENT_TYPE = 'classrup.alpha.consent/v1';
 export const RESERVATION_TYPE = 'classrup.alpha.reservation/v1';
+export const RESERVATION_RELEASE_TYPE = 'classrup.alpha.reservation_release/v1';
 export const WITHDRAWAL_TYPE = 'classrup.alpha.withdrawal/v1';
 export interface ProposalSnapshot {
   readonly subjectId: string;
@@ -65,6 +66,11 @@ function edge(input: unknown): MatchEdge {
   if (!/^(0|[1-9][0-9]{0,29})$/.test(valueMinor) || !/^[A-Z]{3}$/.test(currency)) throw new TypeError('Invalid money');
   return { giverId: text(e.giverId), receiverId: text(e.receiverId), inventoryItemId: text(e.inventoryItemId), listingCid: text(e.listingCid), wantCid: text(e.wantCid), valueMinor, currency, distanceBucket: integer(e.distanceBucket, 0, 4), wantCreatedAt: integer(e.wantCreatedAt), ...(e.receiverOfferingListingCid === undefined ? {} : { receiverOfferingListingCid: text(e.receiverOfferingListingCid) }) };
 }
+function subjectText(value: unknown): string {
+  const s = text(value);
+  if (s.length > 256 || /[\u0000-\u001f\u007f]/u.test(s)) throw new TypeError('Invalid subject identifier');
+  return s;
+}
 /** Snapshot parsing/hashing is shared by outbound signing and inbound verification. No inventory or consent is created. */
 export async function prepareProposal(input: unknown, now: number): Promise<Proposal> {
   integer(now);
@@ -81,7 +87,7 @@ export async function prepareProposal(input: unknown, now: number): Promise<Prop
   const revisionNo = integer(s.revisionNo, 1, 20);
   const previousHash = s.previousHash === null ? null : text(s.previousHash);
   if ((revisionNo === 1) !== (previousHash === null)) throw new TypeError('Invalid proposal parent');
-  const snapshot: ProposalSnapshot = { subjectId: text(s.subjectId), coordinatorId, revisionNo, previousHash, legs, createdAt, consentDeadline, executionWindowMs };
+  const snapshot: ProposalSnapshot = { subjectId: subjectText(s.subjectId), coordinatorId, revisionNo, previousHash, legs, createdAt, consentDeadline, executionWindowMs };
   return { snapshot, revisionHash: await sha256Hex(canonicalJson(snapshot)) };
 }
 function participants(proposal: Proposal): string[] { return proposal.snapshot.legs.map((leg) => leg.giverId); }
@@ -146,8 +152,8 @@ export async function ingestCoordination(state: CoordinationState, input: unknow
   if (!participants(current.proposal).includes(envelope.author)) throw new TypeError('FORBIDDEN_PARTICIPANT');
   if (current.evidence.some((e) => e.envelope.cid === envelope.cid)) return current;
   const p = object(envelope.payload);
-  if (p.subjectId !== current.proposal.snapshot.subjectId || p.revisionHash !== current.proposal.revisionHash || (envelope.type !== RESERVATION_TYPE && p.revisionNo !== current.proposal.snapshot.revisionNo)) throw new TypeError('MUTINY_CONSENT_STALE_REVISION');
-  if (envelope.type !== WITHDRAWAL_TYPE && Date.parse(envelope.createdAt) >= current.proposal.snapshot.consentDeadline) throw new TypeError('MUTINY_CONSENT_LATE');
+  if (p.subjectId !== current.proposal.snapshot.subjectId || p.revisionHash !== current.proposal.revisionHash || (envelope.type !== RESERVATION_TYPE && envelope.type !== RESERVATION_RELEASE_TYPE && p.revisionNo !== current.proposal.snapshot.revisionNo)) throw new TypeError('MUTINY_CONSENT_STALE_REVISION');
+  if (envelope.type !== WITHDRAWAL_TYPE && envelope.type !== RESERVATION_RELEASE_TYPE && Date.parse(envelope.createdAt) >= current.proposal.snapshot.consentDeadline) throw new TypeError('MUTINY_CONSENT_LATE');
   const evidence = [...current.evidence, { envelope, receivedAtLocal: now }];
   if (envelope.type === CONSENT_TYPE) {
     exact(p, ['subjectId', 'revisionHash', 'revisionNo']);
@@ -159,6 +165,22 @@ export async function ingestCoordination(state: CoordinationState, input: unknow
     const leg = current.proposal.snapshot.legs.find((entry) => entry.giverId === envelope.author)!;
     if (p.giverId !== envelope.author || p.itemId !== leg.inventoryItemId || typeof p.expiresAt !== 'string' || !Number.isFinite(Date.parse(p.expiresAt)) || new Date(p.expiresAt).toISOString() !== p.expiresAt || Date.parse(p.expiresAt) < current.proposal.snapshot.consentDeadline + current.proposal.snapshot.executionWindowMs || Date.parse(p.expiresAt) <= now) throw new TypeError('MUTINY_LOCK_STATEMENT_INVALID');
     return next(current, { evidence, reservationCids: { ...current.reservationCids, [envelope.author]: envelope.cid } });
+  }
+  if (envelope.type === RESERVATION_RELEASE_TYPE) {
+    exact(p, ['subjectId', 'revisionHash', 'giverId', 'itemId', 'holdId', 'reason']);
+    const holdId = text(p.holdId);
+    if (p.reason !== 'released' && p.reason !== 'withdrawn' && p.reason !== 'expired') throw new TypeError('MUTINY_LOCK_STATEMENT_INVALID');
+    const leg = current.proposal.snapshot.legs.find((entry) => entry.giverId === envelope.author)!;
+    const existingCid = current.reservationCids[envelope.author];
+    const existingEvidence = existingCid ? current.evidence.find((e) => e.envelope.cid === existingCid) : undefined;
+    const existingHoldId = existingEvidence ? object(existingEvidence.envelope.payload).holdId : undefined;
+    if (p.giverId !== envelope.author || p.itemId !== leg.inventoryItemId || !existingCid || existingHoldId !== holdId) {
+      throw new TypeError('MUTINY_LOCK_STATEMENT_INVALID');
+    }
+    const remaining = { ...current.reservationCids };
+    delete remaining[envelope.author];
+    const updated = next(current, { evidence, reservationCids: remaining });
+    return current.status === 'committed' ? next(updated, { status: 'frozen', reason: 'reservation_released' }) : updated;
   }
   if (envelope.type === WITHDRAWAL_TYPE) {
     exact(p, ['subjectId', 'revisionHash', 'revisionNo', 'reason']);

@@ -24,12 +24,28 @@ export function barterInputs(scope: ReadScope) {
   const retained = records(scope, retainedListingRepo, 2000);
   const wants = records(scope, wantRepo, 500);
   const holds = records(scope, inventoryHoldRepo, 10000);
-  const listingStatements = [
-    ...publications.map(r => r.data.envelope).filter(e => e.type === 'classrup.bazaar.listing/v1' || e.type === 'classrup.alpha.tombstone/v1'),
-    ...retained.flatMap(r => r.data.envelopes),
-  ];
-  // Published rows whose public fields differ from their signed projection: their CID no longer names the local terms.
   const signedById = new Map(publications.map(r => [r.id, r.data]));
+  const currentLocalCids = new Set<string>();
+  const listingStatements: unknown[] = [];
+  for (const l of listings) {
+    const cid = l.data.publicationCid;
+    if (!cid || currentLocalCids.has(cid)) continue;
+    const pub = signedById.get(cid);
+    if (!pub) continue;
+    if (pub.envelope.type === 'classrup.bazaar.listing/v1' || pub.envelope.type === 'classrup.alpha.tombstone/v1') {
+      currentLocalCids.add(cid);
+      listingStatements.push(pub.envelope);
+    }
+  }
+  for (const r of retained) {
+    for (const env of r.data.envelopes) {
+      const cid = (env as { cid?: unknown } | null)?.cid;
+      if (typeof cid === 'string' && currentLocalCids.has(cid)) continue;
+      if (typeof cid === 'string') currentLocalCids.add(cid);
+      listingStatements.push(env);
+    }
+  }
+  // Published rows whose public fields differ from their signed projection: their CID no longer names the local terms.
   const unsentListingIds = listings.filter(r => {
     if (r.data.status !== 'published') return false;
     const signed = r.data.publicationCid ? signedById.get(r.data.publicationCid) : undefined;
@@ -44,7 +60,7 @@ async function feasibility(ctx: CommandContext, proposal: Proposal, principal: s
   if (!policy.enabled) return { revisionHash: proposal.revisionHash, checkedAt: ctx.clock.now(), feasible: false };
   const input = barterInputs(ctx.tx);
   const graph = await admitSignedGraph(input.listingStatements, input.wantStatements, { now: ctx.clock.now(), localPrincipal: principal, optedIn: true, includeUnknownIdentities: true, blockedOwners: policy.blockedOwners });
-  const edges = new Set(graph.edges.map(e => canonicalJson(e)));
+  const edges = new Set((graph.allEdges ?? graph.edges).map(e => canonicalJson(e)));
   const localLeg = proposal.snapshot.legs.find(leg => leg.giverId === principal);
   const localListing = localLeg && input.listings.find(r => r.id === localLeg.inventoryItemId);
   const ownItemUsable = !!localLeg && !!localListing && localListing.data.ownerId === principal && localListing.data.status === 'published'

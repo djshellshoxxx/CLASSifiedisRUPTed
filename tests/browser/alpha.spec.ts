@@ -335,7 +335,8 @@ test('listing edits preserve exact amounts, publish public fields, and clear dra
   expect(signed).toContain('900719925474099302');
   expect(JSON.parse(signed).payload.condition).toBe('fair');
   expect(signed).not.toContain('Private seller detail');
-  await expect(page.getByRole('button', { name: 'Edit listing', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Edit listing', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Publish changes', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Unpublish', exact: true }).click();
   await page.getByRole('button', { name: 'Edit listing', exact: true }).click();
   await expect(page.getByLabel('Private listing notes', { exact: true })).toHaveValue('Private seller detail');
@@ -565,7 +566,7 @@ async function downloadedAction(page: Page, name: string): Promise<Buffer> {
   return readFile(file);
 }
 async function importBarter(page: Page, buffer: Buffer) {
-  await page.getByLabel('Import a signed want, proposal, consent, reservation or withdrawal JSON file', { exact: true }).setInputFiles({ name: 'statement.json', mimeType: 'application/json', buffer });
+  await page.getByLabel('Import a signed want, proposal, consent, reservation, reservation release or withdrawal JSON file', { exact: true }).setInputFiles({ name: 'statement.json', mimeType: 'application/json', buffer });
   await expect(page.locator('#status')).toHaveText('Signed statement verified and saved locally.');
   await expect(page.locator('#error')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Refresh barter records', exact: true })).toBeEnabled();

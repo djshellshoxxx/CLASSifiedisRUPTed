@@ -543,3 +543,106 @@ it('refuses ambiguous active archive records rather than restoring against confl
   const current = await k.ask('bazaar.listing.get', { listingId: input.listingId }, { actor });
   expect(current.ok && (current.value.value as { data: { status: string } }).data.status).toBe('archived');
 });
+
+describe('Phase H explicit in-place republication', () => {
+  it('distinguishes unsent local edits from prior publication and chains explicit republication', async () => {
+    const { k, input, actor, cmd, signs } = setup();
+    const { kind: _kind, ...edit } = input;
+    await cmd('bazaar.listing.create', input);
+    const firstPub = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 1 });
+    if (!firstPub.ok) throw new Error(firstPub.error.code);
+    const firstEnv = (firstPub.value.value as { envelope: { cid: string } }).envelope;
+    expect((await cmd('discovery.listing.retain', { envelope: firstEnv })).ok).toBe(true);
+
+    // Before edits: no unsent changes, and no-op republication is refused without signing.
+    const clean = await k.ask('bazaar.listing.unsent_changes', { listingId: input.listingId }, { actor });
+    expect(clean.ok && clean.value.value).toEqual({ hasUnsentChanges: false, unsentFields: [], publishedCid: firstEnv.cid });
+    const noop = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 2 });
+    expect(!noop.ok && noop.error.code).toBe('CONFLICT_STATE');
+    expect(signs()).toBe(1);
+
+    // Private-only edit does not create unsent public changes or permit republication.
+    expect((await cmd('bazaar.listing.edit', { ...edit, privateNotes: 'private-edit', expectedRevision: 2 })).ok).toBe(true);
+    const stillClean = await k.ask('bazaar.listing.unsent_changes', { listingId: input.listingId }, { actor });
+    expect(stillClean.ok && stillClean.value.value).toEqual({ hasUnsentChanges: false, unsentFields: [], publishedCid: firstEnv.cid });
+    const privRepub = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 3 });
+    expect(!privRepub.ok && privRepub.error.code).toBe('CONFLICT_STATE');
+    expect(signs()).toBe(1);
+
+    // Public edits stay local and unsigned; prior signed projection stays intact and distinguishable.
+    expect((await cmd('bazaar.listing.edit', { ...edit, title: 'Touring bicycle', value: { amount: '12500', currency: 'CAD' }, expectedRevision: 3 })).ok).toBe(true);
+    expect(signs()).toBe(1);
+    const unsent = await k.ask('bazaar.listing.unsent_changes', { listingId: input.listingId }, { actor });
+    expect(unsent.ok && unsent.value.value).toEqual({ hasUnsentChanges: true, unsentFields: ['title', 'value'], publishedCid: firstEnv.cid });
+    const foreignUnsent = await k.ask('bazaar.listing.unsent_changes', { listingId: input.listingId }, { actor: k.user() });
+    expect(!foreignUnsent.ok && foreignUnsent.error.code).toBe('NOT_FOUND');
+
+    // Explicit republication chains seq=2, prev=firstCid, clears unsent state, and replaces retained discovery.
+    const key = k.ids.next();
+    const repub = await k.cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 4 }, { actor, idempotencyKey: key });
+    expect(repub.ok).toBe(true);
+    if (!repub.ok) return;
+    const secondEnv = (repub.value.value as { envelope: { cid: string } }).envelope;
+    const verified = await verifyEnvelope(secondEnv, { now: k.clock.now() });
+    expect(verified).toMatchObject({ seq: 2, prev: firstEnv.cid, type: 'classrup.bazaar.listing/v1' });
+    expect(verified.payload).toMatchObject({ title: 'Touring bicycle', value: { amount: '12500', currency: 'CAD' }, revision: 5 });
+    expect(verified.payload).not.toHaveProperty('privateNotes');
+    expect(signs()).toBe(2);
+
+    // Idempotent replay returns identical envelope without re-signing.
+    const replay = await k.cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 4 }, { actor, idempotencyKey: key });
+    expect(replay.ok && replay.value.replayed).toBe(true);
+    expect(signs()).toBe(2);
+
+    // Unsent state is cleared and reservations work again under the new signed CID.
+    const cleared = await k.ask('bazaar.listing.unsent_changes', { listingId: input.listingId }, { actor });
+    expect(cleared.ok && cleared.value.value).toEqual({ hasUnsentChanges: false, unsentFields: [], publishedCid: secondEnv.cid });
+    expect((await cmd('discovery.listing.retain', { envelope: secondEnv })).ok).toBe(true);
+    // Stale original publication replay is rejected by discovery.
+    expect((await cmd('discovery.listing.retain', { envelope: firstEnv })).ok).toBe(false);
+    const search = await k.ask('discovery.listing.search', {}, { actor });
+    expect(JSON.stringify(search)).toContain('Touring bicycle');
+    expect(JSON.stringify(search)).not.toContain('Mountain bicycle');
+    const hold = await cmd('bazaar.inventory.reserve', { listingId: input.listingId, expectedRevision: 5, holdId: k.ids.next(),
+      subjectId: k.ids.next(), revisionHash: 'sha256-immutable-proposal', expiresAt: new Date(k.clock.now() + 1000).toISOString() });
+    expect(hold.ok).toBe(true);
+  });
+
+  it('preserves prior valid public record and local edits when republication fails validation, signing, expiry, or races', async () => {
+    let failSign = false;
+    const { k, input, actor, cmd } = setup((seq, prev, other) => failSign ? { seq: seq + 5, prev: other } : { seq, prev });
+    const { kind: _kind, ...edit } = input;
+    await cmd('bazaar.listing.create', input);
+    const first = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 1, expiryDays: 1 });
+    if (!first.ok) throw new Error(first.error.code);
+    const firstCid = (first.value.value as { envelope: { cid: string } }).envelope.cid;
+
+    // Invalid edit for sell listing (removing value) cannot republish; prior publication & local edit survive.
+    expect((await cmd('bazaar.listing.edit', { ...edit, value: undefined, removeValue: true, title: 'No-value bike', expectedRevision: 2 })).ok).toBe(true);
+    const invalidRepub = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 3 });
+    expect(!invalidRepub.ok && invalidRepub.error.code).toBe('VALIDATION_FAILED');
+    const afterInvalid = await k.ask('bazaar.listing.get', { listingId: input.listingId }, { actor });
+    expect(afterInvalid.ok && afterInvalid.value.value).toMatchObject({ revision: 3, data: { title: 'No-value bike', publicationCid: firstCid, status: 'published' } });
+
+    // Restore valid sell value; simulate signing verification failure.
+    expect((await cmd('bazaar.listing.edit', { ...edit, title: 'Valid updated bike', value: { amount: '11000', currency: 'CAD' }, expectedRevision: 3 })).ok).toBe(true);
+    failSign = true;
+    const signFail = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 4 });
+    expect(!signFail.ok && signFail.error.code).toBe('FORBIDDEN');
+    const afterSignFail = await k.ask('bazaar.listing.get', { listingId: input.listingId }, { actor });
+    expect(afterSignFail.ok && afterSignFail.value.value).toMatchObject({ revision: 4, data: { title: 'Valid updated bike', publicationCid: firstCid, status: 'published' } });
+    const priorStillValid = await k.ask('bazaar.listing.publication', { listingId: input.listingId }, { actor });
+    expect(priorStillValid.ok && (priorStillValid.value.value as { envelope: { cid: string } }).envelope.cid).toBe(firstCid);
+    failSign = false;
+
+    // Stale revision fails cleanly.
+    const stale = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 3 });
+    expect(!stale.ok && stale.error.code).toBe('CONFLICT_REVISION');
+
+    // Expiry blocks in-place republication cleanly.
+    k.clock.advance(86400000);
+    const expired = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 4 });
+    expect(!expired.ok && expired.error.code).toBe('CONFLICT_STATE');
+  });
+});
+

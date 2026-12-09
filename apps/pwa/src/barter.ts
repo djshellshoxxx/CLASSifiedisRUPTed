@@ -1,8 +1,8 @@
-import { createUuidV7Generator, type StoredRecord } from '../../../packages/kernel/src/index.ts';
+import { createUuidV7Generator, z, type StoredRecord } from '../../../packages/kernel/src/index.ts';
 import { signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES } from '../../../packages/federation/src/index.ts';
 import { publicKeyFromDid } from '../../../packages/identity/src/index.ts';
 import { type UnlockedVault } from '../../../packages/vault/src/index.ts';
-import { prepareProposal, parseWant, WANT_TYPE, PROPOSAL_TYPE, CONSENT_TYPE, RESERVATION_TYPE, WITHDRAWAL_TYPE, coordinationRepo, type CoordinationState } from '../../../packages/mutiny/src/index.ts';
+import { prepareProposal, parseWant, WANT_TYPE, PROPOSAL_TYPE, CONSENT_TYPE, RESERVATION_TYPE, RESERVATION_RELEASE_TYPE, WITHDRAWAL_TYPE, coordinationRepo, type CoordinationState } from '../../../packages/mutiny/src/index.ts';
 import type { BarterInputs, MatchingPolicy } from './barter-runtime.ts';
 import { createMatchingWorkerClient, MatchingWorkerError } from './matching-worker-client.ts';
 import type { MatchingInput, MatchingOutcome } from './matching-worker-protocol.ts';
@@ -36,6 +36,8 @@ function frozenExplanation(reason: string | null): string {
       return 'A signed inventory reservation expired, so this coordination is frozen.' + nextStep;
     case 'local_reservation_lost':
       return 'The required local inventory reservation is no longer available, so this coordination is frozen.' + nextStep;
+    case 'reservation_released':
+      return 'A participant signed a reservation release for this coordination, so it is frozen.' + nextStep;
     case 'conflicting_promise':
       return 'Conflicting signed commitments froze this coordination. No winner is chosen automatically.' + nextStep;
     case 'fork_detected':
@@ -91,7 +93,7 @@ export function mountBarter(options: BarterMountOptions) {
   const wantSubmit = node('button', 'Sign and download this want'); wantSubmit.type = 'submit';
   wantForm.append(offerLabel, requestLabel, wantSubmit);
   root.append(wantForm, node('p', 'Wants become eligible after the specification’s 15-minute aging period. Each want expires after seven days. Import every referenced listing before discovering cycles.'));
-  const fileLabel = node('label', 'Import a signed want, proposal, consent, reservation or withdrawal JSON file');
+  const fileLabel = node('label', 'Import a signed want, proposal, consent, reservation, reservation release or withdrawal JSON file');
   const file = node('input'); file.type = 'file'; file.accept = '.json,application/json'; fileLabel.append(file); root.append(fileLabel);
   const summary = node('p'); summary.setAttribute('role', 'status'); root.append(summary);
   const suggestions = node('div');
@@ -129,7 +131,7 @@ export function mountBarter(options: BarterMountOptions) {
     policy();
     const verified = await verifyEnvelope(envelope);
     if (verified.type === WANT_TYPE) { parseWant(verified.payload); await options.command('mutiny.want.retain', { envelope: verified }); return; }
-    if (![PROPOSAL_TYPE, CONSENT_TYPE, RESERVATION_TYPE, WITHDRAWAL_TYPE].includes(verified.type)) throw new Error('Import listings using the peer listing control. Unsupported barter file type.');
+    if (![PROPOSAL_TYPE, CONSENT_TYPE, RESERVATION_TYPE, RESERVATION_RELEASE_TYPE, WITHDRAWAL_TYPE].includes(verified.type)) throw new Error('Import listings using the peer listing control. Unsupported barter file type.');
     const payload = verified.payload as { subjectId?: unknown };
     if (typeof payload?.subjectId !== 'string') throw new Error('Coordination subject is missing');
     const previous = (await coordinationRows()).find(row => row.id === payload.subjectId);
@@ -237,8 +239,9 @@ export function mountBarter(options: BarterMountOptions) {
           await ingest(envelope); options.download(`withdrawal-${related.id}.json`, envelope);
           options.message('Withdrawal saved and local hold released. Share the signed withdrawal with every participant.');
         } else {
-          await options.command('bazaar.inventory.release', { holdId: hold.id, expectedRevision: hold.revision });
-          options.message('Orphaned local hold released. Review and share any related coordination evidence with peers.');
+          const released = z.object({ envelope: z.unknown().optional() }).parse(await options.command('bazaar.inventory.release', { holdId: hold.id, expectedRevision: hold.revision }));
+          if (released.envelope) options.download(`reservation-release-${hold.id}.json`, released.envelope);
+          options.message('Orphaned local hold released and signed release file downloaded. Share it explicitly with affected peers.');
         }
         await refresh();
       }));

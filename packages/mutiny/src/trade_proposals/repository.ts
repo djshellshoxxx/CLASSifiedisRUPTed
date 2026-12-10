@@ -194,8 +194,8 @@ export function mutinyDefinitions(options: MutinyOptions) {
     },
   });
   const refresh = defineCommand({ name: 'mutiny.coordination.refresh', module: 'F02.S03.M01', capability: 'mutiny.coordination.ingest', idempotent: true,
-    input: z.strictObject({}),
-    async handler(ctx) {
+    input: z.strictObject({ recoveryOnly: z.boolean().optional() }),
+    async handler(ctx, input) {
       if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
       try {
         const repo = ctx.tx.repo(coordinationRepo);
@@ -209,8 +209,13 @@ export function mutinyDefinitions(options: MutinyOptions) {
           // An expired proposal cannot commit and must release its holds even if the graph is unavailable.
           const now = ctx.clock.now();
           const state = evaluateCoordination(reconstructed, { revisionHash: reconstructed.proposal.revisionHash, checkedAt: now, feasible: false }, now);
-          const report = await checkCommitFeasibility(ctx, state);
-          const ownsHold = options.hasLocalReservation(ctx, state.proposal, ctx.actor.id);
+          // Recovery is a separate transaction: never promote a proposal or request graph data.
+          // A previously committed state still requires its actual local hold.
+          const report = input.recoveryOnly === true
+            ? { revisionHash: state.proposal.revisionHash, checkedAt: ctx.clock.now(), feasible: false }
+            : await checkCommitFeasibility(ctx, state);
+          const ownsHold = input.recoveryOnly === true && state.status !== 'committed'
+            ? false : options.hasLocalReservation(ctx, state.proposal, ctx.actor.id);
           const checked = evaluateCoordination(state, { ...report, feasible: report.feasible && ownsHold }, ctx.clock.now());
           const updated = checked.status === 'committed' && !ownsHold ? { ...freezeConflict(checked), reason: 'local_reservation_lost' } : checked;
           refreshed.push({ record, state: updated });

@@ -20,6 +20,7 @@ interface Fixture {
   reopen(): Promise<void>;
   lock(): Promise<void>;
   replaceAccount(): Promise<void>;
+  reviseExternal(): Promise<number>;
   failNextWriteBoundary(mode: 'refresh' | 'receipt'): void;
   holdNextWriteReceipt(): void;
   writeCommitted(): Promise<void>;
@@ -189,6 +190,17 @@ test.beforeAll(async () => {
         vault = await openVault({ name: activeVaultName, codecs: productionBackupCodecs });
         const session = current = await vault.create(passphrase);
         mount(session);
+      }
+      export async function reviseExternal() {
+        const session = current;
+        const store = createLocalIntentStore({ storage: session.storage, principal: session.principal,
+          clock, isCurrent: () => current === session, enabled: true });
+        const rows = unwrap(await store.list());
+        const first = rows[0];
+        if (!first) throw new Error('Expected at least one intent before external revision update');
+        const updated = unwrap(await store.revise({ id: first.id, expectedRevision: first.revision,
+          criteria: { query: 'external revision update' }, expiresAt: first.data.expiresAt }));
+        return updated.revision;
       }
       let committed, resumeWrite;
       export function failNextWriteBoundary(mode) {
@@ -446,6 +458,40 @@ for (const fault of ['refresh', 'receipt'] as const) for (const action of ['eras
     expect((await snapshot(page)).intents).toEqual(committed.intents);
   });
 }
+
+test('revision conflict conceals stale rows and reports the localized conflict message', async ({ page }) => {
+  await openFixture(page);
+  const enabled = page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true });
+  const form = page.locator('#blindmatch-form');
+  const rows = page.locator('#blindmatch-intents');
+  const error = page.locator('#blindmatch-error');
+  await enabled.check();
+  await saveIntent(page);
+
+  // Edit conflict: stored intent advances before submitting changes.
+  await page.getByRole('button', { name: 'Edit private intent', exact: true }).click();
+  expect(await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.reviseExternal())).toBe(2);
+  await form.getByLabel('Private search text', { exact: true }).fill('stale editor change');
+  await form.getByRole('button', { name: 'Save intent changes', exact: true }).click();
+  await expect(error).toContainText('The saved intent changed. Reopen this view and review its current state before retrying.');
+  await expect(rows).toBeEmpty();
+  await expect(form.getByLabel('Private search text', { exact: true })).toHaveValue('');
+  await expect(form.getByRole('button', { name: 'Save private intent', exact: true })).toBeDisabled();
+
+  // Reopen the view, verify external update is loaded, then trigger a mid-match revision conflict.
+  await enabled.uncheck();
+  await enabled.check();
+  await expect(rows.getByRole('heading', { name: 'external revision update', exact: true })).toBeVisible();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextLoad());
+  await page.getByRole('button', { name: 'Run local match', exact: true }).click();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.loaderStarted());
+  expect(await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.reviseExternal())).toBe(4);
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseHeldLoad());
+  await expect(error).toContainText('The saved intent changed. Reopen this view and review its current state before retrying.');
+  await expect(rows).toBeEmpty();
+  await expect(page.locator('#blindmatch-results')).toBeEmpty();
+  await expect(form.getByRole('button', { name: 'Save private intent', exact: true })).toBeDisabled();
+});
 
 test('confirmed private-intent capacity permits editing and erasure and survives native reopen', async ({ page }) => {
   await openFixture(page);

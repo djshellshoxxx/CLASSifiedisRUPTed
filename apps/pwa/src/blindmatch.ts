@@ -160,10 +160,10 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   }
   function failure(problem: unknown): void {
     const code = problem && typeof problem === 'object' && 'code' in problem ? problem.code : undefined;
-    message(error, !savedStateKnown ? 'unknown'
+    message(error, code === 'CONFLICT_REVISION' ? 'conflict'
+      : !savedStateKnown ? 'unknown'
       : code === 'EXPIRED' ? 'expired'
       : code === 'VALIDATION_FAILED' ? 'invalid'
-      : code === 'CONFLICT_REVISION' ? 'conflict'
       : 'unknown');
     status.textContent = '';
   }

@@ -28,8 +28,16 @@ async function publicFiles(folder, names) {
 
 function demoHtml(source) {
   if (!source.includes('<head>') || !source.includes('<main id="main">')) throw new Error('The app shell changed; review the Pages demo notice insertion.');
-  if (/http-equiv=["']Content-Security-Policy/i.test(source) || /name=["']referrer/i.test(source)) throw new Error('The app shell already declares a hosting policy; reconcile it before packaging.');
-  return source.replace('<head>', `<head>\n<meta http-equiv="Content-Security-Policy" content="${APP_CSP}">\n<meta name="referrer" content="no-referrer">`)
+  // The shell may already declare the same hosting policy (it is the app's own);
+  // accept an identical declaration and only refuse a conflicting one.
+  const csp = source.match(/http-equiv=["']Content-Security-Policy["'][^>]*content="([^"]*)"/i);
+  const hasReferrer = /name=["']referrer["'][^>]*content=["']no-referrer["']/i.test(source);
+  if ((csp && csp[1] !== APP_CSP) || (/name=["']referrer/i.test(source) && !hasReferrer)) throw new Error('The app shell declares a different hosting policy; reconcile it before packaging.');
+  const policy = [
+    csp ? '' : `<meta http-equiv="Content-Security-Policy" content="${APP_CSP}">`,
+    hasReferrer ? '' : '<meta name="referrer" content="no-referrer">',
+  ].filter(Boolean).join('\n');
+  return source.replace('<head>', policy ? `<head>\n${policy}` : '<head>')
     .replace('<main id="main">', `<main id="main">\n<section id="pages-demo-notice" aria-labelledby="pages-demo-title">\n<h2 id="pages-demo-title">Development demo · fictional data only</h2>\n<p>Try the real local app with a separate demo vault and fictional listings. Your vault is saved in this browser. Publishing downloads a signed file; it does not send it to a marketplace. This unfinished alpha is for evaluation.</p>\n<p><a href="../">Back to the demo guide</a></p>\n</section>`);
 }
 

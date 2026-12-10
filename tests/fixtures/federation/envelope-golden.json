@@ -1,0 +1,578 @@
+{
+  "clock": "2026-11-04T10:00:00.000Z",
+  "keys": {
+    "root": {
+      "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "publicKeyBase64url": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+      "did": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+    },
+    "device": {
+      "seedHex": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+      "publicKeyBase64url": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+      "did": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+      "kid": "CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY"
+    },
+    "relay": {
+      "seedHex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "publicKeyBase64url": "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc",
+      "did": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2"
+    }
+  },
+  "federationEnvelopes": {
+    "rootSigned": {
+      "v": 1,
+      "type": "classrup.bazaar.listing/v1",
+      "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+      "createdAt": "2026-11-04T10:00:00.000Z",
+      "seq": 1,
+      "prev": null,
+      "payload": {
+        "listingId": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+        "title": "Vintage Bike",
+        "amountMinor": "4500",
+        "currency": "EUR"
+      },
+      "ext": {
+        "stream": "pub",
+        "audience": "public"
+      },
+      "cid": "sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc",
+      "sig": "6r8lm9Yrr1W7PzVvdZD4m492CZeQljRF79f09uvKfEDa4uEJvU0NrDn2xu7QocpRSLM0kfruZFBVLm0e2859Aw"
+    },
+    "deviceSigned": {
+      "v": 1,
+      "type": "classrup.bazaar.listing/v1",
+      "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+      "createdAt": "2026-11-04T10:00:00.000Z",
+      "seq": 2,
+      "prev": "sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc",
+      "payload": {
+        "listingId": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+        "title": "Vintage Bike (Updated)",
+        "amountMinor": "4200",
+        "currency": "EUR"
+      },
+      "ext": {
+        "stream": "pub",
+        "audience": "public",
+        "signerKey": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp"
+      },
+      "cid": "sha256-EZTts0Kn3aEI9jK66zh1joT3nSpQzoMWMTBhpTT9E3w",
+      "sig": "dem6NZY6lxQaaWM7N4qCapH-TBJ-WA3xG6c74nieDFwtNOoZbKg-J2n8QAOKZBE8lL9fvS2e0xaW9Vzn16DoAg"
+    },
+    "relaySigned": {
+      "v": 1,
+      "type": "classrup.federation.relay_removal/v1",
+      "author": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2",
+      "createdAt": "2026-11-04T10:00:00.000Z",
+      "seq": 1,
+      "prev": null,
+      "payload": {
+        "targetCid": "sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc",
+        "reason": "operator_removal"
+      },
+      "ext": {
+        "stream": "pub",
+        "audience": "public"
+      },
+      "cid": "sha256-n-V6Oe8RpzcgMcrc2H2pVH3paH4GRJFECLun_rF53go",
+      "sig": "Lq3npXwW0M_1Dq4FB_blGFbkwSFc93ciNvXX1Ijg9FDp9o3Zyepzwfqy0E_qYJhHZLQ4mZIOzpUsjvoRHfFuAg"
+    }
+  },
+  "securityEnvelopes": {
+    "consentHashOnly": {
+      "envelope": {
+        "v": 1,
+        "ctx": "classrup/consent/v1",
+        "kid": "CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY",
+        "alg": "ed25519",
+        "signedAt": "2026-11-04T10:00:00.000Z",
+        "payloadHash": "sha256-DDJ69vFIMyruKOzaL_iGlQY4eCjNYvBeHv9PP4DpyUw",
+        "sig": "YAW9sZYgXgEERDn0rKQ_1BeeO-sD6_N_Tb57U9BQWYCD6_wcYa3uhVpKQxKi4ZNSC3CNooFAxzsq8vmssTNSCQ"
+      },
+      "payload": {
+        "kind": "consent",
+        "signedAtClaim": "2026-11-04T10:00:00.000Z",
+        "signerDid": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "signerKeyId": "CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY",
+        "statementKey": "consent.mutiny.cycle.commit.v1",
+        "statementLocale": "en",
+        "statementTextHash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+        "subjectRef": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+        "subjectRevision": 4,
+        "subjectRevisionHash": "sha256-n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "subjectType": "mutiny_cycle",
+        "tenantId": "0192f3a4-0000-7000-8000-000000000001",
+        "type": "classrup.comms.consent/v1",
+        "v": 1
+      },
+      "headerCanonical": "{\"alg\":\"ed25519\",\"ctx\":\"classrup/consent/v1\",\"kid\":\"CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY\",\"payloadHash\":\"sha256-DDJ69vFIMyruKOzaL_iGlQY4eCjNYvBeHv9PP4DpyUw\",\"signedAt\":\"2026-11-04T10:00:00.000Z\",\"v\":1}"
+    },
+    "consentInline": {
+      "envelope": {
+        "v": 1,
+        "ctx": "classrup/consent/v1",
+        "kid": "CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY",
+        "alg": "ed25519",
+        "signedAt": "2026-11-04T10:00:00.000Z",
+        "payloadHash": "sha256-DDJ69vFIMyruKOzaL_iGlQY4eCjNYvBeHv9PP4DpyUw",
+        "payload": {
+          "kind": "consent",
+          "signedAtClaim": "2026-11-04T10:00:00.000Z",
+          "signerDid": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+          "signerKeyId": "CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY",
+          "statementKey": "consent.mutiny.cycle.commit.v1",
+          "statementLocale": "en",
+          "statementTextHash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+          "subjectRef": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+          "subjectRevision": 4,
+          "subjectRevisionHash": "sha256-n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+          "subjectType": "mutiny_cycle",
+          "tenantId": "0192f3a4-0000-7000-8000-000000000001",
+          "type": "classrup.comms.consent/v1",
+          "v": 1
+        },
+        "sig": "YAW9sZYgXgEERDn0rKQ_1BeeO-sD6_N_Tb57U9BQWYCD6_wcYa3uhVpKQxKi4ZNSC3CNooFAxzsq8vmssTNSCQ"
+      },
+      "payload": {
+        "kind": "consent",
+        "signedAtClaim": "2026-11-04T10:00:00.000Z",
+        "signerDid": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "signerKeyId": "CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY",
+        "statementKey": "consent.mutiny.cycle.commit.v1",
+        "statementLocale": "en",
+        "statementTextHash": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+        "subjectRef": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+        "subjectRevision": 4,
+        "subjectRevisionHash": "sha256-n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "subjectType": "mutiny_cycle",
+        "tenantId": "0192f3a4-0000-7000-8000-000000000001",
+        "type": "classrup.comms.consent/v1",
+        "v": 1
+      },
+      "headerCanonical": "{\"alg\":\"ed25519\",\"ctx\":\"classrup/consent/v1\",\"kid\":\"CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY\",\"payloadHash\":\"sha256-DDJ69vFIMyruKOzaL_iGlQY4eCjNYvBeHv9PP4DpyUw\",\"signedAt\":\"2026-11-04T10:00:00.000Z\",\"v\":1}"
+    },
+    "receiptWithKeyLink": {
+      "envelope": {
+        "v": 1,
+        "ctx": "classrup/receipt/v1",
+        "kid": "CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY",
+        "alg": "ed25519",
+        "signedAt": "2026-11-04T10:00:00.000Z",
+        "payloadHash": "sha256-irKR88Tp8SqUQOkNLB8jKz0AQXy-xAOMq6IpBo-kXgU",
+        "payload": {
+          "amount": {
+            "amount": "4500",
+            "currency": "EUR"
+          },
+          "claimCid": "sha256-n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+          "contextCid": "sha256-OnvT4jYKPSnupDb8-35ExzXRF8QtHBg1QgtrmULdTxs",
+          "dealId": "0192f3a4-1111-8000-8000-000000000002",
+          "keyLink": {
+            "chain": [
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-_Ht-yNZtWHa30Su-5f4rbwW42S4jplyYuA5Iu-wWf6w",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000000",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 1,
+                "sig": "Q8WKGvv67xLI90GXXYe4SlrDPlA7xzwSWmF28uGFMl-7N4M_aIW-PyhhcMrtbmPP2iD9dRj4M6VulnmZemjoBw",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-jp-iJPSIpgGvGxToZ-tr-ElgJbG7XAp40blNPHEi7-w",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000001",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 2,
+                "sig": "lf_jq9yS5PzjVmn1xXi9fwOhzIk5yU0nOp6W4EUxZf6kfxDu6j9SAodAL14N8HJ1kYD8v6vfuOZ8IfIBgRo5BQ",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-rTX-n4hhOM2ybAO-4YetQKU8IKx3Ol66G0lHtZ5EwyA",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000002",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 3,
+                "sig": "BUA256M0ENbPDw152_kspJKypreXwzBH1Byp8DUgujb8QmdyJdh91hj6Ltdmd1oWr0r--DWEJ0ZOoA8VQ1tODQ",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-6SNiSLWRJKB81IHmS7aBrwtyIIFwy7edIO5kCmwZghw",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000003",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 4,
+                "sig": "ZR8e1eRnLGrWNm_RnzC-g1OldOclvVtg6FSSU9G3ROb199L5wMPo8Ff7CaDDJX3gIiY8z40K_kGhTWVK6YL2Bw",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-cJhyfaVjX5Q7kGLzs7ZBPN4R81ez_gUDkuWlMmdiNcI",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000004",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 5,
+                "sig": "bqlHi1ccHrXWBqb0YX80ERR5tYZTmvO33VtUgZ5WKrqmbhMMxnqHW50IFS433eo1VO2UeJ9ya2eccdFDiDkFAw",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-0UG7RMlmyJ-XEVW6pg_P8gRS4KbvDq0XDyJu8GeBM4c",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000005",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 6,
+                "sig": "2lWv5FQ4vfhsl5PIUKreORQNwRq31383RCnqxkOYc6Y2cSmqhZTw-kLdYOuWgB_kI7NeRuvoOMxje3Y1qcOpDw",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-rJGm3VJsN9GzuQHcB8FdBUi3_afG7M2jLZtTR2WgBGs",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000006",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 7,
+                "sig": "kqswnV3BzywifdsEVh-U9r8SjFxBaD75GNSAoCTRSUQAoXRNUIaNXF_Ql2tZz-Aaiw7SHot1C0RCd7UoEvAkAQ",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-qHnhl21ekhIXNBOJ5yfD1rwhOqxBePp-9vfD_4q0sWM",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000007",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 8,
+                "sig": "oCxBB0vpU-tPrxkOTPFtc4D3YOaZy3JQyVwiEXkm00OMMfnfjnFdGxSh8FiFqSQVVXK-XiMu04QzWD3RvovCAQ",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-6QSbKEO9-SIk-InrndVv0GngsI8eftfejMCYmbFlP_0",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000008",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 9,
+                "sig": "cM5eAJPhZZitjexgpQR5r6i4d6e-jxlUT-T8wkdCOOMQ4DeLHSFuVnteuFQKc_EXiyRMaWBVN756QITBer2tCg",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-UW04rxPymG9YrGZNCJWI5mjwoqw9m-dsgpKEnmSMDo0",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000009",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 10,
+                "sig": "iN0CPKzNEYV3-Tv5hAnyv7YTJ7s1CQgNHdtc_E7WqNTJqt-pVT04J6ZqJjc_vDs7bMtkY1ZtldqWrz0Zovt2DA",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              },
+              {
+                "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+                "cid": "sha256-K7C_IoJRt6Alg9oSK7j_Ml_YcqDZODJXK_XrgH_2mjo",
+                "createdAt": "2026-11-04T10:00:00.000Z",
+                "payload": {
+                  "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                  "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                  "nonce": "0192f3a4-0000-7000-8000-000000000010",
+                  "note": "Device key delegation chain snapshot for offline receipt verification",
+                  "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+                },
+                "seq": 11,
+                "sig": "tBEre-qLFqo10sJXW9zkAYnW7xq4XtZ7YM0fdqZznaxswNURYRMwUAZKItCWE6h90_ckGcLlqXIhJXawKgAODQ",
+                "type": "classrup.identity.device_link/v1",
+                "v": 1
+              }
+            ],
+            "deviceLinkCids": [
+              "sha256-_Ht-yNZtWHa30Su-5f4rbwW42S4jplyYuA5Iu-wWf6w",
+              "sha256-jp-iJPSIpgGvGxToZ-tr-ElgJbG7XAp40blNPHEi7-w",
+              "sha256-rTX-n4hhOM2ybAO-4YetQKU8IKx3Ol66G0lHtZ5EwyA",
+              "sha256-6SNiSLWRJKB81IHmS7aBrwtyIIFwy7edIO5kCmwZghw",
+              "sha256-cJhyfaVjX5Q7kGLzs7ZBPN4R81ez_gUDkuWlMmdiNcI",
+              "sha256-0UG7RMlmyJ-XEVW6pg_P8gRS4KbvDq0XDyJu8GeBM4c",
+              "sha256-rJGm3VJsN9GzuQHcB8FdBUi3_afG7M2jLZtTR2WgBGs",
+              "sha256-qHnhl21ekhIXNBOJ5yfD1rwhOqxBePp-9vfD_4q0sWM",
+              "sha256-6QSbKEO9-SIk-InrndVv0GngsI8eftfejMCYmbFlP_0",
+              "sha256-UW04rxPymG9YrGZNCJWI5mjwoqw9m-dsgpKEnmSMDo0",
+              "sha256-K7C_IoJRt6Alg9oSK7j_Ml_YcqDZODJXK_XrgH_2mjo"
+            ]
+          },
+          "method": "cash",
+          "text": "Received EUR 45.00 in cash at the station."
+        },
+        "sig": "OxzI4fFsfMAXWaU3E6SPpqF-mlaq1Hqrwqr761mlI7fqCtGRjxqiB5RuGaT8imaWk6IU_BKAM4PJGOCXm_NbAg"
+      },
+      "payload": {
+        "amount": {
+          "amount": "4500",
+          "currency": "EUR"
+        },
+        "claimCid": "sha256-n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
+        "contextCid": "sha256-OnvT4jYKPSnupDb8-35ExzXRF8QtHBg1QgtrmULdTxs",
+        "dealId": "0192f3a4-1111-8000-8000-000000000002",
+        "keyLink": {
+          "chain": [
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-_Ht-yNZtWHa30Su-5f4rbwW42S4jplyYuA5Iu-wWf6w",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000000",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 1,
+              "sig": "Q8WKGvv67xLI90GXXYe4SlrDPlA7xzwSWmF28uGFMl-7N4M_aIW-PyhhcMrtbmPP2iD9dRj4M6VulnmZemjoBw",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-jp-iJPSIpgGvGxToZ-tr-ElgJbG7XAp40blNPHEi7-w",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000001",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 2,
+              "sig": "lf_jq9yS5PzjVmn1xXi9fwOhzIk5yU0nOp6W4EUxZf6kfxDu6j9SAodAL14N8HJ1kYD8v6vfuOZ8IfIBgRo5BQ",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-rTX-n4hhOM2ybAO-4YetQKU8IKx3Ol66G0lHtZ5EwyA",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000002",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 3,
+              "sig": "BUA256M0ENbPDw152_kspJKypreXwzBH1Byp8DUgujb8QmdyJdh91hj6Ltdmd1oWr0r--DWEJ0ZOoA8VQ1tODQ",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-6SNiSLWRJKB81IHmS7aBrwtyIIFwy7edIO5kCmwZghw",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000003",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 4,
+              "sig": "ZR8e1eRnLGrWNm_RnzC-g1OldOclvVtg6FSSU9G3ROb199L5wMPo8Ff7CaDDJX3gIiY8z40K_kGhTWVK6YL2Bw",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-cJhyfaVjX5Q7kGLzs7ZBPN4R81ez_gUDkuWlMmdiNcI",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000004",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 5,
+              "sig": "bqlHi1ccHrXWBqb0YX80ERR5tYZTmvO33VtUgZ5WKrqmbhMMxnqHW50IFS433eo1VO2UeJ9ya2eccdFDiDkFAw",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-0UG7RMlmyJ-XEVW6pg_P8gRS4KbvDq0XDyJu8GeBM4c",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000005",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 6,
+              "sig": "2lWv5FQ4vfhsl5PIUKreORQNwRq31383RCnqxkOYc6Y2cSmqhZTw-kLdYOuWgB_kI7NeRuvoOMxje3Y1qcOpDw",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-rJGm3VJsN9GzuQHcB8FdBUi3_afG7M2jLZtTR2WgBGs",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000006",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 7,
+              "sig": "kqswnV3BzywifdsEVh-U9r8SjFxBaD75GNSAoCTRSUQAoXRNUIaNXF_Ql2tZz-Aaiw7SHot1C0RCd7UoEvAkAQ",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-qHnhl21ekhIXNBOJ5yfD1rwhOqxBePp-9vfD_4q0sWM",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000007",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 8,
+              "sig": "oCxBB0vpU-tPrxkOTPFtc4D3YOaZy3JQyVwiEXkm00OMMfnfjnFdGxSh8FiFqSQVVXK-XiMu04QzWD3RvovCAQ",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-6QSbKEO9-SIk-InrndVv0GngsI8eftfejMCYmbFlP_0",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000008",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 9,
+              "sig": "cM5eAJPhZZitjexgpQR5r6i4d6e-jxlUT-T8wkdCOOMQ4DeLHSFuVnteuFQKc_EXiyRMaWBVN756QITBer2tCg",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-UW04rxPymG9YrGZNCJWI5mjwoqw9m-dsgpKEnmSMDo0",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000009",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 10,
+              "sig": "iN0CPKzNEYV3-Tv5hAnyv7YTJ7s1CQgNHdtc_E7WqNTJqt-pVT04J6ZqJjc_vDs7bMtkY1ZtldqWrz0Zovt2DA",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            },
+            {
+              "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+              "cid": "sha256-K7C_IoJRt6Alg9oSK7j_Ml_YcqDZODJXK_XrgH_2mjo",
+              "createdAt": "2026-11-04T10:00:00.000Z",
+              "payload": {
+                "deviceDid": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+                "devicePublicKey": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s",
+                "nonce": "0192f3a4-0000-7000-8000-000000000010",
+                "note": "Device key delegation chain snapshot for offline receipt verification",
+                "principal": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+              },
+              "seq": 11,
+              "sig": "tBEre-qLFqo10sJXW9zkAYnW7xq4XtZ7YM0fdqZznaxswNURYRMwUAZKItCWE6h90_ckGcLlqXIhJXawKgAODQ",
+              "type": "classrup.identity.device_link/v1",
+              "v": 1
+            }
+          ],
+          "deviceLinkCids": [
+            "sha256-_Ht-yNZtWHa30Su-5f4rbwW42S4jplyYuA5Iu-wWf6w",
+            "sha256-jp-iJPSIpgGvGxToZ-tr-ElgJbG7XAp40blNPHEi7-w",
+            "sha256-rTX-n4hhOM2ybAO-4YetQKU8IKx3Ol66G0lHtZ5EwyA",
+            "sha256-6SNiSLWRJKB81IHmS7aBrwtyIIFwy7edIO5kCmwZghw",
+            "sha256-cJhyfaVjX5Q7kGLzs7ZBPN4R81ez_gUDkuWlMmdiNcI",
+            "sha256-0UG7RMlmyJ-XEVW6pg_P8gRS4KbvDq0XDyJu8GeBM4c",
+            "sha256-rJGm3VJsN9GzuQHcB8FdBUi3_afG7M2jLZtTR2WgBGs",
+            "sha256-qHnhl21ekhIXNBOJ5yfD1rwhOqxBePp-9vfD_4q0sWM",
+            "sha256-6QSbKEO9-SIk-InrndVv0GngsI8eftfejMCYmbFlP_0",
+            "sha256-UW04rxPymG9YrGZNCJWI5mjwoqw9m-dsgpKEnmSMDo0",
+            "sha256-K7C_IoJRt6Alg9oSK7j_Ml_YcqDZODJXK_XrgH_2mjo"
+          ]
+        },
+        "method": "cash",
+        "text": "Received EUR 45.00 in cash at the station."
+      },
+      "headerCanonical": "{\"alg\":\"ed25519\",\"ctx\":\"classrup/receipt/v1\",\"kid\":\"CltnVJVCyaVe1qgLpcdkaxODTW1aFcLj_t19oE20WIY\",\"payloadHash\":\"sha256-irKR88Tp8SqUQOkNLB8jKz0AQXy-xAOMq6IpBo-kXgU\",\"signedAt\":\"2026-11-04T10:00:00.000Z\",\"v\":1}",
+      "keyLinkBytes": 7908,
+      "payloadBytes": 8210
+    }
+  }
+}

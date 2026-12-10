@@ -1,0 +1,44 @@
+{
+  "appendixB26": {
+    "name": "RFC 9421 Appendix B.2.6 Ed25519 request",
+    "keyid": "test-key-ed25519",
+    "secretKeyBase64url": "n4Ni-HpISpVObnQMW0wOhCKROaIKqKtW_2ZYb2p9KcU",
+    "publicKeyBase64url": "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs",
+    "method": "POST",
+    "targetUri": "https://example.com/foo?param=Value&Pet=dog",
+    "headers": {
+      "date": "Tue, 20 Apr 2021 02:07:55 GMT",
+      "content-type": "application/json",
+      "content-length": "18"
+    },
+    "coveredComponents": [
+      "date",
+      "@method",
+      "@path",
+      "@authority",
+      "content-type",
+      "content-length"
+    ],
+    "created": 1618884473,
+    "signatureInput": "sig-b26=(\"date\" \"@method\" \"@path\" \"@authority\" \"content-type\" \"content-length\");created=1618884473;keyid=\"test-key-ed25519\"",
+    "signatureBase": "\"date\": Tue, 20 Apr 2021 02:07:55 GMT\n\"@method\": POST\n\"@path\": /foo\n\"@authority\": example.com\n\"content-type\": application/json\n\"content-length\": 18\n\"@signature-params\": (\"date\" \"@method\" \"@path\" \"@authority\" \"content-type\" \"content-length\");created=1618884473;keyid=\"test-key-ed25519\"",
+    "signature": "sig-b26=:wqcAqbmYJ2ji2glfAMaRy4gruYYnx2nEFN2HN6jrnDnQCK1u02Gb04v9EDgwUPiu4A0w6vuQv5lIp5WPpBKRCw==:"
+  },
+  "rfc9530ContentDigest": {
+    "emptyBodyDigest": "sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:",
+    "sampleJsonBody": "{\"envelopes\":[]}",
+    "sampleJsonDigest": "sha-256=:AOEXwLZnrsbHKviJqQPCAcwx+yPJR7fJUJruY07/ick=:"
+  },
+  "classrupDeviceRequest": {
+    "seedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "keyid": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "nowMs": 1793786400000,
+    "method": "POST",
+    "targetUri": "https://relay-a.example/fed/v1/inbox",
+    "nonce": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+    "body": "{\"envelopes\":[]}",
+    "contentDigest": "sha-256=:AOEXwLZnrsbHKviJqQPCAcwx+yPJR7fJUJruY07/ick=:",
+    "signatureInput": "sig1=(\"@method\" \"@target-uri\" \"content-digest\");created=1793786400;expires=1793786700;keyid=\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\";nonce=\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\";alg=\"ed25519\";tag=\"classrup/relay-request/v1\"",
+    "signature": "sig1=:YGgOT/BPxO/WZEqIWUeUTZaYC9Jbe6KFxUSB1OqIjBS20Ocuchw/h/dSb1O9rvd1E1w0jxLRStkv4wviu3FDAQ==:"
+  }
+}

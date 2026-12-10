@@ -2,7 +2,7 @@ import { canonicalJson, defineQuery, defineCommand, appError, err, z, type ReadS
 import { ok } from '../../../packages/kernel/src/index.ts';
 import { listingRepo, publicationRepo, inventoryHoldRepo, ownReservationExists, releaseSubjectReservations, unsentPublicFields } from '../../../packages/bazaar/src/index.ts';
 import { retainedListingRepo } from '../../../packages/discovery/src/index.ts';
-import { signEnvelope, verifyEnvelope } from '../../../packages/federation/src/index.ts';
+import { signEnvelope, strictCanonicalJson, verifyEnvelope } from '../../../packages/federation/src/index.ts';
 import { backupCodec, type UnlockedVault } from '../../../packages/vault/src/index.ts';
 import { coordinationRepo, wantRepo, mutinyDefinitions, validateCoordinationRecord, normalizeCoordinationRecord, validateWantRecord, parseWant, WANT_TYPE, CONSENT_TYPE, admitSignedGraph, type Proposal } from '../../../packages/mutiny/src/index.ts';
 
@@ -25,25 +25,35 @@ export function barterInputs(scope: ReadScope) {
   const wants = records(scope, wantRepo, 500);
   const holds = records(scope, inventoryHoldRepo, 10000);
   const signedById = new Map(publications.map(r => [r.id, r.data]));
-  const currentLocalCids = new Set<string>();
+  // Retain all distinct signed evidence. A claimed CID is only a comparison hint:
+  // the complete canonical envelope (including signature) must agree before a copy
+  // can be omitted. The remaining representative still goes through admission.
+  // Keep at most one comparison representative per CID; conflicting variants are
+  // retained rather than searching an unbounded collision bucket.
+  const firstByCid = new Map<string, unknown>();
   const listingStatements: unknown[] = [];
-  for (const l of listings) {
-    const cid = l.data.publicationCid;
-    if (!cid || currentLocalCids.has(cid)) continue;
-    const pub = signedById.get(cid);
-    if (!pub) continue;
-    if (pub.envelope.type === 'classrup.bazaar.listing/v1' || pub.envelope.type === 'classrup.alpha.tombstone/v1') {
-      currentLocalCids.add(cid);
-      listingStatements.push(pub.envelope);
+  function append(input: unknown): void {
+    const cid = input !== null && typeof input === 'object'
+      ? Object.getOwnPropertyDescriptor(input, 'cid')?.value : undefined;
+    if (typeof cid === 'string' && /^sha256-[a-f0-9]{64}$/.test(cid)) {
+      if (firstByCid.has(cid)) {
+        if (strictCanonicalJson(firstByCid.get(cid)) === strictCanonicalJson(input)) return;
+      } else {
+        firstByCid.set(cid, input);
+      }
     }
+    listingStatements.push(input);
+  }
+  for (const r of publications) {
+    const e = r.data.envelope;
+    if (e.type === 'classrup.bazaar.listing/v1' || e.type === 'classrup.alpha.tombstone/v1') append(e);
   }
   for (const r of retained) {
-    for (const env of r.data.envelopes) {
-      const cid = (env as { cid?: unknown } | null)?.cid;
-      if (typeof cid === 'string' && currentLocalCids.has(cid)) continue;
-      if (typeof cid === 'string') currentLocalCids.add(cid);
-      listingStatements.push(env);
-    }
+    // The retained repository schema permits at most two signed evidence records.
+    // Combined with the existing row caps this bounds raw comparison work to 8,000
+    // inputs; the graph and worker's existing 4,000 emitted-input cap is unchanged.
+    if (r.data.envelopes.length > 2) throw new Error('Barter retained evidence limit exceeded');
+    for (const e of r.data.envelopes) append(e);
   }
   // Published rows whose public fields differ from their signed projection: their CID no longer names the local terms.
   const unsentListingIds = listings.filter(r => {

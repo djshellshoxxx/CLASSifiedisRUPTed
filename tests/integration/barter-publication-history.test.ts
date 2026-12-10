@@ -1,0 +1,82 @@
+import { expect, it } from 'vitest';
+import { createTestKernel } from '../../packages/kernel/src/testing/index.ts';
+import { didFromPublicKey, type UnlockedIdentity } from '../../packages/identity/src/index.ts';
+import { signEnvelope, verifyEnvelope } from '../../packages/federation/src/index.ts';
+import { bazaarDefinitions } from '../../packages/bazaar/src/index.ts';
+import { discoveryDefinitions } from '../../packages/discovery/src/index.ts';
+import { admitSignedGraph, WANT_TYPE } from '../../packages/mutiny/src/index.ts';
+import { createBarterRuntime, type BarterInputs } from '../../apps/pwa/src/barter-runtime.ts';
+
+async function identity(): Promise<UnlockedIdentity> {
+  const keys = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
+  return {
+    principal: didFromPublicKey(new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey))),
+    async sign(bytes) { return new Uint8Array(await crypto.subtle.sign('Ed25519', keys.privateKey, bytes.slice())); },
+    lock() {},
+  };
+}
+
+it('retains authenticated local publication and withdrawal history through the actual registered graph query', async () => {
+  const owner = await identity();
+  const peer = await identity();
+  const k = createTestKernel({ start: Date.parse('2026-11-09T10:00:00Z'), authz: { authorize: (actor, _cap, _resource, ctx) =>
+    actor.kind === 'user' && actor.id === owner.principal && ctx.tenantId === owner.principal
+      ? { allow: true } : { allow: false, code: 'FORBIDDEN' } } });
+  try {
+    const runtime = createBarterRuntime({ principal: owner.principal, identity: owner });
+    const categoryId = k.ids.next();
+    k.registry.add(...runtime.definitions, ...bazaarDefinitions({ categoryAllowed: id => id === categoryId,
+      signProjection: async (type, payload, seq, prev) => ({ ...await signEnvelope(owner, { type, payload, seq, prev, createdAt: k.clock.iso() }) }),
+      verifyProjection: input => verifyEnvelope(input, { now: k.clock.now() }),
+    }).all, ...discoveryDefinitions({ verifyEnvelope: input => verifyEnvelope(input, { now: k.clock.now() }) }).all);
+    const context = { actor: { kind: 'user' as const, id: owner.principal, roles: ['member'] }, tenantId: owner.principal };
+    async function command(name: string, input: unknown) {
+      const result = await k.cmd(name, input, context);
+      if (!result.ok) throw new Error(`${name}: ${result.error.code}`);
+      return result.value.value;
+    }
+    async function readInputs(): Promise<BarterInputs> {
+      const result = await k.ask('mutiny.alpha.inputs', {}, context);
+      if (!result.ok) throw new Error(result.error.code);
+      return result.value.value as BarterInputs;
+    }
+    async function envelope(name: string, input: unknown) {
+      const result = await command(name, input) as { envelope: unknown };
+      return verifyEnvelope(result.envelope, { now: k.clock.now() });
+    }
+    const listingId = k.ids.next();
+    const fields = { kind: 'sell' as const, title: 'History item', description: 'Ordinary signed public publication history', categoryId,
+      condition: 'good' as const, regionCell: 'c2b2q', barterOptIn: true, value: { amount: '100', currency: 'CAD' } };
+    await command('bazaar.listing.create', { ...fields, listingId });
+    const first = await envelope('bazaar.listing.publish', { listingId, expectedRevision: 1 });
+    const withdrawn = await envelope('bazaar.listing.unpublish', { listingId, expectedRevision: 2 });
+    const republished = await envelope('bazaar.listing.publish', { listingId, expectedRevision: 3 });
+    const remote = await signEnvelope(peer, { type: 'classrup.bazaar.listing/v1', createdAt: k.clock.iso(), seq: 1, prev: null,
+      payload: { ...fields, listingId: k.ids.next(), ownerId: peer.principal, revision: 1, tags: [], locale: 'en', availability: 'available',
+        expiresAt: new Date(k.clock.now() + 86400000).toISOString() } });
+    await command('discovery.listing.retain', { envelope: remote });
+    // A normal retained copy of our current signed publication must not consume a second graph slot.
+    await command('discovery.listing.retain', { envelope: republished });
+    for (const local of [first, republished]) {
+      for (const [signer, offer, requested] of [[owner, local, remote], [peer, remote, local]] as const) {
+        const want = await signEnvelope(signer, { type: WANT_TYPE, createdAt: k.clock.iso(), seq: 1, prev: null,
+          payload: { offeringListingCid: offer.cid, requestedListingCid: requested.cid, expiresAt: new Date(k.clock.now() + 86400000).toISOString() } });
+        await command('mutiny.want.retain', { envelope: want });
+      }
+    }
+    k.clock.advance(3600000);
+    const input = await readInputs();
+    const verified = await Promise.all(input.listingStatements.map(e => verifyEnvelope(e, { now: k.clock.now() })));
+    expect(verified.map(e => e.cid)).toEqual(expect.arrayContaining([first.cid, withdrawn.cid, republished.cid, remote.cid]));
+    expect(verified).toHaveLength(4);
+    expect(verified.filter(e => e.cid === republished.cid)).toHaveLength(1);
+    const options = { now: k.clock.now(), localPrincipal: owner.principal, optedIn: true, includeUnknownIdentities: true };
+    const graph = await admitSignedGraph(input.listingStatements, input.wantStatements, options);
+    expect(graph.edges).toHaveLength(2);
+    expect(graph.rejected).toBe(2);
+    expect(graph.edges.every(e => e.listingCid !== first.cid && e.receiverOfferingListingCid !== first.cid)).toBe(true);
+    expect(graph.edges.some(e => e.listingCid === republished.cid)).toBe(true);
+  } finally {
+    owner.lock(); peer.lock(); await k.storage.close();
+  }
+});

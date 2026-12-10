@@ -1,0 +1,10 @@
+
+> classrup@0.0.0-development typecheck /workspace/scratch/f4a899abcd21/classrupted
+> tsc -p tsconfig.json --noEmit
+
+apps/pwa/src/listing-editor.ts(96,17): error TS2339: Property 'value' does not exist on type '{ listingId: string; expectedRevision: number; title: string; description: string; categoryId: Id<string>; tags: string[]; locale: string; condition?: string | undefined; regionCell?: string | undefined; barterOptIn: boolean; privateNotes: string; removeValue: boolean; } | { ...; } | { ...; }'.
+  Property 'value' does not exist on type '{ listingId: string; expectedRevision: number; title: string; description: string; categoryId: Id<string>; tags: string[]; locale: string; condition?: string | undefined; regionCell?: string | undefined; barterOptIn: boolean; privateNotes: string; removeValue: boolean; }'.
+apps/pwa/src/listing-editor.ts(96,30): error TS2339: Property 'value' does not exist on type '{ listingId: string; expectedRevision: number; title: string; description: string; categoryId: Id<string>; tags: string[]; locale: string; condition?: string | undefined; regionCell?: string | undefined; barterOptIn: boolean; privateNotes: string; removeValue: boolean; } | { ...; } | { ...; }'.
+  Property 'value' does not exist on type '{ listingId: string; expectedRevision: number; title: string; description: string; categoryId: Id<string>; tags: string[]; locale: string; condition?: string | undefined; regionCell?: string | undefined; barterOptIn: boolean; privateNotes: string; removeValue: boolean; }'.
+tests/integration/listing-editor.test.ts(96,42): error TS2339: Property 'removeValue' does not exist on type '{ listingId: string; expectedRevision: number; title: string; description: string; categoryId: Id<string>; tags: string[]; locale: string; condition?: string | undefined; regionCell?: string | undefined; barterOptIn: boolean; privateNotes: string; removeValue: boolean; } | { ...; } | { ...; }'.
+ ELIFECYCLE  Command failed with exit code 1.

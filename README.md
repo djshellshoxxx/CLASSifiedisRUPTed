@@ -4,9 +4,19 @@
 
 [Explore Circuit Drift Labs](https://djshellshoxxx.github.io/circuitdriftlabs/) · [Project index](https://djshellshoxxx.github.io/circuitdriftlabs/#projects)
 
+![ClassRupted GitHub Pages demo on desktop](docs/assets/classrupted-demo-desktop.png)
+
 Local-first classifieds and cyclic barter, with user-held identities and optional relays. The browser vault is the product; a server account is not required.
 
 **Development alpha, not a completed milestone or production release.** This branch adds real domain implementations and a browser composition on top of the Stage 3/4 kernel. Automated domain tests and builds are separate from browser acceptance; see the [current project status](docs/status/PROJECT_STATUS.md) for evidence and blockers.
+
+## Browser demo
+
+[Open the GitHub Pages demo](https://djshellshoxxx.github.io/CLASSifiedisRUPTed/) for a walkthrough of the real local app. Use a new demo vault and fictional listings. Publishing downloads a signed file for explicit sharing; there is no public marketplace, payment service or automatic delivery. BlindMatch remains disabled. See the [demo build and deployment guide](docs/GITHUB_PAGES_DEMO.md).
+
+![ClassRupted GitHub Pages demo on mobile](docs/assets/classrupted-demo-mobile.png)
+
+The recorded screenshots predate the latest CDL palette update. Refresh them with the optional Playwright capture script, `corepack pnpm run screenshots:pages`; see the [capture provenance](docs/GITHUB_PAGES_DEMO.md#screenshots-and-documentation).
 
 ## Run from a terminal
 

@@ -1,6 +1,153 @@
 # Qualification receipt — reviewed alpha continuation
 
-Date: December 1, 2026 (America/Vancouver).
+## December 2, 2026 continuation (America/Los_Angeles)
+
+### First candidate: existing PR #184
+
+Published head `abe1654dfdee8118f4c24760234c6df17fe27ad3`, tree
+`50c7e4df91bbfb3586b8658d3ce14a87a16acbea`. Prospective merge
+`f18d256eb0343915580156625e60e87c1df51d63` has the identical tree and ordered
+parents [starting main `a36c69bb`, published head]. Independent review verified
+the automatic merge and preserved donor ancestry; the only recovered additions
+after that merge are the adaptive footer outline and its permanent keyboard
+contrast test.
+
+[Alpha run 47020367504](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/actions/runs/47020367504)
+completed successfully. Actual domain job `143960334935` checked out the above
+prospective merge and reports **1,207 domain assertions passed, zero
+failed/pending/skipped/todo**, 27 tooling tests, all 150 specifications, registry
+and dependency checks, 331 independent money vectors, a 2,355-byte gzip money
+bundle against the unchanged 12,288-byte budget, and **153 passed browser
+journeys across Chromium, Firefox and WebKit**. All 12 new footer contrast
+cases and the six vault keyboard cases executed within that total.
+
+[CLI run 47020367297](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/actions/runs/47020367297)
+completed successfully on attempt 2 across all six platform/Node cells. The original
+macOS Node 24 job `143960498015` checked out the same source but stalled at
+53/54 downloaded dependencies and was cancelled at its job limit before tests.
+Only that cancelled job was retried. Retry `143972927390` checked out `f18d256`,
+passed **53 CLI tests, zero failures/skips**, and both real Chromium development
+and production startup/reload/offline smoke checks. Its tracked-tree check passed.
+Windows keeps its existing one intentional POSIX-only skip per version.
+
+Normal expected-head integration produced main
+`f54c51a7fcbec5241098caf344f9e309fa0f2c16`, exact tested tree `50c7e4df` and
+ordered parents [`a36c69bb`, `abe1654d`]. The six donor heads were independently
+checked as ancestors and GitHub marked their PRs merged. Actual-main Alpha
+`47029243743` and CLI `47029243748` were queued at the latest checkpoint;
+the PR results do not substitute for those separate push checks.
+
+Local Node 24.22.3 / pinned pnpm 10.28.0: frozen install, setup, doctor, build,
+typecheck, static/vector/bundle checks passed; CLI 53/53 and tooling 27/27 passed.
+The dependency audit reports zero advisories. The unconstrained full-suite
+attempt was host-terminated with exit 137 before a JSON result. The two-worker
+retry was interrupted with exit 130 when shared resource pressure stalled
+other work and the hosted domain step had already passed. Neither is counted
+as a complete local pass. Pinned browser downloads returned HTTP 403 and the
+system Chromium wrapper lacked its binary, so no local native-browser pass is
+claimed. Later shared disk exhaustion was observed and only this execution's
+unused dependency directory was removed.
+
+### Second candidate: existing PR #185
+
+Prepared from existing Pages head `6d12cc0d`, reviewed local branding
+`62728aa7`, reviewed qualification successor `460ade0`, and independently
+reviewed listing-editor repair `eff8f0bb` with type correction `cc7814b3`.
+The listing fix's original-runtime negative control fails four selected draft
+preservation cases; removing only its latest-submission guard fails two queue
+cases. Final focused qualification passes **21/21**, including real domain
+revision/money persistence, command rejection, refresh failure and stale view
+handling. Two additional native browser cases are compiled, awaiting execution
+on the final combined source.
+
+Combined local typecheck, strict registry/build, Pages packaging of 11 public
+files, the 21 editor tests, **24 focused CI-planner/packaging tests**, and the
+synthetic device-page build pass. An initial combined compiler run exposed
+three property-access diagnostics at two union-narrowing locations; explicit
+narrowing corrected both locations, without
+casts or weakened schemas, before the passing run. Local raw evidence is in
+`evidence/20261202-*.log`; the source review and compact hosted excerpts are in
+`evidence/continuation-20261202.json`.
+
+Fresh full Alpha/CLI/Pages execution remains required for the published combined
+tree. Independent reviews are engineering evidence, not formal GitHub-account
+approvals. Actual-main verification, live demo deployment, refreshed screenshots,
+physical devices and human accessibility are separately reported gates.
+
+### Notification continuation on the same PR
+
+The first #185 upload was `43a4b541203caa5afb42d7bf697849c41cbfa2d9`, tree
+`eaf92ad79c8c2519252a7cce217d1d219e66d90c`. GitHub's prospective merge
+`2d90fac517fac752fcbc9683a3a814f73ad3b395` had that same tree and expected
+main/head parents. Its three workflow runs were still queued when the next
+bounded repair was ready; no result is claimed for that superseded source.
+
+Notification repair `3188f963874b9cb7675d047a5be1e8877ce69c09`, tree
+`aca676d32bf8575e00483abefdb0ec14d9f3c451`, directly extends that upload.
+Original runtime reproduces **two failures and four passes**: unrelated inbox
+refresh and delayed preference receipt overwrite newer unsaved choices.
+Independent review found and repaired the additional reset-success/refresh-
+failure display case. The final lifecycle suite passes **19/19**, independently
+rerun with the same result. It covers queued saves, cancelled/confirmed resets,
+rejected commands, failed refreshes, invalid receipts and destroyed views.
+
+The coordinator's combined retry passes full typecheck, production/Pages build
+with all 11 public files, **40/40 editor/notification tests**, and **24/24
+planner/packaging tests**. These selected counts overlap earlier results and
+are not added to the first candidate's full-suite total. One preceding combined
+typecheck attempt exited 1 with zero output while `/workspace` had no free
+space. Only completed clean worktrees and their reproducible output were removed;
+the retry succeeded without source or test changes. Its failure receipt remains
+in `evidence/20261202-notification-diskfull.json`.
+
+The new native notification journey uses the actual PWA command synchronization
+path and original CSP. Separate reviewers approved source and browser fixture;
+browser execution remains pending. The latest PR head's fresh Alpha/CLI/Pages
+runs and exact merge tree must be checked before ordinary integration.
+
+### Later full-suite attempt and environment interruption
+
+Published notification candidate `32cd4d582ce4ad995ed244ad19b331ba540a8430`
+has the exact locally tested tree `8650b738e434cd2bb887c57eae8c63765ca03d6b`.
+Its fresh one-worker full-domain attempt was terminated by **SIGKILL** after
+the first file's 17 passing assertions. pnpm returned exit 1; no complete JSON
+report was produced. This is an incomplete attempt, not a full-suite pass.
+The raw log and launcher receipt are retained under `evidence/20261202-full-*`.
+The execution environment subsequently disconnected, was reported unavailable,
+and then recovered with the worktree intact. No source change, assertion,
+timeout or retry setting was used to turn either failure into a passing result.
+
+### Location receipt and queued-clear continuation
+
+Reviewed local source `d476428ae40cda7fba2a3e3f82751a4528f3978c`, tree
+`b5ae362d24d6f0550e6d2763bd31db2ad2395271`, directly extends the notification
+runtime. Coordinator composition `31e0a5cc75eaac17101dcab8d163cda8fe1ba1a9`
+retains intervening published documentation and actual main merge `f54c51a7`.
+The location change contains only the UI module, existing integration tests and
+new native browser fixture; no domain schema or GPS/privacy policy changed.
+
+The corrected baseline has **three selected failures and ten intentionally
+skipped existing cases**. Successful clear/save followed by failed `get_own`
+leaves stale copy/revision state; queued clear loses a later draft. Final
+location qualification is **23/23 passed**, independently rerun with the same
+result. Source/privacy review and browser-fixture review found no blocker.
+The public receipt rejects private/precise fields and mismatched identity,
+revision or projection; only the captured local home is restored after a valid
+receipt. Invalid receipts withhold stale copy actions.
+
+Combined source passes full typecheck, **63/63 listing/notification/location
+tests**, strict production/Pages build with **11 public files**, and **24/24
+focused planner/packaging tests**. The two native location cases compile in a
+931,320-byte test-only bundle and preserve production CSP; native execution is
+pending. Selected counts overlap earlier suites and must not be added together.
+
+An initial fixture tenant mismatch failed before the intended regressions and
+was corrected before RED reproduction. An initial compiler run reported six
+narrowing diagnostics; explicit failure returns resolved them before final
+typecheck. Both attempts are preserved separately from the actual RED/GREEN
+logs in `evidence/20261202-location-*`. No source assertion was weakened.
+
+## Historical December 1 receipt (America/Vancouver)
 
 ## Exact product source
 

@@ -1,0 +1,54 @@
+{
+  "date": "2026-12-02",
+  "timezone": "America/Los_Angeles",
+  "repository": "djshellshoxxx/CLASSifiedisRUPTed",
+  "pr": 184,
+  "reviewed_head": "abe1654dfdee8118f4c24760234c6df17fe27ad3",
+  "qualified_prospective_merge": "f18d256eb0343915580156625e60e87c1df51d63",
+  "actual_merge": "f54c51a7fcbec5241098caf344f9e309fa0f2c16",
+  "verified_tree": "50c7e4df91bbfb3586b8658d3ce14a87a16acbea",
+  "verified_ordered_parents": [
+    "a36c69bba1b058e0cace943875d89d3ce299dc9d",
+    "abe1654dfdee8118f4c24760234c6df17fe27ad3"
+  ],
+  "alpha": {
+    "run": 47020367504,
+    "conclusion": "success",
+    "domain_passed": 1207,
+    "browser_passed": 153
+  },
+  "cli": {
+    "run": 47020367297,
+    "attempt": 2,
+    "conclusion": "success",
+    "matrix_cells_successful": 6,
+    "windows_intentional_posix_skips_per_cell": 1,
+    "macos24_retry_job": 143972927390,
+    "macos24_excerpts": [
+      "2026-12-03T03:31:16.9803040Z HEAD is now at f18d256 Merge abe1654dfdee8118f4c24760234c6df17fe27ad3 into a36c69bba1b058e0cace943875d89d3ce299dc9d",
+      "2026-12-03T03:31:51.8944540Z ℹ tests 53",
+      "2026-12-03T03:31:51.8945260Z ℹ pass 53",
+      "2026-12-03T03:31:51.8945400Z ℹ fail 0",
+      "2026-12-03T03:31:51.8945620Z ℹ cancelled 0",
+      "2026-12-03T03:31:51.8945880Z ℹ skipped 0",
+      "2026-12-03T03:31:51.8946320Z ℹ todo 0",
+      "2026-12-03T03:32:07.0341840Z dev: Chromium real-app startup, reload and offline shell passed",
+      "2026-12-03T03:32:08.4876820Z preview: Chromium real-app startup, reload and offline shell passed"
+    ]
+  },
+  "donor_heads_verified_as_ancestors": {
+    "177": "4617fa1d2a167f2863ed8de9f1dd23e1ca7269c3",
+    "179": "ccf1f4bc8c234e42b3fd9ed892f1fb1634c75000",
+    "180": "39013879edbc411a54a4e7eb40384674352ecb66",
+    "181": "eade1906b9e3b84c13ecd5a5249623cd4ba8178c",
+    "182": "736ce92638567d278fdf80e7a3ef4312ea93f0de",
+    "183": "87d780766b70bcde62ccc8aba9c0bf475bb813a8"
+  },
+  "donor_prs": "GitHub marked all six merged after consolidation.",
+  "branches_deleted": [],
+  "main_push": {
+    "alpha": 47029243743,
+    "cli": 47029243748,
+    "last_observed": "queued; not substituted with PR results"
+  }
+}

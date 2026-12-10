@@ -1,6 +1,12 @@
 # ClassRup navigation
 
 - [Home](Home.md)
+- [Installation and setup](Installation-and-Setup.md)
+- [Features and architecture](Features-and-Architecture.md)
+- [Usage guide](Usage-Guide.md)
+- [Troubleshooting and FAQ](Troubleshooting-and-FAQ.md)
+
+- [Home](Home.md)
 - **[User Guide](User-Guide.md)**
   - [Getting started](User-Guide.md#getting-started)
   - [Vault and backup](User-Guide.md#vault-and-backup)

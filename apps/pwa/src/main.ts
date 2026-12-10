@@ -161,16 +161,34 @@ async function refreshListings(): Promise<void> {
   const session = current().vault;
   const loadedCursor = listingCursor;
   const page = z.object({ items: z.array(z.object({ id: z.string(), revision: z.number(), data: listingSchema })), nextCursor: z.string().optional() }).parse(await query('bazaar.listing.list', listingCursor ? { cursor: listingCursor } : {}));
-  const list = element('listings'); list.replaceChildren();
-  if (!page.items.length) list.append(node('p', 'No listings yet. Save your first local draft above.'));
+  const list = element('listings');
+  const rendered: HTMLElement[] = [];
+  if (!page.items.length) rendered.push(node('p', 'No listings yet. Save your first local draft above.'));
+  const unsentSchema = z.object({ hasUnsentChanges: z.boolean(), unsentFields: z.array(z.string()), publishedCid: z.string().nullable() });
   for (const item of page.items) {
+    const unsent = item.data.status === 'published'
+      ? unsentSchema.parse(await query('bazaar.listing.unsent_changes', { listingId: item.id }))
+      : { hasUnsentChanges: false, unsentFields: [] as string[], publishedCid: null };
+    if (unlocked !== session) return;
     const article = card(item.data.title, item.data.description, `${item.data.status} · revision ${item.revision} · ${item.data.barterOptIn ? 'barter enabled' : 'barter disabled'}`, item.data.value);
+    if (unsent.hasUnsentChanges) {
+      const notice = node('p', `Unpublished local changes (${unsent.unsentFields.join(', ')}). Peers still see the previously published version until you select Publish changes.`);
+      notice.setAttribute('role', 'status');
+      article.append(notice);
+    }
     const actions = node('div'); actions.className = 'actions';
-    if (item.data.status === 'draft' || item.data.status === 'unpublished') actions.append(button('Edit listing', async () => { listingEditor?.open(item); }));
+    if (item.data.status === 'draft' || item.data.status === 'unpublished' || item.data.status === 'published') {
+      actions.append(button('Edit listing', async () => { listingEditor?.open(item); }));
+    }
     if (item.data.status === 'draft' || item.data.status === 'unpublished') actions.append(button('Publish signed file', async () => {
       const response = z.object({ envelope: z.unknown() }).parse(await command('bazaar.listing.publish', { listingId: item.id, expectedRevision: item.revision }));
       const verified = await verifyEnvelope(response.envelope);
       download(session, `listing-${item.id}.json`, verified); message('Published locally. Save and share the signed file explicitly; nothing was sent.'); await refresh();
+    }));
+    if (item.data.status === 'published' && unsent.hasUnsentChanges) actions.append(button('Publish changes', async () => {
+      const response = z.object({ envelope: z.unknown() }).parse(await command('bazaar.listing.publish', { listingId: item.id, expectedRevision: item.revision }));
+      const verified = await verifyEnvelope(response.envelope);
+      download(session, `listing-${item.id}.json`, verified); message('Published updated signed listing locally. Save and share the signed file explicitly; nothing was sent.'); await refresh();
     }));
     if (item.data.status === 'published') actions.append(button('Unpublish', async () => {
       const response = z.object({ envelope: z.unknown() }).parse(await command('bazaar.listing.unpublish', { listingId: item.id, expectedRevision: item.revision }));
@@ -190,16 +208,21 @@ async function refreshListings(): Promise<void> {
       await command('bazaar.listing.restore', { archiveRecordId: record.id, expectedRevision: record.revision });
       message('Listing restored as unpublished. Review and publish it when ready.'); await refresh();
     }));
-    if (item.data.publicationCid) actions.append(button(item.data.status === 'published' ? 'Download signed listing again' : 'Download signed withdrawal', async () => {
-      const result = z.object({ envelope: z.unknown() }).parse(await query('bazaar.listing.publication', { listingId: item.id }));
-      download(session, `${item.data.status === 'published' ? 'listing' : 'withdraw-listing'}-${item.id}.json`, result.envelope);
-      message('Verified signed file downloaded. Share it explicitly with peers.');
-    }));
+    if (item.data.publicationCid) {
+      const downloadLabel = item.data.status === 'published'
+        ? (unsent.hasUnsentChanges ? 'Download previously published file' : 'Download signed listing again')
+        : 'Download signed withdrawal';
+      actions.append(button(downloadLabel, async () => {
+        const result = z.object({ envelope: z.unknown() }).parse(await query('bazaar.listing.publication', { listingId: item.id }));
+        download(session, `${item.data.status === 'published' ? 'listing' : 'withdraw-listing'}-${item.id}.json`, result.envelope);
+        message('Verified signed file downloaded. Share it explicitly with peers.');
+      }));
+    }
     if (['published', 'unpublished', 'expired'].includes(item.data.status)) article.append(listingClosure(item, {
       active: () => unlocked === session, action: vaultAction, command,
       download: (name, value) => download(session, name, value), message, refresh,
     }));
-    article.append(actions, listingHistory(item.id, { query, action: vaultAction })); list.append(article);
+    article.append(actions, listingHistory(item.id, { query, action: vaultAction })); rendered.push(article);
   }
   const navigation = node('nav'); navigation.setAttribute('aria-label', 'My listing pages'); navigation.className = 'actions';
   if (listingPages.length) navigation.append(button('Previous listings', async () => {
@@ -212,7 +235,9 @@ async function refreshListings(): Promise<void> {
     const prior = listingCursor; listingPages.push(prior); listingCursor = page.nextCursor;
     try { await refreshListings(); } catch (error) { listingPages.pop(); listingCursor = prior; throw error; }
   }));
-  list.append(navigation);
+  rendered.push(navigation);
+  if (unlocked !== session) return;
+  list.replaceChildren(...rendered);
 }
 async function refresh(): Promise<void> {
   await listingMaintenance?.run();

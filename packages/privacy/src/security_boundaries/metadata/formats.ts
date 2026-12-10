@@ -28,13 +28,23 @@ function hasGpsText(b: Uint8Array): boolean {
   return GPS_NEEDLES.some((n) => containsAscii(b, n));
 }
 
+const MAX_FINDINGS = 256;
+
 interface Collector {
   findings: Finding[];
+  seen: Set<string>;
   orientation: number | undefined;
 }
 
+function makeCollector(): Collector {
+  return { findings: [], seen: new Set(), orientation: undefined };
+}
+
 function addFinding(c: Collector, kind: FindingKind, where: string): void {
-  if (!c.findings.some((f) => f.kind === kind && f.where === where)) c.findings.push({ kind, where });
+  const key = `${kind}\u0000${where}`;
+  if (c.seen.has(key)) return;
+  c.seen.add(key);
+  if (c.findings.length < MAX_FINDINGS) c.findings.push({ kind, where });
 }
 
 function noteExif(c: Collector, where: string, payload: Uint8Array): void {
@@ -73,7 +83,7 @@ function segment(marker: number, payload: Uint8Array): Uint8Array {
 }
 
 export function parseJpeg(b: Uint8Array): Analysis {
-  const c: Collector = { findings: [], orientation: undefined };
+  const c = makeCollector();
   const out: Uint8Array[] = [Uint8Array.of(0xff, 0xd8)];
   let pos = 2;
   let size: [number, number] | undefined;
@@ -102,10 +112,16 @@ export function parseJpeg(b: Uint8Array): Analysis {
       const d = checkDims(size[0], size[1]);
       if (d !== 'ok') return { ok: false, reason: d };
       out.push(segment(m, payload));
-    } else if (m === 0xc4 || m === 0xdb || m === 0xdd || m === 0xcc) {
+    } else if (m === 0xdd) {
+      // ITU-T T.81 §B.2.4.4: DRI segment length is fixed at 4 (2-byte restart interval payload).
+      if (payload.length !== 2) return { ok: false, reason: 'malformed' };
+      out.push(segment(m, payload));
+    } else if (m === 0xc4 || m === 0xdb || m === 0xcc) {
       out.push(segment(m, payload));
     } else if (m === 0xda) {
-      if (!size) return { ok: false, reason: 'malformed' };
+      if (!size || payload.length < 6) return { ok: false, reason: 'malformed' };
+      const ns = rd8(payload, 0);
+      if (ns < 1 || ns > 4 || payload.length !== 1 + 2 * ns + 3) return { ok: false, reason: 'malformed' };
       let i = pos;
       for (;;) {
         const x = rd8(b, i);
@@ -158,9 +174,10 @@ function classifyJpegSegment(c: Collector, m: number, payload: Uint8Array): void
 
 const PNG_SIG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
 const PNG_KEEP = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS']);
+const MAX_PNG_CHUNKS = 20_000;
 
 export function parsePng(b: Uint8Array): Analysis {
-  const c: Collector = { findings: [], orientation: undefined };
+  const c = makeCollector();
   const out: Uint8Array[] = [PNG_SIG];
   let pos = 8;
   let width = 0;
@@ -172,7 +189,9 @@ export function parsePng(b: Uint8Array): Analysis {
   let paletteEntries = 0;
   let transparency = false;
   let endedIdat = false;
+  let chunks = 0;
   while (pos < b.length) {
+    if (++chunks > MAX_PNG_CHUNKS) return { ok: false, reason: 'malformed' };
     const len = rd32be(b, pos);
     if (len > 0x7fffffff) return { ok: false, reason: 'malformed' };
     const type = String.fromCharCode(rd8(b, pos + 4), rd8(b, pos + 5), rd8(b, pos + 6), rd8(b, pos + 7));
@@ -231,17 +250,22 @@ export function parsePng(b: Uint8Array): Analysis {
 
 // ---------------------------------------------------------------- WebP
 
+const MAX_WEBP_CHUNKS = 20_000;
+
 export function parseWebp(b: Uint8Array): Analysis {
-  const c: Collector = { findings: [], orientation: undefined };
+  const c = makeCollector();
   if (b.length < 20) return { ok: false, reason: 'malformed' };
   const riffEnd = 8 + rd32le(b, 4);
   if (riffEnd < 12 || riffEnd > b.length) return { ok: false, reason: 'malformed' };
   const kept: Uint8Array[] = [];
   let pos = 12;
-  let vp8x: { width: number; height: number } | undefined;
-  let image: { width: number; height: number } | undefined;
+  let vp8x: { width: number; height: number; alpha: boolean } | undefined;
+  let alph = false;
+  let image: { width: number; height: number; tag: 'VP8 ' | 'VP8L' } | undefined;
+  let chunks = 0;
   const pad = (n: number) => n + (n & 1);
   while (pos < riffEnd) {
+    if (++chunks > MAX_WEBP_CHUNKS) return { ok: false, reason: 'malformed' };
     if (pos + 8 > riffEnd) return { ok: false, reason: 'malformed' };
     const tag = String.fromCharCode(rd8(b, pos), rd8(b, pos + 1), rd8(b, pos + 2), rd8(b, pos + 3));
     const len = rd32le(b, pos + 4);
@@ -257,24 +281,36 @@ export function parseWebp(b: Uint8Array): Analysis {
       if (len !== 10 || vp8x || image) return { ok: false, reason: 'malformed' };
       const flags = rd8(data, 0);
       if (flags & 0x02) return { ok: false, reason: 'animated' };
-      if (flags & 0x2c) addFinding(c, 'metadata_flag', 'VP8X');
+      if ((flags & 0x2c) || (flags & 0xc1) || rd8(data, 1) !== 0 || rd8(data, 2) !== 0 || rd8(data, 3) !== 0) {
+        addFinding(c, 'metadata_flag', 'VP8X');
+      }
       const width = 1 + rd24le(data, 4);
       const height = 1 + rd24le(data, 7);
       const d = checkDims(width, height);
       if (d !== 'ok') return { ok: false, reason: d };
-      vp8x = { width, height };
+      vp8x = { width, height, alpha: (flags & 0x10) !== 0 };
       const clean = Uint8Array.from(data);
       clean[0] = flags & 0x10;
+      clean[1] = 0;
+      clean[2] = 0;
+      clean[3] = 0;
       emit(clean);
     } else if (tag === 'ANIM' || tag === 'ANMF') return { ok: false, reason: 'animated' };
-    else if (tag === 'ALPH') emit(data);
-    else if (tag === 'VP8 ' || tag === 'VP8L') {
+    else if (tag === 'ALPH') {
+      // RFC 9649 §2.7.1: ALPH requires VP8X alpha flag, appears at most once before VP8, and has valid 1-byte header.
+      if (!vp8x?.alpha || alph || image || data.length < 1) return { ok: false, reason: 'malformed' };
+      const alphHeader = rd8(data, 0);
+      if ((alphHeader & 0xc0) !== 0 || (alphHeader & 0x03) > 1) return { ok: false, reason: 'malformed' };
+      alph = true;
+      emit(data);
+    } else if (tag === 'VP8 ' || tag === 'VP8L') {
       if (image) return { ok: false, reason: 'malformed' };
+      if (alph && tag !== 'VP8 ') return { ok: false, reason: 'malformed' };
       const dims = tag === 'VP8 ' ? vp8Dims(data) : vp8lDims(data);
       if (!dims) return { ok: false, reason: 'malformed' };
       const d = checkDims(dims.width, dims.height);
       if (d !== 'ok') return { ok: false, reason: d };
-      image = dims;
+      image = { ...dims, tag };
       emit(data);
     } else if (tag === 'ICCP') addFinding(c, 'icc', tag);
     else if (tag === 'EXIF') noteExif(c, tag, data);

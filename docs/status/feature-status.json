@@ -3,10 +3,10 @@
     "modules": 150,
     "withRuntime": 38,
     "withPassingTests": 21,
-    "declared": 688,
-    "implemented": 15,
-    "requirements": 4570,
-    "covered": 487
+    "declared": 873,
+    "implemented": 76,
+    "requirements": 5575,
+    "covered": 491
   },
   "features": [
     {
@@ -16,9 +16,9 @@
       "modules": 11,
       "withRuntime": 5,
       "withPassingTests": 0,
-      "declared": 73,
+      "declared": 79,
       "implemented": 12,
-      "requirements": 330,
+      "requirements": 418,
       "covered": 0
     },
     {
@@ -28,9 +28,9 @@
       "modules": 16,
       "withRuntime": 2,
       "withPassingTests": 0,
-      "declared": 85,
+      "declared": 88,
       "implemented": 0,
-      "requirements": 517,
+      "requirements": 561,
       "covered": 0
     },
     {
@@ -40,9 +40,9 @@
       "modules": 5,
       "withRuntime": 0,
       "withPassingTests": 0,
-      "declared": 36,
+      "declared": 41,
       "implemented": 0,
-      "requirements": 150,
+      "requirements": 171,
       "covered": 0
     },
     {
@@ -52,9 +52,9 @@
       "modules": 6,
       "withRuntime": 0,
       "withPassingTests": 0,
-      "declared": 40,
+      "declared": 53,
       "implemented": 0,
-      "requirements": 180,
+      "requirements": 226,
       "covered": 0
     },
     {
@@ -64,9 +64,9 @@
       "modules": 5,
       "withRuntime": 0,
       "withPassingTests": 0,
-      "declared": 44,
+      "declared": 53,
       "implemented": 0,
-      "requirements": 150,
+      "requirements": 196,
       "covered": 0
     },
     {
@@ -76,9 +76,9 @@
       "modules": 8,
       "withRuntime": 7,
       "withPassingTests": 4,
-      "declared": 18,
-      "implemented": 3,
-      "requirements": 240,
+      "declared": 24,
+      "implemented": 4,
+      "requirements": 267,
       "covered": 93
     },
     {
@@ -88,9 +88,9 @@
       "modules": 7,
       "withRuntime": 0,
       "withPassingTests": 0,
-      "declared": 47,
+      "declared": 63,
       "implemented": 0,
-      "requirements": 210,
+      "requirements": 263,
       "covered": 0
     },
     {
@@ -100,9 +100,9 @@
       "modules": 8,
       "withRuntime": 1,
       "withPassingTests": 0,
-      "declared": 42,
-      "implemented": 0,
-      "requirements": 242,
+      "declared": 63,
+      "implemented": 5,
+      "requirements": 335,
       "covered": 0
     },
     {
@@ -112,10 +112,10 @@
       "modules": 9,
       "withRuntime": 2,
       "withPassingTests": 2,
-      "declared": 49,
-      "implemented": 0,
-      "requirements": 273,
-      "covered": 45
+      "declared": 57,
+      "implemented": 4,
+      "requirements": 359,
+      "covered": 43
     },
     {
       "id": "F10",
@@ -124,9 +124,9 @@
       "modules": 7,
       "withRuntime": 2,
       "withPassingTests": 2,
-      "declared": 24,
+      "declared": 31,
       "implemented": 0,
-      "requirements": 210,
+      "requirements": 262,
       "covered": 43
     },
     {
@@ -136,9 +136,9 @@
       "modules": 9,
       "withRuntime": 0,
       "withPassingTests": 0,
-      "declared": 44,
+      "declared": 50,
       "implemented": 0,
-      "requirements": 274,
+      "requirements": 369,
       "covered": 0
     },
     {
@@ -148,10 +148,10 @@
       "modules": 10,
       "withRuntime": 3,
       "withPassingTests": 3,
-      "declared": 46,
-      "implemented": 0,
-      "requirements": 301,
-      "covered": 61
+      "declared": 72,
+      "implemented": 12,
+      "requirements": 414,
+      "covered": 64
     },
     {
       "id": "F13",
@@ -160,10 +160,10 @@
       "modules": 7,
       "withRuntime": 3,
       "withPassingTests": 3,
-      "declared": 34,
-      "implemented": 0,
-      "requirements": 210,
-      "covered": 65
+      "declared": 47,
+      "implemented": 15,
+      "requirements": 266,
+      "covered": 70
     },
     {
       "id": "F14",
@@ -174,8 +174,8 @@
       "withPassingTests": 2,
       "declared": 0,
       "implemented": 0,
-      "requirements": 150,
-      "covered": 45
+      "requirements": 165,
+      "covered": 46
     },
     {
       "id": "F15",
@@ -184,9 +184,9 @@
       "modules": 12,
       "withRuntime": 4,
       "withPassingTests": 3,
-      "declared": 40,
-      "implemented": 0,
-      "requirements": 369,
+      "declared": 43,
+      "implemented": 7,
+      "requirements": 440,
       "covered": 99
     },
     {
@@ -196,9 +196,9 @@
       "modules": 8,
       "withRuntime": 0,
       "withPassingTests": 0,
-      "declared": 20,
+      "declared": 30,
       "implemented": 0,
-      "requirements": 244,
+      "requirements": 285,
       "covered": 0
     },
     {
@@ -210,7 +210,7 @@
       "withPassingTests": 0,
       "declared": 0,
       "implemented": 0,
-      "requirements": 310,
+      "requirements": 325,
       "covered": 0
     },
     {
@@ -220,10 +220,10 @@
       "modules": 5,
       "withRuntime": 2,
       "withPassingTests": 2,
-      "declared": 46,
-      "implemented": 0,
-      "requirements": 150,
-      "covered": 36
+      "declared": 79,
+      "implemented": 17,
+      "requirements": 193,
+      "covered": 33
     },
     {
       "id": "F19",
@@ -252,7 +252,7 @@
         "bazaar.listing.apply_edit",
         "bazaar.listing.list_mine"
       ],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 0,
       "sources": [
         "packages/bazaar/src/listings/index.ts"
@@ -268,7 +268,7 @@
       "missing": [
         "bazaar.listing_revision.record"
       ],
-      "requirements": 30,
+      "requirements": 35,
       "covered": 0,
       "sources": [
         "packages/bazaar/src/listings/history.ts",
@@ -280,7 +280,7 @@
       "title": "Listing publication",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 9,
+      "declared": 10,
       "implemented": 0,
       "missing": [
         "bazaar.publication.publish",
@@ -289,11 +289,12 @@
         "bazaar.publication.end",
         "bazaar.publication.renew",
         "bazaar.publication.attach_promotion",
+        "bazaar.publication.receive_relay_notice",
         "bazaar.publication.get",
         "bazaar.publication.list_mine",
         "bazaar.publication.preview_policy"
       ],
-      "requirements": 30,
+      "requirements": 47,
       "covered": 0,
       "sources": [
         "packages/bazaar/src/listings/index.ts"
@@ -307,7 +308,7 @@
       "declared": 6,
       "implemented": 6,
       "missing": [],
-      "requirements": 30,
+      "requirements": 35,
       "covered": 0,
       "sources": [
         "packages/bazaar/src/listings/archive.ts",
@@ -326,7 +327,7 @@
         "bazaar.sell_terms.get",
         "bazaar.sell_terms.accepts"
       ],
-      "requirements": 30,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -344,7 +345,7 @@
         "bazaar.want.get",
         "bazaar.want.list_open"
       ],
-      "requirements": 30,
+      "requirements": 34,
       "covered": 0,
       "sources": []
     },
@@ -353,12 +354,13 @@
       "title": "Giveaway listing type",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 9,
+      "declared": 10,
       "implemented": 0,
       "missing": [
         "bazaar.giveaway_terms.define",
         "bazaar.giveaway_request.request",
         "bazaar.giveaway_request.receive",
+        "bazaar.giveaway_selection.receive",
         "bazaar.giveaway_request.select",
         "bazaar.giveaway_request.decline",
         "bazaar.giveaway_request.withdraw",
@@ -366,7 +368,7 @@
         "bazaar.giveaway_request.list_for_listing",
         "bazaar.giveaway_request.list_mine"
       ],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 0,
       "sources": []
     },
@@ -375,7 +377,7 @@
       "title": "Inventory availability",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 10,
+      "declared": 11,
       "implemented": 1,
       "missing": [
         "bazaar.inventory.hold",
@@ -386,9 +388,10 @@
         "bazaar.inventory.record_peer_reservation",
         "bazaar.inventory.check",
         "bazaar.inventory.get_item",
-        "bazaar.inventory.list_holds"
+        "bazaar.inventory.list_holds",
+        "bazaar.inventory.list_peer_reservations"
       ],
-      "requirements": 30,
+      "requirements": 42,
       "covered": 0,
       "sources": [
         "packages/bazaar/src/listings/index.ts"
@@ -410,7 +413,7 @@
         "bazaar.variant.list",
         "bazaar.variant.get"
       ],
-      "requirements": 30,
+      "requirements": 34,
       "covered": 0,
       "sources": []
     },
@@ -419,17 +422,19 @@
       "title": "Purchase offers",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 8,
       "implemented": 0,
       "missing": [
         "bazaar.offer.make",
+        "bazaar.offer.receive",
         "bazaar.offer.accept",
         "bazaar.offer.reject",
         "bazaar.offer.withdraw",
+        "bazaar.offer.resolve_conflict",
         "bazaar.offer.list_for_listing",
         "bazaar.offer.list_mine"
       ],
-      "requirements": 30,
+      "requirements": 42,
       "covered": 0,
       "sources": []
     },
@@ -438,7 +443,7 @@
       "title": "Price negotiation",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 8,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "bazaar.negotiation.counter",
@@ -446,11 +451,12 @@
         "bazaar.negotiation.reject",
         "bazaar.negotiation.withdraw",
         "bazaar.negotiation.discard_frozen",
+        "bazaar.negotiation.keep_frozen",
         "bazaar.negotiation.receive",
         "bazaar.negotiation.get",
         "bazaar.negotiation.list_mine"
       ],
-      "requirements": 30,
+      "requirements": 42,
       "covered": 0,
       "sources": []
     },
@@ -471,7 +477,7 @@
         "mutiny.proposal.get",
         "mutiny.proposal.list_mine"
       ],
-      "requirements": 34,
+      "requirements": 39,
       "covered": 0,
       "sources": []
     },
@@ -480,15 +486,16 @@
       "title": "Proposal party roster",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 4,
+      "declared": 5,
       "implemented": 0,
       "missing": [
         "mutiny.party.join",
         "mutiny.party.leave",
         "mutiny.party.list_for_subject",
-        "mutiny.party.check_roster"
+        "mutiny.party.check_roster",
+        "mutiny.party.recipients"
       ],
-      "requirements": 31,
+      "requirements": 32,
       "covered": 0,
       "sources": []
     },
@@ -497,15 +504,16 @@
       "title": "Barter offer items",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 4,
+      "declared": 5,
       "implemented": 0,
       "missing": [
         "mutiny.leg.define",
         "mutiny.leg.void",
+        "mutiny.leg.materialize",
         "mutiny.leg.get",
         "mutiny.leg.list_for_subject"
       ],
-      "requirements": 31,
+      "requirements": 32,
       "covered": 0,
       "sources": []
     },
@@ -524,7 +532,7 @@
         "mutiny.revision.list_for_subject",
         "mutiny.revision.diff"
       ],
-      "requirements": 35,
+      "requirements": 41,
       "covered": 0,
       "sources": []
     },
@@ -574,7 +582,7 @@
         "mutiny.suggestion.get",
         "mutiny.graph.get_stats"
       ],
-      "requirements": 36,
+      "requirements": 38,
       "covered": 0,
       "sources": []
     },
@@ -611,7 +619,7 @@
         "mutiny.feasibility.get",
         "mutiny.feasibility.latest_for_subject"
       ],
-      "requirements": 31,
+      "requirements": 32,
       "covered": 0,
       "sources": []
     },
@@ -626,12 +634,12 @@
         "mutiny.cycle.propose",
         "mutiny.cycle.consent",
         "mutiny.cycle.decline",
-        "mutiny.cycle.ingest",
+        "mutiny.cycle.evaluate",
         "mutiny.cycle.get",
         "mutiny.cycle.list_mine",
         "mutiny.cycle.explain_verdict"
       ],
-      "requirements": 36,
+      "requirements": 44,
       "covered": 0,
       "sources": [
         "apps/pwa/src/barter-runtime.ts",
@@ -653,7 +661,7 @@
         "mutiny.lock.get_for_subject",
         "mutiny.lock.list_active_own"
       ],
-      "requirements": 34,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -671,7 +679,7 @@
         "mutiny.dropout.list_for_cycle",
         "mutiny.dropout.get"
       ],
-      "requirements": 31,
+      "requirements": 34,
       "covered": 0,
       "sources": []
     },
@@ -693,7 +701,7 @@
         "mutiny.recovery.get",
         "mutiny.recovery.list_mine"
       ],
-      "requirements": 34,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -702,17 +710,18 @@
       "title": "Mixed-value compensation",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 7,
       "implemented": 0,
       "missing": [
         "mutiny.compensation.propose",
         "mutiny.compensation.withdraw",
         "mutiny.compensation.claim",
+        "mutiny.compensation.activate",
         "mutiny.compensation.suggest_plan",
         "mutiny.compensation.get",
         "mutiny.compensation.list_for_subject"
       ],
-      "requirements": 32,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -729,7 +738,7 @@
         "mutiny.normalization.get",
         "mutiny.normalization.current_for_subject"
       ],
-      "requirements": 30,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -749,7 +758,7 @@
         "mutiny.valuation.list_mine",
         "mutiny.valuation.list_for_items"
       ],
-      "requirements": 30,
+      "requirements": 34,
       "covered": 0,
       "sources": []
     },
@@ -768,7 +777,7 @@
         "services.offering.get",
         "services.offering.list_mine"
       ],
-      "requirements": 30,
+      "requirements": 32,
       "covered": 0,
       "sources": []
     },
@@ -777,7 +786,7 @@
       "title": "Service availability",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 9,
+      "declared": 11,
       "implemented": 0,
       "missing": [
         "services.calendar.set_rules",
@@ -785,12 +794,14 @@
         "services.calendar.remove_exception",
         "services.calendar.publish_summary",
         "services.slot.hold",
+        "services.slot.extend",
+        "services.slot.reconfirm",
         "services.slot.release",
         "services.slot.commit",
         "services.calendar.list_slots",
         "services.calendar.get"
       ],
-      "requirements": 30,
+      "requirements": 32,
       "covered": 0,
       "sources": []
     },
@@ -799,7 +810,7 @@
       "title": "Service quotes and booking",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 10,
+      "declared": 12,
       "implemented": 0,
       "missing": [
         "services.quote.request",
@@ -808,12 +819,14 @@
         "services.quote.decline",
         "services.booking.confirm",
         "services.booking.cancel",
+        "services.booking.propose_cancellation",
+        "services.booking.resolve_conflict",
         "services.statement.receive",
         "services.quote.get",
         "services.quote.list_mine",
         "services.booking.list_mine"
       ],
-      "requirements": 30,
+      "requirements": 38,
       "covered": 0,
       "sources": []
     },
@@ -822,17 +835,18 @@
       "title": "Service milestones",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 7,
       "implemented": 0,
       "missing": [
         "services.milestone.submit",
         "services.milestone.approve",
         "services.milestone.request_changes",
+        "services.completion.sign",
         "services.milestone.receive",
         "services.milestone.list_for_booking",
         "services.milestone.get"
       ],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 0,
       "sources": []
     },
@@ -850,7 +864,7 @@
         "services.dispute.get",
         "services.dispute.preview_evidence"
       ],
-      "requirements": 30,
+      "requirements": 32,
       "covered": 0,
       "sources": []
     },
@@ -859,7 +873,7 @@
       "title": "Auction setup and reserve",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 9,
+      "declared": 13,
       "implemented": 0,
       "missing": [
         "auctions.auction.create",
@@ -867,12 +881,16 @@
         "auctions.auction.accept_hosting",
         "auctions.auction.open",
         "auctions.auction.cancel",
+        "auctions.auction.apply_cancel",
+        "auctions.auction.receive",
         "auctions.auction.adjust_end",
         "auctions.auction.mark_closed",
+        "auctions.auction.freeze",
         "auctions.auction.get_public",
-        "auctions.auction.list_mine"
+        "auctions.auction.list_mine",
+        "auctions.auction.edit_lock"
       ],
-      "requirements": 30,
+      "requirements": 43,
       "covered": 0,
       "sources": []
     },
@@ -881,17 +899,20 @@
       "title": "Bidding",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "auctions.bid.submit",
         "auctions.bid.place",
         "auctions.bid.retract",
+        "auctions.bid.apply_retraction",
+        "auctions.bid.receive",
+        "auctions.bid.freeze_activity",
         "auctions.bid.list_for_auction",
         "auctions.bid.list_mine",
         "auctions.bid.verify_ledger"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -900,19 +921,23 @@
       "title": "Auction close",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 8,
+      "declared": 12,
       "implemented": 0,
       "missing": [
         "auctions.result.determine",
         "auctions.result.receive",
+        "auctions.result.receive_statement",
         "auctions.result.report_non_payment",
+        "auctions.result.record_non_payment",
         "auctions.result.nominate_second_chance",
         "auctions.result.offer_second_chance",
         "auctions.result.respond_second_chance",
+        "auctions.result.freeze_closes",
+        "auctions.result.readopt",
         "auctions.result.get",
         "auctions.result.verify"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -930,7 +955,7 @@
         "auctions.shill.list_for_review",
         "auctions.shill.get_policy"
       ],
-      "requirements": 30,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -939,14 +964,15 @@
       "title": "Anti-sniping soft close",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 3,
+      "declared": 4,
       "implemented": 0,
       "missing": [
         "auctions.extension.apply",
+        "auctions.extension.receive",
         "auctions.extension.list",
         "auctions.extension.preview"
       ],
-      "requirements": 30,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -955,7 +981,7 @@
       "title": "Auction fraud review",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 9,
+      "declared": 10,
       "implemented": 0,
       "missing": [
         "auctions.review.open",
@@ -964,11 +990,12 @@
         "auctions.review.cancel_auction",
         "auctions.review.propose_void",
         "auctions.review.confirm_void",
+        "auctions.review.rescind_void",
         "auctions.review.receive_void",
         "auctions.review.list",
         "auctions.review.get"
       ],
-      "requirements": 30,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -977,22 +1004,25 @@
       "title": "Rental availability",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 11,
+      "declared": 14,
       "implemented": 0,
       "missing": [
         "rentals.offering.create",
         "rentals.offering.revise",
         "rentals.offering.publish",
+        "rentals.offering.withdraw",
         "rentals.availability.publish_busy",
         "rentals.reservation.request",
         "rentals.reservation.confirm",
         "rentals.reservation.cancel",
+        "rentals.reservation.renegotiate",
         "rentals.reservation.receive",
         "rentals.offering.get",
         "rentals.availability.list_busy",
+        "rentals.reservation.get",
         "rentals.reservation.list_mine"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -1001,7 +1031,7 @@
       "title": "Rental deposits (noncustodial)",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 10,
+      "declared": 11,
       "implemented": 0,
       "missing": [
         "rentals.deposit.propose",
@@ -1011,11 +1041,12 @@
         "rentals.deposit.claim_forfeit",
         "rentals.deposit.respond_forfeit",
         "rentals.deposit.dispute",
+        "rentals.deposit.renegotiate",
         "rentals.deposit.receive",
         "rentals.deposit.get",
         "rentals.deposit.get_for_reservation"
       ],
-      "requirements": 30,
+      "requirements": 39,
       "covered": 0,
       "sources": []
     },
@@ -1035,7 +1066,7 @@
         "rentals.handoff.get",
         "rentals.handoff.get_for_reservation"
       ],
-      "requirements": 30,
+      "requirements": 38,
       "covered": 0,
       "sources": []
     },
@@ -1044,19 +1075,23 @@
       "title": "Rental return",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 8,
+      "declared": 12,
       "implemented": 0,
       "missing": [
         "rentals.return.report",
         "rentals.return.attest",
         "rentals.return.record_received",
+        "rentals.return.contest",
         "rentals.return.adjust_late_fee",
         "rentals.return.waive_damage",
+        "rentals.return.declare_not_returned",
+        "rentals.return.sign_completion",
+        "rentals.return.renegotiate",
         "rentals.return.receive",
         "rentals.return.get",
         "rentals.return.get_for_reservation"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -1065,7 +1100,7 @@
       "title": "Rental damage claims",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 8,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "rentals.damage.claim",
@@ -1073,11 +1108,12 @@
         "rentals.damage.accept_counter",
         "rentals.damage.withdraw",
         "rentals.damage.escalate",
+        "rentals.damage.renegotiate",
         "rentals.damage.receive",
         "rentals.damage.compare_reports",
         "rentals.damage.get"
       ],
-      "requirements": 30,
+      "requirements": 39,
       "covered": 0,
       "sources": []
     },
@@ -1086,13 +1122,17 @@
       "title": "Search index",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 2,
+      "declared": 6,
       "implemented": 0,
       "missing": [
-        "discovery.index.rebuild",
-        "discovery.index.stats"
+        "discovery.search_document.rebuild",
+        "discovery.search_document.set_promotion",
+        "discovery.search_document.clear_promotion",
+        "discovery.search_document.list_promotions",
+        "discovery.search_document.stats",
+        "discovery.search_document.list_by_cell"
       ],
-      "requirements": 30,
+      "requirements": 42,
       "covered": 0,
       "sources": [
         "packages/discovery/src/search/index.ts"
@@ -1103,16 +1143,17 @@
       "title": "Search query",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 5,
+      "declared": 6,
       "implemented": 0,
       "missing": [
         "discovery.saved_search.create",
         "discovery.saved_search.update",
         "discovery.saved_search.delete",
         "discovery.search.query",
-        "discovery.saved_search.list"
+        "discovery.saved_search.list",
+        "discovery.saved_search.get_pull_scope"
       ],
-      "requirements": 30,
+      "requirements": 34,
       "covered": 0,
       "sources": [
         "packages/discovery/src/search/index.ts"
@@ -1126,8 +1167,8 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
-      "covered": 25,
+      "requirements": 32,
+      "covered": 26,
       "sources": []
     },
     {
@@ -1139,7 +1180,7 @@
       "implemented": 0,
       "missing": [],
       "requirements": 30,
-      "covered": 22,
+      "covered": 24,
       "sources": []
     },
     {
@@ -1147,20 +1188,22 @@
       "title": "User location settings",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 7,
-      "implemented": 0,
+      "declared": 8,
+      "implemented": 1,
       "missing": [
-        "discovery.location.set_home",
-        "discovery.location.clear_home",
+        "discovery.location_setting.set_home",
+        "discovery.location_setting.clear_home",
         "discovery.location_share.grant",
         "discovery.location_share.revoke",
         "discovery.location_share.receive",
-        "discovery.location.get_own",
+        "discovery.location_share.receive_revoke",
         "discovery.location_share.list"
       ],
-      "requirements": 30,
+      "requirements": 34,
       "covered": 0,
-      "sources": []
+      "sources": [
+        "packages/discovery/src/geoprivacy/location/index.ts"
+      ]
     },
     {
       "id": "F06.S02.M03",
@@ -1172,7 +1215,7 @@
       "missing": [
         "discovery.proximity.search"
       ],
-      "requirements": 30,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -1184,8 +1227,8 @@
       "declared": 3,
       "implemented": 3,
       "missing": [],
-      "requirements": 30,
-      "covered": 22,
+      "requirements": 31,
+      "covered": 20,
       "sources": [
         "packages/discovery/src/ranking/relevance/index.ts"
       ]
@@ -1198,8 +1241,8 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
-      "covered": 24,
+      "requirements": 31,
+      "covered": 23,
       "sources": []
     },
     {
@@ -1207,19 +1250,20 @@
       "title": "Pseudonymous accounts",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 8,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "identity.account.create",
         "identity.pseudonym.change",
         "identity.device_key.add",
         "identity.device_key.revoke",
+        "identity.device_key.receive",
         "identity.handle.claim",
         "identity.handle.release",
         "identity.pseudonym.check",
         "identity.account.get_own"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -1228,18 +1272,20 @@
       "title": "Sessions",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 7,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "identity.session.unlock",
         "identity.session.lock",
+        "identity.session.change_passphrase",
         "identity.login_challenge.issue",
         "identity.session.start",
         "identity.session.rotate",
         "identity.session.revoke",
+        "identity.session.linked_keys",
         "identity.session.list_own"
       ],
-      "requirements": 30,
+      "requirements": 36,
       "covered": 0,
       "sources": []
     },
@@ -1248,7 +1294,7 @@
       "title": "Account recovery",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 11,
       "implemented": 0,
       "missing": [
         "identity.recovery.create_kit",
@@ -1256,9 +1302,14 @@
         "identity.recovery.begin",
         "identity.recovery.complete",
         "identity.recovery.cancel",
+        "identity.recovery.receive_notice",
+        "identity.recovery.dispute",
+        "identity.recovery.acknowledge",
+        "identity.recovery.receive_kit_notice",
+        "identity.recovery.receive_dispute",
         "identity.recovery.get_status"
       ],
-      "requirements": 30,
+      "requirements": 38,
       "covered": 0,
       "sources": []
     },
@@ -1267,16 +1318,20 @@
       "title": "Portable identity",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 5,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "identity.portable_doc.issue",
         "identity.portable_doc.receive",
+        "identity.portable_doc.resolve",
         "identity.portable_doc.publish",
         "identity.portable_doc.get",
-        "identity.portable_doc.list_contested"
+        "identity.portable_doc.list_contested",
+        "identity.portable_doc.key_set",
+        "identity.portable_doc.find_by_key",
+        "identity.portable_doc.key_status"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -1285,18 +1340,19 @@
       "title": "Profiles",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 7,
+      "declared": 8,
       "implemented": 0,
       "missing": [
         "identity.profile.update",
         "identity.profile.publish",
+        "identity.profile.unpublish",
         "identity.profile.receive",
         "identity.block.add",
         "identity.block.remove",
         "identity.profile.get",
         "identity.block.list"
       ],
-      "requirements": 30,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -1305,18 +1361,19 @@
       "title": "Reputation",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 7,
+      "declared": 8,
       "implemented": 0,
       "missing": [
         "identity.review.post",
         "identity.review.receive",
+        "identity.review_ticket.receive",
         "identity.review.withdraw",
         "identity.review.hide",
         "identity.reputation.get",
         "identity.review.list_for_subject",
         "identity.review.list_eligible"
       ],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 0,
       "sources": []
     },
@@ -1325,18 +1382,20 @@
       "title": "Trust evidence",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 7,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "identity.attestation.issue",
         "identity.attestation.receive",
+        "identity.attestation.endorse",
         "identity.attestation.revoke",
         "identity.attestation.set_visibility",
         "identity.attestation.issue_relay",
         "identity.attestation.list_for_subject",
-        "identity.attestation.list_issued"
+        "identity.attestation.list_issued",
+        "identity.attestation.list_linkage"
       ],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 0,
       "sources": []
     },
@@ -1345,18 +1404,26 @@
       "title": "Private messages",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 7,
+      "declared": 15,
       "implemented": 0,
       "missing": [
         "comms.message.send",
+        "comms.message.resend",
         "comms.message.delete",
         "comms.message.acknowledge",
+        "comms.mailbox.register",
+        "comms.mailbox.rotate",
+        "comms.mailbox.close",
         "comms.mailbox.put",
         "comms.mailbox.fetch",
         "comms.mailbox.ack",
-        "comms.message.list_thread"
+        "comms.message.receive",
+        "comms.mailbox.deliver_relay_statement",
+        "comms.message.list_thread",
+        "comms.mailbox.list_own",
+        "comms.mailbox.list_relay_statements"
       ],
-      "requirements": 31,
+      "requirements": 55,
       "covered": 0,
       "sources": []
     },
@@ -1365,16 +1432,21 @@
       "title": "Conversation threads",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 5,
+      "declared": 10,
       "implemented": 0,
       "missing": [
         "comms.thread.create",
         "comms.thread.archive",
         "comms.thread.mute",
+        "comms.thread.accept_request",
+        "comms.thread.decline_request",
+        "comms.thread.receive_open",
+        "comms.thread.refresh_reply_mailboxes",
         "comms.thread.list_mine",
-        "comms.thread.get"
+        "comms.thread.get",
+        "comms.thread.recipients"
       ],
-      "requirements": 31,
+      "requirements": 42,
       "covered": 0,
       "sources": []
     },
@@ -1383,17 +1455,18 @@
       "title": "Message attachments",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 7,
       "implemented": 0,
       "missing": [
         "comms.attachment.attach",
+        "comms.attachment.remove",
         "comms.attachment.create_slot",
         "comms.attachment.put_chunk",
         "comms.attachment.finalize",
         "comms.attachment.delete",
         "comms.attachment.download"
       ],
-      "requirements": 30,
+      "requirements": 39,
       "covered": 0,
       "sources": []
     },
@@ -1408,7 +1481,7 @@
         "comms.offer_card.post",
         "comms.offer_card.list_thread"
       ],
-      "requirements": 30,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -1416,35 +1489,37 @@
       "id": "F08.S02.M02",
       "title": "Explicit consent capture",
       "scope": "MVP",
-      "runtime": "partial",
+      "runtime": "interface-complete",
       "declared": 5,
-      "implemented": 0,
-      "missing": [
-        "comms.consent.sign",
-        "comms.consent.revoke",
-        "comms.consent.accept",
-        "comms.consent.verify",
-        "comms.consent.list_for_subject"
-      ],
-      "requirements": 30,
+      "implemented": 5,
+      "missing": [],
+      "requirements": 45,
       "covered": 0,
-      "sources": []
+      "sources": [
+        "packages/comms/src/negotiation/consent/index.ts"
+      ]
     },
     {
       "id": "F08.S03.M01",
       "title": "Safe meetup guidance",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 5,
+      "declared": 11,
       "implemented": 0,
       "missing": [
+        "comms.safe_spot.draft",
+        "comms.safe_spot.sign",
         "comms.safe_spot.publish",
         "comms.safe_spot.retire",
+        "comms.safe_spot.report",
+        "comms.curator_list.update",
         "comms.safe_spot.suggest",
+        "comms.safe_spot.set_trust",
         "comms.safe_spot.list_for_cell",
+        "comms.curator_list.get",
         "comms.safe_spot.checklist"
       ],
-      "requirements": 30,
+      "requirements": 38,
       "covered": 0,
       "sources": []
     },
@@ -1453,18 +1528,19 @@
       "title": "Meetup handoff check-in",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 7,
+      "declared": 8,
       "implemented": 0,
       "missing": [
         "comms.meetup.check_in",
         "comms.meetup.report_no_show",
         "comms.meetup_share.create",
         "comms.meetup_share.put",
+        "comms.meetup_share.delete",
         "comms.meetup_share.revoke",
         "comms.meetup_share.view",
         "comms.meetup.list_checkins"
       ],
-      "requirements": 30,
+      "requirements": 39,
       "covered": 0,
       "sources": []
     },
@@ -1482,7 +1558,7 @@
         "comms.meetup.cancel",
         "comms.meetup.list_for_thread"
       ],
-      "requirements": 30,
+      "requirements": 42,
       "covered": 0,
       "sources": []
     },
@@ -1491,7 +1567,7 @@
       "title": "Noncustodial payment claims",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 9,
+      "declared": 11,
       "implemented": 0,
       "missing": [
         "commerce.deal.open",
@@ -1502,9 +1578,11 @@
         "commerce.statement.ingest",
         "commerce.deal.get",
         "commerce.deal.list_mine",
-        "commerce.payment.list_for_deal"
+        "commerce.payment.list_for_deal",
+        "commerce.statement.diagnostics",
+        "commerce.deal.export_completion"
       ],
-      "requirements": 31,
+      "requirements": 53,
       "covered": 0,
       "sources": []
     },
@@ -1513,14 +1591,15 @@
       "title": "Cash payments",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 3,
+      "declared": 4,
       "implemented": 0,
       "missing": [
         "commerce.cash_terms.set",
         "commerce.cash_terms.accept",
+        "commerce.cash_terms.decline",
         "commerce.cash_terms.get"
       ],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 0,
       "sources": []
     },
@@ -1529,7 +1608,7 @@
       "title": "Crypto payments",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 7,
       "implemented": 0,
       "missing": [
         "commerce.crypto_request.create",
@@ -1537,9 +1616,10 @@
         "commerce.crypto_verifier.configure",
         "commerce.crypto_observation.refresh",
         "commerce.crypto_request.get",
-        "commerce.crypto_observation.get_for_claim"
+        "commerce.crypto_observation.get_for_claim",
+        "commerce.crypto_observation.diagnostics"
       ],
-      "requirements": 31,
+      "requirements": 49,
       "covered": 0,
       "sources": []
     },
@@ -1557,7 +1637,7 @@
         "commerce.receipt.export",
         "commerce.receipt.list_for_claim"
       ],
-      "requirements": 30,
+      "requirements": 38,
       "covered": 0,
       "sources": []
     },
@@ -1582,7 +1662,7 @@
         "commerce.dispute.list_mine",
         "commerce.dispute.list_mediators"
       ],
-      "requirements": 31,
+      "requirements": 46,
       "covered": 0,
       "sources": []
     },
@@ -1599,7 +1679,7 @@
         "commerce.reconciliation.latest",
         "commerce.reconciliation.list"
       ],
-      "requirements": 30,
+      "requirements": 31,
       "covered": 0,
       "sources": []
     },
@@ -1608,34 +1688,36 @@
       "title": "Currency registry",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 4,
-      "implemented": 0,
+      "declared": 5,
+      "implemented": 4,
       "missing": [
-        "commerce.currency.register",
-        "commerce.currency.set_status",
-        "commerce.currency.list",
-        "commerce.currency.get"
+        "commerce.currency.check_descriptor"
       ],
-      "requirements": 30,
-      "covered": 23,
-      "sources": []
+      "requirements": 34,
+      "covered": 21,
+      "sources": [
+        "packages/commerce/src/valuation/currency/index.ts"
+      ]
     },
     {
       "id": "F09.S03.M02",
       "title": "FX rates and quotes",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "commerce.fx_quote.request",
         "commerce.fx_quote.issue_manual",
         "commerce.fx_quote.relay_issue",
         "commerce.fx_quote.revoke",
+        "commerce.fx_quote.ingest_revocation",
         "commerce.fx_quote.check",
-        "commerce.fx_quote.get"
+        "commerce.fx_quote.get",
+        "commerce.fx_quote.verify_embedded",
+        "commerce.fx_quote.quote_label"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -1647,7 +1729,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 31,
       "covered": 22,
       "sources": []
     },
@@ -1656,15 +1738,18 @@
       "title": "Privacy consent",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 4,
+      "declared": 7,
       "implemented": 0,
       "missing": [
         "privacy.consent.grant",
         "privacy.consent.withdraw",
+        "privacy.consent.relay_register",
         "privacy.consent.check",
-        "privacy.consent.list_mine"
+        "privacy.consent.require",
+        "privacy.consent.list_mine",
+        "privacy.consent.relay_check"
       ],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 0,
       "sources": []
     },
@@ -1687,7 +1772,7 @@
         "privacy.legal_hold.check",
         "privacy.legal_hold.list"
       ],
-      "requirements": 30,
+      "requirements": 44,
       "covered": 0,
       "sources": []
     },
@@ -1696,16 +1781,18 @@
       "title": "Data export",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 5,
+      "declared": 7,
       "implemented": 0,
       "missing": [
         "privacy.export.request",
         "privacy.export.cancel",
         "privacy.export.open_download",
+        "privacy.import.preview",
+        "privacy.import.commit",
         "privacy.export.get",
         "privacy.export.list_mine"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -1714,16 +1801,18 @@
       "title": "Account and data deletion",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 5,
+      "declared": 7,
       "implemented": 0,
       "missing": [
         "privacy.deletion.request",
         "privacy.deletion.cancel",
         "privacy.deletion.relay_apply",
         "privacy.deletion.get",
-        "privacy.deletion.preview"
+        "privacy.deletion.preview",
+        "privacy.deletion.assert_not_pending",
+        "privacy.deletion.ledger_check"
       ],
-      "requirements": 30,
+      "requirements": 42,
       "covered": 0,
       "sources": []
     },
@@ -1735,7 +1824,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 31,
       "covered": 0,
       "sources": []
     },
@@ -1747,8 +1836,8 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
-      "covered": 25,
+      "requirements": 35,
+      "covered": 26,
       "sources": []
     },
     {
@@ -1759,8 +1848,8 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
-      "covered": 18,
+      "requirements": 33,
+      "covered": 17,
       "sources": []
     },
     {
@@ -1771,7 +1860,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 31,
+      "requirements": 47,
       "covered": 0,
       "sources": []
     },
@@ -1780,19 +1869,22 @@
       "title": "Federated records",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 8,
+      "declared": 11,
       "implemented": 0,
       "missing": [
         "federation.record.ingest",
         "federation.record.receive",
         "federation.record.publish",
         "federation.tombstone.issue",
+        "federation.record.discard",
+        "federation.record.release",
         "federation.record.get",
         "federation.record.list_by_author",
         "federation.record.head",
-        "federation.record.list_rejections"
+        "federation.record.list_rejections",
+        "federation.record.list_quarantined"
       ],
-      "requirements": 32,
+      "requirements": 58,
       "covered": 0,
       "sources": []
     },
@@ -1804,7 +1896,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 31,
+      "requirements": 38,
       "covered": 0,
       "sources": []
     },
@@ -1824,7 +1916,7 @@
         "federation.outbox.list",
         "federation.outbox.pull"
       ],
-      "requirements": 30,
+      "requirements": 47,
       "covered": 0,
       "sources": []
     },
@@ -1836,7 +1928,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -1845,15 +1937,16 @@
       "title": "Federated conflicts",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 4,
+      "declared": 5,
       "implemented": 0,
       "missing": [
         "federation.conflict.detect",
         "federation.conflict.resolve",
         "federation.conflict.list",
-        "federation.conflict.get"
+        "federation.conflict.get",
+        "federation.conflict.is_frozen"
       ],
-      "requirements": 30,
+      "requirements": 38,
       "covered": 0,
       "sources": []
     },
@@ -1862,11 +1955,13 @@
       "title": "Peer trust",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 9,
+      "declared": 11,
       "implemented": 0,
       "missing": [
         "federation.peer.propose",
+        "federation.peer.receive_offer",
         "federation.peer.accept",
+        "federation.peer.receive_accept",
         "federation.peer.suspend",
         "federation.peer.reinstate",
         "federation.peer.remove",
@@ -1875,7 +1970,7 @@
         "federation.peer.get",
         "federation.peer.resolve_key"
       ],
-      "requirements": 30,
+      "requirements": 36,
       "covered": 0,
       "sources": []
     },
@@ -1897,7 +1992,7 @@
         "federation.block_rule.list",
         "federation.block_rule.evaluate"
       ],
-      "requirements": 30,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -1917,7 +2012,7 @@
         "federation.migration.get",
         "federation.migration.redirect"
       ],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 0,
       "sources": []
     },
@@ -1926,18 +2021,28 @@
       "title": "Content flags",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 7,
+      "declared": 17,
       "implemented": 0,
       "missing": [
         "moderation.report.file",
         "moderation.report.withdraw",
         "moderation.report.receive",
+        "moderation.report.link_case",
+        "moderation.report.receive_relay_statement",
+        "moderation.localhide.add",
+        "moderation.localhide.remove",
         "moderation.advisorysubscription.set",
+        "moderation.advisorysubscription.sync",
         "moderation.report.list_mine",
         "moderation.report.list_for_target",
+        "moderation.report.status_for_reporter",
+        "moderation.report.ledger_for_case",
+        "moderation.localhide.list",
+        "moderation.localhide.check",
+        "moderation.localhide.filter",
         "moderation.advisorysubscription.list"
       ],
-      "requirements": 31,
+      "requirements": 46,
       "covered": 0,
       "sources": []
     },
@@ -1946,16 +2051,19 @@
       "title": "Moderation evidence",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 5,
+      "declared": 8,
       "implemented": 0,
       "missing": [
         "moderation.evidence.capture",
+        "moderation.evidence.ingest_bundle",
         "moderation.evidence.verify",
+        "moderation.evidence.prepare_disclosure",
+        "moderation.evidence.approve_disclosure",
         "moderation.evidence.read",
         "moderation.evidence.read_own",
         "moderation.evidence.list_access"
       ],
-      "requirements": 30,
+      "requirements": 39,
       "covered": 0,
       "sources": []
     },
@@ -1964,17 +2072,20 @@
       "title": "Appeals",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "moderation.appeal.file",
         "moderation.appeal.receive",
         "moderation.appeal.decide",
+        "moderation.appeal.reassign",
         "moderation.appeal.withdraw",
+        "moderation.appeal.receive_relay_statement",
         "moderation.appeal.get_mine",
+        "moderation.appeal.status_for_appellant",
         "moderation.appeal.list_queue"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -1983,18 +2094,24 @@
       "title": "Enforcement actions",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 7,
+      "declared": 13,
       "implemented": 0,
       "missing": [
+        "moderation.case.open",
         "moderation.case.assign",
         "moderation.case.close",
         "moderation.action.apply",
+        "moderation.action.record_host_policy",
         "moderation.action.revert",
+        "moderation.key.rotate",
+        "moderation.action.receive",
         "moderation.case.list",
         "moderation.action.get_mine",
+        "moderation.action.list_mine",
+        "moderation.key.list_published",
         "moderation.action.list_active_for_key"
       ],
-      "requirements": 30,
+      "requirements": 63,
       "covered": 0,
       "sources": []
     },
@@ -2003,10 +2120,12 @@
       "title": "Spam detection",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 0,
+      "declared": 1,
       "implemented": 0,
-      "missing": [],
-      "requirements": 30,
+      "missing": [
+        "moderation.spam.evaluate"
+      ],
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -2015,16 +2134,17 @@
       "title": "Abuse policy",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 5,
+      "declared": 6,
       "implemented": 0,
       "missing": [
         "moderation.policyrule.draft",
         "moderation.policyrule.publish",
         "moderation.policyrule.retire",
         "moderation.policyrule.list_public",
-        "moderation.policyrule.get_version"
+        "moderation.policyrule.get_version",
+        "moderation.policyrule.check_citable"
       ],
-      "requirements": 30,
+      "requirements": 40,
       "covered": 0,
       "sources": []
     },
@@ -2039,9 +2159,9 @@
         "moderation.riskassessment.recompute",
         "moderation.riskassessment.get",
         "moderation.riskassessment.get_mine",
-        "moderation.riskassessment.assess_transaction"
+        "moderation.risk.assess"
       ],
-      "requirements": 30,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -2050,68 +2170,66 @@
       "title": "Fraud signals",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 4,
-      "implemented": 0,
+      "declared": 5,
+      "implemented": 4,
       "missing": [
-        "moderation.signal.record_manual",
-        "moderation.signal.list_for_subject",
-        "moderation.signal.summarize",
-        "moderation.signal.categories_own"
+        "moderation.signal.record_module"
       ],
-      "requirements": 30,
-      "covered": 19,
-      "sources": []
+      "requirements": 37,
+      "covered": 20,
+      "sources": [
+        "packages/moderation/src/antifraud/signals/index.ts"
+      ]
     },
     {
       "id": "F12.S03.M03",
       "title": "Rate limiting",
       "scope": "MVP",
-      "runtime": "partial",
+      "runtime": "interface-complete",
       "declared": 4,
-      "implemented": 0,
-      "missing": [
-        "moderation.ratepolicy.set",
-        "moderation.ratebucket.reset",
-        "moderation.ratepolicy.list",
-        "moderation.ratebucket.get_status_own"
-      ],
-      "requirements": 30,
-      "covered": 22,
-      "sources": []
+      "implemented": 4,
+      "missing": [],
+      "requirements": 41,
+      "covered": 23,
+      "sources": [
+        "packages/moderation/src/antifraud/rate/index.ts"
+      ]
     },
     {
       "id": "F12.S03.M04",
       "title": "Account limits",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 4,
-      "implemented": 0,
+      "declared": 5,
+      "implemented": 4,
       "missing": [
-        "moderation.accountlimit.override",
-        "moderation.accountlimit.clear_override",
-        "moderation.accountlimit.check",
-        "moderation.accountlimit.list_mine"
+        "moderation.accountlimit.submit_completion"
       ],
-      "requirements": 30,
-      "covered": 20,
-      "sources": []
+      "requirements": 40,
+      "covered": 21,
+      "sources": [
+        "packages/moderation/src/antifraud/limits/index.ts"
+      ]
     },
     {
       "id": "F13.S01.M01",
       "title": "Web push delivery",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 9,
       "implemented": 0,
       "missing": [
         "notify.push.enable",
+        "notify.push.disable",
         "notify.push.subscribe",
         "notify.push.unsubscribe",
         "notify.push.send",
+        "notify.push.rotate_key",
         "notify.push.get_key",
-        "notify.push.list_mine"
+        "notify.push.list_mine",
+        "notify.push.get_local"
       ],
-      "requirements": 30,
+      "requirements": 41,
       "covered": 0,
       "sources": []
     },
@@ -2120,17 +2238,21 @@
       "title": "Email delivery",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 10,
       "implemented": 0,
       "missing": [
+        "notify.email.enable",
+        "notify.email.disable",
+        "notify.email.sync_status",
         "notify.email.add",
         "notify.email.verify",
         "notify.email.remove",
         "notify.email.send",
         "notify.email.report_bounce",
-        "notify.email.get_mine"
+        "notify.email.get_mine",
+        "notify.email.get_local"
       ],
-      "requirements": 30,
+      "requirements": 42,
       "covered": 0,
       "sources": []
     },
@@ -2138,19 +2260,14 @@
       "id": "F13.S01.M03",
       "title": "In-app notifications",
       "scope": "MVP",
-      "runtime": "partial",
+      "runtime": "interface-complete",
       "declared": 5,
-      "implemented": 0,
-      "missing": [
-        "notify.notification.create",
-        "notify.notification.mark_read",
-        "notify.notification.mark_all_read",
-        "notify.notification.list_mine",
-        "notify.notification.unread_count"
-      ],
+      "implemented": 5,
+      "missing": [],
       "requirements": 30,
       "covered": 23,
       "sources": [
+        "packages/notify/src/delivery/inapp/index.ts",
         "packages/notify/src/local.ts"
       ]
     },
@@ -2159,14 +2276,15 @@
       "title": "Quiet-hours enforcement",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 3,
+      "declared": 4,
       "implemented": 0,
       "missing": [
         "notify.notification.dispatch",
         "notify.notification.release",
+        "notify.notification.cancel",
         "notify.notification.list_deferred"
       ],
-      "requirements": 30,
+      "requirements": 39,
       "covered": 0,
       "sources": []
     },
@@ -2175,15 +2293,16 @@
       "title": "Quiet-hours schedule",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 4,
+      "declared": 5,
       "implemented": 0,
       "missing": [
         "notify.quiet_hours.set",
         "notify.quiet_hours.mirror",
         "notify.quiet_hours.get",
+        "notify.quiet_hours.get_mirror",
         "notify.quiet_hours.evaluate"
       ],
-      "requirements": 30,
+      "requirements": 36,
       "covered": 0,
       "sources": []
     },
@@ -2192,36 +2311,34 @@
       "title": "Channel opt-in/opt-out",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 5,
-      "implemented": 0,
+      "declared": 8,
+      "implemented": 5,
       "missing": [
-        "notify.channel.opt_in",
-        "notify.channel.opt_out",
-        "notify.channel.register",
-        "notify.channel.unsubscribe",
-        "notify.channel.get_mine"
+        "notify.channel.apply_relay_change",
+        "notify.channel.expire_sweep",
+        "notify.channel.list_changes"
       ],
-      "requirements": 30,
-      "covered": 22,
-      "sources": []
+      "requirements": 42,
+      "covered": 25,
+      "sources": [
+        "packages/notify/src/preferences/opt/index.ts"
+      ]
     },
     {
       "id": "F13.S02.M04",
       "title": "In-app notification preferences",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 5,
-      "implemented": 0,
+      "declared": 6,
+      "implemented": 5,
       "missing": [
-        "notify.preference.set",
-        "notify.preference.reset",
-        "notify.preference.mirror",
-        "notify.preference.get_matrix",
-        "notify.preference.resolve"
+        "notify.preference.check"
       ],
-      "requirements": 30,
-      "covered": 20,
-      "sources": []
+      "requirements": 36,
+      "covered": 22,
+      "sources": [
+        "packages/notify/src/preferences/in/index.ts"
+      ]
     },
     {
       "id": "F14.S01.M01",
@@ -2231,7 +2348,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 32,
       "covered": 0,
       "sources": []
     },
@@ -2243,7 +2360,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 36,
       "covered": 0,
       "sources": []
     },
@@ -2255,7 +2372,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -2267,8 +2384,8 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
-      "covered": 23,
+      "requirements": 31,
+      "covered": 24,
       "sources": []
     },
     {
@@ -2279,7 +2396,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 33,
       "covered": 22,
       "sources": []
     },
@@ -2288,11 +2405,12 @@
       "title": "Offline outbox",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 10,
+      "declared": 11,
       "implemented": 0,
       "missing": [
         "platform.outbox.enqueue",
         "platform.outbox.deliver",
+        "platform.outbox.export_direct",
         "platform.outbox.record_peer_ack",
         "platform.outbox.resolve",
         "platform.outbox.discard",
@@ -2302,7 +2420,7 @@
         "platform.outbox.count_by_state",
         "platform.storage.get_status"
       ],
-      "requirements": 30,
+      "requirements": 49,
       "covered": 0,
       "sources": []
     },
@@ -2314,7 +2432,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 0,
       "sources": []
     },
@@ -2326,7 +2444,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 34,
       "covered": 0,
       "sources": []
     },
@@ -2335,14 +2453,15 @@
       "title": "Relay service",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 3,
+      "declared": 4,
       "implemented": 0,
       "missing": [
         "platform.relay_identity.rotate",
+        "platform.relay_identity.revoke",
         "platform.relay_identity.get",
         "platform.relay.get_status"
       ],
-      "requirements": 30,
+      "requirements": 43,
       "covered": 0,
       "sources": []
     },
@@ -2350,17 +2469,15 @@
       "id": "F15.S02.M02",
       "title": "API and command bus",
       "scope": "MVP",
-      "runtime": "partial",
+      "runtime": "interface-complete",
       "declared": 3,
-      "implemented": 0,
-      "missing": [
-        "platform.access_token.challenge",
-        "platform.access_token.login",
-        "platform.access_token.revoke"
-      ],
+      "implemented": 3,
+      "missing": [],
       "requirements": 34,
       "covered": 34,
-      "sources": []
+      "sources": [
+        "packages/kernel/src/bus/access.ts"
+      ]
     },
     {
       "id": "F15.S02.M03",
@@ -2399,7 +2516,7 @@
         "platform.backup.list",
         "platform.backup.get_status"
       ],
-      "requirements": 30,
+      "requirements": 38,
       "covered": 0,
       "sources": []
     },
@@ -2415,7 +2532,7 @@
         "platform.deadletter.list",
         "platform.recovery.get_plan"
       ],
-      "requirements": 30,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -2423,34 +2540,32 @@
       "id": "F15.S04.M01",
       "title": "Feature registry",
       "scope": "MVP",
-      "runtime": "partial",
+      "runtime": "interface-complete",
       "declared": 4,
-      "implemented": 0,
-      "missing": [
-        "platform.feature.list_features",
-        "platform.feature.get_dependencies",
-        "platform.feature.get_order",
-        "platform.feature.verify_hash"
-      ],
-      "requirements": 30,
+      "implemented": 4,
+      "missing": [],
+      "requirements": 32,
       "covered": 0,
-      "sources": []
+      "sources": [
+        "packages/platform/src/configuration/feature/commands.ts"
+      ]
     },
     {
       "id": "F15.S04.M02",
       "title": "Feature flags",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 5,
+      "declared": 6,
       "implemented": 0,
       "missing": [
         "platform.flag.set",
         "platform.flag.set_relay",
         "platform.flag.reset",
+        "platform.flag.reset_relay",
         "platform.flag.evaluate",
         "platform.flag.list"
       ],
-      "requirements": 30,
+      "requirements": 32,
       "covered": 0,
       "sources": []
     },
@@ -2471,7 +2586,7 @@
         "platform.tenant.list",
         "platform.local_settings.get"
       ],
-      "requirements": 30,
+      "requirements": 41,
       "covered": 0,
       "sources": []
     },
@@ -2480,16 +2595,21 @@
       "title": "Authorization policy",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 5,
+      "declared": 10,
       "implemented": 0,
       "missing": [
         "security.roleassignment.assign",
+        "security.roleassignment.propose",
+        "security.roleassignment.approve",
+        "security.roleassignment.activate_import",
+        "security.roleassignment.bootstrap",
         "security.roleassignment.revoke",
         "security.roleassignment.list",
         "security.auditentry.list",
-        "security.auditentry.verify_chain"
+        "security.auditentry.verify_chain",
+        "security.auditentry.list_anchors"
       ],
-      "requirements": 30,
+      "requirements": 41,
       "covered": 0,
       "sources": []
     },
@@ -2501,7 +2621,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 32,
       "covered": 0,
       "sources": []
     },
@@ -2513,7 +2633,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -2522,17 +2642,19 @@
       "title": "Key registry and revocation",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 6,
+      "declared": 8,
       "implemented": 0,
       "missing": [
         "security.keyrecord.register",
         "security.keyrecord.revoke",
         "security.keyrecord.record_revocation",
+        "security.keyrecord.ingest_list",
         "security.keyrecord.get_status",
+        "security.keyrecord.get",
         "security.keyrecord.list_revocations",
         "security.keyrecord.list_own"
       ],
-      "requirements": 30,
+      "requirements": 39,
       "covered": 0,
       "sources": []
     },
@@ -2544,7 +2666,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 34,
       "covered": 0,
       "sources": []
     },
@@ -2556,7 +2678,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 31,
       "covered": 0,
       "sources": []
     },
@@ -2565,7 +2687,7 @@
       "title": "Incident records",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 9,
+      "declared": 10,
       "implemented": 0,
       "missing": [
         "security.incident.open",
@@ -2574,11 +2696,12 @@
         "security.incident.contain",
         "security.incident.resolve",
         "security.incident.notify",
+        "security.incident.redact_entry",
         "security.incident.close",
         "security.incident.list",
         "security.incident.get"
       ],
-      "requirements": 30,
+      "requirements": 36,
       "covered": 0,
       "sources": []
     },
@@ -2587,10 +2710,13 @@
       "title": "Incident response",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 0,
+      "declared": 2,
       "implemented": 0,
-      "missing": [],
-      "requirements": 34,
+      "missing": [
+        "security.containment.set",
+        "security.containment.get_status"
+      ],
+      "requirements": 37,
       "covered": 0,
       "sources": []
     },
@@ -2614,7 +2740,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 31,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -2626,7 +2752,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 32,
+      "requirements": 35,
       "covered": 0,
       "sources": []
     },
@@ -2638,7 +2764,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 31,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -2662,7 +2788,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 31,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -2674,7 +2800,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 32,
+      "requirements": 33,
       "covered": 0,
       "sources": []
     },
@@ -2686,7 +2812,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 31,
       "covered": 0,
       "sources": []
     },
@@ -2698,7 +2824,7 @@
       "declared": 0,
       "implemented": 0,
       "missing": [],
-      "requirements": 30,
+      "requirements": 34,
       "covered": 0,
       "sources": []
     },
@@ -2719,7 +2845,7 @@
       "title": "Jurisdiction profiles",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 8,
+      "declared": 12,
       "implemented": 0,
       "missing": [
         "governance.jurisdiction_profile.draft",
@@ -2727,11 +2853,15 @@
         "governance.jurisdiction_profile.retire",
         "governance.jurisdiction_profile.receive",
         "governance.jurisdiction_profile.select",
+        "governance.jurisdiction_profile.confirm_upgrade",
+        "governance.jurisdiction_profile.relay_upload",
         "governance.jurisdiction_profile.get",
         "governance.jurisdiction_profile.list",
-        "governance.jurisdiction_profile.resolve"
+        "governance.jurisdiction_profile.resolve",
+        "governance.jurisdiction_profile.compare",
+        "governance.jurisdiction_profile.relay_latest"
       ],
-      "requirements": 30,
+      "requirements": 39,
       "covered": 0,
       "sources": []
     },
@@ -2740,67 +2870,79 @@
       "title": "Prohibited items",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 7,
-      "implemented": 0,
+      "declared": 9,
+      "implemented": 7,
       "missing": [
-        "governance.prohibited_rule.draft",
-        "governance.prohibited_rule.retire",
-        "governance.prohibited_rule.release_pack",
-        "governance.prohibited_rule.apply_pack",
-        "governance.prohibited_rule.evaluate",
-        "governance.prohibited_rule.get",
-        "governance.prohibited_rule.list_active"
+        "governance.prohibited_rule.relay_upload",
+        "governance.prohibited_rule.relay_latest"
       ],
-      "requirements": 30,
-      "covered": 16,
-      "sources": []
+      "requirements": 39,
+      "covered": 13,
+      "sources": [
+        "packages/governance/src/policy/prohibited/index.ts"
+      ]
     },
     {
       "id": "F18.S01.M03",
       "title": "Goods taxonomy",
       "scope": "MVP",
       "runtime": "partial",
-      "declared": 10,
-      "implemented": 0,
+      "declared": 12,
+      "implemented": 10,
       "missing": [
-        "governance.category.create",
-        "governance.category.update",
-        "governance.category.move",
-        "governance.category.set_status",
-        "governance.category.release_pack",
-        "governance.category.apply_pack",
-        "governance.category.get",
-        "governance.category.list_children",
-        "governance.category.tree",
-        "governance.category.resolve"
+        "governance.category.relay_upload",
+        "governance.category.relay_latest"
       ],
-      "requirements": 30,
+      "requirements": 37,
       "covered": 20,
-      "sources": []
+      "sources": [
+        "packages/governance/src/policy/goods/index.ts"
+      ]
     },
     {
       "id": "F18.S02.M01",
       "title": "Community governance",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 13,
+      "declared": 34,
       "implemented": 0,
       "missing": [
         "governance.policy_proposal.draft",
+        "governance.policy_proposal.request_cosign",
+        "governance.policy_proposal.cosign",
         "governance.policy_proposal.open",
         "governance.policy_proposal.decide",
         "governance.policy_proposal.withdraw",
         "governance.policy_proposal.receive",
+        "governance.policy_proposal.relay_upload",
+        "governance.authority_list.draft",
+        "governance.authority_list.release",
+        "governance.authority_list.receive",
         "governance.policy_comment.post",
+        "governance.policy_comment.withdraw",
+        "governance.policy_comment.receive",
         "governance.policy_comment.accept",
+        "governance.policy_comment.relay_withdraw",
         "governance.policy_comment.hide",
+        "governance.trusted_publisher.add",
+        "governance.trusted_publisher.remove",
+        "governance.trusted_publisher.pause",
+        "governance.trusted_publisher.resume",
+        "governance.pending_statement.hold",
+        "governance.pending_statement.apply",
+        "governance.pending_statement.refuse",
         "governance.policy_proposal.get",
         "governance.policy_proposal.list",
         "governance.policy_proposal.changelog",
         "governance.policy_proposal.verify",
-        "governance.policy_comment.list"
+        "governance.policy_proposal.relay_get",
+        "governance.policy_comment.list",
+        "governance.policy_comment.relay_list",
+        "governance.trusted_publisher.list",
+        "governance.trusted_publisher.check",
+        "governance.pending_statement.list"
       ],
-      "requirements": 30,
+      "requirements": 42,
       "covered": 0,
       "sources": []
     },
@@ -2809,19 +2951,23 @@
       "title": "Transparency reports",
       "scope": "MVP",
       "runtime": "none",
-      "declared": 8,
+      "declared": 12,
       "implemented": 0,
       "missing": [
         "governance.transparency.record_legal_request",
+        "governance.transparency.import_snapshot",
         "governance.transparency.compute",
+        "governance.transparency.request_review",
         "governance.transparency.publish",
         "governance.transparency.discard",
         "governance.transparency.receive",
+        "governance.transparency.relay_upload",
         "governance.transparency.get_published",
         "governance.transparency.list_published",
-        "governance.transparency.preview"
+        "governance.transparency.preview",
+        "governance.transparency.relay_counter_snapshot"
       ],
-      "requirements": 30,
+      "requirements": 36,
       "covered": 0,
       "sources": []
     },

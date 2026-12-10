@@ -1,23 +1,28 @@
 import { appError, defineCommand, defineEvent, defineQuery, defineRepo, err, isUuidV7, ok, z, type CommandContext } from '@classrup/kernel';
 import { verifyEnvelope, type VerifiedEnvelope } from '@classrup/federation';
 import { WANT_TYPE, parseWant } from '../cycle_matching/admission.ts';
-import { CONSENT_TYPE, PROPOSAL_TYPE, WITHDRAWAL_TYPE, conflictingSubjects, evaluateCoordination, freezeConflict, ingestCoordination, openCoordination, reviseCoordination, type CoordinationState, type Feasibility, type Proposal } from './index.ts';
+import { CONSENT_TYPE, PROPOSAL_TYPE, RESERVATION_RELEASE_TYPE, WITHDRAWAL_TYPE, conflictingSubjects, evaluateCoordination, freezeConflict, ingestCoordination, openCoordination, reviseCoordination, type CoordinationState, type Feasibility, type Proposal } from './index.ts';
 
 const safeInteger = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const identifier = z.string().min(1).max(512);
+const subjectIdentifier = z.string().min(1).max(256).refine(v => !/[\u0000-\u001f\u007f]/u.test(v), 'Invalid subject identifier');
 const edge = z.strictObject({ giverId: identifier, receiverId: identifier, inventoryItemId: identifier, listingCid: identifier, wantCid: identifier, receiverOfferingListingCid: identifier.optional(), valueMinor: z.string().regex(/^(0|[1-9][0-9]{0,29})$/), currency: z.string().regex(/^[A-Z]{3}$/), distanceBucket: z.int().min(0).max(4), wantCreatedAt: safeInteger });
 const MAX_ORDINARY_EVIDENCE = 200;
-// A terminal withdrawal must remain durable even when a participant fills the normal budget.
+// A terminal withdrawal, fork freeze, or reservation release must remain durable even when a participant fills the normal budget.
 // Only one extra slot is needed: subsequent input cannot grow a terminal state's evidence.
-function withinEvidenceBudget(state: { readonly evidence: readonly { readonly envelope: { readonly type: string } }[]; readonly status: string }): boolean {
+function withinEvidenceBudget(state: { readonly evidence: readonly { readonly envelope: { readonly type: string } }[]; readonly status: string; readonly reason?: string | null }): boolean {
+  const lastType = state.evidence.at(-1)?.envelope.type;
   return state.evidence.length <= MAX_ORDINARY_EVIDENCE
     || state.evidence.length === MAX_ORDINARY_EVIDENCE + 1
-      && (state.status === 'cancelled' || state.status === 'declined')
-      && state.evidence.at(-1)?.envelope.type === WITHDRAWAL_TYPE;
+      && (
+        ((state.status === 'cancelled' || state.status === 'declined') && lastType === WITHDRAWAL_TYPE)
+        || (state.status === 'frozen' && lastType === RESERVATION_RELEASE_TYPE)
+        || (state.status === 'frozen' && state.reason === 'fork_detected' && lastType === PROPOSAL_TYPE)
+      );
 }
 const envelopeSchema = z.strictObject({ v: z.literal(1), type: identifier, cid: identifier, author: identifier, createdAt: identifier, seq: safeInteger, prev: identifier.nullable(), payload: z.unknown(), ext: z.record(z.string(), z.unknown()), sig: identifier });
 export const coordinationSchema = z.strictObject({
-  proposal: z.strictObject({ snapshot: z.strictObject({ subjectId: identifier, coordinatorId: identifier, revisionNo: z.int().min(1).max(20), previousHash: identifier.nullable(), legs: z.array(edge).min(2).max(8), createdAt: safeInteger, consentDeadline: safeInteger, executionWindowMs: safeInteger }), revisionHash: identifier }),
+  proposal: z.strictObject({ snapshot: z.strictObject({ subjectId: subjectIdentifier, coordinatorId: identifier, revisionNo: z.int().min(1).max(20), previousHash: identifier.nullable(), legs: z.array(edge).min(2).max(8), createdAt: safeInteger, consentDeadline: safeInteger, executionWindowMs: safeInteger }), revisionHash: identifier }),
   status: z.enum(['proposed', 'committed', 'cancelled', 'declined', 'frozen']), reason: z.string().max(100).nullable(),
   evidence: z.array(z.strictObject({ envelope: envelopeSchema, receivedAtLocal: safeInteger })).min(1).max(MAX_ORDINARY_EVIDENCE + 1),
   consentCids: z.record(z.string(), identifier), reservationCids: z.record(z.string(), identifier), lastObservedAt: safeInteger, committedLocallyAt: safeInteger.nullable(), commitFeasibility: z.strictObject({ revisionHash: identifier, checkedAt: safeInteger, feasible: z.boolean() }).nullable(),
@@ -51,12 +56,28 @@ async function reconstructCoordination(input: unknown, trustLocalVerdict: boolea
   const revisions = evidence.filter(e => e.envelope.type === PROPOSAL_TYPE);
   if (!revisions[0]) throw new TypeError('Missing proposal evidence');
   let state = await openCoordination(revisions[0].envelope, parsed.proposal.snapshot.coordinatorId, revisions[0].receivedAtLocal);
+  const allowUntrustedPostCommitReplay = !trustLocalVerdict
+    && parsed.committedLocallyAt !== null
+    && parsed.commitFeasibility !== null
+    && (parsed.status === 'committed'
+      || (parsed.status === 'frozen' && (parsed.reason === 'reservation_released' || parsed.reason === 'reservation_expired' || parsed.reason === 'local_reservation_lost' || parsed.reason === 'restore_requires_review')));
   function replayCommit(): void {
-    if (trustLocalVerdict && parsed.committedLocallyAt !== null && parsed.commitFeasibility && state.status === 'proposed' && state.lastObservedAt <= parsed.committedLocallyAt) {
+    if ((trustLocalVerdict || allowUntrustedPostCommitReplay) && parsed.committedLocallyAt !== null && parsed.commitFeasibility && state.status === 'proposed' && state.lastObservedAt <= parsed.committedLocallyAt) {
       state = evaluateCoordination(state, parsed.commitFeasibility, parsed.committedLocallyAt);
     }
   }
+  let replayedClearedCommit = false;
   for (const entry of evidence.slice(1)) {
+    // Re-verifying an already restored frozen reservation_released record (where committedLocallyAt was cleared)
+    // still requires passing the pre-deadline consent+reservation gate before replaying a post-deadline signed release.
+    if (parsed.status === 'frozen' && parsed.reason === 'reservation_released'
+      && parsed.committedLocallyAt === null
+      && entry.envelope.type === RESERVATION_RELEASE_TYPE && state.status === 'proposed'
+      && entry.receivedAtLocal >= state.proposal.snapshot.consentDeadline
+      && state.lastObservedAt < state.proposal.snapshot.consentDeadline) {
+      state = evaluateCoordination(state, { revisionHash: state.proposal.revisionHash, checkedAt: state.lastObservedAt, feasible: true }, state.lastObservedAt);
+      replayedClearedCommit = true;
+    }
     if (entry.envelope.type === PROPOSAL_TYPE) state = await reviseCoordination(state, entry.envelope, entry.receivedAtLocal);
     else state = await ingestCoordination(state, entry.envelope, entry.receivedAtLocal);
     replayCommit();
@@ -69,12 +90,21 @@ async function reconstructCoordination(input: unknown, trustLocalVerdict: boolea
     // Saved local decisions do not replace terminal outcomes from evidence replay.
     if (parsed.reason === 'restore_requires_review') {
       state = { ...state, status: 'frozen', reason: 'restore_requires_review', committedLocallyAt: null, commitFeasibility: null };
-    } else if (parsed.reason === 'reservation_expired' || parsed.reason === 'local_reservation_lost') {
+    } else if (parsed.reason === 'reservation_expired' || parsed.reason === 'local_reservation_lost' || parsed.reason === 'reservation_released') {
       state = { ...state, status: 'frozen', reason: parsed.reason };
     } else state = freezeConflict(state);
   }
-  // Restore cannot prove historical feasibility. Keep expired previously committed exchanges frozen for explicit recovery.
-  if (!trustLocalVerdict && parsed.committedLocallyAt !== null && parsed.status === 'committed') state = { ...state, status: 'frozen', reason: 'restore_requires_review', committedLocallyAt: null, commitFeasibility: null };
+  // Restore cannot prove historical feasibility. Keep previously committed exchanges frozen for explicit recovery
+  // and clear unverified or synthetic local commit metadata.
+  if (!trustLocalVerdict) {
+    if (state.status === 'committed' || (parsed.committedLocallyAt !== null && parsed.status === 'committed')) {
+      state = { ...state, status: 'frozen', reason: 'restore_requires_review', committedLocallyAt: null, commitFeasibility: null };
+    } else if (state.committedLocallyAt !== null || state.commitFeasibility !== null) {
+      state = { ...state, committedLocallyAt: null, commitFeasibility: null };
+    }
+  } else if (replayedClearedCommit && (state.committedLocallyAt !== null || state.commitFeasibility !== null)) {
+    state = { ...state, committedLocallyAt: null, commitFeasibility: null };
+  }
   const noCommit: Feasibility = { revisionHash: state.proposal.revisionHash, feasible: false, checkedAt: parsed.lastObservedAt };
   return evaluateCoordination(state, noCommit, parsed.lastObservedAt);
 }

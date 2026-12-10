@@ -59,10 +59,18 @@ export function mountNotifications(ports: InboxPorts) {
     await ports.command('notify.notification.mark_all_read', { beforeTimestamp: observedAt });
     resetPage(); await refresh(); ports.message('Notifications marked as read.');
   });
-  const previous = button('Previous notifications', async () => { cursor = history.pop(); await refresh(); });
+  const previous = button('Previous notifications', async () => {
+    if (!history.length) return;
+    const priorCursor = cursor;
+    const nextPage = history.pop();
+    cursor = nextPage;
+    try { await refresh(); } catch (error) { history.push(nextPage); cursor = priorCursor; throw error; }
+  });
   const next = button('Next notifications', async () => {
     if (!nextCursor) return;
-    history.push(cursor); cursor = nextCursor; await refresh();
+    const priorCursor = cursor;
+    history.push(priorCursor); cursor = nextCursor;
+    try { await refresh(); } catch (error) { history.pop(); cursor = priorCursor; throw error; }
   });
   const reload = button('Refresh notifications', async () => { resetPage(); await ports.synchronize(); });
   actions.append(markAll, previous, next, reload);

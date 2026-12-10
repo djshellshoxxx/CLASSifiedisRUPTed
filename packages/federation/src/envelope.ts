@@ -26,25 +26,35 @@ export interface EnvelopeInput {
   readonly payload: unknown;
   readonly ext?: Readonly<Record<string, unknown>>;
 }
-export interface VerificationOptions {
+export interface CanonicalLimits {
+  readonly maxBytes?: number;
+  readonly maxNodes?: number;
+}
+export interface VerificationOptions extends CanonicalLimits {
   readonly expectedType?: string;
   readonly expectedAuthor?: string;
   readonly now?: number;
   readonly maxAgeMs?: number;
 }
+export interface SignOptions extends CanonicalLimits {}
 
 /** Reject values outside RFC 8785's JSON domain, not just values JSON.stringify happens to accept. */
-export function strictCanonicalJson(input: unknown): string {
+export function strictCanonicalJson(input: unknown, limits: CanonicalLimits = {}): string {
+  const maxBytes = limits.maxBytes ?? MAX_ENVELOPE_BYTES;
+  const maxNodes = limits.maxNodes ?? 50000;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || !Number.isSafeInteger(maxNodes) || maxNodes < 1) {
+    throw new Error('Invalid canonical limits');
+  }
   let nodes = 0;
   let size = 0;
   const seen = new Set<object>();
   const string = (s: string): void => {
     if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(s)) throw new Error('Invalid Unicode');
     size += s.length;
-    if (size > MAX_ENVELOPE_BYTES) throw new Error('Envelope too large');
+    if (size > maxBytes) throw new Error('Envelope too large');
   };
   const visit = (v: unknown, depth: number): void => {
-    if (++nodes > 50000 || depth > 32) throw new Error('JSON complexity exceeded');
+    if (++nodes > maxNodes || depth > 32) throw new Error('JSON complexity exceeded');
     if (typeof v === 'string') { string(v); return; }
     if (v === null || typeof v === 'boolean') return;
     if (typeof v === 'number' && Number.isFinite(v)) return;
@@ -53,7 +63,7 @@ export function strictCanonicalJson(input: unknown): string {
     seen.add(v);
     if (Object.getOwnPropertySymbols(v).length > 0) throw new Error('Not a JSON value');
     if (Array.isArray(v)) {
-      if (v.length > 50000 || Object.getPrototypeOf(v) !== Array.prototype || Object.getOwnPropertyNames(v).length !== v.length + 1 || Object.keys(v).length !== v.length) throw new Error('Sparse or decorated array');
+      if (v.length > maxNodes || Object.getPrototypeOf(v) !== Array.prototype || Object.getOwnPropertyNames(v).length !== v.length + 1 || Object.keys(v).length !== v.length) throw new Error('Sparse or decorated array');
       for (let i = 0; i < v.length; i++) {
         const d = Object.getOwnPropertyDescriptor(v, String(i));
         if (!d || !('value' in d) || !d.enumerable) throw new Error('Invalid array element');
@@ -72,7 +82,7 @@ export function strictCanonicalJson(input: unknown): string {
   };
   visit(input, 0);
   const text = canonicalJson(input);
-  if (encoder.encode(text).length > MAX_ENVELOPE_BYTES) throw new Error('Envelope too large');
+  if (encoder.encode(text).length > maxBytes) throw new Error('Envelope too large');
   return text;
 }
 
@@ -84,9 +94,9 @@ function freeze<T>(value: T): T {
   return value;
 }
 
-function parse(input: unknown): Envelope {
+function parse(input: unknown, limits: CanonicalLimits): Envelope {
   // Detach before asynchronous hashing and verification, preventing caller mutation races.
-  const value = JSON.parse(strictCanonicalJson(input)) as Record<string, unknown>;
+  const value = JSON.parse(strictCanonicalJson(input, limits)) as Record<string, unknown>;
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).sort().join(',') !== 'author,cid,createdAt,ext,payload,prev,seq,sig,type,v') throw new Error('Invalid envelope fields');
   if (value.v !== 1 || typeof value.type !== 'string' || !/^classrup\.[a-z][a-z0-9_.]{0,100}\/v1$/.test(value.type)) throw new Error('Unsupported envelope type/version');
   if (typeof value.cid !== 'string' || !CID.test(value.cid) || typeof value.author !== 'string') throw new Error('Invalid envelope identity');
@@ -106,25 +116,30 @@ function content(envelope: Envelope): Omit<Envelope, 'cid' | 'sig'> {
 
 /** CID hashes JCS(content excluding cid and sig); signature covers JCS(envelope excluding sig). */
 export async function verifyEnvelope(input: unknown, options: VerificationOptions = {}): Promise<VerifiedEnvelope> {
-  const envelope = parse(input);
+  const limits: CanonicalLimits = { maxBytes: options.maxBytes, maxNodes: options.maxNodes };
+  const envelope = parse(input, limits);
   if (options.expectedType !== undefined && envelope.type !== options.expectedType) throw new Error('Wrong statement type');
   if (options.expectedAuthor !== undefined && envelope.author !== options.expectedAuthor) throw new Error('Unauthorized author');
   const now = options.now ?? Date.now();
   if (!Number.isFinite(now) || options.maxAgeMs !== undefined && (!Number.isFinite(options.maxAgeMs) || options.maxAgeMs < 0)) throw new Error('Invalid verification clock');
   const issued = Date.parse(envelope.createdAt);
   if (issued > now + 5 * 60 * 1000 || options.maxAgeMs !== undefined && now - issued > options.maxAgeMs) throw new Error('Statement outside validity window');
-  const cid = `sha256-${await sha256Hex(strictCanonicalJson(content(envelope)))}`;
+  const cid = `sha256-${await sha256Hex(strictCanonicalJson(content(envelope), limits))}`;
   if (cid !== envelope.cid) throw new Error('CID mismatch');
   const { sig, ...unsigned } = envelope;
   const key = await crypto.subtle.importKey('raw', publicKeyFromDid(envelope.author), 'Ed25519', false, ['verify']);
-  if (!await crypto.subtle.verify('Ed25519', key, decodeBase64url(sig, 64), encoder.encode(strictCanonicalJson(unsigned)))) throw new Error('Invalid signature');
+  if (!await crypto.subtle.verify('Ed25519', key, decodeBase64url(sig, 64), encoder.encode(strictCanonicalJson(unsigned, limits)))) throw new Error('Invalid signature');
   return freeze(envelope) as VerifiedEnvelope;
 }
 
-export async function signEnvelope(identity: StatementSigner, input: EnvelopeInput): Promise<VerifiedEnvelope> {
-  const body = JSON.parse(strictCanonicalJson({ v: 1, author: identity.principal, ...input, ext: input.ext ?? {} })) as Omit<Envelope, 'cid' | 'sig'>;
-  const cid = `sha256-${await sha256Hex(strictCanonicalJson(body))}`;
+export async function signEnvelope(identity: StatementSigner, input: EnvelopeInput, options: SignOptions = {}): Promise<VerifiedEnvelope> {
+  const limits: CanonicalLimits = { maxBytes: options.maxBytes, maxNodes: options.maxNodes };
+  const body = JSON.parse(strictCanonicalJson({
+    v: 1, author: identity.principal, type: input.type, createdAt: input.createdAt,
+    seq: input.seq, prev: input.prev, payload: input.payload, ext: input.ext ?? {},
+  }, limits)) as Omit<Envelope, 'cid' | 'sig'>;
+  const cid = `sha256-${await sha256Hex(strictCanonicalJson(body, limits))}`;
   const unsigned = { ...body, cid };
-  const sig = encodeBase64url(await identity.sign(encoder.encode(strictCanonicalJson(unsigned))));
-  return verifyEnvelope({ ...unsigned, sig }, { now: Date.parse(body.createdAt) });
+  const sig = encodeBase64url(await identity.sign(encoder.encode(strictCanonicalJson(unsigned, limits))));
+  return verifyEnvelope({ ...unsigned, sig }, { now: Date.parse(body.createdAt), ...limits });
 }

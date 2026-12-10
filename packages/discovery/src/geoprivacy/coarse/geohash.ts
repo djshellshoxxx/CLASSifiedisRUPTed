@@ -87,8 +87,12 @@ export function minDistanceKm(lat0: number, lon0: number, b: Bounds): number {
   }
   const edgeLon = Math.abs(dLonMin) <= Math.abs(dLonMax) ? b.lonMin : b.lonMax;
   const dl = Math.abs(lonDelta(lon0, edgeLon));
-  // Closest point on a meridian edge: tan(phi*) = tan(phi0) / cos(dl) (dl < 90 degrees here).
-  const phiStar = dl < 90 ? Math.atan(Math.tan(rad(lat0)) / Math.cos(rad(dl))) * 180 / Math.PI : lat0;
+  // Closest point on a meridian edge: tan(phi*) = tan(phi0) / cos(dl).
+  // For dl >= 90 deg, cos(dl) <= 0 makes the great-circle distance concave on [-90, 90], so the minimum lies at an endpoint.
+  if (dl >= 90) {
+    return Math.min(haversineKm(lat0, lon0, b.latMin, edgeLon), haversineKm(lat0, lon0, b.latMax, edgeLon));
+  }
+  const phiStar = Math.atan(Math.tan(rad(lat0)) / Math.cos(rad(dl))) * 180 / Math.PI;
   const lat = Math.min(b.latMax, Math.max(b.latMin, phiStar));
   return haversineKm(lat0, lon0, lat, edgeLon);
 }

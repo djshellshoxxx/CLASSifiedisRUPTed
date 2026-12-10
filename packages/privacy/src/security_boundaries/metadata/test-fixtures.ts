@@ -149,7 +149,7 @@ export function makeWebp(o: WebpOptions = {}): Uint8Array {
   }
   if (o.icc) chunks.push(riffChunk('ICCP', new Uint8Array(10)));
   if (o.animated) chunks.push(riffChunk('ANIM', new Uint8Array(6)));
-  if (o.alpha) chunks.push(riffChunk('ALPH', Uint8Array.of(0, 1, 2, 3, 4)));
+  if (o.alpha && !o.lossless) chunks.push(riffChunk('ALPH', Uint8Array.of(0, 1, 2, 3, 4)));
   if (o.lossless) {
     const bits = ((w - 1) & 0x3fff) | (((h - 1) & 0x3fff) << 14);
     chunks.push(riffChunk('VP8L', Uint8Array.of(0x2f, ...le32(bits), 9, 9, 9)));

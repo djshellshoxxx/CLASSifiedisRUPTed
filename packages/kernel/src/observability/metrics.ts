@@ -158,7 +158,7 @@ export function createMetricsRegistry(opts: MetricsOptions = {}): MetricsRegistr
       const f = family('counter', spec);
       return {
         inc: (labels = {}, v = 1) => {
-          if (v < 0) throw new RangeError('counter increments must be >= 0');
+          if (!Number.isFinite(v) || v < 0) throw new RangeError('counter increments must be finite and >= 0');
           add(f, labels, v);
         },
       };
@@ -167,17 +167,25 @@ export function createMetricsRegistry(opts: MetricsOptions = {}): MetricsRegistr
       const f = family('gauge', spec);
       return {
         set: (labels, v) => {
+          if (!Number.isFinite(v)) throw new RangeError('gauge values must be finite');
           const s = seriesOf(f, labels);
           if (s) s.value = v;
         },
-        inc: (labels = {}, v = 1) => add(f, labels, v),
-        dec: (labels = {}, v = 1) => add(f, labels, -v),
+        inc: (labels = {}, v = 1) => {
+          if (!Number.isFinite(v)) throw new RangeError('gauge deltas must be finite');
+          add(f, labels, v);
+        },
+        dec: (labels = {}, v = 1) => {
+          if (!Number.isFinite(v)) throw new RangeError('gauge deltas must be finite');
+          add(f, labels, -v);
+        },
       };
     },
     histogram: (spec) => {
       const f = family('histogram', spec, spec.buckets ?? DEFAULT_MS_BUCKETS);
       return {
         observe: (labels, v) => {
+          if (!Number.isFinite(v)) throw new RangeError('histogram observations must be finite');
           const s = seriesOf(f, labels);
           if (!s?.hist) return;
           const i = f.buckets.findIndex((b) => v <= b);

@@ -52,6 +52,8 @@ export function mountBarter(options: BarterMountOptions) {
   const { container, session } = options;
   let destroyed = false;
   const matching = createMatchingWorkerClient();
+  let matchGeneration = 0;
+  const cancelMatching = (): void => { matchGeneration++; matching.cancel(); };
   let inputs: BarterInputs | undefined;
   const root = node('section');
   root.setAttribute('aria-label', 'Local barter coordination');
@@ -76,12 +78,15 @@ export function mountBarter(options: BarterMountOptions) {
   };
   const policyChanged = (): void => {
     if (destroyed) return;
-    matching.cancel(); suggestions.replaceChildren();
+    cancelMatching(); suggestions.replaceChildren();
     run(async () => { policy(); });
   };
   trust.addEventListener('change', policyChanged);
   const invalidateBlockedOwners = (): void => {
-    if (!destroyed) options.onBlockedOwnersChange?.();
+    if (!destroyed) {
+      cancelMatching(); suggestions.replaceChildren();
+      options.onBlockedOwnersChange?.();
+    }
   };
   blocked.addEventListener('input', invalidateBlockedOwners);
   blocked.addEventListener('change', () => { invalidateBlockedOwners(); policyChanged(); });
@@ -164,25 +169,42 @@ export function mountBarter(options: BarterMountOptions) {
     });
   });
 
-  async function match(input: MatchingInput): Promise<MatchingOutcome> {
-    // Added after the outer action disabled its existing buttons, so this remains
-    // operable while the background task is pending and does not join that queue.
+  async function match(): Promise<{ outcome: MatchingOutcome; now: number }> {
+    const generation = ++matchGeneration;
+    const checkActive = (): void => {
+      if (destroyed || generation !== matchGeneration) throw new MatchingWorkerError('CANCELLED');
+    };
+    // Install cancellation before reading records. The read itself is not interruptible;
+    // never dispatch its result if the session or policy was invalidated meanwhile.
     const cancel = node('button', 'Cancel matching'); cancel.type = 'button';
-    cancel.addEventListener('click', () => { cancel.disabled = true; matching.cancel(); });
+    cancel.addEventListener('click', () => { cancel.disabled = true; cancelMatching(); });
     root.append(cancel);
-    try { return await matching.run(input); }
-    catch (error) {
+    summary.textContent = 'Reading signed records for matching…';
+    try {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      checkActive();
+      const fresh = await load();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      checkActive();
+      const current = policy();
+      if (!current.enabled) throw new MatchingWorkerError('CANCELLED');
+      const now = Date.now();
+      const input: MatchingInput = { listingStatements: fresh.listingStatements, wantStatements: fresh.wantStatements,
+        options: { now, localPrincipal: session.principal, optedIn: true, includeUnknownIdentities: true, blockedOwners: current.blockedOwners } };
+      summary.textContent = 'Matching signed records in the background…';
+      const outcome = await matching.run(input);
+      checkActive();
+      return { outcome, now };
+    } catch (error) {
       if (!destroyed) summary.textContent = 'Matching stopped. Discover again to retry.';
+      checkActive();
       throw error;
     } finally { cancel.remove(); }
   }
 
   async function discover(): Promise<void> {
     if (!trust.checked) throw new Error('Explicitly choose whether to include unfamiliar signing identities before discovery.');
-    inputs = await load();
-    const now = Date.now();
-    summary.textContent = 'Matching signed records in the background…';
-    const outcome = await match({ listingStatements: inputs.listingStatements, wantStatements: inputs.wantStatements, options: { now, localPrincipal: session.principal, optedIn: true, includeUnknownIdentities: true, blockedOwners: policy().blockedOwners } });
+    const { outcome } = await match();
     const { result } = outcome;
     live(); suggestions.replaceChildren(node('h3', 'Suggestions — no commitment'));
     suggestions.append(node('p', `${result.suggestions.length} suggestions; ${outcome.rejected} wants excluded; search cutoff: ${result.stats.truncated}. Time-limited results can vary between devices.`));
@@ -192,8 +214,7 @@ export function mountBarter(options: BarterMountOptions) {
       const description = node('ol');
       for (const leg of suggestion.legs) description.append(node('li', `${short(leg.giverId)} gives item ${leg.inventoryItemId} to ${short(leg.receiverId)} (${leg.valueMinor} minor units ${leg.currency}).`));
       article.append(description, button('Propose this exact cycle', async () => {
-        const fresh = await load(); const createdAt = Date.now();
-        const latest = await match({ listingStatements: fresh.listingStatements, wantStatements: fresh.wantStatements, options: { now: createdAt, localPrincipal: session.principal, optedIn: trust.checked, includeUnknownIdentities: trust.checked, blockedOwners: policy().blockedOwners } });
+        const { outcome: latest, now: createdAt } = await match();
         live();
         if (!latest.result.suggestions.some(s => s.cycleKey === suggestion.cycleKey)) throw new Error('This suggestion is no longer admissible. Discover again.');
         const proposal = await prepareProposal({ subjectId: ids.next(), coordinatorId: session.principal, revisionNo: 1, previousHash: null, legs: suggestion.legs, createdAt, consentDeadline: createdAt + 3600000, executionWindowMs: 86400000 }, createdAt);

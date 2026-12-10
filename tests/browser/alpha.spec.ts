@@ -756,10 +756,35 @@ test('reopened signed publication history reaches the native matching worker and
     await a.getByLabel('Include unfamiliar signing identities', { exact: false }).check();
 
     // Observe only synthetic CIDs on the actual native Worker transport.
-    // Cancel immediately after the first real postMessage, before any asynchronous reply.
-    await a.evaluate(() => {
-      const state = { cancelNext: true, cancellations: 0, requests: [] as Array<{ listings: string[]; wants: string[] }> };
+    // Exercise early cancellation before dispatch, then cancel the first real postMessage.
+    const peerAuthor = JSON.parse(other.toString('utf8')).author as string;
+    await a.evaluate(author => {
+      const state = {
+        early: null as 'cancel' | 'trust' | 'block' | null,
+        earlyStops: [] as string[],
+        cancelNext: true, cancellations: 0,
+        requests: [] as Array<{ listings: string[]; wants: string[] }>,
+      };
       (window as Window & { __historyWorker?: typeof state }).__historyWorker = state;
+      const section = document.querySelector('section[aria-label="Local barter coordination"]')!;
+      // A native MutationObserver runs before the next timer task, without replacing
+      // the storage query or the Worker. The pre-dispatch reading state is required.
+      const observer = new MutationObserver(() => {
+        const mode = state.early;
+        if (!mode || section.querySelector('[role="status"]')?.textContent !== 'Reading signed records for matching…') return;
+        const cancel = Array.from(section.querySelectorAll('button')).find(button => button.textContent === 'Cancel matching');
+        if (!cancel || cancel.disabled) return;
+        state.early = null;
+        if (mode === 'cancel') cancel.click();
+        else if (mode === 'trust') section.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+        else {
+          const blocked = section.querySelector<HTMLTextAreaElement>('textarea')!;
+          blocked.value = author;
+          blocked.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        state.earlyStops.push(mode);
+      });
+      observer.observe(section, { childList: true, subtree: true, characterData: true });
       const nativePost = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (this: Worker, value: unknown, ...rest: unknown[]) {
         const request = value as { v?: number; kind?: string; listings?: unknown[]; wants?: unknown[] } | null;
@@ -778,15 +803,34 @@ test('reopened signed publication history reaches the native matching worker and
         }
         Reflect.apply(nativePost, this, [value, ...rest]);
       };
-    });
+    }, peerAuthor);
     const observe = () => a.evaluate(() => (window as Window & { __historyWorker?: {
-      cancellations: number; requests: Array<{ listings: string[]; wants: string[] }>;
+      earlyStops: string[]; cancellations: number; requests: Array<{ listings: string[]; wants: string[] }>;
     } }).__historyWorker);
+    const armEarlyStop = (mode: 'cancel' | 'trust' | 'block') => a.evaluate(value => {
+      (window as Window & { __historyWorker?: { early: string | null } }).__historyWorker!.early = value;
+    }, mode);
     const expected = {
       listings: [old, tombstone, current, other].map(cid).sort(),
       wants: [oldWantA, oldWantB, newWantA, newWantB].map(cid).sort(),
     };
     const discover = a.getByRole('button', { name: 'Discover compatible cycles', exact: true });
+    const modes = ['cancel', 'trust', 'block'] as const;
+    for (const [index, mode] of modes.entries()) {
+      await armEarlyStop(mode);
+      await discover.click();
+      await expect.poll(async () => (await observe())?.earlyStops).toEqual(modes.slice(0, index + 1));
+      await expect(discover).toBeEnabled();
+      await expect(a.locator('#status')).toContainText('Matching was cancelled. No proposal or inventory commitment was created.');
+      await expect(a.locator('#error')).toBeHidden();
+      expect((await observe())?.requests).toEqual([]);
+      await expect(a.getByRole('button', { name: 'Propose this exact cycle', exact: true })).toHaveCount(0);
+      if (mode === 'trust') await a.getByLabel('Include unfamiliar signing identities', { exact: false }).check();
+      if (mode === 'block') {
+        await a.getByLabel('Blocked signing identities', { exact: false }).fill('');
+        await a.getByLabel('Blocked signing identities', { exact: false }).blur();
+      }
+    }
     await discover.click();
     await expect(a.locator('#status')).toContainText('Matching was cancelled. No proposal or inventory commitment was created.');
     await expect(discover).toBeEnabled();
@@ -800,6 +844,14 @@ test('reopened signed publication history reaches the native matching worker and
     await expect(a.locator('section[aria-label="Local barter coordination"] [role="status"]')).toContainText('1 matching suggestions found');
     await expect(a.locator('section[aria-label="Local barter coordination"] [role="status"]')).toContainText('2 wants excluded');
     await expect(a.getByRole('heading', { name: '2-party cycle', exact: true })).toHaveCount(1);
+    await armEarlyStop('cancel');
+    const propose = a.getByRole('button', { name: 'Propose this exact cycle', exact: true });
+    await propose.click();
+    await expect.poll(async () => (await observe())?.earlyStops).toEqual([...modes, 'cancel']);
+    await expect(propose).toBeEnabled();
+    await expect(a.locator('#status')).toContainText('Matching was cancelled. No proposal or inventory commitment was created.');
+    await expect(a.locator('#barter')).toContainText('No proposals.');
+    expect((await observe())?.requests).toEqual([expected, expected]);
     const proposal = await downloadedAction(a, 'Propose this exact cycle');
     const legs = JSON.parse(proposal.toString('utf8')).payload.legs as Array<{ listingCid: string; wantCid: string }>;
     expect(legs.map(leg => leg.listingCid).sort()).toEqual([cid(current), cid(other)].sort());

@@ -703,3 +703,108 @@ for (const count of [2, 3, 4]) {
     } finally { await Promise.all(contexts.map(context => context.close())); }
   });
 }
+
+test('reopened signed publication history reaches the native matching worker and cancellation creates no proposal', async ({ browser }) => {
+  test.setTimeout(180000);
+  const contexts = await Promise.all([0, 1].map(() => browser.newContext({ baseURL: 'http://127.0.0.1:4173' })));
+  try {
+    const [owner, peer] = await Promise.all(contexts.map(context => context.newPage()));
+    const a = owner!, b = peer!;
+    const start = Date.now();
+    const cid = (file: Buffer): string => JSON.parse(file.toString('utf8')).cid as string;
+    async function importPeer(page: Page, buffer: Buffer) {
+      await page.locator('#peer-file').setInputFiles({ name: 'history-statement.json', mimeType: 'application/json', buffer });
+      await expect(page.locator('#status')).toHaveText('Peer statement verified and retained locally.');
+      await expect(page.locator('#error')).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Refresh barter records', exact: true })).toBeEnabled();
+    }
+    async function want(page: Page, offered: Buffer, requested: Buffer) {
+      await page.getByLabel('I offer my published item').selectOption(cid(offered));
+      await page.getByLabel('I want this retained peer item').selectOption(cid(requested));
+      return downloadedAction(page, 'Sign and download this want');
+    }
+    for (const [i, page] of [a, b].entries()) {
+      await page.clock.setFixedTime(new Date(start));
+      await create(page, 'history-party' + i);
+      await listing(page, 'History cycle item ' + i);
+    }
+    const old = await downloadedAction(a, 'Publish signed file');
+    const other = await downloadedAction(b, 'Publish signed file');
+    await importPeer(a, other);
+    await importPeer(b, old);
+    const oldWantA = await want(a, old, other);
+    const oldWantB = await want(b, other, old);
+    await importBarter(a, oldWantB);
+    await importBarter(b, oldWantA);
+    const tombstone = await downloadedAction(a, 'Unpublish');
+    await importPeer(b, tombstone);
+    const current = await downloadedAction(a, 'Publish signed file');
+    expect(cid(current)).not.toBe(cid(old));
+    await importPeer(b, current);
+    // Retaining an exact copy through ordinary import must not consume another slot.
+    await importPeer(a, current);
+    const newWantA = await want(a, current, other);
+    const newWantB = await want(b, other, current);
+    await importBarter(a, newWantB);
+    await importBarter(b, newWantA);
+    await a.clock.setFixedTime(new Date(start + 16 * 60000));
+    await a.getByRole('button', { name: 'Lock vault', exact: true }).click();
+    await expect(a.locator('#workspace')).toBeHidden();
+    await a.reload();
+    await a.clock.setFixedTime(new Date(start + 16 * 60000));
+    await unlock(a, 'history-party0');
+    await a.getByLabel('Include unfamiliar signing identities', { exact: false }).check();
+
+    // Observe only synthetic CIDs on the actual native Worker transport.
+    // Cancel immediately after the first real postMessage, before any asynchronous reply.
+    await a.evaluate(() => {
+      const state = { cancelNext: true, cancellations: 0, requests: [] as Array<{ listings: string[]; wants: string[] }> };
+      (window as Window & { __historyWorker?: typeof state }).__historyWorker = state;
+      const nativePost = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (this: Worker, value: unknown, ...rest: unknown[]) {
+        const request = value as { v?: number; kind?: string; listings?: unknown[]; wants?: unknown[] } | null;
+        if (request?.v === 1 && request.kind === 'match' && Array.isArray(request.listings) && Array.isArray(request.wants)) {
+          const read = (values: unknown[]) => values.map(encoded => String(JSON.parse(String(encoded)).cid)).sort();
+          state.requests.push({ listings: read(request.listings), wants: read(request.wants) });
+          Reflect.apply(nativePost, this, [value, ...rest]);
+          if (state.cancelNext) {
+            state.cancelNext = false;
+            const cancel = Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Cancel matching');
+            if (!cancel || cancel.disabled) throw new Error('Native worker cancellation control unavailable');
+            state.cancellations++;
+            cancel.click();
+          }
+          return;
+        }
+        Reflect.apply(nativePost, this, [value, ...rest]);
+      };
+    });
+    const observe = () => a.evaluate(() => (window as Window & { __historyWorker?: {
+      cancellations: number; requests: Array<{ listings: string[]; wants: string[] }>;
+    } }).__historyWorker);
+    const expected = {
+      listings: [old, tombstone, current, other].map(cid).sort(),
+      wants: [oldWantA, oldWantB, newWantA, newWantB].map(cid).sort(),
+    };
+    const discover = a.getByRole('button', { name: 'Discover compatible cycles', exact: true });
+    await discover.click();
+    await expect(a.locator('#status')).toContainText('Matching was cancelled. No proposal or inventory commitment was created.');
+    await expect(discover).toBeEnabled();
+    await expect(a.getByRole('button', { name: 'Propose this exact cycle', exact: true })).toHaveCount(0);
+    await expect(a.locator('#barter')).toContainText('No proposals.');
+    const cancelled = await observe();
+    expect(cancelled?.cancellations).toBe(1);
+    expect(cancelled?.requests).toEqual([expected]);
+
+    await discover.click();
+    await expect(a.locator('section[aria-label="Local barter coordination"] [role="status"]')).toContainText('1 matching suggestions found');
+    await expect(a.locator('section[aria-label="Local barter coordination"] [role="status"]')).toContainText('2 wants excluded');
+    await expect(a.getByRole('heading', { name: '2-party cycle', exact: true })).toHaveCount(1);
+    const proposal = await downloadedAction(a, 'Propose this exact cycle');
+    const legs = JSON.parse(proposal.toString('utf8')).payload.legs as Array<{ listingCid: string; wantCid: string }>;
+    expect(legs.map(leg => leg.listingCid).sort()).toEqual([cid(current), cid(other)].sort());
+    expect(legs.map(leg => leg.wantCid).sort()).toEqual([cid(newWantA), cid(newWantB)].sort());
+    expect((await observe())?.requests).toEqual([expected, expected, expected]);
+    await expect(a.getByRole('heading', { name: /Proposal .* · proposed/ })).toHaveCount(1);
+  } finally { await Promise.all(contexts.map(context => context.close())); }
+});

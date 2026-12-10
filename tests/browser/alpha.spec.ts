@@ -343,6 +343,10 @@ test('listing edits preserve exact amounts, publish public fields, and clear dra
   await page.getByLabel('Edit title', { exact: true }).fill('Revised guitar');
   await page.getByLabel('Edit condition', { exact: true }).selectOption('good');
   await page.getByRole('button', { name: 'Save listing changes', exact: true }).click();
+  // Saving refreshes and replaces listing cards before closing the editor. Do not
+  // open revision history on the stale card while that refresh is in flight.
+  await expect(page.locator('#listing-editor')).toBeHidden();
+  await expect(page.locator('#listings').getByRole('heading', { name: 'Revised guitar', exact: true })).toBeVisible();
   const history = page.locator('#listings > article > details').filter({ has: page.getByText('Local revision history', { exact: true }) });
   await history.getByText('Local revision history', { exact: true }).click();
   await history.getByRole('button', { name: 'Load revision history', exact: true }).click();

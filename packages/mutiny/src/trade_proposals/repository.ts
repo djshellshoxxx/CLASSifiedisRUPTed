@@ -109,6 +109,15 @@ async function reconstructCoordination(input: unknown, trustLocalVerdict: boolea
   return evaluateCoordination(state, noCommit, parsed.lastObservedAt);
 }
 export function mutinyDefinitions(options: MutinyOptions) {
+  // Feasibility can only promote a proposed state with all participant evidence.
+  // Unrelated graph failures must not obstruct terminal evidence or release paths.
+  // Keep evaluateCoordination, reservation checks and signed evidence validation authoritative.
+  function checkCommitFeasibility(ctx: CommandContext, state: CoordinationState): Promise<Feasibility> {
+    const needsGraph = state.status === 'proposed' && state.proposal.snapshot.legs.every(({ giverId }) =>
+      Object.hasOwn(state.consentCids, giverId) && Object.hasOwn(state.reservationCids, giverId));
+    return needsGraph ? options.checkFeasibility(ctx, state.proposal)
+      : Promise.resolve({ revisionHash: state.proposal.revisionHash, checkedAt: ctx.clock.now(), feasible: false });
+  }
   const retainWant = defineCommand({ name: 'mutiny.want.retain', module: 'F02.S02.M04', capability: 'mutiny.want.retain', idempotent: true,
     input: z.strictObject({ envelope: z.unknown() }),
     async handler(ctx, input) {
@@ -154,7 +163,7 @@ export function mutinyDefinitions(options: MutinyOptions) {
           state = envelope.type === PROPOSAL_TYPE ? await reviseCoordination(before, envelope, ctx.clock.now()) : await ingestCoordination(before, envelope, ctx.clock.now());
         }
         if (!withinEvidenceBudget(state)) return err(appError('PRECONDITION_FAILED'));
-        const report = await options.checkFeasibility(ctx, state.proposal);
+        const report = await checkCommitFeasibility(ctx, state);
         const ownsHold = options.hasLocalReservation(ctx, state.proposal, ctx.actor.id);
         if (state.status === 'committed' && !ownsHold) state = { ...freezeConflict(state), reason: 'local_reservation_lost' };
         state = evaluateCoordination(state, { ...report, feasible: report.feasible && ownsHold }, ctx.clock.now());
@@ -196,7 +205,7 @@ export function mutinyDefinitions(options: MutinyOptions) {
         const refreshed = [];
         for (const record of all.value.items) {
           const state = await reconstructCoordination(record.data.state, true);
-          const report = await options.checkFeasibility(ctx, state.proposal);
+          const report = await checkCommitFeasibility(ctx, state);
           const ownsHold = options.hasLocalReservation(ctx, state.proposal, ctx.actor.id);
           const checked = evaluateCoordination(state, { ...report, feasible: report.feasible && ownsHold }, ctx.clock.now());
           const updated = checked.status === 'committed' && !ownsHold ? { ...freezeConflict(checked), reason: 'local_reservation_lost' } : checked;

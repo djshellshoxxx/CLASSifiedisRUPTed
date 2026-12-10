@@ -332,11 +332,19 @@ export function findPrefixConflicts(entries: readonly InventoryEntry[]): readonl
       const missing: string[] = [];
       if (!entry.audience) missing.push('audience');
       if (!entry.nonce) missing.push('nonce');
-      if (!entry.expiry && (entry.maxExpirySeconds === undefined || entry.maxExpirySeconds <= 0)) {
+      if (
+        !entry.expiry ||
+        entry.maxExpirySeconds === undefined ||
+        !Number.isFinite(entry.maxExpirySeconds) ||
+        entry.maxExpirySeconds <= 0
+      ) {
         missing.push('expiry');
-      }
-      if (entry.kind === 'challenge' && entry.maxExpirySeconds !== undefined && entry.maxExpirySeconds > 120) {
-        missing.push('maxExpirySeconds<=120');
+      } else {
+        const isRequest = entry.kind === 'request' || entry.prefix.includes('request');
+        const limit = isRequest ? 300 : 120;
+        if (entry.maxExpirySeconds > limit) {
+          missing.push(`maxExpirySeconds<=${limit}`);
+        }
       }
       if (missing.length > 0) {
         conflicts.push({

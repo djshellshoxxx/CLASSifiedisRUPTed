@@ -299,6 +299,20 @@ export function signProtocolEnvelope(
   if (draft.v !== 1) {
     return err(appError('UNSUPPORTED_SCHEMA_VERSION'));
   }
+  if (
+    typeof draft.type !== 'string' ||
+    draft.type.length === 0 ||
+    typeof draft.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(draft.createdAt)) ||
+    typeof draft.seq !== 'number' ||
+    !Number.isInteger(draft.seq) ||
+    draft.seq < 1 ||
+    (draft.prev !== null && typeof draft.prev !== 'string') ||
+    !Object.hasOwn(draft, 'payload') ||
+    draft.payload === undefined
+  ) {
+    return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'));
+  }
   const authorCheck = didKeyDecode(draft.author);
   if (!authorCheck.ok) return err(authorCheck.error);
 
@@ -348,6 +362,11 @@ export function signProtocolEnvelope(
       maxDepth: MAX_PROTOCOL_ENVELOPE_DEPTH,
     });
   } catch {
+    return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'));
+  }
+
+  // Final serialized envelope includes ,"sig":"<86 base64url chars>" (95 ASCII bytes).
+  if (signBytes.length + 95 > MAX_PROTOCOL_ENVELOPE_BYTES) {
     return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'));
   }
 
@@ -436,10 +455,8 @@ function prepareProtocolVerification(
     envObj = parsed.value;
   } else if (isPlainObject(envelope) && STRICT_PARSED_ENVELOPES.has(envelope)) {
     envObj = envelope;
-    if (options.understoodExt !== undefined) {
-      const extRes = validateExt(envObj['ext'], understood);
-      if (!extRes.ok) return err({ error: extRes.error, envObj });
-    }
+    const extRes = validateExt(envObj['ext'], understood);
+    if (!extRes.ok) return err({ error: extRes.error, envObj });
   } else {
     return err({
       error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE', { params: { reason: 'unparsed_object' } }),

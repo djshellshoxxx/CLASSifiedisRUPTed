@@ -331,7 +331,14 @@ export async function sign(
     return err(appError('PAYLOAD_TOO_LARGE', { params: { maxBytes } }));
   }
 
-  const signedAt = options.signedAt ?? new Date(options.now ?? Date.now()).toISOString();
+  const opts = options && typeof options === 'object' ? options : {};
+  if (opts.signedAt === undefined && opts.now !== undefined && !Number.isFinite(opts.now)) {
+    return err(appError('VALIDATION_FAILED', { fields: [{ path: 'now', code: 'INVALID_TIMESTAMP' }] }));
+  }
+  if (opts.signedAt !== undefined && typeof opts.signedAt !== 'string') {
+    return err(appError('VALIDATION_FAILED', { fields: [{ path: 'signedAt', code: 'INVALID_TIMESTAMP' }] }));
+  }
+  const signedAt = opts.signedAt ?? new Date(opts.now ?? Date.now()).toISOString();
   if (!Number.isFinite(Date.parse(signedAt))) {
     return err(appError('VALIDATION_FAILED', { fields: [{ path: 'signedAt', code: 'INVALID_TIMESTAMP' }] }));
   }
@@ -357,7 +364,7 @@ export async function sign(
   }
 
   const sig = encodeBase64url(sigBytes);
-  if (options.inline) {
+  if (opts.inline) {
     return ok({ ...header, payload: JSON.parse(canonicalStr) as unknown, sig });
   }
   return ok({ ...header, sig });
@@ -492,13 +499,18 @@ export async function verify(
   options: VerifyOptions = {},
 ): Promise<VerifyResult> {
   const started = performance.now();
-  const now = options.now ?? Date.now();
-  const timeoutMs = options.keyStatusTimeoutMs ?? 5000;
+  const opts = options && typeof options === 'object' ? options : {};
+  const now = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
+  const timeoutMs = typeof opts.keyStatusTimeoutMs === 'number' && opts.keyStatusTimeoutMs > 0 ? opts.keyStatusTimeoutMs : 5000;
+  const expectedContext =
+    expectations && typeof expectations === 'object' && typeof expectations.expectedContext === 'string'
+      ? expectations.expectedContext
+      : undefined;
 
   const resolvedStatus = await resolveKeyStatusSafe(keyStatusSource, timeoutMs);
   let freshnessClass: FreshnessClass = resolvedStatus.freshnessClass;
   if (
-    options.mode === 'relay' &&
+    opts.mode === 'relay' &&
     freshnessClass === 'fresh' &&
     resolvedStatus.input?.freshnessAgeMs !== undefined &&
     resolvedStatus.input.freshnessAgeMs > RELAY_STATUS_MAX_AGE_MS
@@ -516,7 +528,7 @@ export async function verify(
       keyStatus: keyStatusVal,
       freshnessClass,
     };
-    recordObservability(options.observability, ctxLabel, out, performance.now() - started);
+    recordObservability(opts.observability, ctxLabel, out, performance.now() - started);
     return out;
   };
 
@@ -549,13 +561,24 @@ export async function verify(
   let envObj: unknown = envelopeInput;
   if (typeof envelopeInput === 'string') {
     rawEnvelopeString = envelopeInput;
-    try {
-      envObj = parseStrictJson(envelopeInput, { maxBytes: MAX_PAYLOAD_BYTES + 16384 });
-    } catch {
+    const maxWireBytes = MAX_PAYLOAD_BYTES + 16384;
+    if (TEXT_ENCODER.encode(envelopeInput).length > maxWireBytes) {
       return fail(
-        'SECURITY_SIGNATURE_INVALID',
+        'PAYLOAD_TOO_LARGE',
         { signatureValid: false, contextOk: false, bindingOk: false, payloadHashOk: false },
-        expectations?.expectedContext ?? 'unknown',
+        expectedContext ?? 'unknown',
+      );
+    }
+    try {
+      envObj = parseStrictJson(envelopeInput, { maxBytes: maxWireBytes, maxRawBytes: maxWireBytes });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '';
+      const code =
+        msg.includes('maxBytes') || msg.includes('exceeds limit') ? 'PAYLOAD_TOO_LARGE' : 'SECURITY_SIGNATURE_INVALID';
+      return fail(
+        code,
+        { signatureValid: false, contextOk: false, bindingOk: false, payloadHashOk: false },
+        expectedContext ?? 'unknown',
       );
     }
   }
@@ -564,7 +587,7 @@ export async function verify(
     return fail(
       'SECURITY_SIGNATURE_INVALID',
       { signatureValid: false, contextOk: false, bindingOk: false, payloadHashOk: false },
-      expectations?.expectedContext ?? 'unknown',
+      expectedContext ?? 'unknown',
     );
   }
   for (const k of Object.keys(envObj)) {
@@ -604,7 +627,7 @@ export async function verify(
     );
   }
   const ctxEntry = INVENTORY_BY_CONTEXT.get(envObj['ctx']);
-  if (!ctxEntry || envObj['ctx'] !== expectations.expectedContext) {
+  if (!ctxEntry || expectedContext === undefined || envObj['ctx'] !== expectedContext) {
     return fail(
       'SECURITY_CONTEXT_MISMATCH',
       { signatureValid: false, contextOk: false, bindingOk: false, payloadHashOk: false },
@@ -707,9 +730,21 @@ export async function verify(
   } else if (payloadInput !== undefined) {
     if (typeof payloadInput === 'string') {
       try {
-        effectivePayloadObj = parseStrictJson(payloadInput, { rejectFloats: true });
+        effectivePayloadObj = parseStrictJson(payloadInput, {
+          rejectFloats: true,
+          maxBytes: maxPayloadBytes,
+          maxRawBytes: maxPayloadBytes * 2,
+        });
         canonicalPayloadStr = jcs(effectivePayloadObj, { rejectFloats: true });
-      } catch {
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : '';
+        if (msg.includes('maxBytes') || msg.includes('exceeds limit')) {
+          return fail(
+            'PAYLOAD_TOO_LARGE',
+            { signatureValid: false, contextOk: true, bindingOk: false, payloadHashOk: false, flags },
+            ctxLabel,
+          );
+        }
         return fail(
           'SECURITY_PAYLOAD_NOT_CANONICAL',
           { signatureValid: false, contextOk: true, bindingOk: false, payloadHashOk: false, flags },
@@ -806,7 +841,7 @@ export async function verify(
 
   // 8. Binding check (V06)
   if (expectations.expectedBinding !== undefined) {
-    if (!isPlainObject(effectivePayloadObj)) {
+    if (!isPlainObject(expectations.expectedBinding) || !isPlainObject(effectivePayloadObj)) {
       return fail(
         'SECURITY_BINDING_MISMATCH',
         { signatureValid: true, contextOk: true, bindingOk: false, payloadHashOk: true, flags },

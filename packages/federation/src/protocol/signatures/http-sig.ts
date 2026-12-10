@@ -232,11 +232,21 @@ export function signRequest(
   const covered = ['@method', '@target-uri', 'content-digest'] as const;
   const paramsTail = `("@method" "@target-uri" "content-digest");created=${createdSec}${expiresPart};keyid="${escapedKeyId}";nonce="${escapedNonce}";alg="ed25519"${tagPart}`;
 
+  const cleanedHeaders: Record<string, string> = {};
+  if (req.headers) {
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (k.toLowerCase() !== 'content-digest') {
+        cleanedHeaders[k] = v;
+      }
+    }
+  }
+  cleanedHeaders['Content-Digest'] = contentDigest;
+
   const reqWithDigest: SignableHttpRequestInput = {
     method: req.method,
     targetUri: req.targetUri,
     body: req.body,
-    headers: { ...(req.headers ?? {}), 'Content-Digest': contentDigest },
+    headers: cleanedHeaders,
   };
   const baseRes = buildRfc9421SignatureBase(reqWithDigest, covered, paramsTail);
   if (!baseRes.ok) return err(baseRes.error);
@@ -461,8 +471,13 @@ export async function verifyRequest(
     if (parsedInput.tag !== undefined) {
       return fail('invalid');
     }
-  } else if (parsedInput.tag !== undefined && parsedInput.tag !== RELAY_REQUEST_TAG) {
-    return fail('invalid');
+  } else {
+    if (parsedInput.tag !== undefined && parsedInput.tag !== RELAY_REQUEST_TAG) {
+      return fail('invalid');
+    }
+    if (parsedInput.tag === RELAY_REQUEST_TAG && parsedInput.expires === undefined) {
+      return fail('invalid', { reason: 'missing_expires' });
+    }
   }
 
   // Validate created & expires windows
@@ -510,8 +525,13 @@ export async function verifyRequest(
   if (parsedInput.tag === RELAY_REQUEST_TAG && resolvedKey.kind !== 'device') {
     return fail('invalid', { reason: 'tag_key_mismatch' });
   }
-  if (parsedInput.tag === undefined && resolvedKey.kind === 'device') {
-    return fail('invalid', { reason: 'missing_device_tag' });
+  if (resolvedKey.kind === 'device') {
+    if (parsedInput.tag !== RELAY_REQUEST_TAG) {
+      return fail('invalid', { reason: 'missing_device_tag' });
+    }
+    if (parsedInput.expires === undefined) {
+      return fail('invalid', { reason: 'missing_expires' });
+    }
   }
 
   // Rebuild signature base & verify Ed25519 signature BEFORE recording nonce
@@ -546,38 +566,155 @@ export async function verifyRequest(
 export interface InMemoryNonceStoreOptions {
   readonly ttlMs?: number;
   readonly maxEntries?: number;
+  readonly maxEntriesPerKey?: number;
+}
+
+interface NonceHeapItem {
+  readonly exp: number;
+  readonly keyid: string;
+  readonly nonce: string;
 }
 
 export function createInMemoryNonceStore(options: InMemoryNonceStoreOptions = {}): NonceStore {
   const ttlMs = options.ttlMs ?? NONCE_TTL_SEC * 1000;
   const maxEntries = options.maxEntries ?? 10_000;
-  const entries = new Map<string, number>();
+  const maxEntriesPerKey = options.maxEntriesPerKey;
+  const byKey = new Map<string, Map<string, number>>();
+  const heap: NonceHeapItem[] = [];
+  let totalEntries = 0;
+
+  const pushHeap = (item: NonceHeapItem): void => {
+    let i = heap.length;
+    heap.push(item);
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (heap[parent]!.exp <= item.exp) break;
+      heap[i] = heap[parent]!;
+      i = parent;
+    }
+    heap[i] = item;
+  };
+
+  const popHeap = (): NonceHeapItem | undefined => {
+    const n = heap.length;
+    if (n === 0) return undefined;
+    const min = heap[0]!;
+    const last = heap.pop()!;
+    if (n > 1) {
+      let i = 0;
+      const half = (n - 1) >> 1;
+      while (i < half) {
+        let child = (i << 1) + 1;
+        const right = child + 1;
+        if (right < n - 1 && heap[right]!.exp < heap[child]!.exp) child = right;
+        if (last.exp <= heap[child]!.exp) break;
+        heap[i] = heap[child]!;
+        i = child;
+      }
+      heap[i] = last;
+    }
+    return min;
+  };
+
+  const compactHeap = (): void => {
+    heap.length = 0;
+    for (const [k, bucket] of byKey) {
+      for (const [nonce, exp] of bucket) {
+        heap.push({ exp, keyid: k, nonce });
+      }
+    }
+    for (let i = (heap.length >> 1) - 1; i >= 0; i--) {
+      let idx = i;
+      const item = heap[idx]!;
+      const half = heap.length >> 1;
+      while (idx < half) {
+        let child = (idx << 1) + 1;
+        const right = child + 1;
+        if (right < heap.length && heap[right]!.exp < heap[child]!.exp) child = right;
+        if (item.exp <= heap[child]!.exp) break;
+        heap[idx] = heap[child]!;
+        idx = child;
+      }
+      heap[idx] = item;
+    }
+  };
 
   const pruneExpired = (nowMs: number): void => {
-    for (const [k, exp] of entries) {
-      if (exp <= nowMs) entries.delete(k);
+    while (heap.length > 0 && heap[0]!.exp <= nowMs) {
+      const top = popHeap()!;
+      const bucket = byKey.get(top.keyid);
+      if (bucket && bucket.get(top.nonce) === top.exp) {
+        bucket.delete(top.nonce);
+        totalEntries--;
+        if (bucket.size === 0) byKey.delete(top.keyid);
+      }
+    }
+    if (heap.length > Math.max(maxEntries * 2, 1024)) {
+      compactHeap();
     }
   };
 
   return {
     checkAndInsert(keyid: string, nonce: string, nowMs: number, expiresAtMs?: number): boolean {
-      const compositeKey = `${keyid.length}:${keyid}:${nonce}`;
-      const existingExp = entries.get(compositeKey);
+      let bucket = byKey.get(keyid);
+      const existingExp = bucket?.get(nonce);
       if (existingExp !== undefined) {
         if (existingExp > nowMs) {
           return false;
         }
-        entries.delete(compositeKey);
-      }
-      if (entries.size >= maxEntries) {
-        pruneExpired(nowMs);
-        if (entries.size >= maxEntries) {
-          const oldest = entries.keys().next().value;
-          if (oldest !== undefined) entries.delete(oldest);
+        bucket!.delete(nonce);
+        totalEntries--;
+        if (bucket!.size === 0) {
+          byKey.delete(keyid);
+          bucket = undefined;
         }
       }
+
+      if (maxEntriesPerKey !== undefined && bucket && bucket.size >= maxEntriesPerKey) {
+        pruneExpired(nowMs);
+        bucket = byKey.get(keyid);
+        if (bucket && bucket.size >= maxEntriesPerKey) {
+          return false;
+        }
+      }
+
+      if (totalEntries >= maxEntries) {
+        pruneExpired(nowMs);
+        bucket = byKey.get(keyid);
+        if (totalEntries >= maxEntries) {
+          let largestKey: string | undefined;
+          let largestBucket: Map<string, number> | undefined;
+          for (const [k, b] of byKey) {
+            if (!largestBucket || b.size > largestBucket.size) {
+              largestKey = k;
+              largestBucket = b;
+            }
+          }
+          const fairShare = Math.max(1, Math.floor(maxEntries / Math.max(2, byKey.size)));
+          if (
+            !largestBucket ||
+            largestKey === undefined ||
+            largestKey === keyid ||
+            largestBucket.size <= fairShare
+          ) {
+            return false;
+          }
+          const oldestNonce = largestBucket.keys().next().value;
+          if (oldestNonce === undefined) return false;
+          largestBucket.delete(oldestNonce);
+          totalEntries--;
+          if (largestBucket.size === 0) byKey.delete(largestKey);
+        }
+      }
+
+      if (!bucket) {
+        bucket = new Map<string, number>();
+        byKey.set(keyid, bucket);
+      }
       const nextExp = expiresAtMs ?? nowMs + ttlMs;
-      entries.set(compositeKey, nextExp);
+      bucket.set(nonce, nextExp);
+      totalEntries++;
+      pushHeap({ exp: nextExp, keyid, nonce });
       return true;
     },
   };

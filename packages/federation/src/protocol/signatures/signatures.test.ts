@@ -1,12 +1,17 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import { createLogger, createMetricsRegistry, createRingBufferSink, createSystemClock, unwrap } from '@classrup/kernel';
 import {
+  ED25519_ORDER,
   decodeBase64url,
   ed25519GetPublicKey,
   ed25519Sign,
+  ed25519VerifyStrict,
+  ed25519VerifyStrictAsync,
   encodeBase64url,
   sha256,
   sha256Base64url,
@@ -147,18 +152,33 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
     }
   });
 
-  it('TEST-PS-085-09.T02 verifies RFC 8032 section 7.1 sign and verify vectors with 32-byte keys and 64-byte signatures', () => {
+  it('TEST-PS-085-09.T02 verifies RFC 8032 section 7.1 sign and verify vectors with 32-byte keys and 64-byte signatures', async () => {
     for (const v of rfc8032.vectors) {
       const sk = hexToBytes(v.secretKey);
       const pk = hexToBytes(v.publicKey);
       const msg = hexToBytes(v.messageHex);
       expect(sk.length).toBe(32);
       expect(pk.length).toBe(32);
-      const sig = unwrap(signProtocolEnvelope(makeDraft({ payload: { msgHex: v.messageHex } }), sk));
-      expect(decodeBase64url(sig.sig, 64).length).toBe(64);
-      const rawSig = ed25519Sign(msg, sk);
+
+      const rawSig = federationCryptoOps.ed25519Sign(msg, sk);
       expect(bytesToHex(rawSig)).toBe(v.signature);
       expect(rawSig.length).toBe(64);
+      expect(federationCryptoOps.ed25519VerifyStrict(rawSig, msg, pk)).toBe(true);
+      expect(await federationCryptoOps.ed25519VerifyStrictAsync(rawSig, msg, pk)).toBe(true);
+
+      const author = unwrap(didKeyEncode(pk));
+      const env = unwrap(signProtocolEnvelope(makeDraft({ author, payload: { msgHex: v.messageHex } }), sk));
+      expect(decodeBase64url(env.sig, 64).length).toBe(64);
+      expect(verifyProtocolEnvelope(env).ok).toBe(true);
+      expect((await verifyProtocolEnvelopeAsync(env)).ok).toBe(true);
+    }
+
+    for (const mv of rfc8032.malleableVectors) {
+      const sig = hexToBytes(mv.signature);
+      const msg = hexToBytes(mv.messageHex);
+      const pk = hexToBytes(mv.publicKey);
+      expect(federationCryptoOps.ed25519VerifyStrict(sig, msg, pk)).toBe(false);
+      expect(await federationCryptoOps.ed25519VerifyStrictAsync(sig, msg, pk)).toBe(false);
     }
   });
 
@@ -241,8 +261,28 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
 
     const baseJson = JSON.stringify(unwrap(signProtocolEnvelope(makeDraft({ payload: { pad: '' } }), rootSeed)));
     const padLen = MAX_PROTOCOL_ENVELOPE_BYTES + 1 - new TextEncoder().encode(baseJson).length;
-    const hugeJson = JSON.stringify(unwrap(signProtocolEnvelope(makeDraft({ payload: { pad: 'a'.repeat(padLen) } }), rootSeed)));
+    const hugeJson = baseJson.replace('"pad":""', `"pad":"${'a'.repeat(padLen)}"`);
     expect(new TextEncoder().encode(hugeJson).length).toBe(262145);
+
+    // LOW-2: signProtocolEnvelope must enforce MAX_PROTOCOL_ENVELOPE_BYTES on the final signed envelope including sig,
+    // and validate draft type/createdAt/seq/prev at sign time.
+    const baseSigned = unwrap(signProtocolEnvelope(makeDraft({ payload: { pad: '' } }), rootSeed));
+    const exactOverWithSigLen = MAX_PROTOCOL_ENVELOPE_BYTES + 1 - new TextEncoder().encode(JSON.stringify(baseSigned)).length;
+    const signTooBig = signProtocolEnvelope(makeDraft({ payload: { pad: 'a'.repeat(exactOverWithSigLen) } }), rootSeed);
+    expect(signTooBig.ok).toBe(false);
+    if (!signTooBig.ok) expect(signTooBig.error.code).toBe('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE');
+
+    for (const badDraft of [
+      makeDraft({ type: '' }),
+      makeDraft({ createdAt: 'not-a-timestamp' }),
+      makeDraft({ seq: 0 }),
+      makeDraft({ seq: 1.5 }),
+      makeDraft({ prev: 123 as never }),
+    ]) {
+      const badSign = signProtocolEnvelope(badDraft, rootSeed);
+      expect(badSign.ok).toBe(false);
+      if (!badSign.ok) expect(badSign.error.code).toBe('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE');
+    }
 
     let nested = '1';
     for (let i = 0; i < 32; i++) nested = `{"k":${nested}}`;
@@ -517,10 +557,55 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
     expect(prom).toContain('classrup_federation_signature_verify_duration_ms');
   });
 
-  it('TEST-PS-085-09.T13 verifies every PS-085 requirement in module.spec.yaml maps to a test ID', () => {
+  it('TEST-PS-085-09.T13 verifies every PS-085 requirement in module.spec.yaml maps to a test ID and fixtures exist', () => {
+    const specRaw = readFileSync(join(ROOT, '11_Federation/01_protocol/mod_signatures/module.spec.yaml'), 'utf8');
+    const specDoc = parseYaml(specRaw) as {
+      id: string;
+      processes: Record<string, { requirements?: string[]; tests?: string[] }>;
+    };
+    expect(specDoc.id).toBe('F11.S01.M03');
+
     const testSrc = readFileSync(join(FED_SIG_DIR, 'signatures.test.ts'), 'utf8');
-    for (let n = 1; n <= 23; n++) {
-      expect(testSrc).toContain(`TEST-PS-085-09.T${String(n).padStart(2, '0')}`);
+    const presentIds = new Set<string>();
+    for (const m of testSrc.matchAll(/TEST-PS-085-09\.T\d\d/g)) presentIds.add(m[0]);
+
+    const processKeys: [string, string][] = [
+      ['01', 'domain_schema'],
+      ['02', 'validation_rules'],
+      ['03', 'workflow_state_machine'],
+      ['04', 'commands_queries_events'],
+      ['05', 'authorization_capabilities'],
+      ['06', 'failure_recovery_idempotency'],
+      ['07', 'privacy_retention_abuse'],
+      ['08', 'observability_performance'],
+      ['09', 'contract_and_acceptance_tests'],
+      ['10', 'import_export_backup_rollback'],
+    ];
+
+    const testDefs = (specDoc.processes['contract_and_acceptance_tests']?.tests ?? []).map((row) =>
+      row.split('|').map((s) => s.trim()),
+    );
+    let totalReqs = 0;
+    for (const [pp, key] of processKeys) {
+      const reqs = specDoc.processes[key]?.requirements ?? [];
+      for (let i = 0; i < reqs.length; i++) {
+        totalReqs++;
+        const localReq = `${pp}.R${String(i + 1).padStart(2, '0')}`;
+        const mapped = testDefs
+          .filter(([, , cov]) => (cov ?? '').split(',').map((s) => s.trim()).includes(localReq))
+          .map(([tid]) => `TEST-PS-085-09.${tid}`);
+        expect(mapped.length, `Unmapped PS-085 requirement ${localReq}`).toBeGreaterThan(0);
+        for (const tid of mapped) {
+          expect(presentIds.has(tid), `Missing test case ${tid} for ${localReq}`).toBe(true);
+        }
+      }
+    }
+    expect(totalReqs).toBe(38);
+
+    for (const f of ['rfc8785.json', 'rfc8032.json', 'rfc9421.json', 'envelope-golden.json']) {
+      const p = join(ROOT, 'tests/fixtures/federation', f);
+      expect(existsSync(p), `Missing fixture ${f}`).toBe(true);
+      expect(readFileSync(p, 'utf8').length).toBeGreaterThan(10);
     }
   });
 
@@ -670,17 +755,32 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
     }
   });
 
-  it('TEST-PS-085-09.T21 enforces ext.crit understood check, preserves unknown non-critical ext byte-exact, and enforces 4096-byte & 16-crit limits before hashing', () => {
+  it('TEST-PS-085-09.T21 enforces ext.crit understood check, preserves unknown non-critical ext byte-exact, and enforces 4096-byte & 16-crit limits before hashing', async () => {
     expect(MAX_EXT_BYTES).toBe(4096);
     expect(MAX_CRIT_ITEMS).toBe(16);
 
-    // 1. ext.crit naming unknown member -> VALIDATION_FAILED
+    // 1. ext.crit naming unknown member -> VALIDATION_FAILED (even when passed as STRICT_PARSED_ENVELOPE with omitted understoodExt: HIGH-2)
     const withCrit = unwrap(signProtocolEnvelope(makeDraft({ ext: { stream: 'pub', crit: ['escrowRef'], escrowRef: 'e1' } }), rootSeed));
     const critFail = verifyProtocolEnvelope(JSON.stringify(withCrit), { understoodExt: [] });
     expect(critFail.ok).toBe(false);
     if (!critFail.ok) expect(critFail.error.code).toBe('VALIDATION_FAILED');
+
+    const omitSync = verifyProtocolEnvelope(withCrit);
+    expect(omitSync.ok).toBe(false);
+    if (!omitSync.ok) expect(omitSync.error.code).toBe('VALIDATION_FAILED');
+
+    const omitAsync = await verifyProtocolEnvelopeAsync(withCrit);
+    expect(omitAsync.ok).toBe(false);
+    if (!omitAsync.ok) expect(omitAsync.error.code).toBe('VALIDATION_FAILED');
+
+    const parsedByFirstReader = unwrap(parseStrict(JSON.stringify(withCrit), { understoodExt: ['escrowRef'] }));
+    const verifyWithoutUnderstood = verifyProtocolEnvelope(parsedByFirstReader);
+    expect(verifyWithoutUnderstood.ok).toBe(false);
+    if (!verifyWithoutUnderstood.ok) expect(verifyWithoutUnderstood.error.code).toBe('VALIDATION_FAILED');
+
     // Passes when understood
     expect(verifyProtocolEnvelope(JSON.stringify(withCrit), { understoodExt: ['escrowRef'] }).ok).toBe(true);
+    expect(verifyProtocolEnvelope(withCrit, { understoodExt: ['escrowRef'] }).ok).toBe(true);
 
     // 2. Unknown non-critical member preserved byte-exact with identical cid and signature
     const withNonCrit = unwrap(signProtocolEnvelope(makeDraft({ ext: { stream: 'pub', customExtra: { z: 1, a: 'keep' } } }), rootSeed));
@@ -728,6 +828,25 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
     const v300 = await verifyRequest({ ...req, headers: h300 }, resolveKey, createInMemoryNonceStore(), FIXED_NOW_MS, { profile: 'device' });
     expect(v300.ok).toBe(true);
 
+    // LOW-3: signRequest strips pre-existing case-insensitive content-digest before signing
+    const hStrip = unwrap(
+      signRequest(
+        { ...req, headers: { 'content-digest': 'sha-256=:stale:', 'x-trace': '1' } },
+        devSeed,
+        devDid,
+        'n-strip',
+        FIXED_NOW_MS,
+        { profile: 'device' },
+      ),
+    );
+    const vStrip = await verifyRequest(
+      { ...req, headers: { 'x-trace': '1', ...hStrip } },
+      resolveKey,
+      createInMemoryNonceStore(),
+      FIXED_NOW_MS,
+    );
+    expect(vStrip.ok).toBe(true);
+
     // 2. expires = created + 301 rejected
     expect(signRequest(req, devSeed, devDid, 'n-301', FIXED_NOW_MS, { profile: 'device', expiresInSec: 301 }).ok).toBe(false);
     const createdSec = Math.floor(FIXED_NOW_MS / 1000);
@@ -744,6 +863,19 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
     );
     expect(v301.ok).toBe(false);
     if (!v301.ok) expect(v301.error.code).toBe('FEDERATION_REQUEST_SIGNATURE_INVALID');
+
+    // MEDIUM-2: device request omitting expires is rejected even when options.profile is omitted
+    const noExpDevParams = `("@method" "@target-uri" "content-digest");created=${createdSec};keyid="${devDid}";nonce="n-noexp";alg="ed25519";tag="${RELAY_REQUEST_TAG}"`;
+    const noExpDevBase = `"@method": POST\n"@target-uri": ${req.targetUri}\n"content-digest": ${digest}\n"@signature-params": ${noExpDevParams}`;
+    const noExpDevSig = btoa(String.fromCharCode(...ed25519Sign(new TextEncoder().encode(noExpDevBase), devSeed)));
+    const vNoExpOmittedProfile = await verifyRequest(
+      { ...req, headers: { 'Content-Digest': digest, 'Signature-Input': `sig1=${noExpDevParams}`, Signature: `sig1=:${noExpDevSig}:` } },
+      resolveKey,
+      createInMemoryNonceStore(),
+      FIXED_NOW_MS,
+    );
+    expect(vNoExpOmittedProfile.ok).toBe(false);
+    if (!vNoExpOmittedProfile.ok) expect(vNoExpOmittedProfile.error.code).toBe('FEDERATION_REQUEST_SIGNATURE_INVALID');
 
     // 3. Missing tag on device request rejected
     const noTagParams = `("@method" "@target-uri" "content-digest");created=${createdSec};expires=${createdSec + 300};keyid="${devDid}";nonce="n-notag";alg="ed25519"`;
@@ -772,7 +904,7 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
     if (vRelay.ok) expect(vRelay.value).toEqual({ keyid: 'relay:a#k1', kind: 'peer_relay' });
   });
 
-  it('TEST-PS-085-09.T23 confirms F16.S02.M03 and signing modules own no JCS/Ed25519/did:key implementations and rejects small-order public keys', () => {
+  it('TEST-PS-085-09.T23 confirms F16.S02.M03 and signing modules own no JCS/Ed25519/did:key implementations and rejects small-order/mixed-order keys identically sync & async', async () => {
     for (const f of readdirSync(SEC_SIG_DIR).filter((x) => x.endsWith('.ts') && !x.endsWith('.test.ts'))) {
       const src = readFileSync(join(SEC_SIG_DIR, f), 'utf8');
       expect(src).not.toMatch(/@noble\/|from\s+['"]canonicalize['"]|\.\.\/primitives/);
@@ -788,10 +920,59 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
       const draft = makeDraft({ author: smallDid });
       const unsigned = { ...draft, cid: unwrap(cidOf(draft)) };
       const fakeSig = encodeBase64url(new Uint8Array([1, ...new Uint8Array(63)]));
-      const res = verifyProtocolEnvelope(JSON.stringify({ ...unsigned, sig: fakeSig }));
-      expect(res.ok).toBe(false);
-      if (!res.ok) expect(res.error.code).toBe('FED_SIGNATURE_INVALID');
+      const wire = JSON.stringify({ ...unsigned, sig: fakeSig });
+      const resSync = verifyProtocolEnvelope(wire);
+      const resAsync = await verifyProtocolEnvelopeAsync(wire);
+      expect(resSync.ok).toBe(false);
+      expect(resAsync.ok).toBe(false);
+      if (!resSync.ok) expect(resSync.error.code).toBe('FED_SIGNATURE_INVALID');
+      if (!resAsync.ok) expect(resAsync.error.code).toBe('FED_SIGNATURE_INVALID');
     }
+
+    // HIGH-1 sync vs async envelope parity for small-order R = T2 on prime-order rootDid and mixed-order A = P + T8
+    const decodeScalarLE = (bytes: Uint8Array): bigint => {
+      let s = 0n;
+      for (let i = bytes.length - 1; i >= 0; i--) s = (s << 8n) | BigInt(bytes[i] ?? 0);
+      return s;
+    };
+    const encodeScalarLE = (v: bigint): Uint8Array => {
+      const out = new Uint8Array(32);
+      let t = v;
+      for (let i = 0; i < 32; i++) {
+        out[i] = Number(t & 0xffn);
+        t >>= 8n;
+      }
+      return out;
+    };
+    const rootHash = createHash('sha512').update(rootSeed).digest().subarray(0, 32);
+    rootHash[0] = (rootHash[0] ?? 0) & 248;
+    rootHash[31] = ((rootHash[31] ?? 0) & 127) | 64;
+    const rootScalar = decodeScalarLE(rootHash);
+    const rootPub = ed25519GetPublicKey(rootSeed);
+
+    const T2 = hexToBytes('ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f');
+    const rootDraft = makeDraft({ author: rootDid });
+    const rootCid = unwrap(cidOf(rootDraft));
+    const rootSignedBytes = canonicalize({ ...rootDraft, cid: rootCid });
+    const kT2 = decodeScalarLE(
+      createHash('sha512').update(new Uint8Array([...T2, ...rootPub, ...rootSignedBytes])).digest(),
+    ) % ED25519_ORDER;
+    const sT2 = (kT2 * rootScalar) % ED25519_ORDER;
+    const sigT2 = encodeBase64url(new Uint8Array([...T2, ...encodeScalarLE(sT2)]));
+    const wireT2 = JSON.stringify({ ...rootDraft, cid: rootCid, sig: sigT2 });
+    expect(verifyProtocolEnvelope(wireT2).ok).toBe(false);
+    expect((await verifyProtocolEnvelopeAsync(wireT2)).ok).toBe(false);
+
+    // Mixed-order A = P + T8 (with deterministic P from rootSeed)
+    const aMixedPub = hexToBytes('b502ff3d92e31d8190b4aa4ea0414005167fad089c4de9dac8a2fc850fed4f58');
+    const aMixedDid = unwrap(didKeyEncode(aMixedPub));
+    const mixedDraft = makeDraft({ author: aMixedDid });
+    const mixedCid = unwrap(cidOf(mixedDraft));
+    const mixedSignedBytes = canonicalize({ ...mixedDraft, cid: mixedCid });
+    const sigFromRoot = ed25519Sign(mixedSignedBytes, rootSeed);
+    const wireMixed = JSON.stringify({ ...mixedDraft, cid: mixedCid, sig: encodeBase64url(sigFromRoot) });
+    expect(verifyProtocolEnvelope(wireMixed).ok).toBe(false);
+    expect((await verifyProtocolEnvelopeAsync(wireMixed)).ok).toBe(false);
   });
 
   it('TEST-PS-130-09.T16 device-to-relay request verifies in F11.S01.M03, expires+301 is refused, and request body presented to F16 verify returns SECURITY_SIGNATURE_INVALID', async () => {
@@ -820,7 +1001,7 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
     expect(secRes.reason).toBe('SECURITY_SIGNATURE_INVALID');
   });
 
-  it('fuzzes malformed RFC 9421 headers and NonceStore replay stress with fast-check', async () => {
+  it('fuzzes malformed RFC 9421 headers and enforces NonceStore cross-key replay protection (MEDIUM-1)', async () => {
     const devPub = ed25519GetPublicKey(devSeed);
     const resolveKey = (k: string) => (k === devDid ? { publicKey: devPub, kind: 'device' as const } : null);
     const req = { method: 'POST', targetUri: 'https://relay-a.example/fed/v1/inbox', body: '{"ok":true}' };
@@ -839,6 +1020,24 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
       }),
       { numRuns: 200, seed: 20261213 },
     );
+
+    // MEDIUM-1: attacker flooding one keyid cannot evict an unexpired victim (keyid, nonce)
+    const isolatedStore = createInMemoryNonceStore({ ttlMs: 600_000, maxEntries: 100 });
+    expect(isolatedStore.checkAndInsert('victim-key', 'victim-nonce-1', FIXED_NOW_MS, FIXED_NOW_MS + 600_000)).toBe(true);
+    for (let i = 0; i < 200; i++) {
+      isolatedStore.checkAndInsert('attacker-key', `atk-${i}`, FIXED_NOW_MS + i, FIXED_NOW_MS + i + 600_000);
+    }
+    expect(isolatedStore.checkAndInsert('victim-key', 'victim-nonce-1', FIXED_NOW_MS + 300_000, FIXED_NOW_MS + 900_000)).toBe(false);
+    expect(isolatedStore.checkAndInsert('victim-key', 'victim-nonce-2', FIXED_NOW_MS + 300_000, FIXED_NOW_MS + 900_000)).toBe(true);
+    expect(isolatedStore.checkAndInsert('victim-key', 'victim-nonce-2', FIXED_NOW_MS + 300_001, FIXED_NOW_MS + 900_001)).toBe(false);
+
+    // Performance at 10,000 live entries (no O(N^2) expiry scan)
+    const bigStore = createInMemoryNonceStore({ ttlMs: 600_000, maxEntries: 10_000 });
+    const tBigStart = performance.now();
+    for (let i = 0; i < 10_500; i++) {
+      bigStore.checkAndInsert(`k-${i % 20}`, `n-${i}`, FIXED_NOW_MS, FIXED_NOW_MS + 600_000);
+    }
+    expect(performance.now() - tBigStart).toBeLessThan(200);
 
     // NonceStore stress across expiry windows
     const store = createInMemoryNonceStore({ ttlMs: 600_000, maxEntries: 500 });

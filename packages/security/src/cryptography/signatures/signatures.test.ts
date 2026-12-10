@@ -1,13 +1,16 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import { createLogger, createMetricsRegistry, createRingBufferSink, createSystemClock, unwrap } from '@classrup/kernel';
 import {
   decodeBase64url,
   didFromPublicKey,
   ed25519GetPublicKey,
   ed25519Sign,
+  ed25519VerifyStrict,
+  ed25519VerifyStrictAsync,
   encodeBase64url,
   jcs,
   sha256,
@@ -153,17 +156,33 @@ describe('F16.S02.M03 Domain-Separated Signature Envelopes & Prefix Inventory (P
   });
 
   it('TEST-PS-130-09.T02 enforces strict RFC 8032 verification and rejects malleable S and small-order keys with SECURITY_SIGNATURE_INVALID', async () => {
-    // RFC 8032 vectors pass through F11.S01.M03 primitive; verify rejects malleable S and small-order keys
+    // 1. All RFC 8032 section 7.1 vectors and malleable vectors pass/fail through the shared primitive
+    for (const v of rfc8032.vectors) {
+      const sk = hexToBytes(v.secretKey);
+      const pk = hexToBytes(v.publicKey);
+      const msg = hexToBytes(v.messageHex);
+      const sig = ed25519Sign(msg, sk);
+      expect(sig).toEqual(hexToBytes(v.signature));
+      expect(ed25519VerifyStrict(sig, msg, pk)).toBe(true);
+      expect(await ed25519VerifyStrictAsync(sig, msg, pk)).toBe(true);
+    }
+    for (const mv of rfc8032.malleableVectors) {
+      const sig = hexToBytes(mv.signature);
+      const msg = hexToBytes(mv.messageHex);
+      const pk = hexToBytes(mv.publicKey);
+      expect(ed25519VerifyStrict(sig, msg, pk)).toBe(false);
+      expect(await ed25519VerifyStrictAsync(sig, msg, pk)).toBe(false);
+    }
+
+    // 2. Replace S with S + L on signed security envelope header
     const { handle, pub, kid } = makeHandle(golden.keys.device.seedHex, 'device');
     const payload = consentPayload(4);
     const signed = unwrap(await sign('classrup/consent/v1', payload, handle, { inline: true, signedAt: FIXED_NOW_ISO }));
 
-    // Replace S with S + L (where possible) or test RFC 8032 malleable vector / S >= L
     const L = 2n ** 252n + 27742317777372353535851937790883648493n;
     const rawSig = decodeBase64url(signed.sig, 64);
     let sVal = 0n;
     for (let i = 31; i >= 0; i--) sVal = (sVal << 8n) | BigInt(rawSig[32 + i] ?? 0);
-    // Construct non-canonical S = L (or S + L if < 2^256)
     const nonCanon = sVal + L < 1n << 256n ? sVal + L : L;
     const malSig = rawSig.slice();
     let t = nonCanon;
@@ -182,11 +201,14 @@ describe('F16.S02.M03 Domain-Separated Signature Envelopes & Prefix Inventory (P
     expect(malRes.accepted).toBe(false);
     expect(malRes.reason).toBe('SECURITY_SIGNATURE_INVALID');
 
-    // Small-order public keys must be rejected with SECURITY_SIGNATURE_INVALID
+    // 3. Small-order public keys must be rejected even with forged (R=(0,1), S=0) matching header & kid
+    const zeroOrderSigBytes = new Uint8Array(64);
+    zeroOrderSigBytes[0] = 1; // R = (0, 1), S = 0 satisfies [8][S]B == [8]R + [8][k]A for all 8-torsion A
+    const zeroOrderSig = encodeBase64url(zeroOrderSigBytes);
     for (const smallHex of rfc8032.smallOrderPublicKeys) {
       const smallPub = hexToBytes(smallHex);
       const smallKid = sha256Base64url(smallPub);
-      const smallEnv = { ...signed, kid: smallKid };
+      const smallEnv = { ...signed, kid: smallKid, sig: zeroOrderSig };
       const smallRes = await verify(
         smallEnv,
         { expectedContext: 'classrup/consent/v1' },
@@ -409,8 +431,8 @@ describe('F16.S02.M03 Domain-Separated Signature Envelopes & Prefix Inventory (P
     if (!roleRefused.ok) expect(roleRefused.error.code).toBe('SECURITY_CONTEXT_MISMATCH');
   });
 
-  it('TEST-PS-130-09.T08 handles missing, throwing, or late keyStatus and hostile envelope bytes without throwing', async () => {
-    const { handle, kid } = makeHandle(golden.keys.device.seedHex, 'device');
+  it('TEST-PS-130-09.T08 handles missing, throwing, or late keyStatus and hostile envelope/expectation inputs without throwing', async () => {
+    const { handle, pub, kid } = makeHandle(golden.keys.device.seedHex, 'device');
     const signed = unwrap(await sign('classrup/consent/v1', consentPayload(4), handle, { inline: true, signedAt: FIXED_NOW_ISO }));
 
     for (const badStatus of [
@@ -438,6 +460,24 @@ describe('F16.S02.M03 Domain-Separated Signature Envelopes & Prefix Inventory (P
       const res = await verify(hostile, { expectedContext: 'classrup/consent/v1' }, undefined, undefined, { now: FIXED_NOW_MS });
       expect(res.accepted).toBe(false);
     }
+
+    // MEDIUM-3: NaN / Infinity now in sign() returns VALIDATION_FAILED without throwing RangeError
+    const nanNowSign = await sign('classrup/consent/v1', consentPayload(4), handle, { now: Number.NaN });
+    expect(nanNowSign.ok).toBe(false);
+    if (!nanNowSign.ok) expect(nanNowSign.error.code).toBe('VALIDATION_FAILED');
+
+    // MEDIUM-3: null/invalid expectations passed to verify() never throws TypeError
+    for (const badExp of [null, undefined, {}, { expectedContext: 42 }]) {
+      const expRes = await verify(signed, badExp as never, activeStatus(pub, kid), undefined, { now: FIXED_NOW_MS });
+      expect(expRes.accepted).toBe(false);
+      expect(expRes.reason).toBe('SECURITY_CONTEXT_MISMATCH');
+    }
+
+    // MEDIUM-3: raw string envelope exceeding > 80 KiB returns PAYLOAD_TOO_LARGE
+    const hugeRawEnv = JSON.stringify({ ...signed, payload: { ...consentPayload(4), pad: 'a'.repeat(85 * 1024) } });
+    const hugeRawRes = await verify(hugeRawEnv, { expectedContext: 'classrup/consent/v1' }, activeStatus(pub, kid), undefined, { now: FIXED_NOW_MS });
+    expect(hugeRawRes.accepted).toBe(false);
+    expect(hugeRawRes.reason).toBe('PAYLOAD_TOO_LARGE');
   });
 
   it('TEST-PS-130-09.T09 signs deterministically and verifies stored consent envelopes without side effects', async () => {
@@ -524,16 +564,59 @@ describe('F16.S02.M03 Domain-Separated Signature Envelopes & Prefix Inventory (P
     expect(JSON.stringify(logLine)).not.toContain(signed.sig);
   });
 
-  it('TEST-PS-130-09.T12 verifies every PS-130 requirement in module.spec.yaml maps to a test ID', () => {
-    const specText = readFileSync(join(ROOT, '16_Security/02_cryptography/mod_signatures/module.spec.yaml'), 'utf8');
-    const testSrc = readFileSync(join(SIGNATURES_DIR, 'signatures.test.ts'), 'utf8');
-    // Check T01..T20 excluding T16 (cross-package contract tested in federation) are all present here
-    for (let n = 1; n <= 20; n++) {
-      if (n === 16) continue;
-      const tid = `TEST-PS-130-09.T${String(n).padStart(2, '0')}`;
-      expect(testSrc).toContain(tid);
+  it('TEST-PS-130-09.T12 verifies every PS-130 requirement in module.spec.yaml maps to a test ID and fixtures exist', () => {
+    const specRaw = readFileSync(join(ROOT, '16_Security/02_cryptography/mod_signatures/module.spec.yaml'), 'utf8');
+    const specDoc = parseYaml(specRaw) as {
+      id: string;
+      processes: Record<string, { requirements?: string[]; tests?: string[] }>;
+    };
+    expect(specDoc.id).toBe('F16.S02.M03');
+
+    const localSrc = readFileSync(join(SIGNATURES_DIR, 'signatures.test.ts'), 'utf8');
+    const fedSrc = readFileSync(join(ROOT, 'packages/federation/src/protocol/signatures/signatures.test.ts'), 'utf8');
+    const combinedTestIds = new Set<string>();
+    for (const src of [localSrc, fedSrc]) {
+      for (const m of src.matchAll(/TEST-PS-130-09\.T\d\d/g)) combinedTestIds.add(m[0]);
     }
-    expect(specText).toContain('id: F16.S02.M03');
+
+    const processKeys: [string, string][] = [
+      ['01', 'domain_schema'],
+      ['02', 'validation_rules'],
+      ['03', 'workflow_state_machine'],
+      ['04', 'commands_queries_events'],
+      ['05', 'authorization_capabilities'],
+      ['06', 'failure_recovery_idempotency'],
+      ['07', 'privacy_retention_abuse'],
+      ['08', 'observability_performance'],
+      ['09', 'contract_and_acceptance_tests'],
+      ['10', 'import_export_backup_rollback'],
+    ];
+
+    const testDefs = (specDoc.processes['contract_and_acceptance_tests']?.tests ?? []).map((row) =>
+      row.split('|').map((s) => s.trim()),
+    );
+    let totalReqs = 0;
+    for (const [pp, key] of processKeys) {
+      const reqs = specDoc.processes[key]?.requirements ?? [];
+      for (let i = 0; i < reqs.length; i++) {
+        totalReqs++;
+        const localReq = `${pp}.R${String(i + 1).padStart(2, '0')}`;
+        const mapped = testDefs
+          .filter(([, , cov]) => (cov ?? '').split(',').map((s) => s.trim()).includes(localReq))
+          .map(([tid]) => `TEST-PS-130-09.${tid}`);
+        expect(mapped.length, `Unmapped PS-130 requirement ${localReq}`).toBeGreaterThan(0);
+        for (const tid of mapped) {
+          expect(combinedTestIds.has(tid), `Missing test case ${tid} for ${localReq}`).toBe(true);
+        }
+      }
+    }
+    expect(totalReqs).toBe(34);
+
+    for (const f of ['rfc8785.json', 'rfc8032.json', 'rfc9421.json', 'envelope-golden.json']) {
+      const p = join(ROOT, 'tests/fixtures/federation', f);
+      expect(existsSync(p), `Missing fixture ${f}`).toBe(true);
+      expect(readFileSync(p, 'utf8').length).toBeGreaterThan(10);
+    }
   });
 
   it('TEST-PS-130-09.T13 exports and re-verifies consents in a fresh vault holding no private keys and handles version downgrade', async () => {
@@ -582,8 +665,8 @@ describe('F16.S02.M03 Domain-Separated Signature Envelopes & Prefix Inventory (P
       expect(invPrefixes.has(p), `Missing prefix in inventory: ${p}`).toBe(true);
     }
 
-    // Proposed challenge without expiry is refused
-    const badChallenge: InventoryEntry = {
+    // Proposed challenge without expiry / without maxExpirySeconds / exceeding cap (LOW-1)
+    const baseChallenge: InventoryEntry = {
       id: 'bad-challenge',
       prefix: 'classrup-bad-challenge:v1',
       kind: 'challenge',
@@ -593,9 +676,34 @@ describe('F16.S02.M03 Domain-Separated Signature Envelopes & Prefix Inventory (P
       isChallengeOrRequest: true,
       audience: 'relayId',
       nonce: 'nonce',
-      // missing expiry!
     };
-    expect(findPrefixConflicts([...entries, badChallenge]).length).toBeGreaterThan(0);
+    expect(findPrefixConflicts([...entries, baseChallenge]).length).toBeGreaterThan(0);
+    expect(findPrefixConflicts([...entries, { ...baseChallenge, expiry: '120 s' }]).length).toBeGreaterThan(0);
+    expect(findPrefixConflicts([...entries, { ...baseChallenge, maxExpirySeconds: 60 }]).length).toBeGreaterThan(0);
+    expect(
+      findPrefixConflicts([
+        ...entries,
+        { ...baseChallenge, kind: 'raw_prefix', expiry: '180 s', maxExpirySeconds: 180 },
+      ]).length,
+    ).toBeGreaterThan(0);
+    expect(
+      findPrefixConflicts([
+        ...entries,
+        {
+          id: 'bad-req-expiry',
+          prefix: 'classrup/bad-request/v1',
+          kind: 'request',
+          owner: 'F11.S01.M03',
+          signer: 'device key',
+          leadingBytes: '"x-bad":',
+          isChallengeOrRequest: true,
+          audience: '@target-uri',
+          nonce: 'nonce',
+          expiry: '301 s',
+          maxExpirySeconds: 301,
+        },
+      ]).length,
+    ).toBeGreaterThan(0);
 
     // Proposed entry that prefixes an existing entry is refused
     const badPrefix: InventoryEntry = {

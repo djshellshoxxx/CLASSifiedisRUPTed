@@ -204,7 +204,11 @@ export function mutinyDefinitions(options: MutinyOptions) {
         if (all.value.nextCursor) return err(appError('PRECONDITION_FAILED'));
         const refreshed = [];
         for (const record of all.value.items) {
-          const state = await reconstructCoordination(record.data.state, true);
+          const reconstructed = await reconstructCoordination(record.data.state, true);
+          // Apply the monotonic consent deadline before consulting the matching graph.
+          // An expired proposal cannot commit and must release its holds even if the graph is unavailable.
+          const now = ctx.clock.now();
+          const state = evaluateCoordination(reconstructed, { revisionHash: reconstructed.proposal.revisionHash, checkedAt: now, feasible: false }, now);
           const report = await checkCommitFeasibility(ctx, state);
           const ownsHold = options.hasLocalReservation(ctx, state.proposal, ctx.actor.id);
           const checked = evaluateCoordination(state, { ...report, feasible: report.feasible && ownsHold }, ctx.clock.now());

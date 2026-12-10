@@ -44,7 +44,7 @@ interface Peer {
   readonly storage: Storage;
   restart(): Promise<void>;
 }
-async function scenario(size: number, failRelease: () => boolean = () => false, independentClocks = false, graphUnavailable: () => boolean = () => false) {
+async function scenario(size: number, failRelease: () => boolean = () => false, independentClocks = false, graphUnavailable: () => boolean = () => false, graphFeasible: () => boolean = () => true) {
   const clock = createFakeClock(NOW - HOUR);
   const sharedClock = clock;
   const factory = new IDBFactory();
@@ -73,7 +73,7 @@ async function scenario(size: number, failRelease: () => boolean = () => false, 
           ...publications.value.items.map(r => r.data.envelope).filter(e => e['type'] === 'classrup.bazaar.listing/v1' || e['type'] === 'classrup.alpha.tombstone/v1'),
           ...retained.value.items.flatMap(r => r.data.envelopes),
         ], wants.value.items.map(r => r.data.envelope), { now: clock.now(), localPrincipal: identity.principal, optedIn: true, includeUnknownIdentities: true });
-        return { revisionHash: proposal.revisionHash, checkedAt: clock.now(), feasible: proposal.snapshot.legs.every(leg => graph.edges.some(edge => canonicalJson(edge) === canonicalJson(leg))) };
+        return { revisionHash: proposal.revisionHash, checkedAt: clock.now(), feasible: graphFeasible() && proposal.snapshot.legs.every(leg => graph.edges.some(edge => canonicalJson(edge) === canonicalJson(leg))) };
       },
       releaseLocalReservations(ctx: CommandContext, subjectId: string) {
         const repo = ctx.tx.repo(inventoryHoldRepo);
@@ -247,6 +247,53 @@ describe('independent durable signed Mutiny verification', () => {
     await peer.must('mutiny.coordination.refresh', {});
     expect((await peer.record(subjectId))?.state).toEqual(saved);
     expect(graphAttempts).toBe(committedAttempts);
+  });
+
+  it('releases holds at consent timeout with complete evidence even when the graph is unavailable', async () => {
+    let graphUnavailable = false, failRelease = false, graphAttempts = 0, releaseAttempts = 0;
+    const f = await scenario(2, () => { releaseAttempts++; return failRelease; }, false, () => { graphAttempts++; return graphUnavailable; }, () => false);
+    const { reservations, holds } = await f.reserveAll();
+    await f.broadcast(reservations);
+    await f.broadcast(await f.consents());
+    const peer = f.peers[0]!;
+    const subjectId = f.proposal.snapshot.subjectId;
+    const before = (await peer.record(subjectId))!;
+    const readHold = () => peer.storage.read(tx => tx.records.get(peer.identity.principal, inventoryHoldRepo.type, holds[0]!));
+    expect(before.state.status).toBe('proposed');
+    expect(Object.keys(before.state.consentCids)).toHaveLength(2);
+    expect(Object.keys(before.state.reservationCids)).toHaveLength(2);
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    graphUnavailable = true;
+    const graphBefore = graphAttempts;
+    const notYetExpired = await peer.command('mutiny.coordination.refresh', {});
+    expect(notYetExpired.ok).toBe(false);
+    if (!notYetExpired.ok) expect(notYetExpired.error.code).toBe('VALIDATION_FAILED');
+    expect(graphAttempts).toBe(graphBefore + 1);
+    expect(await peer.record(subjectId)).toEqual(before);
+    f.clock.advance(HOUR);
+    const attempts = graphAttempts;
+    const releases = releaseAttempts;
+    failRelease = true;
+    const failed = await peer.command('mutiny.coordination.refresh', {});
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error.code).toBe('VALIDATION_FAILED');
+    expect(graphAttempts).toBe(attempts);
+    expect(releaseAttempts).toBe(releases + 1);
+    expect(await peer.record(subjectId)).toEqual(before);
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    await peer.restart();
+    expect(await peer.record(subjectId)).toEqual(before);
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    failRelease = false;
+    await peer.must('mutiny.coordination.refresh', {});
+    const saved = (await peer.record(subjectId))!.state;
+    expect(saved).toMatchObject({ status: 'cancelled', reason: 'consent_timeout', committedLocallyAt: null, commitFeasibility: null, lastObservedAt: f.proposal.snapshot.consentDeadline });
+    expect((await readHold())?.data).toMatchObject({ state: 'released' });
+    await peer.restart();
+    await peer.must('mutiny.coordination.refresh', {});
+    expect((await peer.record(subjectId))?.state).toEqual(saved);
+    expect((await readHold())?.data).toMatchObject({ state: 'released' });
+    expect(graphAttempts).toBe(attempts);
   });
 
   it('routes only newly verified peer evidence to the local inbox and resumes without duplicate alerts', async () => {

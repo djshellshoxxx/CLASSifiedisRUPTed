@@ -35,7 +35,9 @@ interface State {
   readonly ctx: RedactionContext;
   readonly prefixes: ReadonlySet<string>;
   dropped: string[];
+  readonly droppedSet: Set<string>;
   altered: string[];
+  readonly alteredSet: Set<string>;
   cls: PrivacyClass;
   firstCause: Cause | undefined;
   nodes: number;
@@ -211,8 +213,12 @@ function locationLevelOf(v: unknown): { level: number; lat?: number; lon?: numbe
 }
 
 function note(st: State, path: string, cause: Cause): void {
-  if (!st.dropped.includes(path)) st.dropped.push(path);
+  if (!st.droppedSet.has(path)) { st.droppedSet.add(path); st.dropped.push(path); }
   st.firstCause ??= cause;
+}
+
+function noteAltered(st: State, path: string): void {
+  if (!st.alteredSet.has(path)) { st.alteredSet.add(path); st.altered.push(path); }
 }
 
 function placeholder(st: State, cls: PrivacyClass): unknown {
@@ -245,12 +251,12 @@ function blocked(v: unknown, path: string, st: State, cls: PrivacyClass, cause: 
       const ip = isIP(v) ? truncateIp(v) : undefined;
       const out = ip ?? (t ? `${t[1]}:00:00.000Z` : alreadyTruncated(v) ? v : undefined);
       if (out !== undefined) {
-        if (!st.altered.includes(path)) st.altered.push(path);
+        noteAltered(st, path);
         st.firstCause ??= 'class';
         return out;
       }
     } else if (strategy === 'hash' && st.ctx.hash && (st.sink === 'log' || st.sink === 'event') && classRank(cls) >= 1) {
-      if (!st.altered.includes(path)) st.altered.push(path);
+      noteAltered(st, path);
       st.firstCause ??= 'class';
       return st.ctx.hash(v);
     }
@@ -276,7 +282,7 @@ function location(v: unknown, path: string, st: State, declared: LocationLevel):
     return DROP;
   }
   const len = LEVEL_CELL_LENGTH[cap] as number;
-  if (!st.altered.includes(path)) st.altered.push(path);
+  noteAltered(st, path);
   st.firstCause ??= 'location';
   return loc.cell !== undefined ? loc.cell.slice(0, len) : geohashEncode(loc.lat as number, loc.lon as number, len);
 }
@@ -327,7 +333,7 @@ function run(record: unknown, schema: string | ClassificationMap, requested: Sin
   if (!withinBounds(record)) return refuse(appError('PAYLOAD_TOO_LARGE'));
   if (sink === 'federation' && ctx.optIn !== true) return refuse(modelErrors.make('PRIVACY_SINK_FORBIDDEN', { params: { reason: 'federation_opt_in_missing' } }), [], 'P0');
   const { map, missing } = resolveMap(schema, ctx);
-  const st: State = { map, sink, ctx, prefixes: prefixesOf(map), dropped: [], altered: [], cls: 'P0', firstCause: undefined, nodes: 0, fatal: undefined };
+  const st: State = { map, sink, ctx, prefixes: prefixesOf(map), dropped: [], droppedSet: new Set(), altered: [], alteredSet: new Set(), cls: 'P0', firstCause: undefined, nodes: 0, fatal: undefined };
   let value: unknown;
   try {
     value = isPlain(record) || Array.isArray(record) ? walk(record, '', st) : leaf(record, '', st);

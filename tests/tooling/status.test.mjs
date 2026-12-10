@@ -18,6 +18,10 @@ test('status without execution results reports zero requirement coverage', () =>
 test('interface counts come from non-test source definitions and never exceed the specification', () => {
   const definitions = scanDefinitions();
   assert.ok(definitions.some((d) => d.name === 'bazaar.listing.create' && d.module === 'F01.S01.M01'));
+  // Local const MODULE and relative-imported module constants must also be recognized.
+  assert.ok(definitions.some((d) => d.name === 'comms.consent.sign' && d.module === 'F08.S02.M02'));
+  assert.ok(definitions.some((d) => d.name === 'platform.feature.list_features' && d.module === 'F15.S04.M01'));
+  assert.ok(definitions.some((d) => d.name === 'governance.category.create' && d.module === 'F18.S01.M03'));
   assert.ok(definitions.every((d) => !/\.(test|spec)\.ts$/.test(d.file)));
   for (const module of status({ resultPath: null }).modules) {
     assert.ok(module.implemented <= module.declared, `${module.id} implemented exceeds declared`);

@@ -783,8 +783,10 @@ export function vaultFromStorage(raw: Storage, codecs: readonly BackupCodec[] = 
         });
         await preflightRecords(records, identity.principal, registeredRecordTypes, guard, true);
         const exportedAt = new Date().toISOString();
-        const manifest = await signEnvelope(identity, { type: 'classrup.vault.alpha_backup/v1', createdAt: exportedAt, seq: 1, prev: null, payload: { principal: identity.principal, protectedIdentity, recordTypes: registeredRecordTypes, records } });
+        const backupLimits = { maxBytes: MAX_BACKUP_BYTES, maxNodes: 500_000 };
+        const manifest = await signEnvelope(identity, { type: 'classrup.vault.alpha_backup/v1', createdAt: exportedAt, seq: 1, prev: null, payload: { principal: identity.principal, protectedIdentity, recordTypes: registeredRecordTypes, records } }, backupLimits);
         const plaintext = encoder.encode(JSON.stringify(manifest));
+        if (plaintext.length > MAX_BACKUP_BYTES) { plaintext.fill(0); throw new Error('Backup too large'); }
         try { const result = await seal(plaintext, passphrase); guard(); return result; }
         finally { plaintext.fill(0); }
       },
@@ -848,7 +850,7 @@ export function vaultFromStorage(raw: Storage, codecs: readonly BackupCodec[] = 
         if (plaintext.length > MAX_BACKUP_BYTES) throw new Error('Backup too large');
         parsed = JSON.parse(decoder.decode(plaintext)) as unknown;
       } finally { plaintext.fill(0); }
-      const envelope = await verifyEnvelope(parsed, { expectedType: 'classrup.vault.alpha_backup/v1' });
+      const envelope = await verifyEnvelope(parsed, { expectedType: 'classrup.vault.alpha_backup/v1', maxBytes: MAX_BACKUP_BYTES, maxNodes: 500_000 });
       const data = envelope.payload as Record<string, unknown>;
       if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).sort().join(',') !== 'principal,protectedIdentity,recordTypes,records' || data.principal !== envelope.author || !Array.isArray(data.records) || data.records.length > MAX_RECORDS || !Array.isArray(data.recordTypes) || data.recordTypes.some(type => typeof type !== 'string' || !byType.has(type)) || new Set(data.recordTypes).size !== data.recordTypes.length || JSON.stringify(data.recordTypes) !== JSON.stringify([...data.recordTypes].sort())) throw new Error('Invalid or unsupported backup scope');
       const identity = await unlockIdentity(data.protectedIdentity, passphrase);

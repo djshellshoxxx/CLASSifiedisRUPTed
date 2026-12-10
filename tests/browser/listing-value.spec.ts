@@ -216,3 +216,74 @@ test('optional declared value is removed only after an explicit saved edit and s
   await expect(page.locator('#listings > article > p').filter({ hasText: /^published · revision 5 · barter disabled$/ })).toHaveCount(1);
   await expect(page.locator('#listings > article > p').filter({ hasText: 'Declared value:' })).toHaveCount(0);
 });
+
+test('editing a published listing stays local across reload until explicit Publish changes signs a chained replacement', async ({ page }) => {
+  const passphrase = 'correct horse republish changes 2026';
+  await page.goto('/');
+  await page.getByLabel('Vault name', { exact: true }).fill('republish-changes');
+  await page.locator('[name="passphrase"]').fill(passphrase);
+  await page.getByRole('button', { name: 'Create a new vault', exact: true }).click();
+  await expect(page.locator('#workspace')).toBeVisible();
+  await expect(page.locator('#status')).toHaveText(/^Vault unlocked\./);
+
+  const create = page.locator('#listing-form');
+  await create.getByLabel('Title', { exact: true }).fill('Original road bike');
+  await create.getByLabel('Description', { exact: true }).fill('A clean road bicycle ready for local pickup.');
+  await create.getByLabel('Declared value').fill('15000');
+  await create.getByRole('button', { name: 'Save local draft', exact: true }).click();
+  await expect(page.locator('#listings')).toContainText('Original road bike');
+
+  const firstDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Publish signed file', exact: true }).click();
+  const originalPath = await (await firstDownload).path();
+  if (!originalPath) throw new Error('Missing initial published file');
+  const original = JSON.parse(await readFile(originalPath, 'utf8'));
+  expect(original.seq).toBe(1);
+  expect(original.payload.title).toBe('Original road bike');
+  await expect(page.getByRole('button', { name: 'Publish changes', exact: true })).toHaveCount(0);
+
+  // Edit published listing locally without publishing.
+  await page.getByRole('button', { name: 'Edit listing', exact: true }).click();
+  await expect(page.locator('#listing-editor-title')).toHaveText('Edit published listing (local changes)');
+  await page.getByLabel('Edit title', { exact: true }).fill('Updated gravel bike');
+  await page.getByLabel('Edit declared value (minor units)', { exact: true }).fill('17500');
+  await page.getByRole('button', { name: 'Save listing changes', exact: true }).click();
+  await expect(page.locator('#listing-editor')).toBeHidden();
+  await expect(page.locator('#status')).toContainText('Select Publish changes');
+  await expect(page.locator('#listings')).toContainText('Unpublished local changes (title, value)');
+  await expect(page.getByRole('button', { name: 'Publish changes', exact: true })).toBeVisible();
+
+  // Previously published file remains downloadable and still holds the original title.
+  const priorDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download previously published file', exact: true }).click();
+  const priorPath = await (await priorDownload).path();
+  if (!priorPath) throw new Error('Missing prior published file');
+  const prior = JSON.parse(await readFile(priorPath, 'utf8'));
+  expect(prior.cid).toBe(original.cid);
+  expect(prior.payload.title).toBe('Original road bike');
+
+  // Browser reload preserves unpublished local edits and the Publish changes button.
+  await page.reload();
+  await page.locator('[name="vault"]').fill('republish-changes');
+  await page.locator('[name="passphrase"]').fill(passphrase);
+  await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(page.locator('#status')).toHaveText(/^Vault unlocked\./);
+  await expect(page.locator('#listings')).toContainText('Updated gravel bike');
+  await expect(page.locator('#listings')).toContainText('Unpublished local changes (title, value)');
+  await expect(page.getByRole('button', { name: 'Publish changes', exact: true })).toBeVisible();
+
+  // Explicit Publish changes signs a chained replacement and clears unsent state.
+  const repubDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Publish changes', exact: true }).click();
+  const repubPath = await (await repubDownload).path();
+  if (!repubPath) throw new Error('Missing republished file');
+  const republished = JSON.parse(await readFile(repubPath, 'utf8'));
+  expect(republished.seq).toBe(2);
+  expect(republished.prev).toBe(original.cid);
+  expect(republished.payload.title).toBe('Updated gravel bike');
+  expect(republished.payload.value).toEqual({ amount: '17500', currency: 'CAD' });
+  await expect(page.getByRole('button', { name: 'Publish changes', exact: true })).toHaveCount(0);
+  await expect(page.locator('#listings')).not.toContainText('Unpublished local changes');
+  await expect(page.getByRole('button', { name: 'Download signed listing again', exact: true })).toBeVisible();
+});
+

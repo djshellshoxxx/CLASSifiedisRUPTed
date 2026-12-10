@@ -1,6 +1,6 @@
 import { canonicalJson, defineQuery, defineCommand, appError, err, z, type ReadScope, type RepoDef, type StoredRecord, type CommandContext } from '../../../packages/kernel/src/index.ts';
 import { ok } from '../../../packages/kernel/src/index.ts';
-import { listingRepo, publicationRepo, inventoryHoldRepo, ownReservationExists, releaseSubjectReservations } from '../../../packages/bazaar/src/index.ts';
+import { listingRepo, publicationRepo, inventoryHoldRepo, ownReservationExists, releaseSubjectReservations, unsentPublicFields } from '../../../packages/bazaar/src/index.ts';
 import { retainedListingRepo } from '../../../packages/discovery/src/index.ts';
 import { signEnvelope, verifyEnvelope } from '../../../packages/federation/src/index.ts';
 import { backupCodec, type UnlockedVault } from '../../../packages/vault/src/index.ts';
@@ -24,11 +24,34 @@ export function barterInputs(scope: ReadScope) {
   const retained = records(scope, retainedListingRepo, 2000);
   const wants = records(scope, wantRepo, 500);
   const holds = records(scope, inventoryHoldRepo, 10000);
-  const listingStatements = [
-    ...publications.map(r => r.data.envelope).filter(e => e.type === 'classrup.bazaar.listing/v1' || e.type === 'classrup.alpha.tombstone/v1'),
-    ...retained.flatMap(r => r.data.envelopes),
-  ];
-  return { listings, retained, wants, holds, listingStatements, wantStatements: wants.map(r => r.data.envelope) };
+  const signedById = new Map(publications.map(r => [r.id, r.data]));
+  const currentLocalCids = new Set<string>();
+  const listingStatements: unknown[] = [];
+  for (const l of listings) {
+    const cid = l.data.publicationCid;
+    if (!cid || currentLocalCids.has(cid)) continue;
+    const pub = signedById.get(cid);
+    if (!pub) continue;
+    if (pub.envelope.type === 'classrup.bazaar.listing/v1' || pub.envelope.type === 'classrup.alpha.tombstone/v1') {
+      currentLocalCids.add(cid);
+      listingStatements.push(pub.envelope);
+    }
+  }
+  for (const r of retained) {
+    for (const env of r.data.envelopes) {
+      const cid = (env as { cid?: unknown } | null)?.cid;
+      if (typeof cid === 'string' && currentLocalCids.has(cid)) continue;
+      if (typeof cid === 'string') currentLocalCids.add(cid);
+      listingStatements.push(env);
+    }
+  }
+  // Published rows whose public fields differ from their signed projection: their CID no longer names the local terms.
+  const unsentListingIds = listings.filter(r => {
+    if (r.data.status !== 'published') return false;
+    const signed = r.data.publicationCid ? signedById.get(r.data.publicationCid) : undefined;
+    return !signed || signed.listingId !== r.id || unsentPublicFields(r.data, signed.envelope['payload']).length > 0;
+  }).map(r => r.id);
+  return { listings, retained, wants, holds, listingStatements, wantStatements: wants.map(r => r.data.envelope), unsentListingIds };
 }
 export type BarterInputs = ReturnType<typeof barterInputs>;
 
@@ -37,11 +60,12 @@ async function feasibility(ctx: CommandContext, proposal: Proposal, principal: s
   if (!policy.enabled) return { revisionHash: proposal.revisionHash, checkedAt: ctx.clock.now(), feasible: false };
   const input = barterInputs(ctx.tx);
   const graph = await admitSignedGraph(input.listingStatements, input.wantStatements, { now: ctx.clock.now(), localPrincipal: principal, optedIn: true, includeUnknownIdentities: true, blockedOwners: policy.blockedOwners });
-  const edges = new Set(graph.edges.map(e => canonicalJson(e)));
+  const edges = new Set((graph.allEdges ?? graph.edges).map(e => canonicalJson(e)));
   const localLeg = proposal.snapshot.legs.find(leg => leg.giverId === principal);
   const localListing = localLeg && input.listings.find(r => r.id === localLeg.inventoryItemId);
   const ownItemUsable = !!localLeg && !!localListing && localListing.data.ownerId === principal && localListing.data.status === 'published'
     && localListing.data.onHand === 1 && localListing.data.barterOptIn && localListing.data.publicationCid === localLeg.listingCid
+    && !input.unsentListingIds.includes(localListing.id)
     && Date.parse(localListing.data.expiresAt ?? '') >= proposal.snapshot.consentDeadline + proposal.snapshot.executionWindowMs
     && ownReservationExists(ctx, proposal.snapshot.subjectId, proposal.revisionHash, localLeg.inventoryItemId, proposal.snapshot.consentDeadline + proposal.snapshot.executionWindowMs)
     && !input.holds.some(r => r.data.listingId === localLeg.inventoryItemId && r.data.state === 'active' && Date.parse(r.data.expiresAt) > ctx.clock.now() && (r.data.subjectId !== proposal.snapshot.subjectId || r.data.revisionHash !== proposal.revisionHash));

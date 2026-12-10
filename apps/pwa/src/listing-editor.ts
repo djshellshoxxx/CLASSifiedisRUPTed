@@ -73,14 +73,17 @@ export function mountListingEditor(ports: EditorPorts) {
   const barterLabel = node('label', 'Allow edited listing in barter'); barterLabel.className = 'check';
   const barter = node('input'); barter.name = 'barter'; barter.type = 'checkbox'; barterLabel.prepend(barter); form.append(barterLabel);
   const notes = field('Private listing notes', 'notes', true); notes.maxLength = 2000;
-  form.append(node('p', 'Private notes stay out of signed listing files. Saving changes does not publish them.'));
+  const localNotice = node('p', 'Private notes stay out of signed listing files. Saving changes does not publish them.');
+  form.append(localNotice);
   const buttons = node('div'); buttons.className = 'actions';
   const save = node('button', 'Save listing changes'); save.type = 'submit';
   const cancel = node('button', 'Cancel editing'); cancel.type = 'button';
   buttons.append(save, cancel); form.append(buttons);
   const clear = () => {
     editing = undefined; form.reset(); amount.disabled = false; amount.required = false;
-    removeValue.checked = false; removeLabel.hidden = true; valueHelp.textContent = ''; ports.container.hidden = true;
+    removeValue.checked = false; removeLabel.hidden = true; valueHelp.textContent = '';
+    localNotice.textContent = 'Private notes stay out of signed listing files. Saving changes does not publish them.';
+    ports.container.hidden = true;
   };
   cancel.addEventListener('click', clear);
   form.addEventListener('submit', event => {
@@ -105,7 +108,11 @@ export function mountListingEditor(ports: EditorPorts) {
       // Inputs stay editable during both the save and the list refresh. Only clear
       // the submitted draft; later submissions use the confirmed new revision.
       if (submission === edit.latestSubmission && JSON.stringify([...new FormData(form)]) === submittedInputs) {
-        clear(); ports.message('Listing changes saved locally. Publish the updated listing when ready.');
+        const wasPublished = saved.data.status === 'published';
+        clear();
+        ports.message(wasPublished
+          ? 'Published listing changes saved locally. Select Publish changes when ready to sign and export the updated file.'
+          : 'Listing changes saved locally. Publish the updated listing when ready.');
       } else ports.message('Submitted listing changes saved locally. Newer edits are still unsaved.');
     });
   });
@@ -113,8 +120,14 @@ export function mountListingEditor(ports: EditorPorts) {
   return {
     open(row: EditableListing) {
       if (!active) return;
-      if (row.data.status !== 'draft' && row.data.status !== 'unpublished') throw new Error('Unpublish this listing before editing it.');
+      if (row.data.status !== 'draft' && row.data.status !== 'unpublished' && row.data.status !== 'published') {
+        throw new Error('This listing cannot be edited in its current state.');
+      }
       editing = { row: structuredClone(row), currency: row.data.value?.currency ?? 'CAD', hadValue: !!row.data.value, latestSubmission: 0 };
+      title.textContent = row.data.status === 'published' ? 'Edit published listing (local changes)' : 'Edit local listing';
+      localNotice.textContent = row.data.status === 'published'
+        ? 'Private notes stay out of signed listing files. Saving updates this device only; peers still see the previously published file until you select Publish changes.'
+        : 'Private notes stay out of signed listing files. Saving changes does not publish them.';
       name.value = row.data.title; description.value = row.data.description; condition.value = row.data.condition ?? '';
       condition.required = row.data.kind !== 'wanted' || !!row.data.condition;
       condition.options[0]!.disabled = condition.required;

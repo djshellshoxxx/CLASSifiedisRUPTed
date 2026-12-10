@@ -30,6 +30,7 @@ export const en = {
   'blindmatch.saveChanges': "Save intent changes",
   'blindmatch.cancelEdit': "Cancel editing",
   'blindmatch.cancelMatch': "Cancel local match",
+  'blindmatch.capacityReached': "This vault holds the maximum of {limit} private intents. Edit an existing intent, or erase one before creating another.",
   'blindmatch.savedList': "Saved private intents",
   'blindmatch.results': "Local matching results",
   'blindmatch.resultNotice': "Results refer to a locally verified signed snapshot. Availability remains a peer claim. A match grants no contact, consent, reservation or trade.",

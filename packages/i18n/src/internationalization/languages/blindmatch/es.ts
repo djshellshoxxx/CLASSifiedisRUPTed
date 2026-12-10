@@ -30,6 +30,7 @@ export const es = {
   'blindmatch.saveChanges': "Guardar cambios",
   'blindmatch.cancelEdit': "Cancelar edición",
   'blindmatch.cancelMatch': "Cancelar búsqueda local",
+  'blindmatch.capacityReached': "Esta bóveda contiene el máximo de {limit} búsquedas privadas. Edite una búsqueda existente o borre una antes de crear otra.",
   'blindmatch.savedList': "Búsquedas privadas guardadas",
   'blindmatch.results': "Resultados de la búsqueda local",
   'blindmatch.resultNotice': "Los resultados corresponden a una copia firmada verificada localmente. La disponibilidad se basa en lo que declara la otra parte. Una coincidencia no autoriza el contacto ni implica consentimiento, reserva o transacción.",

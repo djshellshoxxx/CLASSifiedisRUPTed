@@ -2,9 +2,10 @@ import { expect, it } from 'vitest';
 import { createTestKernel } from '../../packages/kernel/src/testing/index.ts';
 import { didFromPublicKey, type UnlockedIdentity } from '../../packages/identity/src/index.ts';
 import { signEnvelope, verifyEnvelope } from '../../packages/federation/src/index.ts';
-import { bazaarDefinitions } from '../../packages/bazaar/src/index.ts';
+import { ok } from '../../packages/kernel/src/index.ts';
+import { bazaarDefinitions, inventoryHoldRepo } from '../../packages/bazaar/src/index.ts';
 import { discoveryDefinitions } from '../../packages/discovery/src/index.ts';
-import { admitSignedGraph, WANT_TYPE } from '../../packages/mutiny/src/index.ts';
+import { admitSignedGraph, WANT_TYPE, wantRepo } from '../../packages/mutiny/src/index.ts';
 import { createBarterRuntime, type BarterInputs } from '../../apps/pwa/src/barter-runtime.ts';
 
 async function identity(): Promise<UnlockedIdentity> {
@@ -80,3 +81,49 @@ it('retains authenticated local publication and withdrawal history through the a
     owner.lock(); peer.lock(); await k.storage.close();
   }
 });
+
+// Direct storage seeding is intentional: test a valid signed retained-want
+// history beyond the ordinary collector ceiling, without running matching.
+it('reads only own live recovery holds through the registered query even when graph collection refuses', async () => {
+  const owner = await identity();
+  const peer = await identity();
+  const k = createTestKernel({ start: Date.parse('2026-12-10T10:00:00Z') });
+  try {
+    k.registry.add(...createBarterRuntime({ principal: owner.principal, identity: owner }).definitions);
+    const context = { actor: { kind: 'user' as const, id: owner.principal, roles: ['member'] }, tenantId: owner.principal };
+    const future = new Date(k.clock.now() + 86400000).toISOString();
+    const wants = [];
+    for (let i = 0; i < 501; i++) {
+      wants.push(await signEnvelope(owner, { type: WANT_TYPE, createdAt: k.clock.iso(), seq: 1, prev: null,
+        payload: { offeringListingCid: 'sha256-' + i.toString(16).padStart(64, '0'), requestedListingCid: 'sha256-' + 'f'.repeat(64), expiresAt: future } }));
+    }
+    const ownIds: string[] = [];
+    const seeded = await k.storage.transaction(tx => {
+      const holds = tx.repo(inventoryHoldRepo);
+      const base = { listingId: k.ids.next(), subjectId: k.ids.next(), revisionHash: 'synthetic-revision', ownerId: owner.principal, expiresAt: future, state: 'active' as const };
+      for (let i = 0; i < 501; i++) {
+        const id = k.ids.next();
+        ownIds.push(id);
+        expect(holds.put(id, base, { expectedRevision: 0 }).ok).toBe(true);
+      }
+      expect(holds.put(k.ids.next(), { ...base, ownerId: peer.principal }, { expectedRevision: 0 }).ok).toBe(true);
+      expect(holds.put(k.ids.next(), { ...base, state: 'released' }, { expectedRevision: 0 }).ok).toBe(true);
+      expect(holds.put(k.ids.next(), { ...base, expiresAt: k.clock.iso() }, { expectedRevision: 0 }).ok).toBe(true);
+      for (const envelope of wants) {
+        expect(tx.repo(wantRepo).put(envelope.cid, { ownerId: owner.principal, envelope, receivedAtLocal: k.clock.now() }, { expectedRevision: 0 }).ok).toBe(true);
+      }
+      return ok(undefined);
+    });
+    expect(seeded.ok).toBe(true);
+    expect((await k.ask('mutiny.alpha.inputs', {}, context)).ok).toBe(false);
+    const result = await k.ask('mutiny.alpha.recovery_holds', {}, context);
+    if (!result.ok) throw new Error(result.error.code);
+    const rows = result.value.value as BarterInputs['holds'];
+    expect(rows.map(r => r.id).sort()).toEqual(ownIds.sort());
+    expect(rows.every(r => r.revision === 1 && r.data.ownerId === owner.principal)).toBe(true);
+    const foreign = await k.ask('mutiny.alpha.recovery_holds', {}, { actor: { kind: 'user', id: peer.principal, roles: ['member'] }, tenantId: peer.principal });
+    expect(foreign.ok).toBe(false);
+  } finally {
+    owner.lock(); peer.lock(); await k.storage.close();
+  }
+}, 15000);

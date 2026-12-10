@@ -18,6 +18,27 @@ function records<T, K extends string>(scope: ReadScope, repo: RepoDef<T, K>, max
   } while (cursor);
   return output;
 }
+/** Bounded local management read, independent of signed matching evidence. */
+export function recoveryHolds(scope: ReadScope, principal: string, now: number) {
+  const output: StoredRecord<ReturnType<typeof inventoryHoldRepo.schema.parse>>[] = [];
+  const expiry = new Date(now).toISOString();
+  let cursor: string | undefined;
+  // Keep the existing 10,000-hold ceiling. Bound pagination itself as well as
+  // retained output so a failed or incomplete scan cannot imply an empty vault.
+  for (let pageNo = 0; pageNo < 20; pageNo++) {
+    const page = scope.repo(inventoryHoldRepo).query({ where: { state: 'active', expiry: { gt: expiry } }, limit: 500, ...(cursor ? { cursor } : {}) });
+    if (!page.ok) return page;
+    if (page.value.items.length > 500) return err(appError('PRECONDITION_FAILED'));
+    for (const row of page.value.items) {
+      if (row.data.ownerId === principal && row.data.state === 'active' && Date.parse(row.data.expiresAt) > now) output.push(row);
+    }
+    if (!page.value.nextCursor) return ok(output);
+    if (page.value.nextCursor === cursor) return err(appError('PRECONDITION_FAILED'));
+    cursor = page.value.nextCursor;
+  }
+  return err(appError('PRECONDITION_FAILED'));
+}
+
 export function barterInputs(scope: ReadScope) {
   const listings = records(scope, listingRepo, 2000);
   const publications = records(scope, publicationRepo, 4000);
@@ -111,7 +132,13 @@ export function createBarterRuntime(session: Pick<UnlockedVault, 'principal' | '
     },
   });
   const inputs = defineQuery({ name: 'mutiny.alpha.inputs', module: 'F02.S02.M04', capability: 'mutiny.coordination.read', input: z.strictObject({}), handler(ctx) { return ok(barterInputs(ctx.tx)); } });
-  return { definitions: [...domains.all, inputs, consent], isBlocked: (did: string) => policy.blockedOwners.includes(did), setMatchingPolicy(next: MatchingPolicy) {
+  const recovery = defineQuery({ name: 'mutiny.alpha.recovery_holds', module: 'F02.S02.M04', capability: 'mutiny.coordination.read', input: z.strictObject({}),
+    handler(ctx) {
+      if (ctx.actor.kind !== 'user' || ctx.actor.id !== principal) return err(appError('FORBIDDEN'));
+      return recoveryHolds(ctx.tx, principal, ctx.clock.now());
+    },
+  });
+  return { definitions: [...domains.all, inputs, recovery, consent], isBlocked: (did: string) => policy.blockedOwners.includes(did), setMatchingPolicy(next: MatchingPolicy) {
     if (typeof next.enabled !== 'boolean' || next.blockedOwners.length > 2000) throw new Error('Invalid matching policy');
     policy = { enabled: next.enabled, blockedOwners: [...next.blockedOwners] };
   } };

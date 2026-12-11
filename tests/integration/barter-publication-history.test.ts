@@ -7,7 +7,7 @@ import { writeRepo } from '../../packages/kernel/src/storage/repo.ts';
 import { bazaarDefinitions, inventoryHoldRepo } from '../../packages/bazaar/src/index.ts';
 import { discoveryDefinitions } from '../../packages/discovery/src/index.ts';
 import { admitSignedGraph, WANT_TYPE, wantRepo } from '../../packages/mutiny/src/index.ts';
-import { barterInputs, createBarterRuntime, type BarterInputs } from '../../apps/pwa/src/barter-runtime.ts';
+import { barterInputs, createBarterRuntime, recoveryHolds, type BarterInputs } from '../../apps/pwa/src/barter-runtime.ts';
 
 async function identity(): Promise<UnlockedIdentity> {
   const keys = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
@@ -198,4 +198,70 @@ it('does not return partial matching evidence after a storage read fails', () =>
   const f = collectorFixture(inventoryHoldRepo.type, collectorPage(500, 'a'), { ok: false });
   expect(f.read).toThrow('Could not read barter records');
   expect(f.calls).toHaveLength(2);
+});
+
+const recoveryNow = Date.parse('2026-12-10T12:00:00Z');
+function recoveryPage(count: number, nextCursor?: unknown, offset = 0, ownerId = 'owner') {
+  return { ok: true as const, value: {
+    items: Array.from({ length: count }, (_, i) => ({ id: String(offset + i), revision: 7,
+      data: { ownerId, state: 'active', expiresAt: new Date(recoveryNow + 1000).toISOString() } })),
+    ...(nextCursor === undefined ? {} : { nextCursor }),
+  } };
+}
+function recoveryFixture(...pages: unknown[]) {
+  const calls: { limit: number; cursor?: string }[] = [];
+  const scope = { repo: (repo: { type: string }) => {
+    expect(repo.type).toBe(inventoryHoldRepo.type);
+    return { query(q: { limit: number; cursor?: string }) {
+      calls.push(q);
+      expect(q.limit).toBe(500);
+      if (!pages.length) throw new Error('Unexpected recovery read');
+      return pages.shift();
+    } };
+  } } as unknown as ReadScope;
+  return { calls, read: () => recoveryHolds(scope, 'owner', recoveryNow) };
+}
+
+it('rejects malformed recovery pagination before exposing partial inventory', () => {
+  for (const page of [recoveryPage(501), recoveryPage(499, 'a'), recoveryPage(0, 'a'),
+    recoveryPage(500, ''), recoveryPage(500, null), recoveryPage(500, 42)]) {
+    const f = recoveryFixture(page);
+    expect(f.read()).toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
+    expect(f.calls).toHaveLength(1);
+  }
+});
+
+it('rejects repeated and nonadjacent cyclic recovery cursors', () => {
+  const repeated = recoveryFixture(recoveryPage(500, 'a'), recoveryPage(500, 'a', 500));
+  expect(repeated.read()).toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
+  expect(repeated.calls).toHaveLength(2);
+  const cycle = recoveryFixture(recoveryPage(500, 'a'), recoveryPage(500, 'b', 500), recoveryPage(500, 'a', 1000));
+  expect(cycle.read()).toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
+  expect(cycle.calls).toHaveLength(3);
+});
+
+it('preserves complete recovery pages and propagates storage errors', () => {
+  const f = recoveryFixture(recoveryPage(500, 'a'), recoveryPage(1, undefined, 500));
+  const result = f.read();
+  if (!result.ok) throw new Error(result.error.code);
+  expect(result.value.map(r => r.id)).toEqual(Array.from({ length: 501 }, (_, i) => String(i)));
+  expect(result.value.every(r => r.revision === 7)).toBe(true);
+  expect(f.calls[1]?.cursor).toBe('a');
+  const failure = { ok: false, error: { code: 'PRECONDITION_FAILED' } };
+  const interrupted = recoveryFixture(recoveryPage(500, 'a'), failure);
+  expect(interrupted.read()).toEqual(failure);
+  expect(interrupted.calls).toHaveLength(2);
+});
+
+it('preserves the exact recovery ceiling and refuses incomplete foreign-row scans', () => {
+  const complete = recoveryFixture(...Array.from({ length: 20 }, (_, i) =>
+    recoveryPage(500, i === 19 ? undefined : String(i), i * 500)));
+  const result = complete.read();
+  if (!result.ok) throw new Error(result.error.code);
+  expect(result.value).toHaveLength(10000);
+  expect(complete.calls).toHaveLength(20);
+  const incomplete = recoveryFixture(...Array.from({ length: 20 }, (_, i) =>
+    recoveryPage(500, String(i), i * 500, 'foreign')));
+  expect(incomplete.read()).toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
+  expect(incomplete.calls).toHaveLength(20);
 });

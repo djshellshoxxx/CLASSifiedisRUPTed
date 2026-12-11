@@ -33,18 +33,23 @@ export function recoveryHolds(scope: ReadScope, principal: string, now: number) 
   const output: StoredRecord<ReturnType<typeof inventoryHoldRepo.schema.parse>>[] = [];
   const expiry = new Date(now).toISOString();
   let cursor: string | undefined;
+  const seenCursors = new Set<string>();
   // Keep the existing 10,000-hold ceiling. Bound pagination itself as well as
   // retained output so a failed or incomplete scan cannot imply an empty vault.
   for (let pageNo = 0; pageNo < 20; pageNo++) {
     const page = scope.repo(inventoryHoldRepo).query({ where: { state: 'active', expiry: { gt: expiry } }, limit: 500, ...(cursor ? { cursor } : {}) });
     if (!page.ok) return page;
-    if (page.value.items.length > 500) return err(appError('PRECONDITION_FAILED'));
-    for (const row of page.value.items) {
+    const { items, nextCursor } = page.value;
+    if (items.length > 500 || (nextCursor !== undefined &&
+      (typeof nextCursor !== 'string' || nextCursor.length === 0 || items.length !== 500 || seenCursors.has(nextCursor) || pageNo === 19))) {
+      return err(appError('PRECONDITION_FAILED'));
+    }
+    for (const row of items) {
       if (row.data.ownerId === principal && row.data.state === 'active' && Date.parse(row.data.expiresAt) > now) output.push(row);
     }
-    if (!page.value.nextCursor) return ok(output);
-    if (page.value.nextCursor === cursor) return err(appError('PRECONDITION_FAILED'));
-    cursor = page.value.nextCursor;
+    if (nextCursor === undefined) return ok(output);
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
   }
   return err(appError('PRECONDITION_FAILED'));
 }

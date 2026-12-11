@@ -3,6 +3,7 @@ import {
   canonicalJson,
   codePointLength,
   err,
+  money,
   ok,
   type AppError,
   type Counter,
@@ -467,6 +468,46 @@ const ALLOWED_WANT_KEYS = new Set([
 const ALLOWED_GIVEAWAY_KEYS = new Set(['selectionMode', 'queueLimit', 'closesAt']);
 const ALLOWED_AVATAR_KEYS = new Set(['ref', 'mime', 'widthPx', 'heightPx', 'bytes', 'sha256']);
 const ALLOWED_CREDENTIAL_KEYS = new Set(['label', 'issuer', 'year', 'attestation']);
+const ALLOWED_CANCELLATION_POLICY_KEYS = new Set(['freeUntilHours', 'fee']);
+const NON_NEGATIVE_MONEY_SCHEMA = money({ sign: 'nonNegative' });
+
+function validateAndPickCancellationPolicy(raw: unknown): Result<unknown, AppError> {
+  if (typeof raw === 'string') {
+    if (raw.trim().length === 0 || codePointLength(raw) > 200) {
+      return portableErr('FEDERATION_PAYLOAD_INVALID', {
+        field: 'cancellationPolicy',
+        reason: 'invalid_cancellation_policy_string',
+      });
+    }
+    return ok(raw);
+  }
+  if (!isPlainRecord(raw)) {
+    return portableErr('FEDERATION_PAYLOAD_INVALID', {
+      field: 'cancellationPolicy',
+      reason: 'invalid_cancellation_policy',
+    });
+  }
+  const kCheck = checkUnknownKeys(raw, ALLOWED_CANCELLATION_POLICY_KEYS, 'cancellationPolicy');
+  if (!kCheck.ok) return kCheck;
+  const freeUntil = raw['freeUntilHours'];
+  if (typeof freeUntil !== 'number' || !Number.isInteger(freeUntil) || freeUntil < 0 || freeUntil > 720) {
+    return portableErr('FEDERATION_PAYLOAD_INVALID', {
+      field: 'cancellationPolicy.freeUntilHours',
+      reason: 'must_be_integer_0_720',
+    });
+  }
+  const feeCheck = NON_NEGATIVE_MONEY_SCHEMA.safeParse(raw['fee']);
+  if (!feeCheck.success) {
+    return portableErr('FEDERATION_PAYLOAD_INVALID', {
+      field: 'cancellationPolicy.fee',
+      reason: 'invalid_non_negative_money',
+    });
+  }
+  return ok({
+    freeUntilHours: freeUntil,
+    fee: { amount: feeCheck.data.amount, currency: feeCheck.data.currency },
+  });
+}
 
 function collectMediaChecked(
   rawMedia: unknown,
@@ -992,6 +1033,9 @@ export function buildDraft(input: BuildDraftInput, options: BuildDraftOptions = 
       return '';
     });
 
+    const cancelRes = validateAndPickCancellationPolicy(record['cancellationPolicy']);
+    if (!cancelRes.ok) return finishErr(cancelRes.error);
+
     payload['offeringId'] = record['offeringId'];
     payload['ownerId'] = record['ownerId'];
     payload['listingId'] = record['listingId'];
@@ -1004,7 +1048,7 @@ export function buildDraft(input: BuildDraftInput, options: BuildDraftOptions = 
     payload['timeZone'] = record['timeZone'];
     payload['blackoutDates'] = record['blackoutDates'] ?? [];
     payload['lateFee'] = record['lateFee'];
-    payload['cancellationPolicy'] = record['cancellationPolicy'];
+    payload['cancellationPolicy'] = cancelRes.value;
     payload['declaredValue'] = record['declaredValue'];
     payload['checklistTemplate'] = labelsOnly;
     payload['pickupAreaCell'] = cellCheck.value;
@@ -1751,7 +1795,7 @@ export function validateInbound(
       typeof p['timeZone'] !== 'string' ||
       !Array.isArray(p['blackoutDates']) ||
       p['lateFee'] === undefined ||
-      typeof p['cancellationPolicy'] !== 'string' ||
+      p['cancellationPolicy'] === undefined ||
       p['declaredValue'] === undefined ||
       !Array.isArray(p['checklistTemplate']) ||
       !p['checklistTemplate'].every((x) => typeof x === 'string') ||
@@ -1771,6 +1815,8 @@ export function validateInbound(
         'precision',
       );
     }
+    const cancelRes = validateAndPickCancellationPolicy(p['cancellationPolicy']);
+    if (!cancelRes.ok) return fail(cancelRes.error);
   } else if (type === 'classrup.rentals.busy_blocks/v1') {
     if (typeof p['offeringId'] !== 'string' || !p['offeringId'] || typeof p['fromUtc'] !== 'string' || typeof p['toUtc'] !== 'string') {
       return fail(

@@ -1385,7 +1385,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       expect(entryFor(t), `Missing canonical statement ${t}`).toBeDefined();
       expect(registryEntry(t)).toBe(entryFor(t));
     }
-    expect(entryFor('classrup.federation.ack/v1')?.roleResolution).toBe('named_relay');
+    expect(entryFor('classrup.federation.ack/v1')?.roleResolution).toBe('principal_or_named_relay');
     expect(entryFor('classrup.federation.blocklist/v1')?.keyClass).toBe('principal_or_relay');
     expect(entryFor('classrup.federation.key_rotation/v1')?.audience).toBe('public');
   });
@@ -2043,5 +2043,144 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     );
     expect(relaySpoofPrincipal.ok).toBe(false);
     if (!relaySpoofPrincipal.ok) expect(relaySpoofPrincipal.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
+  });
+
+  it('resolves classrup.federation.ack/v1 for both principal counterparty acks (with or without targetRelayId) and addressed relay acks', () => {
+    const resolvers: RoleResolutionResolvers = {
+      portableDocs: TEST_PORTABLE_DOCS,
+      pinnedRelayKeys: new Map([[RELAY_ID_1, [RELAY_KEY_1]]]),
+    };
+
+    // Positive: principal counterparty ack on a participants statement even when targetRelayId context is supplied
+    const principalAck = roleFor(
+      'classrup.federation.ack/v1',
+      {
+        envelope: {
+          author: DID_B,
+          payload: { ackedCid: 'sha256-msg-1', ackedType: 'classrup.comms.message/v1' },
+          ext: { signerKey: DID_B },
+        },
+        targetRelayId: RELAY_ID_1,
+      },
+      resolvers,
+    );
+    expect(principalAck.ok).toBe(true);
+    if (principalAck.ok) expect(principalAck.value.keyClass).toBe('principal');
+
+    // Positive: addressed named relay ack on a relay statement
+    const relayAck = roleFor(
+      'classrup.federation.ack/v1',
+      {
+        envelope: {
+          author: RELAY_KEY_1,
+          payload: { ackedCid: 'sha256-bid-1', ackedType: 'classrup.auctions.bid/v1', relayId: RELAY_ID_1 },
+          ext: { signerKey: RELAY_KEY_1 },
+        },
+      },
+      resolvers,
+    );
+    expect(relayAck.ok).toBe(true);
+    if (relayAck.ok) expect(relayAck.value.keyClass).toBe('relay');
+
+    // Negative: unlisted principal cannot ack without valid portableDoc / active key
+    const unknownPrincipalAck = roleFor(
+      'classrup.federation.ack/v1',
+      {
+        envelope: {
+          author: 'did:key:z6MkUnlistedPrincipal',
+          payload: { ackedCid: 'sha256-msg-1', ackedType: 'classrup.comms.message/v1' },
+          ext: { signerKey: 'did:key:z6MkUnlistedPrincipal' },
+        },
+      },
+      resolvers,
+    );
+    expect(unknownPrincipalAck.ok).toBe(false);
+    if (!unknownPrincipalAck.ok) expect(unknownPrincipalAck.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
+
+    // Negative: unpinned relay key rejected for relay ack
+    const wrongRelayAck = roleFor(
+      'classrup.federation.ack/v1',
+      {
+        envelope: {
+          author: RELAY_KEY_2,
+          payload: { ackedCid: 'sha256-bid-1', ackedType: 'classrup.auctions.bid/v1', relayId: RELAY_ID_1 },
+          ext: { signerKey: RELAY_KEY_2 },
+        },
+      },
+      resolvers,
+    );
+    expect(wrongRelayAck.ok).toBe(false);
+    if (!wrongRelayAck.ok) expect(wrongRelayAck.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
+  });
+
+  it('round-trips F05 object cancellationPolicy on classrup.rentals.offering/v1 through buildDraft -> validateInbound -> toMirrorView and rejects extra/invalid nested keys', () => {
+    const f05Policy = { freeUntilHours: 48, fee: { amount: '1000', currency: 'CAD' } };
+    const built = unwrap(
+      buildDraft({
+        type: 'classrup.rentals.offering/v1',
+        author: DID_A,
+        createdAt: BASE_HOUR,
+        record: makeRentalOfferingSource({ cancellationPolicy: f05Policy }),
+      }),
+    );
+    expect(built.draft.payload['cancellationPolicy']).toEqual(f05Policy);
+
+    const validated = unwrap(
+      validateInbound({
+        ...built.draft,
+        seq: 1,
+        prev: null,
+        cid: 'sha256-rental-f05',
+        sig: 'sig-rental-f05',
+      }),
+    );
+    expect(validated.payload['cancellationPolicy']).toEqual(f05Policy);
+
+    const mirror = unwrap(toMirrorView(validated));
+    expect(mirror.kind).toBe('rental_offering');
+    expect(mirror.fields['cancellationPolicy']).toEqual(f05Policy);
+
+    // Extra nested key inside cancellationPolicy rejected in both buildDraft and validateInbound
+    const extraKeyDraft = buildDraft({
+      type: 'classrup.rentals.offering/v1',
+      author: DID_A,
+      createdAt: BASE_HOUR,
+      record: makeRentalOfferingSource({
+        cancellationPolicy: { ...f05Policy, internalPenaltyOverride: true },
+      }),
+    });
+    expect(extraKeyDraft.ok).toBe(false);
+    if (!extraKeyDraft.ok) expect(extraKeyDraft.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
+
+    const extraKeyInbound = validateInbound({
+      ...built.draft,
+      seq: 1,
+      prev: null,
+      cid: 'sha256-rental-bad',
+      sig: 'sig-bad',
+      payload: {
+        ...built.draft.payload,
+        cancellationPolicy: { ...f05Policy, extraNested: 'bad' },
+      },
+    });
+    expect(extraKeyInbound.ok).toBe(false);
+    if (!extraKeyInbound.ok) expect(extraKeyInbound.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
+
+    // Out-of-range freeUntilHours or negative Money rejected
+    const badHoursInbound = validateInbound({
+      ...built.draft,
+      seq: 1,
+      prev: null,
+      payload: { ...built.draft.payload, cancellationPolicy: { freeUntilHours: 721, fee: { amount: '1000', currency: 'CAD' } } },
+    });
+    expect(badHoursInbound.ok).toBe(false);
+
+    const negMoneyInbound = validateInbound({
+      ...built.draft,
+      seq: 1,
+      prev: null,
+      payload: { ...built.draft.payload, cancellationPolicy: { freeUntilHours: 48, fee: { amount: '-100', currency: 'CAD' } } },
+    });
+    expect(negMoneyInbound.ok).toBe(false);
   });
 });

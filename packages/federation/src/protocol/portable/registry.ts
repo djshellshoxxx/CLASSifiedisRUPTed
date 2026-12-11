@@ -193,8 +193,8 @@ const CANONICAL_ROWS: readonly RawRowSpec[] = [
     type: 'classrup.federation.ack/v1',
     owner: 'F11.S01.M02',
     audience: 'participants',
-    signerRole: 'addressed relay',
-    roleResolution: 'named_relay',
+    signerRole: 'recipient principal or addressed relay',
+    roleResolution: 'principal_or_named_relay',
     acknowledger: 'none',
     privacyClass: 'P2',
     maxAgeDays: 60,
@@ -908,14 +908,17 @@ export function roleFor(
   ) {
     effectiveClass = 'relay';
   } else if (resolvedEntry.roleResolution === 'principal_or_named_relay') {
-    const hasRelayTarget = Boolean(p['relayId'] ?? context.targetRelayId);
-    if (
-      hasRelayTarget ||
+    const explicitRelayKey =
       resolvers.keyClassResolver?.(signerKey) === 'relay' ||
       resolvers.keyClassResolver?.(author) === 'relay' ||
       isKeyInPinnedSet(resolvers, signerKey) ||
-      isKeyInPinnedSet(resolvers, author)
-    ) {
+      isKeyInPinnedSet(resolvers, author);
+    const knownPrincipal =
+      !explicitRelayKey &&
+      hasPortableDocResolver(resolvers) &&
+      getPortableDocFor(resolvers, author) !== undefined;
+    const hasRelayTarget = Boolean(p['relayId']) || (Boolean(context.targetRelayId) && !knownPrincipal);
+    if (explicitRelayKey || hasRelayTarget) {
       effectiveClass = 'relay';
     }
   } else if (resolvedEntry.roleResolution === 'curator_or_relay') {

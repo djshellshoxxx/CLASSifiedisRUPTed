@@ -32,7 +32,8 @@
     "bench:mutiny": "node tests/tooling/mutiny-benchmark.mjs",
     "status": "node tools/status/status.mjs",
     "registry:generate": "node packages/platform/scripts/gen-registry.mjs --strict",
-    "registry:check": "node packages/platform/scripts/gen-registry.mjs --check --strict"
+    "registry:check": "node packages/platform/scripts/gen-registry.mjs --check --strict",
+    "secrets:scan": "node tools/ci/scan-secrets.mjs"
   },
   "devDependencies": {
     "@classrup/discovery": "workspace:*",

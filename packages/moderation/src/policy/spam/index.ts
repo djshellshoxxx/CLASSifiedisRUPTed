@@ -7,24 +7,27 @@ import {
   type ReadScope, type Result, type WriteScope,
 } from '@classrup/kernel';
 import {
-  DEFAULT_THRESHOLDS, RULES_VERSION, SHADOW_RULES_VERSION, clampSpamThresholds, computeLinkDensity, computeSimhash64,
-  detectRepetitionRatio, evaluatePureHeuristics, hmacSha256Hex, normalizeTextNfkc, normalizedSha256,
-  validateSpamThresholds, type HeuristicMatch, type SnapshotFingerprint, type SpamThresholds,
+  DEFAULT_THRESHOLDS, RULES_VERSION, SHADOW_RULES_VERSION, SIMHASH_MAX_DISTANCE, clampSpamThresholds, computeLinkDensity,
+  computeSimhash64, detectRepetitionRatio, evaluatePureHeuristics, hammingDistance64Ints, hmacSha256Hex,
+  normalizeTextNfkc, normalizedSha256, parseSimhash64, validateSpamThresholds,
+  type HeuristicMatch, type SnapshotFingerprint, type SpamThresholds,
 } from './heuristics.ts';
 
 export {
   DEFAULT_THRESHOLDS, RULES_VERSION, SHADOW_RULES_VERSION, SIMHASH_MAX_DISTANCE, THRESHOLD_BOUNDS,
-  canonicalizeForHash, clampSpamThresholds, computeLinkDensity, computeSimhash64, detectRepetitionRatio,
+  canonicalizeForHash, canonicalizeForSpam, clampSpamThresholds, computeLinkDensity, computeSimhash64, detectRepetitionRatio,
   evaluatePureHeuristics, hammingDistance64, hmacSha256Hex, normalizeTextNfkc, normalizedSha256, sha256HexSync,
   validateSpamThresholds, type HeuristicMatch, type PureEvalInput, type PureEvalOutput, type SnapshotFingerprint, type SpamThresholds,
 } from './heuristics.ts';
 
 export const SPAM_MODULE = 'F12.S02.M02';
 const DAY_MS = 86_400_000;
+const TEN_MIN_MS = 600_000;
 const RET_SHORT_DAYS = 30;
 const MAX_THROTTLE_MS = 3_600_000;
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX16 = /^[0-9a-f]{16}$/;
+const sep = '\u0001';
 
 const subjectKeySchema = z.string().startsWith('did:key:').max(128);
 export const spamModeSchema = z.enum(['author_presign', 'relay_intake', 'vault_filter']);
@@ -94,6 +97,7 @@ export const spamFoldedRepo = defineRepo({
   indexes: {
     owner: (d) => d.ownerKey,
     cid: (d) => d.targetCid ?? null,
+    ownerCid: (d) => (d.targetCid ? `${d.ownerKey}${sep}${d.targetCid}` : null),
   },
 });
 
@@ -164,8 +168,18 @@ export interface IndexedKeyObservation {
   readonly expiresAtMs: number;
 }
 
+export interface CandidateQuery {
+  readonly normalizedSha256: string;
+  readonly simhash64: string;
+  readonly keyHash: string;
+  readonly sinceMs: number;
+  readonly velocitySinceMs: number;
+  readonly includeNear: boolean;
+}
+
 export interface SpamIndex {
   getFingerprints(sinceMs: number): readonly IndexedFingerprint[];
+  queryCandidates(q: CandidateQuery): readonly SnapshotFingerprint[];
   upsertFingerprint(entry: IndexedFingerprint): void;
   hasTargetCid(targetCid: string): boolean;
   getKeyObservation(keyHash: string): IndexedKeyObservation | undefined;
@@ -181,11 +195,68 @@ export interface SpamIndex {
   observationsCount(): number;
 }
 
+interface InternalIndexedEntry extends IndexedFingerprint {
+  readonly simHi: number;
+  readonly simLo: number;
+  readonly b0: number;
+  readonly b1: number;
+  readonly b2: number;
+  readonly b3: number;
+}
+
+function toInternalEntry(entry: IndexedFingerprint): InternalIndexedEntry {
+  const parsed = parseSimhash64(entry.simhash64);
+  const simHi = parsed ? parsed.hi : 0;
+  const simLo = parsed ? parsed.lo : 0;
+  return {
+    ...entry,
+    simHi,
+    simLo,
+    b0: (simHi >>> 16) & 0xffff,
+    b1: simHi & 0xffff,
+    b2: (simLo >>> 16) & 0xffff,
+    b3: simLo & 0xffff,
+  };
+}
+
+function pushBucket<K>(map: Map<K, InternalIndexedEntry[]>, key: K, entry: InternalIndexedEntry): void {
+  const arr = map.get(key);
+  if (arr) arr.push(entry);
+  else map.set(key, [entry]);
+}
+
 export function createMemorySpamIndex(): SpamIndex {
-  const byCid = new Map<string, IndexedFingerprint>();
+  const byCid = new Map<string, InternalIndexedEntry>();
+  const bySha = new Map<string, InternalIndexedEntry[]>();
+  const byKeyHash = new Map<string, InternalIndexedEntry[]>();
+  const band0 = new Map<number, InternalIndexedEntry[]>();
+  const band1 = new Map<number, InternalIndexedEntry[]>();
+  const band2 = new Map<number, InternalIndexedEntry[]>();
+  const band3 = new Map<number, InternalIndexedEntry[]>();
   const keyObs = new Map<string, IndexedKeyObservation>();
   const emitted = new Set<string>();
   let degraded = false;
+
+  function indexSecondary(internal: InternalIndexedEntry): void {
+    pushBucket(bySha, internal.normalizedSha256, internal);
+    pushBucket(byKeyHash, internal.keyHash, internal);
+    pushBucket(band0, internal.b0, internal);
+    pushBucket(band1, internal.b1, internal);
+    pushBucket(band2, internal.b2, internal);
+    pushBucket(band3, internal.b3, internal);
+  }
+
+  function rebuildSecondary(): void {
+    bySha.clear();
+    byKeyHash.clear();
+    band0.clear();
+    band1.clear();
+    band2.clear();
+    band3.clear();
+    for (const internal of byCid.values()) {
+      indexSecondary(internal);
+    }
+  }
 
   return {
     getFingerprints(sinceMs) {
@@ -195,9 +266,73 @@ export function createMemorySpamIndex(): SpamIndex {
       }
       return out;
     },
+    queryCandidates(q) {
+      const seen = new Set<string>();
+      const out: SnapshotFingerprint[] = [];
+
+      const pushIfValid = (e: InternalIndexedEntry, cutoffMs: number): void => {
+        if (e.receivedAtMs < cutoffMs || e.expiresAtMs <= cutoffMs) return;
+        if (seen.has(e.targetCid)) return;
+        seen.add(e.targetCid);
+        out.push({
+          keyHash: e.keyHash,
+          normalizedSha256: e.normalizedSha256,
+          simhash64: e.simhash64,
+          simHi: e.simHi,
+          simLo: e.simLo,
+          targetCid: e.targetCid,
+          receivedAtMs: e.receivedAtMs,
+        });
+      };
+
+      const shaMatches = bySha.get(q.normalizedSha256);
+      if (shaMatches) {
+        for (let i = 0; i < shaMatches.length; i++) {
+          pushIfValid(shaMatches[i]!, q.sinceMs);
+        }
+      }
+
+      const keyMatches = byKeyHash.get(q.keyHash);
+      if (keyMatches) {
+        for (let i = 0; i < keyMatches.length; i++) {
+          pushIfValid(keyMatches[i]!, q.velocitySinceMs);
+        }
+      }
+
+      if (q.includeNear) {
+        const parsed = parseSimhash64(q.simhash64);
+        if (parsed) {
+          const hiA = parsed.hi;
+          const loA = parsed.lo;
+          const bands: [Map<number, InternalIndexedEntry[]>, number][] = [
+            [band0, (hiA >>> 16) & 0xffff],
+            [band1, hiA & 0xffff],
+            [band2, (loA >>> 16) & 0xffff],
+            [band3, loA & 0xffff],
+          ];
+          for (let bi = 0; bi < bands.length; bi++) {
+            const [bMap, bKey] = bands[bi]!;
+            const list = bMap.get(bKey);
+            if (!list) continue;
+            for (let i = 0; i < list.length; i++) {
+              const e = list[i]!;
+              if (e.receivedAtMs < q.sinceMs || e.expiresAtMs <= q.sinceMs) continue;
+              if (e.normalizedSha256 === q.normalizedSha256) continue;
+              if (hammingDistance64Ints(hiA, loA, e.simHi, e.simLo) <= SIMHASH_MAX_DISTANCE) {
+                pushIfValid(e, q.sinceMs);
+              }
+            }
+          }
+        }
+      }
+
+      return out;
+    },
     upsertFingerprint(entry) {
       if (byCid.has(entry.targetCid)) return;
-      byCid.set(entry.targetCid, entry);
+      const internal = toInternalEntry(entry);
+      byCid.set(entry.targetCid, internal);
+      indexSecondary(internal);
     },
     hasTargetCid: (cid) => byCid.has(cid),
     getKeyObservation: (keyHash) => keyObs.get(keyHash),
@@ -230,23 +365,46 @@ export function createMemorySpamIndex(): SpamIndex {
     hasEventEmitted: (targetCid, rulesVersion) => emitted.has(`${targetCid}\u0001${rulesVersion}`),
     purgeExpired(nowMs) {
       let removed = 0;
-      for (const [cid, fp] of [...byCid.entries()]) {
-        if (fp.expiresAtMs <= nowMs) { byCid.delete(cid); removed += 1; }
+      let removedFp = false;
+      for (const [cid, fp] of byCid.entries()) {
+        if (fp.expiresAtMs <= nowMs) { byCid.delete(cid); removed += 1; removedFp = true; }
       }
-      for (const [kh, obs] of [...keyObs.entries()]) {
+      if (removedFp) rebuildSecondary();
+      for (const [kh, obs] of keyObs.entries()) {
         if (obs.expiresAtMs <= nowMs) { keyObs.delete(kh); removed += 1; }
       }
       return removed;
     },
     clear() {
       byCid.clear();
+      bySha.clear();
+      byKeyHash.clear();
+      band0.clear();
+      band1.clear();
+      band2.clear();
+      band3.clear();
       keyObs.clear();
       emitted.clear();
     },
     rebuild(entries, observations = []) {
       byCid.clear();
-      for (const e of entries) byCid.set(e.targetCid, e);
-      for (const o of observations) keyObs.set(o.keyHash, o);
+      bySha.clear();
+      byKeyHash.clear();
+      band0.clear();
+      band1.clear();
+      band2.clear();
+      band3.clear();
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i]!;
+        if (byCid.has(entry.targetCid)) continue;
+        const internal = toInternalEntry(entry);
+        byCid.set(entry.targetCid, internal);
+        indexSecondary(internal);
+      }
+      for (let i = 0; i < observations.length; i++) {
+        const o = observations[i]!;
+        keyObs.set(o.keyHash, o);
+      }
       degraded = false;
     },
     isDegraded: () => degraded,
@@ -280,8 +438,24 @@ export interface SpamEvaluateOutput {
   readonly collisions?: readonly string[];
 }
 
+export interface SpamEvaluateOpts {
+  readonly dryRun?: boolean;
+  readonly priorOverride?: readonly SnapshotFingerprint[];
+  readonly degradedOverride?: boolean;
+  readonly firstSeenAtMsOverride?: number;
+}
+
+export interface SpamCommitHooks {
+  readonly entry?: IndexedFingerprint;
+  readonly keyHash: string;
+  readonly receivedAtMs: number;
+  readonly detectedNotice?: SpamDetectedNotice;
+  readonly targetCid?: string;
+}
+
 export interface SpamEvaluator {
-  evaluate(input: SpamEvaluateInput, opts?: { readonly dryRun?: boolean; readonly priorOverride?: readonly SnapshotFingerprint[] }): Result<SpamEvaluateOutput, AppError>;
+  evaluate(input: SpamEvaluateInput, opts?: SpamEvaluateOpts): Result<SpamEvaluateOutput, AppError>;
+  commitEvaluated(info: SpamCommitHooks): boolean;
   readonly thresholds: SpamThresholds;
   readonly rulesVersion: string;
   readonly index: SpamIndex;
@@ -345,12 +519,50 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
     return h;
   };
 
-  function evaluate(rawInput: SpamEvaluateInput, opts: { readonly dryRun?: boolean; readonly priorOverride?: readonly SnapshotFingerprint[] } = {}): Result<SpamEvaluateOutput, AppError> {
+  function emitNotice(notice: SpamDetectedNotice, targetCid: string | undefined, keyHash: string): boolean {
+    let shouldEmit = true;
+    if (targetCid !== undefined) {
+      try {
+        shouldEmit = index.markEventEmitted(targetCid, rulesVersion);
+      } catch {
+        shouldEmit = true;
+      }
+    }
+    if (!shouldEmit) return false;
+    try {
+      options.logger?.info('spam.detected', {
+        targetCid,
+        score: notice.payload.score,
+        heuristics: notice.payload.heuristics,
+        keyHash,
+      });
+    } catch { /* logging is best effort */ }
+    options.onDetected?.(notice);
+    return true;
+  }
+
+  function commitEvaluated(info: SpamCommitHooks): boolean {
+    if (info.entry) {
+      try {
+        index.upsertFingerprint(info.entry);
+        index.recordKeyObservation(info.keyHash, info.receivedAtMs);
+        indexGauge?.set({ module: SPAM_MODULE }, index.size());
+      } catch {
+        fallbackExact.set(info.entry.targetCid, info.entry);
+      }
+    }
+    if (info.detectedNotice) {
+      return emitNotice(info.detectedNotice, info.targetCid, info.keyHash);
+    }
+    return false;
+  }
+
+  function evaluate(rawInput: SpamEvaluateInput, opts: SpamEvaluateOpts = {}): Result<SpamEvaluateOutput, AppError> {
     const parsed = spamEvaluateInputSchema.safeParse(rawInput);
     if (!parsed.success) return err(appError('VALIDATION_FAILED'));
     const input = parsed.data;
 
-    // V01: NFKC normalize and reject > 20,000 code points without truncation.
+    // V01: well-formed UTF-8, NFKC normalize, reject > 20,000 code points without truncation.
     const norm = normalizeTextNfkc(input.text);
     if (!norm.ok) return norm;
 
@@ -362,25 +574,41 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
     const linkDensity = computeLinkDensity(norm.value.nfkc, norm.value.codePoints, input.links ?? []);
     const repetitionRatio = detectRepetitionRatio(norm.value.nfkc);
 
-    let degraded = false;
-    let prior: SnapshotFingerprint[] = [];
-    let firstSeenAtMs: number | undefined;
+    let degraded = opts.degradedOverride ?? false;
+    if (!degraded) {
+      try {
+        degraded = index.isDegraded();
+      } catch {
+        degraded = true;
+      }
+    }
+
+    let prior: readonly SnapshotFingerprint[] = [];
+    let firstSeenAtMs: number | undefined = opts.firstSeenAtMsOverride;
     const windowMs = thresholds.duplicateWindowDays * DAY_MS;
 
     if (opts.priorOverride !== undefined) {
-      prior = [...opts.priorOverride];
+      prior = opts.priorOverride;
     } else {
       try {
-        degraded = index.isDegraded();
-        const rows = index.getFingerprints(receivedAtMs - windowMs);
-        prior = rows.map((r) => ({ keyHash: r.keyHash, normalizedSha256: r.normalizedSha256, simhash64: r.simhash64, targetCid: r.targetCid, receivedAtMs: r.receivedAtMs }));
-        const obs = index.getKeyObservation(keyHash);
-        firstSeenAtMs = obs?.firstSeenAtMs;
-        // Fallback exact-hash entries if index recovered or mixed.
+        prior = index.queryCandidates({
+          normalizedSha256: sha,
+          simhash64: simhash,
+          keyHash,
+          sinceMs: receivedAtMs - windowMs,
+          velocitySinceMs: receivedAtMs - TEN_MIN_MS,
+          includeNear: !degraded,
+        });
+        if (firstSeenAtMs === undefined) {
+          const obs = index.getKeyObservation(keyHash);
+          firstSeenAtMs = obs?.firstSeenAtMs;
+        }
         if (degraded && fallbackExact.size > 0) {
+          const merged = [...prior];
           for (const f of fallbackExact.values()) {
-            prior.push({ keyHash: f.keyHash, normalizedSha256: f.normalizedSha256, simhash64: f.simhash64, targetCid: f.targetCid, receivedAtMs: f.receivedAtMs });
+            merged.push({ keyHash: f.keyHash, normalizedSha256: f.normalizedSha256, simhash64: f.simhash64, targetCid: f.targetCid, receivedAtMs: f.receivedAtMs });
           }
+          prior = merged;
         }
       } catch {
         degraded = true;
@@ -469,37 +697,19 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
 
     // Emit moderation.spam.detected ONLY when score >= 50 in relay_intake or vault_filter, NEVER in author_presign.
     if (writeAllowed && input.mode !== 'author_presign' && pure.score >= 50) {
-      let shouldEmit = true;
-      if (input.targetCid !== undefined) {
-        try {
-          shouldEmit = index.markEventEmitted(input.targetCid, rulesVersion);
-        } catch {
-          shouldEmit = true;
-        }
-      }
-      if (shouldEmit) {
-        const payload = spamDetectedPayloadSchema.parse(clean({
-          subjectKey: input.subjectKey,
-          mode: input.mode,
-          targetType: input.targetType,
-          targetId: input.targetId,
-          targetCid: input.targetCid,
-          score: pure.score,
-          heuristics: pure.heuristics.map((h) => h.name),
-          throttle,
-          rulesVersion,
-          degraded,
-        }));
-        try {
-          options.logger?.info('spam.detected', {
-            targetCid: input.targetCid,
-            score: pure.score,
-            heuristics: payload.heuristics,
-            keyHash,
-          });
-        } catch { /* logging is best effort */ }
-        options.onDetected?.({ payload, event: payload });
-      }
+      const payload = spamDetectedPayloadSchema.parse(clean({
+        subjectKey: input.subjectKey,
+        mode: input.mode,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        targetCid: input.targetCid,
+        score: pure.score,
+        heuristics: pure.heuristics.map((h) => h.name),
+        throttle,
+        rulesVersion,
+        degraded,
+      }));
+      emitNotice({ payload, event: payload }, input.targetCid, keyHash);
     }
 
     return ok({ ...result, degraded });
@@ -507,6 +717,7 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
 
   return {
     evaluate,
+    commitEvaluated,
     thresholds,
     rulesVersion,
     index,
@@ -528,18 +739,32 @@ export interface SpamTxContext {
  * Evaluates and commits derived index rows + moderation.spam.detected in ONE store transaction (PS-097-06.R02).
  * If any step throws before transaction commit, both index rows and outbox events roll back together.
  */
+export interface SpamCommitPostHooks {
+  readonly beforeEmit?: () => void;
+  readonly onPostCommit?: (apply: () => void) => void;
+}
+
+/**
+ * Evaluates and commits derived index rows + moderation.spam.detected in ONE store transaction (PS-097-06.R02).
+ * Never mutates the in-memory SpamIndex or fires onDetected before commit; callers run the post-commit
+ * hook provided via hooks.onPostCommit only after the surrounding transaction commits.
+ */
 export function evaluateAndCommitSpam(
   ctx: SpamTxContext,
   evaluator: SpamEvaluator,
   input: SpamEvaluateInput,
-  hooks?: { readonly beforeEmit?: () => void },
+  hooks?: SpamCommitPostHooks,
 ): Result<SpamEvaluateOutput, AppError> {
   if (input.mode === 'author_presign') {
     return evaluator.evaluate(input, { dryRun: true });
   }
-  const keyHash = evaluator.keyHashOf(input.subjectKey);
+  const parsed = spamEvaluateInputSchema.safeParse(input);
+  if (!parsed.success) return err(appError('VALIDATION_FAILED'));
+
   const norm = normalizeTextNfkc(input.text);
   if (!norm.ok) return norm;
+
+  const keyHash = evaluator.keyHashOf(input.subjectKey);
   const sha = normalizedSha256(norm.value.nfkc);
   const simhash = computeSimhash64(norm.value.nfkc);
   const receivedAtMs = Date.parse(input.receivedAt);
@@ -547,13 +772,26 @@ export function evaluateAndCommitSpam(
   // Dedupe by targetCid if already persisted in repo.
   const cid = input.targetCid ?? `${keyHash}:${sha}:${receivedAtMs}`;
   const existing = ctx.tx.repo(spamFingerprintRepo).query({ where: { cid }, limit: 1 });
-  const alreadyIndexed = existing.ok && existing.value.items.length > 0;
+  if (!existing.ok) return existing;
+  const alreadyIndexed = existing.value.items.length > 0;
 
-  const evalRes = evaluator.evaluate(input, { dryRun: alreadyIndexed });
+  const obsRepo = ctx.tx.repo(spamKeyObsRepo);
+  const existingObs = obsRepo.query({ where: { keyHash }, limit: 1 });
+  if (!existingObs.ok) return existingObs;
+  const dbFirstSeenMs = existingObs.value.items[0] ? Date.parse(existingObs.value.items[0].data.firstSeenAt) : undefined;
+
+  const evalRes = evaluator.evaluate(input, {
+    dryRun: true,
+    ...(dbFirstSeenMs !== undefined ? { firstSeenAtMsOverride: dbFirstSeenMs } : {}),
+  });
   if (!evalRes.ok) return evalRes;
 
+  let committedEntry: IndexedFingerprint | undefined;
+  let detectedNotice: SpamDetectedNotice | undefined;
+
   if (!alreadyIndexed) {
-    const expiresAt = new Date(receivedAtMs + RET_SHORT_DAYS * DAY_MS).toISOString();
+    const expiresAtMs = receivedAtMs + RET_SHORT_DAYS * DAY_MS;
+    const expiresAt = new Date(expiresAtMs).toISOString();
     const fpData = spamFingerprintSchema.parse(clean({
       keyHash,
       normalizedSha256: sha,
@@ -566,9 +804,7 @@ export function evaluateAndCommitSpam(
     const putFp = ctx.tx.repo(spamFingerprintRepo).put(ctx.ids.next(), fpData, { expectedRevision: 0 });
     if (!putFp.ok) return putFp;
 
-    const obsRepo = ctx.tx.repo(spamKeyObsRepo);
-    const existingObs = obsRepo.query({ where: { keyHash }, limit: 1 });
-    if (existingObs.ok && existingObs.value.items[0]) {
+    if (existingObs.value.items[0]) {
       const rec = existingObs.value.items[0];
       const putObs = obsRepo.put(rec.id, { ...rec.data, lastSeenAt: input.receivedAt, expiresAt }, { expectedRevision: rec.revision });
       if (!putObs.ok) return putObs;
@@ -576,6 +812,18 @@ export function evaluateAndCommitSpam(
       const putObs = obsRepo.put(ctx.ids.next(), { keyHash, firstSeenAt: input.receivedAt, lastSeenAt: input.receivedAt, expiresAt }, { expectedRevision: 0 });
       if (!putObs.ok) return putObs;
     }
+
+    committedEntry = {
+      keyHash,
+      normalizedSha256: sha,
+      simhash64: simhash,
+      targetCid: cid,
+      receivedAt: input.receivedAt,
+      receivedAtMs,
+      ...(input.claimedCreatedAt !== undefined ? { claimedCreatedAt: input.claimedCreatedAt } : {}),
+      expiresAt,
+      expiresAtMs,
+    };
   }
 
   hooks?.beforeEmit?.();
@@ -597,6 +845,20 @@ export function evaluateAndCommitSpam(
       aggregate: { type: 'spam_evaluation', id: cid },
       revision: 1,
       payload,
+    });
+    detectedNotice = { payload, event: payload };
+  }
+
+  if (hooks?.onPostCommit && committedEntry) {
+    const entry = committedEntry;
+    const notice = detectedNotice;
+    hooks.onPostCommit(() => {
+      evaluator.commitEvaluated({
+        entry,
+        keyHash,
+        receivedAtMs,
+        ...(notice ? { detectedNotice: notice, targetCid: input.targetCid } : {}),
+      });
     });
   }
 
@@ -778,7 +1040,11 @@ export function spamDefinitions(options: SpamDefinitionsOptions = {}) {
               receivedAtMs: Date.parse(r.data.receivedAt),
             }))
           : [];
-        return evaluator.evaluate(input, { dryRun: true, priorOverride: prior });
+        return evaluator.evaluate(input, {
+          dryRun: true,
+          priorOverride: prior,
+          ...(page.ok ? {} : { degradedOverride: true }),
+        });
       }
       if (input.mode === 'vault_filter') {
         if (storeMode !== 'vault' || options.principalKey === undefined || actorId !== options.principalKey) {
@@ -796,23 +1062,25 @@ export function spamDefinitions(options: SpamDefinitionsOptions = {}) {
     },
   });
 
-  function upsertKeyObs(ctx: ConsumerContext, did: string): Result<void, AppError> {
+  function upsertKeyObs(ctx: ConsumerContext, did: string, postCommits: (() => void)[]): Result<void, AppError> {
     if (!subjectKeySchema.safeParse(did).success) return ok(undefined);
     const keyHash = evaluator.keyHashOf(did);
     const nowIso = ctx.clock.iso();
     const nowMs = ctx.clock.now();
     const expiresAt = new Date(nowMs + RET_SHORT_DAYS * DAY_MS).toISOString();
-    evaluator.index.recordKeyObservation(keyHash, nowMs);
     const repo = ctx.tx.repo(spamKeyObsRepo);
     const found = repo.query({ where: { keyHash }, limit: 1 });
     if (!found.ok) return found;
     if (found.value.items[0]) {
       const rec = found.value.items[0];
       const updated = repo.put(rec.id, { ...rec.data, lastSeenAt: nowIso, expiresAt }, { expectedRevision: rec.revision });
-      return updated.ok ? ok(undefined) : updated;
+      if (!updated.ok) return updated;
+    } else {
+      const created = repo.put(ctx.ids.next(), { keyHash, firstSeenAt: nowIso, lastSeenAt: nowIso, expiresAt }, { expectedRevision: 0 });
+      if (!created.ok) return created;
     }
-    const created = repo.put(ctx.ids.next(), { keyHash, firstSeenAt: nowIso, lastSeenAt: nowIso, expiresAt }, { expectedRevision: 0 });
-    return created.ok ? ok(undefined) : created;
+    postCommits.push(() => { evaluator.index.recordKeyObservation(keyHash, nowMs); });
+    return ok(undefined);
   }
 
   const onSessionStarted = defineSubscriber({
@@ -822,7 +1090,11 @@ export function spamDefinitions(options: SpamDefinitionsOptions = {}) {
     handler(ctx, env) {
       if (storeMode !== 'relay') return ok(undefined);
       if (env.payload.kind !== undefined && env.payload.kind !== 'relay_token') return ok(undefined);
-      return upsertKeyObs(ctx, env.payload.did);
+      const postCommits: (() => void)[] = [];
+      const res = upsertKeyObs(ctx, env.payload.did, postCommits);
+      if (!res.ok) return res;
+      for (const fn of postCommits) fn();
+      return ok(undefined);
     },
   });
 
@@ -833,7 +1105,8 @@ export function spamDefinitions(options: SpamDefinitionsOptions = {}) {
     handler(ctx, env) {
       const authorKey = env.payload.authorKey ?? env.payload.author ?? env.payload.did;
       if (!authorKey || !subjectKeySchema.safeParse(authorKey).success) return ok(undefined);
-      const obsRes = upsertKeyObs(ctx, authorKey);
+      const postCommits: (() => void)[] = [];
+      const obsRes = upsertKeyObs(ctx, authorKey, postCommits);
       if (!obsRes.ok) return obsRes;
 
       if (storeMode === 'vault' && options.principalKey && authorKey !== options.principalKey && options.isFoldEnabled?.()) {
@@ -855,23 +1128,38 @@ export function spamDefinitions(options: SpamDefinitionsOptions = {}) {
               receivedAt: ctx.clock.iso(),
               ...(env.payload.claimedCreatedAt ? { claimedCreatedAt: env.payload.claimedCreatedAt } : {}),
             },
+            { onPostCommit: (fn) => postCommits.push(fn) },
           );
           if (!evRes.ok) return evRes;
           if (evRes.value.score >= 50) {
-            const putFold = ctx.tx.repo(spamFoldedRepo).put(ctx.ids.next(), clean({
-              ownerKey: options.principalKey,
-              targetType: 'listing',
-              targetId: env.payload.targetId,
-              targetCid,
-              score: evRes.value.score,
-              heuristics: evRes.value.heuristics.map((h) => h.name),
-              rulesVersion: evRes.value.rulesVersion,
-              foldedAt: ctx.clock.iso(),
-            }), { expectedRevision: 0 });
-            if (!putFold.ok) return putFold;
+            const foldRepo = ctx.tx.repo(spamFoldedRepo);
+            let alreadyFolded = false;
+            if (targetCid) {
+              const dup = foldRepo.query({ where: { ownerCid: `${options.principalKey}${sep}${targetCid}` }, limit: 1 });
+              if (!dup.ok) return dup;
+              alreadyFolded = dup.value.items.length > 0;
+            } else if (env.payload.targetId) {
+              const dup = foldRepo.query({ where: { owner: options.principalKey }, limit: 200 });
+              if (!dup.ok) return dup;
+              alreadyFolded = dup.value.items.some((r) => r.data.targetId === env.payload.targetId);
+            }
+            if (!alreadyFolded) {
+              const putFold = foldRepo.put(ctx.ids.next(), clean({
+                ownerKey: options.principalKey,
+                targetType: 'listing',
+                targetId: env.payload.targetId,
+                targetCid,
+                score: evRes.value.score,
+                heuristics: evRes.value.heuristics.map((h) => h.name),
+                rulesVersion: evRes.value.rulesVersion,
+                foldedAt: ctx.clock.iso(),
+              }), { expectedRevision: 0 });
+              if (!putFold.ok) return putFold;
+            }
           }
         }
       }
+      for (const fn of postCommits) fn();
       return ok(undefined);
     },
   });

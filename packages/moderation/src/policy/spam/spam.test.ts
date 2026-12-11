@@ -145,13 +145,22 @@ function buildCorpus(): { text: string; spam: boolean; script: string }[] {
 }
 
 describe('validation, thresholds, and clamping', () => {
-  it('TEST-PS-097-09.T01 rejects oversized text with PAYLOAD_TOO_LARGE without truncation, rejects out-of-range thresholds, and clamps disabling configs', async () => {
+  it('TEST-PS-097-09.T01 rejects oversized text with PAYLOAD_TOO_LARGE, validates surrogate pairs & lone surrogates, folds zero-width/homoglyphs, rejects out-of-range thresholds, and clamps disabling configs', async () => {
     const { k } = setupRelay();
-    // 20,001 code points (using surrogate-pair emoji to ensure code points, not UTF-16 units, are counted; plus NFKC expansion)
+    // 20,001 ASCII code points -> PAYLOAD_TOO_LARGE
     const big = 'a'.repeat(20_001);
     const rBig = await k.ask('moderation.spam.evaluate', evalInput({ text: big }), { actor: operatorActor });
     expect(rBig.ok).toBe(false);
     if (!rBig.ok) expect(rBig.error.code).toBe('PAYLOAD_TOO_LARGE');
+
+    // Surrogate-pair emoji boundary: 20,000 code points (40,000 UTF-16 units) succeeds; 20,001 fails
+    const emojiMax = '🔥'.repeat(20_000);
+    const rEmojiOk = await k.ask('moderation.spam.evaluate', evalInput({ text: emojiMax }), { actor: operatorActor });
+    expect(rEmojiOk.ok).toBe(true);
+    const emojiOver = '🔥'.repeat(20_001);
+    const rEmojiOver = await k.ask('moderation.spam.evaluate', evalInput({ text: emojiOver }), { actor: operatorActor });
+    expect(rEmojiOver.ok).toBe(false);
+    if (!rEmojiOver.ok) expect(rEmojiOver.error.code).toBe('PAYLOAD_TOO_LARGE');
 
     // NFKC expansion: 'ﬁ' (1 char) -> 'fi' (2 chars); 10,001 ligatures -> 20,002 code points -> PAYLOAD_TOO_LARGE
     const nfkcOver = '\uFB01'.repeat(10_001);
@@ -159,10 +168,25 @@ describe('validation, thresholds, and clamping', () => {
     expect(rNfkc.ok).toBe(false);
     if (!rNfkc.ok) expect(rNfkc.error.code).toBe('PAYLOAD_TOO_LARGE');
 
-    // Exactly 20,000 code points succeeds
-    const exactMax = 'b'.repeat(20_000);
-    const rOk = await k.ask('moderation.spam.evaluate', evalInput({ text: exactMax }), { actor: operatorActor });
-    expect(rOk.ok).toBe(true);
+    // Lone surrogates rejected with VALIDATION_FAILED
+    const loneHigh = await k.ask('moderation.spam.evaluate', evalInput({ text: 'bad\uD800text' }), { actor: operatorActor });
+    expect(!loneHigh.ok && loneHigh.error.code).toBe('VALIDATION_FAILED');
+    const loneLow = await k.ask('moderation.spam.evaluate', evalInput({ text: 'bad\uDC00text' }), { actor: operatorActor });
+    expect(!loneLow.ok && loneLow.error.code).toBe('VALIDATION_FAILED');
+
+    // True codePointLength for emoji padding ('🔥'.repeat(1000) is 1,000 code points, NOT 2,000 UTF-16 units)
+    const emojiUrlText = `${'🔥'.repeat(1000)} http://a.example`;
+    expect(computeLinkDensity(emojiUrlText, 1017)).toBe(0.02);
+
+    // Zero-width stripping & Cyrillic/Greek confusable homoglyph folding
+    expect(normalizedSha256('BUY\u200B N\u041EW')).toBe(normalizedSha256('BUY NOW'));
+    expect(computeSimhash64('h\u200Bttp://e\u200Bvil.example buy n\u043Ew')).toBe(computeSimhash64('http://evil.example buy now'));
+    expect(computeLinkDensity(`http://evil.example${'\u200B'.repeat(5000)}`, 5019)).toBe(1);
+    expect(computeLinkDensity('Visit https://ex\u0430mple.c\u043Em today', 31)).toBe(0.61);
+
+    // Zero-width format characters are stripped inside obfuscated tokens, while non-token symbols (em-dash, emoji) act as token separators
+    expect(computeSimhash64('b\u200Buy n\u200Bow')).toBe(computeSimhash64('buy now'));
+    expect(computeSimhash64('alpha\u2014beta🔥delta')).toBe(computeSimhash64('alpha beta delta'));
 
     // Out-of-range thresholds rejected with VALIDATION_FAILED
     expect(validateSpamThresholds({ duplicateWindowDays: 0 }).ok).toBe(false);
@@ -263,28 +287,31 @@ describe('validation, thresholds, and clamping', () => {
 });
 
 describe('evaluation modes, corpus, and events', () => {
-  it('TEST-PS-097-09.T04 handles zero-length and unspaced link density without div-by-zero, emits only at score >= 50 in relay_intake, and never emits in author_presign', async () => {
+  it('TEST-PS-097-09.T04 handles zero-length and unspaced link density, emits at score 50 vs not at 49, surfaces degraded in author_presign, and never emits in author_presign', async () => {
     expect(computeLinkDensity('', 0, [])).toBe(0);
     expect(computeLinkDensity('', 0, ['http://a.example'])).toBe(1);
     const zhDensity = computeLinkDensity('全新商品欢迎选购http://zh.example/buy', '全新商品欢迎选购http://zh.example/buy'.length);
     expect(zhDensity).toBeGreaterThan(0.3);
 
     const relay = setupRelay();
-    // Score 49 (below 50): no event emitted
-    // Build deterministic case hitting score 49 or just below 50: duplicate_exact (25) + backdated_claim (10) + new_key (10) = 45, or link_density
-    const evUnder = await relay.k.ask('moderation.spam.evaluate', evalInput({ text: 'Clean listing without links or duplicates.', targetCid: 'cid-49' }), { actor: operatorActor });
-    expect(evUnder.ok).toBe(true);
+    // Exact score === 49 boundary: 52 link chars out of 100 -> 0.52 -> round(20 + (0.32/0.8)*73) = 49 -> NO event emitted
+    const uniqueUrl = 'https://z9k8m7.example/0123456789qwertyuiopasdfghjklmnp';
+    const uniquePad = 'Clean handcrafted solid oak bookshelf with five shelves';
+    const text49 = `${uniqueUrl.slice(0, 52)} ${uniquePad.slice(0, 47)}`;
+    expect(text49.length).toBe(100);
+    const ev49 = await relay.k.ask('moderation.spam.evaluate', evalInput({ text: text49, targetCid: 'cid-49' }), { actor: operatorActor });
+    expect(ev49.ok && (ev49.value.value as SpamEvaluateOutput).score).toBe(49);
     expect(relay.notices).toHaveLength(0);
 
-    // Score >= 50 in relay_intake emits moderation.spam.detected
-    const spamText = 'BUY NOW BUY NOW BUY NOW BUY NOW BUY NOW http://a.example http://b.example http://c.example';
-    const evOver = await relay.k.ask('moderation.spam.evaluate', evalInput({ text: spamText, targetCid: 'cid-50' }), { actor: operatorActor });
-    expect(evOver.ok && evOver.value.value).toMatchObject({ score: expect.any(Number) });
-    const outOver = (evOver.ok ? evOver.value.value : {}) as SpamEvaluateOutput;
-    expect(outOver.score).toBeGreaterThanOrEqual(50);
+    // Exact score === 50 boundary: 53 link chars out of 100 -> 0.53 -> round(20 + (0.33/0.8)*73) = 50 -> emits moderation.spam.detected
+    const text50 = `${uniqueUrl.slice(0, 53)} ${uniquePad.slice(0, 46)}`;
+    expect(text50.length).toBe(100);
+    const ev50 = await relay.k.ask('moderation.spam.evaluate', evalInput({ subjectKey: OTHER, text: text50, targetCid: 'cid-50' }), { actor: operatorActor });
+    expect(ev50.ok && (ev50.value.value as SpamEvaluateOutput).score).toBe(50);
     expect(relay.notices).toHaveLength(1);
 
     // Score >= 50 (even 90+) in author_presign emits NO event and writes NO index entry
+    const spamText = 'BUY NOW BUY NOW BUY NOW BUY NOW BUY NOW http://a.example http://b.example http://c.example';
     const vault = setupVault();
     const pre = await vault.k.ask('moderation.spam.evaluate', evalInput({
       mode: 'author_presign',
@@ -298,6 +325,42 @@ describe('evaluation modes, corpus, and events', () => {
     if (pre.ok) expect((pre.value.value as SpamEvaluateOutput).score).toBeGreaterThanOrEqual(50);
     expect(vault.notices).toHaveLength(0);
     expect(vault.defs.evaluator.index.size()).toBe(0);
+
+    // HIGH-2: author_presign still surfaces degraded: true and skips duplicate_near when index is degraded
+    const preText = 'Handmade oak dining chair in great condition';
+    const preSim = computeSimhash64(preText);
+    const flip1 = `${(BigInt(`0x${preSim}`) ^ 1n).toString(16).padStart(16, '0')}`;
+    vault.k.registry.add(defineCommand({
+      name: 'spam.seed_fp.test',
+      module: SPAM_MODULE,
+      capability: 'moderation.spam.evaluate',
+      idempotent: false,
+      input: z.strictObject({}),
+      handler: (ctx) => ctx.tx.repo(spamFingerprintRepo).put(ctx.ids.next(), {
+        keyHash: vault.defs.evaluator.keyHashOf(PRINCIPAL),
+        normalizedSha256: '0'.repeat(64),
+        simhash64: flip1,
+        targetCid: 'cid-prior-near',
+        receivedAt: START,
+        expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+      }, { expectedRevision: 0 }),
+    }));
+    const seeded = await vault.k.cmd('spam.seed_fp.test', {}, { actor: principalActor });
+    expect(seeded.ok).toBe(true);
+    vault.defs.evaluator.index.setDegraded(true);
+    const degPre = await vault.k.ask('moderation.spam.evaluate', evalInput({
+      mode: 'author_presign',
+      subjectKey: PRINCIPAL,
+      targetType: 'listing_publication',
+      text: preText,
+      targetCid: 'cid-presign-deg',
+    }), { actor: principalActor });
+    expect(degPre.ok).toBe(true);
+    if (degPre.ok) {
+      const out = degPre.value.value as SpamEvaluateOutput;
+      expect(out.degraded).toBe(true);
+      expect(out.heuristics.some((h) => h.name === 'duplicate_near')).toBe(false);
+    }
   });
 
   it('TEST-PS-097-09.T05 validates evaluate output & event against schemas, matches spec example fixture, and achieves recall >= 80% & FPR <= 2% on 200-text corpus', () => {
@@ -352,7 +415,7 @@ describe('evaluation modes, corpus, and events', () => {
     expect(spamDetectedEvent.payload.safeParse(notices[0]?.payload).success).toBe(true);
   });
 
-  it('TEST-PS-097-09.T06 records first observation once on duplicate identity.session.started, folds listings in vault on federation.record.accepted, and has no account.created consumer', async () => {
+  it('TEST-PS-097-09.T06 records first observation once on duplicate identity.session.started, folds & dedupes listings in vault on federation.record.accepted, and has no account.created consumer', async () => {
     expect(CONSUMED_EVENT_TYPES).not.toContain('identity.account.created');
     const relay = setupRelay();
     const envSession = envelope(relay.k.tenantId, 'identity.session.started', { did: POSTER, kind: 'relay_token' });
@@ -365,19 +428,20 @@ describe('evaluation modes, corpus, and events', () => {
     expect(obsRows).toHaveLength(1);
     expect((obsRows[0]?.data as { firstSeenAt: string }).firstSeenAt).toBe(START);
 
-    // Vault filter folds spam listing on federation.record.accepted when fold setting is enabled
+    // Vault filter folds spam listing on federation.record.accepted when fold setting is enabled, and dedupes repeated targetCid across events
     const vault = setupVault({ fold: true });
-    const spamListing = envelope(vault.k.tenantId, 'federation.record.accepted', {
+    const spamPayload = {
       authorKey: POSTER,
       targetType: 'listing',
       targetId: 'lst-bad',
       targetCid: 'cid-bad-1',
       text: 'FREE MONEY FREE MONEY FREE MONEY FREE MONEY FREE MONEY http://a.example http://b.example http://c.example',
-    });
-    expect(await vault.k.outbox.deliver('moderation.spam_record_accepted', spamListing)).toBe('delivered');
+    };
+    expect(await vault.k.outbox.deliver('moderation.spam_record_accepted', envelope(vault.k.tenantId, 'federation.record.accepted', spamPayload))).toBe('delivered');
+    expect(await vault.k.outbox.deliver('moderation.spam_record_accepted', envelope(vault.k.tenantId, 'federation.record.accepted', spamPayload))).toBe('delivered');
     const folded = await vault.k.storage.read((tx) => tx.records.query({ tenant: vault.k.tenantId, type: spamFoldedRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 10 }));
     expect(folded).toHaveLength(1);
-    expect(vault.k.events.some((e) => e.type === 'moderation.spam.detected' && (e.payload as { mode: string }).mode === 'vault_filter')).toBe(true);
+    expect(vault.k.events.filter((e) => e.type === 'moderation.spam.detected' && (e.payload as { mode: string }).mode === 'vault_filter')).toHaveLength(1);
   });
 });
 
@@ -408,13 +472,13 @@ describe('authorization, chaos, performance, and contracts', () => {
     if (!readOther.ok) expect(readOther.error.code).toBe('FORBIDDEN');
   });
 
-  it('TEST-PS-097-09.T08 degrades cleanly to exact-hash mode on index loss, recovers on rebuild, and commits index + event atomically', async () => {
+  it('TEST-PS-097-09.T08 degrades cleanly to exact-hash mode on index loss, recovers on rebuild, and commits DB + in-memory index + event atomically after commit', async () => {
     const throwingIndex = createMemorySpamIndex();
-    const origGet = throwingIndex.getFingerprints.bind(throwingIndex);
+    const origQuery = throwingIndex.queryCandidates.bind(throwingIndex);
     let broken = true;
-    throwingIndex.getFingerprints = (sinceMs) => {
+    throwingIndex.queryCandidates = (q) => {
       if (broken) throw new Error('index lost');
-      return origGet(sinceMs);
+      return origQuery(q);
     };
     const evaluator = createSpamEvaluator({ keyedHash: hmac, storeSalt: 'chaos', index: throwingIndex });
     const d1 = evaluator.evaluate(evalInput({ text: 'Normal text during index loss', targetCid: 'cid-chaos-1' }));
@@ -427,8 +491,9 @@ describe('authorization, chaos, performance, and contracts', () => {
     const d2 = evaluator.evaluate(evalInput({ text: 'Normal text after recovery', targetCid: 'cid-chaos-2' }));
     expect(d2.ok && d2.value.degraded).toBe(false);
 
-    // Atomic crash between index write and event: both index row and outbox event roll back together
-    const { k, defs } = setupRelay();
+    // Atomic crash between index write and event: DB rows, outbox events, in-memory SpamIndex, and onDetected ALL remain unmutated on rollback
+    const { k, defs, notices } = setupRelay();
+    let pendingCommit: (() => void) | undefined;
     const atomicCmd = defineCommand({
       name: 'spam.atomic.test',
       module: SPAM_MODULE,
@@ -436,11 +501,15 @@ describe('authorization, chaos, performance, and contracts', () => {
       idempotent: false,
       input: z.strictObject({ crash: z.boolean() }),
       handler(ctx, input) {
+        pendingCommit = undefined;
         return evaluateAndCommitSpam(
           { tx: ctx.tx, emit: ctx.emit, clock: ctx.clock, ids: ctx.ids },
           defs.evaluator,
           evalInput({ text: 'BUY NOW BUY NOW BUY NOW BUY NOW BUY NOW http://a.example http://b.example http://c.example', targetCid: 'cid-atomic-1' }),
-          { beforeEmit: () => { if (input.crash) throw new Error('crash before emit'); } },
+          {
+            beforeEmit: () => { if (input.crash) throw new Error('crash before emit'); },
+            onPostCommit: (fn) => { pendingCommit = fn; },
+          },
         );
       },
     });
@@ -450,12 +519,19 @@ describe('authorization, chaos, performance, and contracts', () => {
     const fpAfterCrash = await k.storage.read((tx) => tx.records.query({ tenant: k.tenantId, type: spamFingerprintRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 10 }));
     expect(fpAfterCrash).toHaveLength(0);
     expect(k.events.filter((e) => e.type === 'moderation.spam.detected')).toHaveLength(0);
+    expect(defs.evaluator.index.size()).toBe(0);
+    expect(defs.evaluator.index.hasEventEmitted('cid-atomic-1', RULES_VERSION)).toBe(false);
+    expect(notices).toHaveLength(0);
 
     const okRun = await k.cmd('spam.atomic.test', { crash: false }, { actor: operatorActor });
     expect(okRun.ok).toBe(true);
+    pendingCommit?.();
     const fpAfterOk = await k.storage.read((tx) => tx.records.query({ tenant: k.tenantId, type: spamFingerprintRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 10 }));
     expect(fpAfterOk).toHaveLength(1);
     expect(k.events.filter((e) => e.type === 'moderation.spam.detected')).toHaveLength(1);
+    expect(defs.evaluator.index.size()).toBe(1);
+    expect(defs.evaluator.index.hasEventEmitted('cid-atomic-1', RULES_VERSION)).toBe(true);
+    expect(notices).toHaveLength(1);
   });
 
   it('TEST-PS-097-09.T09 evaluates hostile regex-like 20,000-code-point text in < 50 ms without logging or storing raw text', async () => {
@@ -491,38 +567,51 @@ describe('authorization, chaos, performance, and contracts', () => {
     expect(limiter.status({ tenantId: 't1', capabilityClass: 'write.listing', actorKey: POSTER }).penaltyUntil).toBeUndefined();
   });
 
-  it('TEST-PS-097-09.T11 meets latency/rebuild budgets and exports degraded and index metrics', () => {
+  it('TEST-PS-097-09.T11 meets latency/rebuild budgets directly against a 100k-entry index and exports degraded and index metrics', () => {
     const metrics = createMetricsRegistry();
     const evaluator = createSpamEvaluator({ keyedHash: hmac, storeSalt: 'load', metrics });
     const bigText = 'Clean marketplace item description with ordinary details '.repeat(350).slice(0, 20_000);
+    const bigSim = computeSimhash64(bigText);
+
+    // Build 100,000 realistic entries directly into the index (including 1 near-duplicate at Hamming distance 2)
+    const expIso = new Date(NOW + 30 * DAY).toISOString();
+    const expMs = NOW + 30 * DAY;
+    const nearSim = (BigInt(`0x${bigSim}`) ^ 3n).toString(16).padStart(16, '0');
+    const entries = Array.from({ length: 100_000 }, (_, i) => {
+      const hi = ((i * 2654435761) >>> 0).toString(16).padStart(8, '0');
+      const lo = ((i * 2246822519) >>> 0).toString(16).padStart(8, '0');
+      return {
+        keyHash: `${(i % 1000).toString(16).padStart(8, '0')}${'b'.repeat(56)}`,
+        normalizedSha256: `${i.toString(16).padStart(8, '0')}${'c'.repeat(56)}`,
+        simhash64: i === 50_000 ? nearSim : `${hi}${lo}`,
+        targetCid: `rb-${i}`,
+        receivedAt: START,
+        receivedAtMs: NOW - MINUTE,
+        expiresAt: expIso,
+        expiresAtMs: expMs,
+      };
+    });
+    const tRebuild = performance.now();
+    evaluator.index.rebuild(entries);
+    expect(performance.now() - tRebuild).toBeLessThan(5_000);
+    expect(evaluator.index.size()).toBe(100_000);
+
+    // Benchmark 50 evaluations directly against the populated 100,000-entry index (no priorOverride!)
     for (let w = 0; w < 5; w++) {
-      evaluator.evaluate(evalInput({ text: bigText, targetCid: `cid-warm-${w}` }), { dryRun: true, priorOverride: [] });
+      evaluator.evaluate(evalInput({ text: bigText, targetCid: `cid-warm-${w}` }), { dryRun: true });
     }
     const latencies: number[] = [];
+    let nearDetected = false;
     for (let i = 0; i < 50; i++) {
       const t0 = performance.now();
-      evaluator.evaluate(evalInput({ text: bigText, targetCid: `cid-load-${i}` }), { dryRun: true, priorOverride: [] });
+      const res = evaluator.evaluate(evalInput({ text: bigText, targetCid: `cid-load-${i}` }), { dryRun: true });
       latencies.push(performance.now() - t0);
+      if (res.ok && res.value.heuristics.some((h) => h.name === 'duplicate_near')) nearDetected = true;
     }
     latencies.sort((a, b) => a - b);
     const p95 = latencies[Math.floor(latencies.length * 0.95)] ?? 0;
     expect(p95).toBeLessThan(20);
-
-    // Rebuild 100,000 entries cleanly well under 5 minutes
-    const entries: SnapshotFingerprint & { receivedAt: string; expiresAt: string; expiresAtMs: number }[] = Array.from({ length: 100_000 }, (_, i) => ({
-      keyHash: 'b'.repeat(64),
-      normalizedSha256: 'c'.repeat(64),
-      simhash64: '0'.repeat(16),
-      targetCid: `rb-${i}`,
-      receivedAt: START,
-      receivedAtMs: NOW,
-      expiresAt: new Date(NOW + 30 * DAY).toISOString(),
-      expiresAtMs: NOW + 30 * DAY,
-    })) as never;
-    const tRebuild = performance.now();
-    evaluator.index.rebuild(entries as never);
-    expect(performance.now() - tRebuild).toBeLessThan(5_000);
-    expect(evaluator.index.size()).toBe(100_000);
+    expect(nearDetected).toBe(true);
 
     evaluator.index.setDegraded(true);
     evaluator.evaluate(evalInput({ text: 'test degraded metric', targetCid: 'cid-deg-m' }));
@@ -633,7 +722,37 @@ describe('authorization, chaos, performance, and contracts', () => {
     }
   });
 
-  it('TEST-PS-097-09.T16 contract: spam.detected with throttle at score 85 integrates with F12.S03.M03 rate penalty, F12.S03.M02 signal ingestion, and F12.S02.M01 case contract', async () => {
+  it('TEST-PS-097-09.T16 contract: real emitted moderation.spam.detected (score >= 80 + throttle) integrates with F12.S03.M03 rate penalty, F12.S03.M02 signal ingestion, and F12.S02.M01 case contract', async () => {
+    const relay = setupRelay({ thresholds: { velocityPer10Min: 3 } });
+    const postCommits: (() => void)[] = [];
+    const intakeCmd = defineCommand({
+      name: 'spam.intake.contract',
+      module: SPAM_MODULE,
+      capability: 'spam.atomic.test',
+      idempotent: false,
+      input: z.strictObject({ cid: z.string(), text: z.string() }),
+      handler: (ctx, inp) => evaluateAndCommitSpam(
+        { tx: ctx.tx, emit: ctx.emit, clock: ctx.clock, ids: ctx.ids },
+        relay.defs.evaluator,
+        evalInput({ text: inp.text, targetCid: inp.cid }),
+        { onPostCommit: (fn) => postCommits.push(fn) },
+      ),
+    });
+    relay.k.registry.add(intakeCmd);
+    for (let i = 0; i < 3; i++) {
+      const r = await relay.k.cmd('spam.intake.contract', {
+        cid: `cid-real-${i}`,
+        text: `BUY NOW BUY NOW BUY NOW BUY NOW BUY NOW http://a.example http://b.example http://c.example`,
+      }, { actor: operatorActor });
+      expect(r.ok).toBe(true);
+      postCommits.pop()?.();
+    }
+    const emitted = relay.k.events.find((e) => e.type === 'moderation.spam.detected' && (e.payload as { throttle?: unknown }).throttle !== undefined);
+    expect(emitted).toBeDefined();
+    const ev = spamDetectedPayloadSchema.parse(emitted!.payload);
+    expect(ev.score).toBeGreaterThanOrEqual(80);
+    expect(ev.throttle?.ttlMs).toBeLessThanOrEqual(HOUR);
+
     const clock = createFakeClock(START);
     const limiter = createRateLimiter({ clock, keyedHash: hmac, salt: (d) => `s-${d}` });
     const rDefs = rateDefinitions({ limiter, resolveSubjectKey: (h) => (h === POSTER ? POSTER : undefined) });
@@ -643,18 +762,7 @@ describe('authorization, chaos, performance, and contracts', () => {
       authz: createRoleTableAuthz({ ...RATE_ROLES, ...SIGNALS_ROLES }),
       start: START,
     });
-    const ev = spamDetectedPayloadSchema.parse({
-      subjectKey: POSTER,
-      mode: 'relay_intake',
-      targetType: 'listing',
-      targetCid: 'cid-contract-85',
-      score: 85,
-      heuristics: ['velocity', 'link_density'],
-      throttle: { capabilityClass: 'write.listing', ttlMs: HOUR },
-      rulesVersion: 'spam/1.2',
-      degraded: false,
-    });
-    // Deliver to F12.S03.M03 and F12.S03.M02 contract adapters
+    // Deliver the real emitted payload (adding subjectKeyHash adapter field for downstream consumers)
     const bridgePayload = { ...ev, subjectKeyHash: ev.subjectKey };
     expect(await k.outbox.deliver('moderation.rate_spam_penalty', envelope(k.tenantId, 'moderation.spam.detected', bridgePayload))).toBe('delivered');
     expect(await k.outbox.deliver('moderation.signals_spam_detected', envelope(k.tenantId, 'moderation.spam.detected', bridgePayload))).toBe('delivered');
@@ -662,10 +770,11 @@ describe('authorization, chaos, performance, and contracts', () => {
     expect(limiter.status({ tenantId: k.tenantId, capabilityClass: 'write.listing', actorKey: POSTER }).penaltyUntil).toBeDefined();
     const sigs = await k.storage.read((tx) => tx.records.query({ tenant: k.tenantId, type: signalRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 10 }));
     expect(sigs).toHaveLength(1);
-    expect((sigs[0]?.data as { subjectKey: string; kind: string; weight: number })).toMatchObject({ subjectKey: POSTER, kind: 'spam_detected', weight: 18 });
+    expect((sigs[0]?.data as { subjectKey: string; kind: string; weight: number })).toMatchObject({ subjectKey: POSTER, kind: 'spam_detected', weight: 25 });
+    expect((sigs[0]?.data as { weight: number }).weight).toBeGreaterThanOrEqual(18);
     // Verify F12.S02.M01 case-opening contract shape (score >= 80 with subjectKey and targetCid)
-    expect(ev.score).toBeGreaterThanOrEqual(80);
     expect(ev.subjectKey).toBe(POSTER);
+    expect(ev.targetCid).toBeDefined();
   });
 
   it('TEST-PS-097-09.T17 contract: F01.S01.M03 evaluates draft in author_presign mode before signing with zero events and zero index writes', async () => {

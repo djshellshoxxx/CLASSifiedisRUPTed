@@ -9,7 +9,7 @@ import {
 } from '@classrup/kernel';
 import { sha256 } from '@classrup/security';
 import {
-  decayedWeight, signalRepo, type Signal, type SignalKind,
+  signalRepo, type Signal, type SignalKind,
 } from '../signals/index.ts';
 
 export const RISK_MODULE = 'F12.S03.M01';
@@ -30,7 +30,7 @@ const RECOMPUTE_LIMIT_PER_HOUR = 60;
 const HEX64 = /^[0-9a-f]{64}$/;
 const sep = '\u0001';
 
-export const subjectKeySchema = z.string().startsWith('did:key:').max(128);
+export const subjectKeySchema = z.string().startsWith('did:key:').min(10).max(128);
 export const subjectTypeSchema = z.enum(['key', 'transaction', 'listing_publication']);
 export type RiskSubjectType = z.output<typeof subjectTypeSchema>;
 export const riskLevelSchema = z.enum(['low', 'medium', 'high']);
@@ -141,30 +141,36 @@ export interface RiskAssessmentView extends RiskAssessmentData {
   readonly revision: number;
 }
 
+/** Immutable append-only RiskAssessment rows indexed monotonically by computedAt + UUIDv7 id. */
 export const riskAssessmentRepo = defineRepo({
   type: 'moderation.risk_assessment',
   schema: riskAssessmentSchema,
   indexes: {
-    subject: (d) => `${d.subjectType}${sep}${d.subjectRef}${sep}${d.computedAt}`,
+    subject: (d) => `${d.subjectType}${sep}${d.subjectRef}${sep}${d.computedAt}${sep}${d.id}`,
     digest: (d) => `${d.subjectType}${sep}${d.subjectRef}${sep}${d.inputDigest}`,
     crossing: (d) => d.nextCrossingAt ?? null,
     expiry: (d) => d.expiresAt,
   },
 });
 
-/** Latest committed level per subject for hysteresis, preserved across 30-day assessment purges. */
+/** Latest committed level and active nextCrossingAt pointer per subject; preserves hysteresis across 30-day purges. */
 export const riskHysteresisSchema = z.strictObject({
   subjectType: subjectTypeSchema,
   subjectRef: z.string().min(1).max(128),
   level: riskLevelSchema,
   score: z.int().min(0).max(100),
   updatedAt: timestamp(),
+  assessmentId: z.string().optional(),
+  nextCrossingAt: timestamp().optional(),
 });
 export type RiskHysteresis = z.output<typeof riskHysteresisSchema>;
 export const riskHysteresisRepo = defineRepo({
   type: 'moderation.risk_hysteresis',
   schema: riskHysteresisSchema,
-  indexes: { subject: (d) => `${d.subjectType}${sep}${d.subjectRef}` },
+  indexes: {
+    subject: (d) => `${d.subjectType}${sep}${d.subjectRef}`,
+    crossing: (d) => d.nextCrossingAt ?? null,
+  },
 });
 
 /** Store-local derived first-seen map keyed by store-salted hash (P2). */
@@ -300,47 +306,99 @@ export interface PureScoreResult {
   readonly confidence?: 'unknown';
 }
 
+const isoMsCache = new Map<string, number>();
+
+function fastIsoMs(iso: string): number {
+  const hit = isoMsCache.get(iso);
+  if (hit !== undefined) return hit;
+  let res: number;
+  if (iso.length === 24 && iso.charCodeAt(10) === 84 && iso.charCodeAt(23) === 90) {
+    const d2 = (i: number) => (iso.charCodeAt(i) - 48) * 10 + (iso.charCodeAt(i + 1) - 48);
+    const t = Date.UTC(
+      d2(0) * 100 + d2(2),
+      d2(5) - 1,
+      d2(8),
+      d2(11),
+      d2(14),
+      d2(17),
+      (iso.charCodeAt(20) - 48) * 100 + (iso.charCodeAt(21) - 48) * 10 + (iso.charCodeAt(22) - 48),
+    );
+    res = Number.isNaN(t) ? Date.parse(iso) : t;
+  } else {
+    res = Date.parse(iso);
+  }
+  if (isoMsCache.size > 8192) isoMsCache.clear();
+  isoMsCache.set(iso, res);
+  return res;
+}
+
 export function computeRiskScore(input: PureScoreInput): PureScoreResult {
   const t = input.thresholds ?? DEFAULT_RISK_THRESHOLDS;
   const modelVersion = input.modelVersion ?? MODEL_VERSION;
   const factors: RiskFactor[] = [];
   let confidence: 'unknown' | undefined;
+  const asOfMs = input.asOfMs;
 
-  const activeSignals = input.signals.filter(
-    (r) => !r.data.capped && Date.parse(r.data.expiresAt) > input.asOfMs && Date.parse(r.data.observedAt) <= input.asOfMs,
-  );
+  const activeSignals: StoredRecord<Signal>[] = [];
+  const activeAnchorMs: number[] = [];
+  const signalIds: string[] = [];
+  const idToKind = (input.subjectType === 'key' || input.subjectType === 'transaction') ? new Map<string, SignalKind>() : undefined;
+
+  for (let i = 0; i < input.signals.length; i++) {
+    const r = input.signals[i]!;
+    const s = r.data;
+    if (idToKind) idToKind.set(r.id, s.kind);
+    if (s.capped) continue;
+    if (fastIsoMs(s.expiresAt) <= asOfMs) continue;
+    const obsMs = fastIsoMs(s.observedAt);
+    if (obsMs > asOfMs) continue;
+    activeSignals.push(r);
+    signalIds.push(r.id);
+    activeAnchorMs.push(s.anchorAt !== undefined ? fastIsoMs(s.anchorAt) : obsMs);
+  }
 
   if (input.subjectType === 'key' || input.subjectType === 'transaction') {
-    const idToKind = new Map<string, SignalKind>();
-    for (const r of input.signals) idToKind.set(r.id, r.data.kind);
-
     const kindSum = new Map<SignalKind, number>();
     const kindCount = new Map<SignalKind, number>();
     let dealCompletedCount = 0;
     let manualPositiveCount = 0;
     let manualPositiveDecayed = 0;
+    let lastAnchor = -1;
+    let lastHl = -1;
+    let lastDecay = 1;
 
-    for (const r of activeSignals) {
-      const s = r.data;
+    const decayOf = (anchor: number, hlDays: number): number => {
+      if (anchor === lastAnchor && hlDays === lastHl) return lastDecay;
+      lastAnchor = anchor;
+      lastHl = hlDays;
+      const age = asOfMs > anchor ? asOfMs - anchor : 0;
+      lastDecay = age === 0 ? 1 : 0.5 ** (age / (hlDays * DAY_MS));
+      return lastDecay;
+    };
+
+    for (let i = 0; i < activeSignals.length; i++) {
+      const s = activeSignals[i]!.data;
       if (s.kind === 'deal_completed') {
         dealCompletedCount += 1;
       } else if (s.kind === 'manual_positive') {
         manualPositiveCount += 1;
-        manualPositiveDecayed += decayedWeight(s, input.asOfMs);
+        manualPositiveDecayed += s.weight * decayOf(activeAnchorMs[i]!, s.halfLifeDays);
       } else if (s.kind === 'compensation') {
-        const target = s.supersedesSignalId ? idToKind.get(s.supersedesSignalId) : undefined;
+        const target = s.supersedesSignalId ? idToKind!.get(s.supersedesSignalId) : undefined;
         if (!target) continue;
+        const dw = s.weight * decayOf(activeAnchorMs[i]!, s.halfLifeDays);
         if (target === 'deal_completed') {
           dealCompletedCount = Math.max(0, dealCompletedCount - 1);
         } else if (target === 'manual_positive') {
           manualPositiveCount = Math.max(0, manualPositiveCount - 1);
-          manualPositiveDecayed += decayedWeight(s, input.asOfMs);
+          manualPositiveDecayed += dw;
         } else {
-          kindSum.set(target, (kindSum.get(target) ?? 0) + decayedWeight(s, input.asOfMs));
+          kindSum.set(target, (kindSum.get(target) ?? 0) + dw);
           kindCount.set(target, Math.max(0, (kindCount.get(target) ?? 0) - 1));
         }
       } else {
-        kindSum.set(s.kind, (kindSum.get(s.kind) ?? 0) + decayedWeight(s, input.asOfMs));
+        const dw = s.weight * decayOf(activeAnchorMs[i]!, s.halfLifeDays);
+        kindSum.set(s.kind, (kindSum.get(s.kind) ?? 0) + dw);
         kindCount.set(s.kind, (kindCount.get(s.kind) ?? 0) + 1);
       }
     }
@@ -351,12 +409,12 @@ export function computeRiskScore(input: PureScoreInput): PureScoreResult {
       const sum = kindSum.get(kind) ?? 0;
       const points = Math.max(0, Math.floor(sum));
       if (count > 0 || points > 0) {
-        factors.push({ kind, count, points });
+        factors.push({ kind, count, points: points === 0 ? 0 : points });
       }
     }
 
     if (input.subjectType === 'key' && input.storeMode === 'relay' && input.enableNewKeyFactor) {
-      const bucket = firstSeenBucketOf(input.firstSeenAtMs, input.asOfMs);
+      const bucket = firstSeenBucketOf(input.firstSeenAtMs, asOfMs);
       if (bucket === 'none' || bucket === 'lt24h') {
         factors.push({ kind: 'new_key', count: 1, points: 10 });
       } else if (bucket === 'lt7d') {
@@ -375,42 +433,38 @@ export function computeRiskScore(input: PureScoreInput): PureScoreResult {
     }
 
     if (dealCompletedCount > 0 || manualPositiveCount > 0) {
-      const manualPts = manualPositiveDecayed < 0 ? Math.ceil(manualPositiveDecayed) : 0;
+      const rawManual = manualPositiveDecayed < 0 ? Math.ceil(manualPositiveDecayed) : 0;
+      const manualPts = rawManual === 0 ? 0 : rawManual;
       const rawCredit = -2 * dealCompletedCount + manualPts;
-      const creditPts = Math.max(t.dealCreditCap, Math.min(0, rawCredit));
+      const boundedCredit = Math.max(t.dealCreditCap, Math.min(0, rawCredit));
+      const creditPts = boundedCredit === 0 ? 0 : boundedCredit;
       factors.push({ kind: 'deal_credit', count: dealCompletedCount + manualPositiveCount, points: creditPts });
     }
   } else if (input.subjectType === 'listing_publication' && input.publication) {
     const pub = input.publication;
     const velPts = Math.min(45, Math.max(0, pub.publicationsLast24h - 5) * 3);
     if (velPts > 0) factors.push({ kind: 'publication_velocity', count: pub.publicationsLast24h, points: velPts });
-    if (pub.principalCreatedAtMs !== undefined && Math.max(0, input.asOfMs - pub.principalCreatedAtMs) < 7 * DAY_MS) {
+    if (pub.principalCreatedAtMs !== undefined && Math.max(0, asOfMs - pub.principalCreatedAtMs) < 7 * DAY_MS) {
       factors.push({ kind: 'new_principal', count: 1, points: 10 });
     }
     const spamPts = Math.floor(pub.spamScore / 2);
     if (spamPts > 0) factors.push({ kind: 'spam_score', count: 1, points: spamPts });
   }
 
-  const rawScore = factors.reduce((s, f) => s + f.points, 0);
-  const score = Math.max(0, Math.min(100, rawScore));
+  const rawSum = factors.reduce((s, f) => s + f.points, 0);
+  const rawScore = rawSum === 0 ? 0 : rawSum;
+  const boundedScore = Math.max(0, Math.min(100, rawScore));
+  const score = boundedScore === 0 ? 0 : boundedScore;
   const level = computeLevel(score, input.previousLevel, t);
   const frictions = frictionsFor(level, input.subjectType, input.storeMode);
 
-  const signalIds = activeSignals.map((s) => s.id).sort();
+  signalIds.sort();
   const firstSeenBucket = input.subjectType === 'key' && input.storeMode === 'relay' && input.enableNewKeyFactor
-    ? firstSeenBucketOf(input.firstSeenAtMs, input.asOfMs)
+    ? firstSeenBucketOf(input.firstSeenAtMs, asOfMs)
     : 'none';
-  const digestPayload = {
-    modelVersion,
-    subjectType: input.subjectType,
-    subjectRef: input.subjectRef,
-    signalIds,
-    factors,
-    firstSeenBucket,
-    amountBucket: input.amountBucket ?? null,
-    publication: input.publication ?? null,
-  };
-  const inputDigest = sha256HexSync(canonicalJson(digestPayload));
+  // Build RFC 8785 canonical JSON matching canonicalJson(digestPayload) while serializing signalIds via native JSON.stringify.
+  const digestPrefix = `{"amountBucket":${JSON.stringify(input.amountBucket ?? null)},"factors":${canonicalJson(factors)},"firstSeenBucket":${JSON.stringify(firstSeenBucket)},"modelVersion":${JSON.stringify(modelVersion)},"publication":${canonicalJson(input.publication ?? null)},"signalIds":${JSON.stringify(signalIds)},"subjectRef":${JSON.stringify(input.subjectRef)},"subjectType":${JSON.stringify(input.subjectType)}}`;
+  const inputDigest = sha256HexSync(digestPrefix);
 
   return {
     level,
@@ -424,24 +478,135 @@ export function computeRiskScore(input: PureScoreInput): PureScoreResult {
   };
 }
 
-/** Computes earliest time in (asOfMs, asOfMs + 24h] when decay moves score across a hysteresis drop threshold. */
+interface PreParsedSignal {
+  readonly kindIdx: number; // -2 deal_completed, -3 manual_positive, 0..K positive kind index
+  readonly weight: number;
+  readonly anchorMs: number;
+  readonly halfLifeMs: number;
+  readonly observedAtMs: number;
+  readonly expiresAtMs: number;
+  readonly countDelta: number;
+}
+
+/**
+ * Computes earliest time in (asOfMs, asOfMs + 24h] when decay moves score across a hysteresis drop threshold.
+ * Pre-parses signal timestamps once and evaluates score-only (no canonicalJson/sha256) in O(N log T) <= 50ms for 5k signals.
+ */
 export function computeNextCrossingAt(input: PureScoreInput, currentLevel: RiskLevel): string | undefined {
   if (input.subjectType !== 'key' || currentLevel === 'low') return undefined;
   const t = input.thresholds ?? DEFAULT_RISK_THRESHOLDS;
   const dropTarget = currentLevel === 'high' ? t.highExit : t.mediumExit;
   const maxAt = input.asOfMs + KEY_VALIDITY_MS;
 
-  const scoreAt = (ms: number): number => computeRiskScore({ ...input, asOfMs: ms, previousLevel: currentLevel }).score;
-  if (scoreAt(maxAt) >= dropTarget) {
-    // Still at/above drop threshold after 24h; schedule next check at computedAt + 24h if signals exist.
-    return input.signals.some((r) => !r.data.capped && r.data.weight > 0) ? new Date(maxAt).toISOString() : undefined;
+  const idToKind = new Map<string, SignalKind>();
+  for (let i = 0; i < input.signals.length; i++) {
+    const r = input.signals[i]!;
+    idToKind.set(r.id, r.data.kind);
+  }
+
+  const kindIndexMap = new Map<SignalKind, number>();
+  const parsed: PreParsedSignal[] = [];
+  let hasPositive = false;
+
+  for (let i = 0; i < input.signals.length; i++) {
+    const s = input.signals[i]!.data;
+    if (s.capped) continue;
+    if (s.weight > 0) hasPositive = true;
+    const observedAtMs = fastIsoMs(s.observedAt);
+    if (observedAtMs > maxAt) continue;
+    const expiresAtMs = fastIsoMs(s.expiresAt);
+    if (expiresAtMs <= input.asOfMs) continue;
+    const anchorMs = s.anchorAt !== undefined ? fastIsoMs(s.anchorAt) : observedAtMs;
+    const halfLifeMs = s.halfLifeDays * DAY_MS;
+
+    if (s.kind === 'deal_completed') {
+      parsed.push({ kindIdx: -2, weight: s.weight, anchorMs, halfLifeMs, observedAtMs, expiresAtMs, countDelta: 1 });
+    } else if (s.kind === 'manual_positive') {
+      parsed.push({ kindIdx: -3, weight: s.weight, anchorMs, halfLifeMs, observedAtMs, expiresAtMs, countDelta: 1 });
+    } else if (s.kind === 'compensation') {
+      const target = s.supersedesSignalId ? idToKind.get(s.supersedesSignalId) : undefined;
+      if (!target) continue;
+      if (target === 'deal_completed') {
+        parsed.push({ kindIdx: -2, weight: s.weight, anchorMs, halfLifeMs, observedAtMs, expiresAtMs, countDelta: -1 });
+      } else if (target === 'manual_positive') {
+        parsed.push({ kindIdx: -3, weight: s.weight, anchorMs, halfLifeMs, observedAtMs, expiresAtMs, countDelta: -1 });
+      } else {
+        let idx = kindIndexMap.get(target);
+        if (idx === undefined) {
+          idx = kindIndexMap.size;
+          kindIndexMap.set(target, idx);
+        }
+        parsed.push({ kindIdx: idx, weight: s.weight, anchorMs, halfLifeMs, observedAtMs, expiresAtMs, countDelta: -1 });
+      }
+    } else {
+      let idx = kindIndexMap.get(s.kind);
+      if (idx === undefined) {
+        idx = kindIndexMap.size;
+        kindIndexMap.set(s.kind, idx);
+      }
+      parsed.push({ kindIdx: idx, weight: s.weight, anchorMs, halfLifeMs, observedAtMs, expiresAtMs, countDelta: 1 });
+    }
+  }
+
+  const numKinds = kindIndexMap.size;
+  const sums = new Float64Array(numKinds);
+  const counts = new Int32Array(numKinds);
+
+  const scoreOnlyAt = (ms: number): number => {
+    sums.fill(0);
+    counts.fill(0);
+    let dealCount = 0;
+    let manCount = 0;
+    let manDecayed = 0;
+
+    for (let i = 0; i < parsed.length; i++) {
+      const p = parsed[i]!;
+      if (p.expiresAtMs <= ms || p.observedAtMs > ms) continue;
+      if (p.kindIdx === -2) {
+        dealCount += p.countDelta;
+      } else if (p.kindIdx === -3) {
+        manCount += p.countDelta;
+        const age = ms > p.anchorMs ? ms - p.anchorMs : 0;
+        manDecayed += p.weight * 0.5 ** (age / p.halfLifeMs);
+      } else {
+        const age = ms > p.anchorMs ? ms - p.anchorMs : 0;
+        sums[p.kindIdx] = (sums[p.kindIdx] ?? 0) + p.weight * 0.5 ** (age / p.halfLifeMs);
+        counts[p.kindIdx] = (counts[p.kindIdx] ?? 0) + p.countDelta;
+      }
+    }
+
+    let raw = 0;
+    for (let k = 0; k < numKinds; k++) {
+      const pts = Math.max(0, Math.floor(sums[k] ?? 0));
+      if ((counts[k] ?? 0) > 0 || pts > 0) raw += pts;
+    }
+
+    if (input.storeMode === 'relay' && input.enableNewKeyFactor) {
+      const bucket = firstSeenBucketOf(input.firstSeenAtMs, ms);
+      if (bucket === 'none' || bucket === 'lt24h') raw += 10;
+      else if (bucket === 'lt7d') raw += 5;
+    }
+
+    const dc = Math.max(0, dealCount);
+    const mc = Math.max(0, manCount);
+    if (dc > 0 || mc > 0) {
+      const manPts = manDecayed < 0 ? Math.ceil(manDecayed) : 0;
+      const creditPts = Math.max(t.dealCreditCap, Math.min(0, -2 * dc + (manPts === 0 ? 0 : manPts)));
+      raw += creditPts === 0 ? 0 : creditPts;
+    }
+
+    return Math.max(0, Math.min(100, raw));
+  };
+
+  if (scoreOnlyAt(maxAt) >= dropTarget) {
+    return hasPositive ? new Date(maxAt).toISOString() : undefined;
   }
 
   let lo = input.asOfMs + 1;
   let hi = maxAt;
   while (lo < hi) {
     const mid = lo + Math.floor((hi - lo) / 2);
-    if (scoreAt(mid) < dropTarget) hi = mid;
+    if (scoreOnlyAt(mid) < dropTarget) hi = mid;
     else lo = mid + 1;
   }
   return new Date(lo).toISOString();
@@ -465,6 +630,7 @@ export function explainFactors(factors: readonly RiskFactor[]): string[] {
 
 export interface RiskMaintenanceContext {
   readonly tx: WriteScope;
+  readonly tenantId: string;
   readonly emit: Emit;
   readonly clock: Clock;
   readonly ids: IdGen;
@@ -499,14 +665,6 @@ function readLatestAssessment(tx: ReadScope, subjectType: RiskSubjectType, subje
     where: { subject: { gte: `${subjectType}${sep}${subjectRef}${sep}`, lt: `${subjectType}${sep}${subjectRef}${sep}\u{10FFFF}` } },
     orderBy: 'subject',
     dir: 'desc',
-    limit: 1,
-  });
-  return page.ok ? page.value.items[0] : undefined;
-}
-
-function readByDigest(tx: ReadScope, subjectType: RiskSubjectType, subjectRef: string, digest: string): StoredRecord<RiskAssessmentData> | undefined {
-  const page = tx.repo(riskAssessmentRepo).query({
-    where: { digest: `${subjectType}${sep}${subjectRef}${sep}${digest}` },
     limit: 1,
   });
   return page.ok ? page.value.items[0] : undefined;
@@ -608,41 +766,28 @@ function computeAndStoreKeyAssessment(
     shadowCounter?.inc({ outcome: cfg.shadowModel, code: shadow.level });
   }
 
-  const sameDigest = readByDigest(ctx.tx, 'key', subjectRef, scored.inputDigest);
-  if (sameDigest && (!latest || sameDigest.id === latest.id) && Date.parse(sameDigest.data.validUntil) > nowMs && !refresh) {
-    assessCounter?.inc({ outcome: 'unchanged', code: sameDigest.data.level });
+  if (latest && latest.data.inputDigest === scored.inputDigest && !refresh) {
+    assessCounter?.inc({ outcome: 'unchanged', code: latest.data.level });
     recomputeHist?.observe({ outcome: 'unchanged' }, Math.round((globalThis.performance.now() - started) * 1000) / 1000);
     return ok({
-      assessmentId: sameDigest.id,
-      level: sameDigest.data.level,
-      score: sameDigest.data.score,
-      factors: sameDigest.data.factors,
-      frictions: sameDigest.data.frictions,
-      validUntil: sameDigest.data.validUntil,
-      ...(sameDigest.data.nextCrossingAt ? { nextCrossingAt: sameDigest.data.nextCrossingAt } : {}),
-    });
-  }
-  if (sameDigest && latest && sameDigest.id === latest.id && !refresh) {
-    assessCounter?.inc({ outcome: 'unchanged', code: sameDigest.data.level });
-    return ok({
-      assessmentId: sameDigest.id,
-      level: sameDigest.data.level,
-      score: sameDigest.data.score,
-      factors: sameDigest.data.factors,
-      frictions: sameDigest.data.frictions,
-      validUntil: sameDigest.data.validUntil,
-      ...(sameDigest.data.nextCrossingAt ? { nextCrossingAt: sameDigest.data.nextCrossingAt } : {}),
+      assessmentId: latest.id,
+      level: latest.data.level,
+      score: latest.data.score,
+      factors: latest.data.factors,
+      frictions: latest.data.frictions,
+      validUntil: latest.data.validUntil,
+      ...(latest.data.nextCrossingAt ? { nextCrossingAt: latest.data.nextCrossingAt } : {}),
     });
   }
 
   const nextCrossingAt = computeNextCrossingAt(pureInput, scored.level);
   const validUntil = new Date(nowMs + KEY_VALIDITY_MS).toISOString();
   const expiresAt = new Date(nowMs + RET_SHORT_DAYS * DAY_MS).toISOString();
-  const assessmentId = sameDigest?.id ?? ctx.ids.next();
+  const assessmentId = ctx.ids.next();
 
   const data: RiskAssessmentData = riskAssessmentSchema.parse(clean({
     id: assessmentId,
-    tenantId: ctx.ids.next(), // placeholder overwritten only when absent? Wait: keep tenant deterministic or from record:
+    tenantId: ctx.tenantId,
     subjectType: 'key',
     subjectRef,
     level: scored.level,
@@ -658,14 +803,21 @@ function computeAndStoreKeyAssessment(
     previousLevel,
   }));
 
-  const saved = sameDigest
-    ? ctx.tx.repo(riskAssessmentRepo).put(sameDigest.id, { ...data, tenantId: sameDigest.data.tenantId }, { expectedRevision: sameDigest.revision })
-    : ctx.tx.repo(riskAssessmentRepo).put(assessmentId, data, { expectedRevision: 0 });
+  // RiskAssessment rows are strictly immutable append-only records (expectedRevision: 0).
+  const saved = ctx.tx.repo(riskAssessmentRepo).put(assessmentId, data, { expectedRevision: 0 });
   if (!saved.ok) return saved;
 
   const hystPut = ctx.tx.repo(riskHysteresisRepo).put(
     hyst?.id ?? ctx.ids.next(),
-    { subjectType: 'key', subjectRef, level: scored.level, score: scored.score, updatedAt: nowIso },
+    clean({
+      subjectType: 'key',
+      subjectRef,
+      level: scored.level,
+      score: scored.score,
+      updatedAt: nowIso,
+      assessmentId: saved.value.id,
+      nextCrossingAt,
+    }),
     { expectedRevision: hyst?.revision ?? 0 },
   );
   if (!hystPut.ok) return hystPut;
@@ -729,30 +881,42 @@ export function flushDebouncedRecomputes(ctx: RiskMaintenanceContext, cfg: Recom
   return ok({ recomputed });
 }
 
-/** Recomputes subjects whose nextCrossingAt <= nowMs so level drops happen promptly without waiting for daily sweeps. */
+/**
+ * Recomputes subjects whose active nextCrossingAt <= nowMs via the single-row-per-subject hysteresis crossing index,
+ * avoiding re-scanning 30 days of historical RiskAssessment rows.
+ */
 export function runCrossingScheduler(ctx: RiskMaintenanceContext, cfg: RecomputeConfig = {}): Result<{ checked: number; lowered: number }, AppError> {
   const nowIso = ctx.clock.iso();
-  const repo = ctx.tx.repo(riskAssessmentRepo);
+  const hRepo = ctx.tx.repo(riskHysteresisRepo);
   let checked = 0;
   let lowered = 0;
   let cursor: string | undefined;
-  const seenSubjects = new Set<string>();
+  const dueRows: StoredRecord<RiskHysteresis>[] = [];
   do {
-    const page = repo.query({ where: { crossing: { lte: nowIso } }, orderBy: 'crossing', limit: 500, ...(cursor ? { cursor } : {}) });
+    const page = hRepo.query({ where: { crossing: { lte: nowIso } }, orderBy: 'crossing', limit: 500, ...(cursor ? { cursor } : {}) });
     if (!page.ok) return page;
-    for (const rec of page.value.items) {
-      if (seenSubjects.has(rec.data.subjectRef)) continue;
-      seenSubjects.add(rec.data.subjectRef);
-      const latest = readLatestAssessment(ctx.tx, 'key', rec.data.subjectRef);
-      if (!latest || latest.id !== rec.id) continue;
-      checked += 1;
-      const before = latest.data.level;
-      const res = computeAndStoreKeyAssessment(ctx, rec.data.subjectRef, true, cfg);
-      if (!res.ok) return res;
-      if (LEVELS.indexOf(res.value.level) < LEVELS.indexOf(before)) lowered += 1;
-    }
+    dueRows.push(...page.value.items);
     cursor = page.value.nextCursor;
   } while (cursor);
+
+  for (const rec of dueRows) {
+    if (rec.data.subjectType !== 'key') continue;
+    const latest = readLatestAssessment(ctx.tx, 'key', rec.data.subjectRef);
+    if (!latest || (rec.data.assessmentId !== undefined && latest.id !== rec.data.assessmentId)) {
+      const clear = hRepo.put(
+        rec.id,
+        clean({ subjectType: rec.data.subjectType, subjectRef: rec.data.subjectRef, level: rec.data.level, score: rec.data.score, updatedAt: rec.data.updatedAt }),
+        { expectedRevision: rec.revision },
+      );
+      if (!clear.ok) return clear;
+      continue;
+    }
+    checked += 1;
+    const before = latest.data.level;
+    const res = computeAndStoreKeyAssessment(ctx, rec.data.subjectRef, true, cfg);
+    if (!res.ok) return res;
+    if (LEVELS.indexOf(res.value.level) < LEVELS.indexOf(before)) lowered += 1;
+  }
   return ok({ checked, lowered });
 }
 
@@ -857,6 +1021,34 @@ const assessInputSchema = z.strictObject({
     spamScore: z.number().min(0).max(100),
     publicationsLast24h: z.int().min(0).max(100_000),
   }).optional(),
+}).superRefine((val, ctx) => {
+  if (val.subjectType === 'transaction') {
+    if (!val.partyKeys || val.partyKeys[0] === val.partyKeys[1]) {
+      ctx.addIssue({ code: 'custom', path: ['partyKeys'], message: 'Two distinct partyKeys are required for transaction assessment' });
+    }
+    if (val.amountBucket === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['amountBucket'], message: 'amountBucket is required for transaction assessment' });
+    }
+    if (val.publication !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['publication'], message: 'publication is forbidden for transaction assessment' });
+    }
+    if (val.dealOrProposalRef !== undefined && !uuidv7().safeParse(val.dealOrProposalRef).success) {
+      ctx.addIssue({ code: 'custom', path: ['dealOrProposalRef'], message: 'dealOrProposalRef must be a UUIDv7' });
+    }
+  } else {
+    if (val.publication === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['publication'], message: 'publication is required for listing_publication assessment' });
+    }
+    if (val.partyKeys !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['partyKeys'], message: 'partyKeys is forbidden for listing_publication assessment' });
+    }
+    if (val.amountBucket !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['amountBucket'], message: 'amountBucket is forbidden for listing_publication assessment' });
+    }
+    if (val.dealOrProposalRef !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['dealOrProposalRef'], message: 'dealOrProposalRef is forbidden for listing_publication assessment' });
+    }
+  }
 });
 
 export function riskDefinitions(options: RiskOptions = {}) {
@@ -896,7 +1088,7 @@ export function riskDefinitions(options: RiskOptions = {}) {
     if (id === undefined) return false;
     if (storeMode === 'vault') return options.principalKey !== undefined && id === options.principalKey;
     const roles = actorRolesOf(actor);
-    if (roles.includes('operator') || actor.kind === 'operator') return true;
+    if (actor.kind === 'operator' && roles.includes('operator')) return true;
     if (roles.includes('moderator') && options.hasOpenCase?.(id, subjectRef) === true) return true;
     if (need === 'recompute' && id === subjectRef) return true;
     return false;
@@ -939,6 +1131,14 @@ export function riskDefinitions(options: RiskOptions = {}) {
     input: z.strictObject({
       subjectType: subjectTypeSchema,
       subjectRef: z.string().min(1).max(128),
+    }).superRefine((val, ctx) => {
+      if (val.subjectType === 'key') {
+        if (!subjectKeySchema.safeParse(val.subjectRef).success) {
+          ctx.addIssue({ code: 'custom', path: ['subjectRef'], message: 'subjectRef must be a valid did:key for subjectType key' });
+        }
+      } else if (!uuidv7().safeParse(val.subjectRef).success) {
+        ctx.addIssue({ code: 'custom', path: ['subjectRef'], message: 'subjectRef must be a UUIDv7 for non-key subjectType' });
+      }
     }),
     handler(ctx, input) {
       if (!canAccessKey(ctx.actor, input.subjectRef, 'read')) {
@@ -949,7 +1149,7 @@ export function riskDefinitions(options: RiskOptions = {}) {
       if (Date.parse(rec.data.validUntil) <= ctx.clock.now()) {
         return err(riskErrors.make('MODERATION_RISK_ASSESSMENT_STALE'));
       }
-      const assessment: RiskAssessmentView = { ...rec.data, tenantId: ctx.tenantId, revision: rec.revision };
+      const assessment: RiskAssessmentView = { ...rec.data, revision: rec.revision };
       return ok({ assessment, explanation: explainFactors(rec.data.factors) });
     },
   });
@@ -973,7 +1173,6 @@ export function riskDefinitions(options: RiskOptions = {}) {
       const includeFactors = input.includeFactors ?? true;
       const assessment: RiskAssessmentView = {
         ...rec.data,
-        tenantId: ctx.tenantId,
         revision: rec.revision,
         factors: includeFactors ? rec.data.factors : [],
       };
@@ -999,36 +1198,54 @@ export function riskDefinitions(options: RiskOptions = {}) {
       if (!p0 || !p1 || p0 === p1 || input.amountBucket === undefined) {
         return err(appError('VALIDATION_FAILED', { fields: [{ path: 'partyKeys', code: 'INVALID' }] }));
       }
-      if (input.dealOrProposalRef !== undefined && !uuidv7().safeParse(input.dealOrProposalRef).success && !/^[a-zA-Z0-9_-]{1,128}$/.test(input.dealOrProposalRef)) {
-        return err(appError('VALIDATION_FAILED', { fields: [{ path: 'dealOrProposalRef', code: 'INVALID' }] }));
-      }
-      let targetKey: string;
+      let targetKeys: string[];
       if (storeMode === 'vault') {
         if (options.principalKey === undefined || caller !== options.principalKey || (p0 !== options.principalKey && p1 !== options.principalKey)) {
           return err(appError('FORBIDDEN'));
         }
-        targetKey = p0 === options.principalKey ? p1 : p0;
+        targetKeys = [p0 === options.principalKey ? p1 : p0];
+      } else if (caller === p0 || caller === p1) {
+        targetKeys = [caller === p0 ? p1 : p0];
       } else {
         const roles = actorRolesOf(ctx.actor);
-        targetKey = p1;
-        const allowed = roles.includes('operator') || (roles.includes('moderator') && options.hasOpenCase?.(caller, targetKey) === true);
-        if (!allowed) return err(appError('FORBIDDEN'));
+        if (ctx.actor.kind === 'operator' && roles.includes('operator')) {
+          targetKeys = [p0, p1];
+        } else if (roles.includes('moderator')) {
+          targetKeys = [p0, p1].filter((k) => options.hasOpenCase?.(caller, k) === true);
+          if (targetKeys.length === 0) return err(appError('FORBIDDEN'));
+        } else {
+          return err(appError('FORBIDDEN'));
+        }
       }
-      const keys = [targetKey, ...(options.linkedKeys?.(targetKey) ?? []).filter((k) => subjectKeySchema.safeParse(k).success && k !== targetKey)];
-      const signals = readSubjectSignals(ctx.tx, keys);
-      const firstSeenAtMs = readFirstSeenMs(ctx.tx, hashFn(salt, targetKey));
-      const res = computeRiskScore({
-        subjectType: 'transaction',
-        subjectRef: input.dealOrProposalRef ?? targetKey,
-        signals,
-        asOfMs: nowMs,
-        storeMode,
-        enableNewKeyFactor: false,
-        firstSeenAtMs,
-        amountBucket: input.amountBucket,
-        thresholds,
-        modelVersion: MODEL_VERSION,
-      });
+
+      let best: PureScoreResult | undefined;
+      for (const targetKey of targetKeys) {
+        const keys = [targetKey, ...(options.linkedKeys?.(targetKey) ?? []).filter((k) => subjectKeySchema.safeParse(k).success && k !== targetKey)];
+        let signals: StoredRecord<Signal>[];
+        try {
+          signals = readSubjectSignals(ctx.tx, keys);
+        } catch {
+          return err(appError('DEPENDENCY_UNAVAILABLE'));
+        }
+        const firstSeenAtMs = readFirstSeenMs(ctx.tx, hashFn(salt, targetKey));
+        const candidate = computeRiskScore({
+          subjectType: 'transaction',
+          subjectRef: input.dealOrProposalRef ?? targetKey,
+          signals,
+          asOfMs: nowMs,
+          storeMode,
+          enableNewKeyFactor: false,
+          firstSeenAtMs,
+          amountBucket: input.amountBucket,
+          thresholds,
+          modelVersion: MODEL_VERSION,
+        });
+        if (!best || candidate.score > best.score || LEVELS.indexOf(candidate.level) > LEVELS.indexOf(best.level)) {
+          best = candidate;
+        }
+      }
+
+      const res = best!;
       return ok({
         level: res.level,
         score: res.score,

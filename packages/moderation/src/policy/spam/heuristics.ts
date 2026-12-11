@@ -111,19 +111,101 @@ export function hmacSha256Hex(salt: string, message: string): string {
   return toHex(sha256(outer));
 }
 
-export function normalizeTextNfkc(text: string): Result<{ readonly nfkc: string; readonly codePoints: number }, AppError> {
-  const nfkc = text.normalize('NFKC');
-  if (nfkc.length <= MAX_TEXT_CODE_POINTS) {
-    return ok({ nfkc, codePoints: nfkc.length });
+const ZERO_WIDTH_RE = /[\p{Cf}\u034F\u180E]/gu;
+const CONFUSABLE_MAP: Readonly<Record<string, string>> = {
+  // Cyrillic lookalikes
+  '\u0430': 'a', // а
+  '\u0432': 'b', // в
+  '\u0441': 'c', // с
+  '\u0501': 'd', // ԁ
+  '\u0435': 'e', // е
+  '\u0451': 'e', // ё
+  '\u0454': 'e', // є
+  '\u0261': 'g', // ɡ
+  '\u043D': 'h', // н
+  '\u0456': 'i', // і
+  '\u0457': 'i', // ї
+  '\u0458': 'j', // ј
+  '\u043A': 'k', // к
+  '\u043C': 'm', // м
+  '\u043E': 'o', // о
+  '\u0440': 'p', // р
+  '\u0455': 's', // ѕ
+  '\u0442': 't', // т
+  '\u0443': 'y', // у
+  '\u0445': 'x', // х
+  '\u04CF': 'l', // ӏ
+  // Greek lookalikes
+  '\u03B1': 'a', // α
+  '\u03B2': 'b', // β
+  '\u03C2': 'c', // ς
+  '\u03B5': 'e', // ε
+  '\u03B6': 'z', // ζ
+  '\u03B7': 'n', // η
+  '\u03B9': 'i', // ι
+  '\u03BA': 'k', // κ
+  '\u03BC': 'm', // μ
+  '\u03BD': 'v', // ν
+  '\u03BF': 'o', // ο
+  '\u03C1': 'p', // ρ
+  '\u03C4': 't', // τ
+  '\u03C5': 'u', // υ
+  '\u03C7': 'x', // χ
+  // Latin / dash lookalikes
+  '\u0131': 'i', // ı
+  '\u0237': 'j', // ȷ
+  '\u2010': '-',
+  '\u2011': '-',
+  '\u2012': '-',
+  '\u2013': '-',
+  '\u2212': '-',
+};
+const CONFUSABLE_RE = /[\u0131\u0237\u0261\u03B1-\u03C7\u0430-\u04CF\u0501\u2010-\u2013\u2212]/g;
+const NON_ASCII_RE = /[^\x00-\x7f]/;
+const TOKEN_UNICODE_RE = /^[\p{L}\p{N}]$/u;
+const bmpTokenCache = new Uint8Array(65536);
+
+/** Strips invisible format characters (\p{Cf}, \u034F, \u180E) and folds common Cyrillic/Greek confusable homoglyphs. */
+export function canonicalizeForSpam(nfkc: string): string {
+  const lower = nfkc.toLowerCase();
+  if (!NON_ASCII_RE.test(lower)) return lower;
+  return lower.replace(ZERO_WIDTH_RE, '').replace(CONFUSABLE_RE, (ch) => CONFUSABLE_MAP[ch] ?? ch);
+}
+
+function isWellFormedText(text: string): boolean {
+  const maybeFn = (text as unknown as { readonly isWellFormed?: () => boolean }).isWellFormed;
+  if (typeof maybeFn === 'function') return maybeFn.call(text);
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 >= text.length) return false;
+      const low = text.charCodeAt(i + 1);
+      if (low < 0xdc00 || low > 0xdfff) return false;
+      i += 1;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return false;
+    }
   }
+  return true;
+}
+
+export function normalizeTextNfkc(text: string): Result<{ readonly nfkc: string; readonly codePoints: number }, AppError> {
+  if (!NON_ASCII_RE.test(text)) {
+    if (text.length > MAX_TEXT_CODE_POINTS) return err(appError('PAYLOAD_TOO_LARGE'));
+    return ok({ nfkc: text, codePoints: text.length });
+  }
+  if (!isWellFormedText(text)) {
+    return err(appError('VALIDATION_FAILED', { fields: [{ path: 'text', code: 'MALFORMED_UTF8' }] }));
+  }
+  const nfkc = text.normalize('NFKC');
   const codePoints = codePointLength(nfkc);
   if (codePoints > MAX_TEXT_CODE_POINTS) return err(appError('PAYLOAD_TOO_LARGE'));
   return ok({ nfkc, codePoints });
 }
 
-/** Canonical whitespace/case form for exact duplicate detection across formatting variants. */
+/** Canonical whitespace/case/homoglyph form for exact duplicate detection across formatting variants. */
 export function canonicalizeForHash(nfkc: string): string {
-  return nfkc.trim().replace(/\s+/g, ' ').toLowerCase();
+  return canonicalizeForSpam(nfkc).trim().replace(/\s+/g, ' ');
 }
 
 export function normalizedSha256(nfkc: string): string {
@@ -150,14 +232,24 @@ function addSimhashFeature(weights: Int32Array, hi: number, lo: number): void {
   }
 }
 
-function isTokenCode(c: number): boolean {
-  return (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || c >= 0x00c0;
+function isTokenCodePoint(cp: number): boolean {
+  if (cp < 128) {
+    return (cp >= 48 && cp <= 57) || (cp >= 97 && cp <= 122);
+  }
+  if (cp < 65536) {
+    const cached = bmpTokenCache[cp] ?? 0;
+    if (cached !== 0) return cached === 2;
+    const isTok = TOKEN_UNICODE_RE.test(String.fromCharCode(cp));
+    bmpTokenCache[cp] = isTok ? 2 : 1;
+    return isTok;
+  }
+  return TOKEN_UNICODE_RE.test(String.fromCodePoint(cp));
 }
 
 /** 64-bit SimHash as 16 lowercase hex chars; O(N) linear time with zero token-array allocations. */
 export function computeSimhash64(nfkc: string): string {
-  const lower = nfkc.toLowerCase();
-  const len = lower.length;
+  const canon = canonicalizeForSpam(nfkc);
+  const len = canon.length;
   if (len === 0) return '0000000000000000';
   const weights = new Int32Array(64);
   let featureCount = 0;
@@ -168,24 +260,32 @@ export function computeSimhash64(nfkc: string): string {
   const tokStep = len > 4000 ? Math.ceil(len / 4000) : 1;
   let i = 0;
   while (i < len) {
-    while (i < len && !isTokenCode(lower.charCodeAt(i))) i += 1;
+    while (i < len) {
+      const cp = canon.codePointAt(i) ?? 0;
+      if (isTokenCodePoint(cp)) break;
+      i += cp > 0xffff ? 2 : 1;
+    }
     if (i >= len) break;
     const start = i;
-    while (i < len && isTokenCode(lower.charCodeAt(i))) i += 1;
+    while (i < len) {
+      const cp = canon.codePointAt(i) ?? 0;
+      if (!isTokenCodePoint(cp)) break;
+      i += cp > 0xffff ? 2 : 1;
+    }
     const end = i;
     tokenCount += 1;
     if (firstTokStart < 0) { firstTokStart = start; firstTokEnd = end; }
     if (tokStep === 1 || (tokenCount % tokStep) === 0) {
-      addSimhashFeature(weights, hash32Range(lower, start, end, 0x811c9dc5), hash32Range(lower, start, end, 0x9e3779b9));
+      addSimhashFeature(weights, hash32Range(canon, start, end, 0x811c9dc5), hash32Range(canon, start, end, 0x9e3779b9));
       featureCount += 1;
       const tlen = end - start;
       if (tlen >= 6) {
         for (let j = start; j + 2 <= end; j += stride) {
-          addSimhashFeature(weights, hash32Range(lower, j, j + 2, 0x27d4eb2d), hash32Range(lower, j, j + 2, 0x165667b1));
+          addSimhashFeature(weights, hash32Range(canon, j, j + 2, 0x27d4eb2d), hash32Range(canon, j, j + 2, 0x165667b1));
           featureCount += 1;
         }
         for (let j = start; j + 3 <= end; j += stride) {
-          addSimhashFeature(weights, hash32Range(lower, j, j + 3, 0x85ebca6b), hash32Range(lower, j, j + 3, 0xc2b2ae35));
+          addSimhashFeature(weights, hash32Range(canon, j, j + 3, 0x85ebca6b), hash32Range(canon, j, j + 3, 0xc2b2ae35));
           featureCount += 1;
         }
       }
@@ -194,7 +294,7 @@ export function computeSimhash64(nfkc: string): string {
   if (tokenCount === 0) return '0000000000000000';
   if (featureCount < 6 && firstTokStart >= 0) {
     for (let j = firstTokStart; j + 2 <= firstTokEnd; j++) {
-      addSimhashFeature(weights, hash32Range(lower, j, j + 2, 0x517cc1b7), hash32Range(lower, j, j + 2, 0x94d049bb));
+      addSimhashFeature(weights, hash32Range(canon, j, j + 2, 0x517cc1b7), hash32Range(canon, j, j + 2, 0x94d049bb));
     }
   }
   let hiOut = 0;
@@ -206,65 +306,78 @@ export function computeSimhash64(nfkc: string): string {
   return (hiOut >>> 0).toString(16).padStart(8, '0') + (loOut >>> 0).toString(16).padStart(8, '0');
 }
 
-function popcount32(x: number): number {
+export function parseSimhash64(hex: string): { readonly hi: number; readonly lo: number } | undefined {
+  if (hex.length !== 16) return undefined;
+  const hi = Number.parseInt(hex.slice(0, 8), 16);
+  const lo = Number.parseInt(hex.slice(8, 16), 16);
+  if (Number.isNaN(hi) || Number.isNaN(lo)) return undefined;
+  return { hi: hi >>> 0, lo: lo >>> 0 };
+}
+
+export function popcount32(x: number): number {
   let n = x >>> 0;
   n = n - ((n >>> 1) & 0x55555555);
   n = (n & 0x33333333) + ((n >>> 2) & 0x33333333);
   return (Math.imul((n + (n >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24) & 0xff;
 }
 
-export function hammingDistance64(hexA: string, hexB: string): number {
-  if (hexA.length !== 16 || hexB.length !== 16) return 64;
-  const hiA = Number.parseInt(hexA.slice(0, 8), 16) >>> 0;
-  const loA = Number.parseInt(hexA.slice(8, 16), 16) >>> 0;
-  const hiB = Number.parseInt(hexB.slice(0, 8), 16) >>> 0;
-  const loB = Number.parseInt(hexB.slice(8, 16), 16) >>> 0;
+export function hammingDistance64Ints(hiA: number, loA: number, hiB: number, loB: number): number {
   return popcount32(hiA ^ hiB) + popcount32(loA ^ loB);
 }
 
-/** Linear-time URL/link extractor supporting both spaced and unspaced scripts (zero allocations on non-link tokens). */
-export function extractLinkCharCount(nfkc: string, extraLinks: readonly string[] = []): number {
+export function hammingDistance64(hexA: string, hexB: string): number {
+  const a = parseSimhash64(hexA);
+  const b = parseSimhash64(hexB);
+  if (!a || !b) return 64;
+  return hammingDistance64Ints(a.hi, a.lo, b.hi, b.lo);
+}
+
+function extractLinkCharCountFromCanon(canon: string, extraLinks: readonly string[]): number {
   let linkChars = 0;
   const seen = new Set<string>();
   let i = 0;
-  const len = nfkc.length;
+  const len = canon.length;
   while (i < len) {
-    const code = nfkc.charCodeAt(i);
+    const code = canon.charCodeAt(i);
     if (code <= 32 || code === 0x3000) { i += 1; continue; }
     let end = i;
     let hasDotOrColon = false;
     while (end < len) {
-      const c = nfkc.charCodeAt(end);
+      const c = canon.charCodeAt(end);
       if (c <= 32 || c === 0x3000 || c === 34 || c === 39 || c === 60 || c === 62 || c === 41 || c === 93 || c === 44 || c === 59) break;
       if (c === 46 || c === 58) hasDotOrColon = true;
       end += 1;
     }
     if (hasDotOrColon) {
-      const token = nfkc.slice(i, end);
-      const lower = token.toLowerCase();
-      const httpIdx = lower.indexOf('http://');
-      const httpsIdx = lower.indexOf('https://');
-      const wwwIdx = lower.indexOf('www.');
+      const token = canon.slice(i, end);
+      const httpIdx = token.indexOf('http://');
+      const httpsIdx = token.indexOf('https://');
+      const wwwIdx = token.indexOf('www.');
       const urlStart = httpIdx >= 0 ? httpIdx : httpsIdx >= 0 ? httpsIdx : wwwIdx >= 0 ? wwwIdx : -1;
       if (urlStart >= 0) {
         const sub = token.slice(urlStart);
         linkChars += codePointLength(sub);
-        seen.add(sub.toLowerCase());
-      } else if (isDomainLike(lower)) {
+        seen.add(sub);
+      } else if (isDomainLike(token)) {
         linkChars += codePointLength(token);
-        seen.add(lower);
+        seen.add(token);
       }
     }
     i = end + 1;
   }
   for (const raw of extraLinks) {
-    const norm = raw.normalize('NFKC').trim().toLowerCase();
+    const norm = canonicalizeForSpam(raw.normalize('NFKC')).trim();
     if (norm.length > 0 && !seen.has(norm)) {
       seen.add(norm);
       linkChars += codePointLength(norm);
     }
   }
   return linkChars;
+}
+
+/** Linear-time URL/link extractor supporting spaced, unspaced, zero-width-obfuscated, and homoglyph-obfuscated text. */
+export function extractLinkCharCount(nfkc: string, extraLinks: readonly string[] = []): number {
+  return extractLinkCharCountFromCanon(canonicalizeForSpam(nfkc), extraLinks);
 }
 
 function isDomainLike(lowerToken: string): boolean {
@@ -289,17 +402,19 @@ function isDomainLike(lowerToken: string): boolean {
 }
 
 export function computeLinkDensity(nfkc: string, codePoints: number, extraLinks: readonly string[] = []): number {
-  const linkChars = extractLinkCharCount(nfkc, extraLinks);
-  if (codePoints === 0) return linkChars > 0 ? 1 : 0;
-  const density = Math.min(1, linkChars / codePoints);
+  const canon = canonicalizeForSpam(nfkc);
+  const linkChars = extractLinkCharCountFromCanon(canon, extraLinks);
+  const effectiveCp = canon.length === nfkc.length ? codePoints : codePointLength(canon);
+  if (effectiveCp === 0) return linkChars > 0 ? 1 : 0;
+  const density = Math.min(1, linkChars / effectiveCp);
   return Math.round(density * 100) / 100;
 }
 
-/** Linear-time repetition spam detector across spaced and unspaced scripts. */
+/** Linear-time repetition spam detector across spaced and unspaced scripts after confusable/zero-width folding. */
 export function detectRepetitionRatio(nfkc: string): number {
-  const sample = nfkc.length > 4000 ? nfkc.slice(0, 4000) : nfkc;
-  const lower = sample.toLowerCase();
-  const tokens = lower.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const canon = canonicalizeForSpam(nfkc);
+  const sample = canon.length > 4000 ? canon.slice(0, 4000) : canon;
+  const tokens = sample.match(/[\p{L}\p{N}]+/gu) ?? [];
   if (tokens.length >= 6) {
     const freq = new Map<string, number>();
     let maxCount = 0;
@@ -313,7 +428,7 @@ export function detectRepetitionRatio(nfkc: string): number {
       return Math.round((maxCount / tokens.length) * 100) / 100;
     }
   }
-  const compact = lower.replace(/\s+/g, '');
+  const compact = sample.replace(/\s+/g, '');
   const clen = compact.length;
   if (clen >= 16) {
     let maxRun = 1;
@@ -355,6 +470,8 @@ export interface SnapshotFingerprint {
   readonly keyHash: string;
   readonly normalizedSha256: string;
   readonly simhash64: string;
+  readonly simHi?: number;
+  readonly simLo?: number;
   readonly targetCid: string;
   readonly receivedAtMs: number;
 }
@@ -423,16 +540,27 @@ export function evaluatePureHeuristics(input: PureEvalInput): PureEvalOutput {
 
   // 2. duplicate_near (skipped when degraded: exact-hash only)
   if (!input.degraded) {
+    const inputSim = parseSimhash64(input.simhash64);
     let nearCount = 0;
     let minDist = SIMHASH_MAX_DISTANCE + 1;
-    for (const fp of priorDistinct) {
-      if (fp.receivedAtMs > input.receivedAtMs) continue;
-      if (input.receivedAtMs - fp.receivedAtMs > dupWindowMs) continue;
-      if (fp.normalizedSha256 === input.normalizedSha256) continue;
-      const dist = hammingDistance64(input.simhash64, fp.simhash64);
-      if (dist <= SIMHASH_MAX_DISTANCE) {
-        nearCount += 1;
-        if (dist < minDist) minDist = dist;
+    if (inputSim) {
+      for (const fp of priorDistinct) {
+        if (fp.receivedAtMs > input.receivedAtMs) continue;
+        if (input.receivedAtMs - fp.receivedAtMs > dupWindowMs) continue;
+        if (fp.normalizedSha256 === input.normalizedSha256) continue;
+        let hiB = fp.simHi;
+        let loB = fp.simLo;
+        if (hiB === undefined || loB === undefined) {
+          const parsed = parseSimhash64(fp.simhash64);
+          if (!parsed) continue;
+          hiB = parsed.hi;
+          loB = parsed.lo;
+        }
+        const dist = hammingDistance64Ints(inputSim.hi, inputSim.lo, hiB, loB);
+        if (dist <= SIMHASH_MAX_DISTANCE) {
+          nearCount += 1;
+          if (dist < minDist) minDist = dist;
+        }
       }
     }
     if (nearCount > 0) {

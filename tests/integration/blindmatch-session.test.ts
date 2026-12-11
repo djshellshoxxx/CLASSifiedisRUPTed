@@ -269,4 +269,111 @@ describe('private local matching session composition', () => {
     release.resolve();
     expect(await pending).toEqual({ ok: true, value: { mode: 'local', intentRevision: 2, items: [] } });
   });
+
+  it.each(['load', 'read', 'policy', 'restored-after-load', 'forward-then-back'] as const)('refuses an observed in-flight clock rollback at %s', async phase => {
+    const h = await setup();
+    let reads = 0;
+    const delayed: LocalIntentStore = { ...h.store, async read(id) {
+      const row = await h.store.read(id);
+      if (++reads === 2) {
+        if (phase === 'read') h.clock.set(NOW - 1000);
+        if (phase === 'restored-after-load') h.clock.set(NOW);
+      }
+      return row;
+    } };
+    const session = h.session({ intents: delayed,
+      loadCandidates: async () => {
+        if (phase === 'load' || phase === 'restored-after-load') h.clock.set(NOW - 1000);
+        if (phase === 'forward-then-back') h.clock.set(NOW + 10000);
+        return [candidate(new Date(NOW - 1).toISOString())];
+      },
+      blockedOwners: () => {
+        if (phase === 'policy') h.clock.set(NOW - 1000);
+        if (phase === 'forward-then-back') h.clock.set(NOW + 1000);
+        return [];
+      },
+    });
+    const before = structuredClone([...h.durable]);
+    const result = await session.match(h.request);
+    expect(result).toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
+    expect(result).not.toHaveProperty('value');
+    expect([...h.durable]).toEqual(before);
+  });
+
+  it.each(['load', 'read'] as const)('does not revive an intent observed expired after %s', async phase => {
+    const h = await setup();
+    let reads = 0;
+    const delayed: LocalIntentStore = { ...h.store, async read(id) {
+      const row = await h.store.read(id);
+      if (++reads === 2 && phase === 'read') h.clock.set(EXPIRY);
+      return row;
+    } };
+    const session = h.session({ intents: delayed,
+      loadCandidates: async () => { if (phase === 'load') h.clock.set(EXPIRY); return [candidate()]; },
+      blockedOwners: () => { h.clock.set(NOW + 1); return []; },
+    });
+    expect(await session.match(h.request)).toMatchObject({ ok: false, error: { code: 'EXPIRED' } });
+  });
+
+  it('allows a fresh explicit match after a failed rollback job without persisting clock history', async () => {
+    const h = await setup();
+    let first = true;
+    const before = structuredClone([...h.durable]);
+    const session = h.session({ loadCandidates: async () => {
+      if (first) { first = false; h.clock.set(NOW - 1000); }
+      return [candidate()];
+    } });
+    expect(await session.match(h.request)).toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
+    h.clock.set(NOW);
+    expect(await session.match(h.request)).toEqual({ ok: true, value: { mode: 'local', intentRevision: 2, items: refs } });
+    expect([...h.durable]).toEqual(before);
+  });
+
+  it.each([NOW, NOW + 60_000])('refuses rollback across the first durable intent read from %s', async start => {
+    const h = await setup();
+    const clock = createFakeClock(start);
+    const loader = vi.fn(async () => [candidate(new Date(NOW - 1).toISOString())]);
+    const delayed: LocalIntentStore = { ...h.store, async read(id) {
+      const result = await h.store.read(id);
+      clock.set(NOW - 1000);
+      return result;
+    } };
+    const before = structuredClone([...h.durable]);
+    const session = h.session({ intents: delayed, clock, loadCandidates: loader });
+    const result = await session.match(h.request);
+    expect(result).toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
+    expect(result).not.toHaveProperty('value');
+    expect(loader).not.toHaveBeenCalled();
+    expect([...h.durable]).toEqual(before);
+  });
+
+  it.each([NaN, Infinity, -1, NOW + 0.5, 8_640_000_000_000_001])('rejects invalid initial session time %s before a durable read', async start => {
+    const h = await setup();
+    const clock = createFakeClock(start);
+    const read = vi.fn(async (id: unknown) => { clock.set(NOW); return h.store.read(id); });
+    const loader = vi.fn(async () => [candidate()]);
+    const session = h.session({ intents: { ...h.store, read }, clock, loadCandidates: loader });
+    expect(await session.match(h.request)).toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+    expect(read).not.toHaveBeenCalled();
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it.each([NOW, NOW + 1, NOW + 60_000])('preserves forward-time admission across the first read at %s', async end => {
+    const h = await setup();
+    const clock = createFakeClock(NOW);
+    const delayed: LocalIntentStore = { ...h.store, async read(id) {
+      const result = await h.store.read(id);
+      clock.set(end);
+      return result;
+    } };
+    const loader = vi.fn(async () => [candidate()]);
+    const result = await h.session({ intents: delayed, clock, loadCandidates: loader }).match(h.request);
+    if (end >= Date.parse(EXPIRY)) {
+      expect(result).toMatchObject({ ok: false, error: { code: 'EXPIRED' } });
+      expect(loader).not.toHaveBeenCalled();
+    } else {
+      expect(result).toEqual({ ok: true, value: { mode: 'local', intentRevision: 2, items: refs } });
+      expect(loader).toHaveBeenCalledTimes(1);
+    }
+  });
 });

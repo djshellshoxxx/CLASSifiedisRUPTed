@@ -54,7 +54,9 @@ export function mountBarter(options: BarterMountOptions) {
   const matching = createMatchingWorkerClient();
   let matchGeneration = 0;
   const cancelMatching = (): void => { matchGeneration++; matching.cancel(); };
-  let inputs: BarterInputs | undefined;
+  let recoveryOnly = false;
+  let ordinaryReady = false;
+  let lastBlockedOwners: readonly string[] = [];
   const root = node('section');
   root.setAttribute('aria-label', 'Local barter coordination');
   root.append(node('h2', 'Local barter coordination'), node('p', 'Exchange signed listing, want and coordination files with each participant. Nothing is delivered automatically. Local reservations do not guarantee global inventory exclusivity.'));
@@ -71,8 +73,9 @@ export function mountBarter(options: BarterMountOptions) {
     for (const principal of blockedOwners) publicKeyFromDid(principal);
     return blockedOwners;
   };
-  const policy = (): MatchingPolicy => {
-    const current = { enabled: trust.checked, blockedOwners: readBlockedOwners() };
+  const policy = (ordinary = !recoveryOnly): MatchingPolicy => {
+    lastBlockedOwners = readBlockedOwners();
+    const current = { enabled: ordinary && trust.checked, blockedOwners: lastBlockedOwners };
     options.setMatchingPolicy(current);
     return current;
   };
@@ -118,28 +121,62 @@ export function mountBarter(options: BarterMountOptions) {
   const button = (label: string, fn: () => Promise<void>): HTMLButtonElement => {
     const b = node('button', label); b.type = 'button'; b.addEventListener('click', () => run(fn)); return b;
   };
-  root.append(button('Refresh barter records', refresh), button('Discover compatible cycles', discover), suggestions, coordinations, holds);
+  const discoverButton = button('Discover compatible cycles', discover);
+  const ordinaryButton = button('Return to ordinary matching', refreshOrdinary);
+  ordinaryButton.hidden = true;
+  wantForm.hidden = true; discoverButton.hidden = true;
+  root.append(button('Refresh barter records', refresh), button('Open recovery-only controls', refreshRecovery), ordinaryButton, discoverButton, suggestions, coordinations, holds);
   container.replaceChildren(root);
 
   function live(): void { if (destroyed) throw new Error('This vault is locked'); }
+  function requireOrdinary(): void {
+    live();
+    if (recoveryOnly || !ordinaryReady) throw new Error('Refresh ordinary barter records successfully before matching or creating commitments.');
+  }
+  function suspendMatching(): void {
+    options.setMatchingPolicy({ enabled: false, blockedOwners: lastBlockedOwners });
+  }
+  function clearManagement(): void {
+    live(); ordinaryReady = false; cancelMatching();
+    suggestions.replaceChildren(); coordinations.replaceChildren(); holds.replaceChildren();
+    offered.replaceChildren(); requested.replaceChildren();
+    wantForm.hidden = true; discoverButton.hidden = true;
+    ordinaryButton.hidden = !recoveryOnly;
+  }
   async function load(): Promise<BarterInputs> {
     live(); const result = await options.query('mutiny.alpha.inputs', {}); live(); return result as BarterInputs;
   }
   async function signed(type: string, payload: unknown) {
-    live(); return signEnvelope(session.identity, { type, payload, createdAt: new Date().toISOString(), seq: 1, prev: null });
+    live();
+    const envelope = await signEnvelope(session.identity, { type, payload, createdAt: new Date().toISOString(), seq: 1, prev: null });
+    live(); return envelope;
   }
   async function coordinationRows(): Promise<StoredRecord<ReturnType<typeof coordinationRepo.schema.parse>>[]> {
-    const page = await options.query('mutiny.coordination.list', {}) as { items: StoredRecord<unknown>[] };
-    return page.items.map(row => ({ ...row, data: coordinationRepo.schema.parse(row.data) }));
+    live();
+    const page = await options.query('mutiny.coordination.list', {}) as { items: StoredRecord<unknown>[]; nextCursor?: string };
+    live();
+    if (page.nextCursor) throw new Error('Coordination list is incomplete; no recovery decision can be made.');
+    return page.items.map(row => {
+      const data = coordinationRepo.schema.parse(row.data);
+      if (data.ownerId !== session.principal) throw new Error('Coordination owner does not match this vault.');
+      return { ...row, data };
+    });
   }
   async function ingest(envelope: unknown): Promise<void> {
-    policy();
+    live();
     const verified = await verifyEnvelope(envelope);
+    live();
+    if (recoveryOnly) {
+      if (verified.type !== WITHDRAWAL_TYPE && verified.type !== RESERVATION_RELEASE_TYPE) throw new Error('Recovery-only mode accepts signed withdrawals and reservation releases only.');
+    } else {
+      requireOrdinary(); policy();
+    }
     if (verified.type === WANT_TYPE) { parseWant(verified.payload); await options.command('mutiny.want.retain', { envelope: verified }); return; }
     if (![PROPOSAL_TYPE, CONSENT_TYPE, RESERVATION_TYPE, RESERVATION_RELEASE_TYPE, WITHDRAWAL_TYPE].includes(verified.type)) throw new Error('Import listings using the peer listing control. Unsupported barter file type.');
     const payload = verified.payload as { subjectId?: unknown };
     if (typeof payload?.subjectId !== 'string') throw new Error('Coordination subject is missing');
     const previous = (await coordinationRows()).find(row => row.id === payload.subjectId);
+    live();
     await options.command('mutiny.coordination.ingest', { envelope: verified, expectedRevision: previous?.revision ?? 0 });
   }
   wantForm.addEventListener('submit', event => {
@@ -149,7 +186,9 @@ export function mountBarter(options: BarterMountOptions) {
     const offeringListingCid = offered.value;
     const requestedListingCid = requested.value;
     run(async () => {
+      requireOrdinary();
       const current = await load();
+      requireOrdinary();
       const local = current.listings.find(row => row.data.publicationCid === offeringListingCid && row.data.ownerId === session.principal && row.data.status === 'published' && row.data.barterOptIn && !current.unsentListingIds.includes(row.id));
       const peer = current.retained.find(row => row.data.cid === requestedListingCid && row.data.projection && !row.data.conflicted && row.data.ownerId !== session.principal);
       if (!local || !peer || !peer.data.projection || Date.parse(peer.data.projection.expiresAt) <= Date.now()) throw new Error('Choose currently published own and peer items.');
@@ -170,9 +209,10 @@ export function mountBarter(options: BarterMountOptions) {
   });
 
   async function match(): Promise<{ outcome: MatchingOutcome; now: number }> {
+    requireOrdinary();
     const generation = ++matchGeneration;
     const checkActive = (): void => {
-      if (destroyed || generation !== matchGeneration) throw new MatchingWorkerError('CANCELLED');
+      if (destroyed || recoveryOnly || !ordinaryReady || generation !== matchGeneration) throw new MatchingWorkerError('CANCELLED');
     };
     // Install cancellation before reading records. The read itself is not interruptible;
     // never dispatch its result if the session or policy was invalidated meanwhile.
@@ -227,9 +267,51 @@ export function mountBarter(options: BarterMountOptions) {
   }
 
   async function refresh(): Promise<void> {
-    await options.command('mutiny.coordination.refresh', {});
-    inputs = await load(); live();
-    offered.replaceChildren(); requested.replaceChildren();
+    if (recoveryOnly) await refreshRecovery(); else await refreshOrdinary();
+  }
+  async function refreshRecovery(): Promise<void> {
+    live(); recoveryOnly = true; clearManagement(); suspendMatching();
+    summary.textContent = 'Reading local recovery records…';
+    try {
+      await options.command('mutiny.coordination.refresh', { recoveryOnly: true }); live();
+      const rows = await coordinationRows();
+      const localHolds = await recoveryHolds(); live();
+      renderManagement(rows, localHolds);
+      summary.textContent = 'Recovery only: review evidence, withdraw or release local holds. No matching or new commitment actions are available.';
+    } catch (error) {
+      if (!destroyed) { clearManagement(); summary.textContent = 'Recovery records could not be read completely. Refresh to retry.'; }
+      throw error;
+    }
+  }
+  async function recoveryHolds(): Promise<BarterInputs['holds']> {
+    live();
+    const rows = await options.query('mutiny.alpha.recovery_holds', {}) as BarterInputs['holds'];
+    live(); return rows;
+  }
+  async function refreshOrdinary(): Promise<void> {
+    const wasRecovery = recoveryOnly;
+    clearManagement();
+    summary.textContent = 'Refreshing ordinary barter records…';
+    try {
+      // Only an explicit ordinary-mode request can restore matching from recovery mode.
+      if (wasRecovery) policy(true);
+      await options.command('mutiny.coordination.refresh', {}); live();
+      const inputs = await load();
+      const rows = await coordinationRows(); live();
+      recoveryOnly = false;
+      renderOrdinaryInputs(inputs);
+      renderManagement(rows, inputs.holds);
+      ordinaryReady = true; wantForm.hidden = false; discoverButton.hidden = false; ordinaryButton.hidden = true;
+    } catch (error) {
+      if (!destroyed) {
+        recoveryOnly = wasRecovery; clearManagement();
+        if (wasRecovery) suspendMatching();
+        summary.textContent = 'Ordinary barter records could not be read completely. Open recovery-only controls to manage local holds.';
+      }
+      throw error;
+    }
+  }
+  function renderOrdinaryInputs(inputs: BarterInputs): void {
     const placeholder = (select: HTMLSelectElement, label: string) => { const choice = node('option', label); choice.value = ''; select.append(choice); };
     placeholder(offered, 'Select your offered item'); placeholder(requested, 'Select the peer item you want');
     let unsent = 0;
@@ -244,20 +326,27 @@ export function mountBarter(options: BarterMountOptions) {
       const choice = node('option', `${p.title} — ${short(p.ownerId)}`); choice.value = row.data.cid; requested.append(choice);
     }
     summary.textContent = `${inputs.wants.length} signed wants retained. Listings and wants remain local until you share their files.${unsent ? ` ${unsent} published item(s) with local edits not yet re-published cannot be offered.` : ''}`;
+  }
+  function renderManagement(rows: Awaited<ReturnType<typeof coordinationRows>>, localHolds: BarterInputs['holds']): void {
     coordinations.replaceChildren(node('h3', 'Proposals and coordination'));
-    const rows = await coordinationRows();
     for (const row of rows) renderCoordination(row);
-    if (!rows.length) coordinations.append(node('p', 'No proposals. Discover a cycle or import a proposal that names your principal.'));
+    if (!rows.length) coordinations.append(node('p', recoveryOnly ? 'No local proposals to recover.' : 'No proposals. Discover a cycle or import a proposal that names your principal.'));
     holds.replaceChildren(node('h3', 'Local inventory reservations'));
-    for (const hold of inputs.holds.filter(r => r.data.state === 'active' && Date.parse(r.data.expiresAt) > Date.now())) {
+    for (const hold of localHolds.filter(r => r.data.ownerId === session.principal && r.data.state === 'active' && Date.parse(r.data.expiresAt) > Date.now())) {
       const article = node('article');
       article.append(node('p', `Item ${hold.data.listingId} reserved for ${hold.data.subjectId} until ${hold.data.expiresAt}. This is a local hold.`));
       const related = rows.find(row => row.id === hold.data.subjectId && ['proposed', 'committed'].includes(row.data.state.status));
       article.append(button(related ? 'Withdraw and release my hold' : 'Release orphaned local hold', async () => {
-        if (related) {
-          const proposal = related.data.state.proposal;
-          const envelope = await signed(WITHDRAWAL_TYPE, { subjectId: related.id, revisionHash: proposal.revisionHash, revisionNo: proposal.snapshot.revisionNo, reason: 'dropout' });
-          await ingest(envelope); options.download(`withdrawal-${related.id}.json`, envelope);
+        const freshHold = (await recoveryHolds()).find(r => r.id === hold.id);
+        const latestRows = await coordinationRows(); live();
+        const freshRelated = latestRows.find(row => row.id === hold.data.subjectId && ['proposed', 'committed'].includes(row.data.state.status));
+        if (!freshHold || freshHold.revision !== hold.revision || freshHold.data.subjectId !== hold.data.subjectId
+          || Boolean(freshRelated) !== Boolean(related) || freshRelated?.data.state.proposal.revisionHash !== related?.data.state.proposal.revisionHash)
+          throw new Error('Reservation or proposal changed. Refresh before releasing it.');
+        if (freshRelated) {
+          const proposal = freshRelated.data.state.proposal;
+          const envelope = await signed(WITHDRAWAL_TYPE, { subjectId: freshRelated.id, revisionHash: proposal.revisionHash, revisionNo: proposal.snapshot.revisionNo, reason: 'dropout' });
+          await ingest(envelope); live(); options.download(`withdrawal-${freshRelated.id}.json`, envelope);
           options.message('Withdrawal saved and local hold released. Share the signed withdrawal with every participant.');
         } else {
           const released = z.object({ envelope: z.unknown().optional() }).parse(await options.command('bazaar.inventory.release', { holdId: hold.id, expectedRevision: hold.revision }));
@@ -282,9 +371,10 @@ export function mountBarter(options: BarterMountOptions) {
       for (const evidence of latest.data.state.evidence) options.download(`${evidence.envelope.type.split('/')[0]}-${evidence.envelope.cid}.json`, evidence.envelope);
       options.message('Evidence files requested for download. Browser settings may require allowing multiple downloads. Share every file with participants.');
     }));
-    if (state.status === 'proposed' && snapshot.consentDeadline > Date.now()) {
+    if (!recoveryOnly && state.status === 'proposed' && snapshot.consentDeadline > Date.now()) {
       article.append(button('Reserve my item and download signed claim', async () => {
-        const latest = await load();
+        requireOrdinary();
+        const latest = await load(); requireOrdinary();
         const leg = snapshot.legs.find(l => l.giverId === session.principal);
         const listing = leg && latest.listings.find(r => r.id === leg.inventoryItemId);
         if (!leg || !listing || listing.data.publicationCid !== leg.listingCid || latest.unsentListingIds.includes(listing.id)) throw new Error('Your proposed item changed. Renegotiate this proposal.');
@@ -295,10 +385,12 @@ export function mountBarter(options: BarterMountOptions) {
         options.message('Your item is reserved locally. Share the signed reservation. Consent is still a separate action.'); await refresh();
       }));
       article.append(button('I consent to this exact proposal', async () => {
+        requireOrdinary();
         if (!trust.checked) throw new Error('Explicitly accept the included signing identities before consenting.');
         policy();
         const latest = (await coordinationRows()).find(r => r.id === row.id);
         if (!latest || latest.data.state.proposal.revisionHash !== proposal.revisionHash) throw new Error('Proposal changed; review its new terms first.');
+        requireOrdinary();
         const result = await options.command('mutiny.alpha.consent', { subjectId: row.id, revisionHash: proposal.revisionHash, expectedRevision: latest.revision }) as { envelope: unknown };
         options.download(`consent-${row.id}.json`, result.envelope);
         options.message('Your explicit consent was saved and downloaded. Share it with all participants; remote delivery is unknown.'); await refresh();
@@ -312,5 +404,5 @@ export function mountBarter(options: BarterMountOptions) {
     if (state.status === 'frozen') article.append(node('p', frozenExplanation(state.reason)));
     coordinations.append(article);
   }
-  return { refresh, readBlockedOwners, destroy() { destroyed = true; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); inputs = undefined; container.replaceChildren(); } };
+  return { refresh, readBlockedOwners, destroy() { destroyed = true; ordinaryReady = false; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); container.replaceChildren(); } };
 }

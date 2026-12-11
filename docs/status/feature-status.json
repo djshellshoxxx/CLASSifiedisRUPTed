@@ -1,12 +1,12 @@
 {
   "totals": {
     "modules": 150,
-    "withRuntime": 38,
-    "withPassingTests": 21,
+    "withRuntime": 40,
+    "withPassingTests": 23,
     "declared": 873,
     "implemented": 76,
     "requirements": 5575,
-    "covered": 491
+    "covered": 563
   },
   "features": [
     {
@@ -134,12 +134,12 @@
       "slug": "federation",
       "title": "Federation and portability",
       "modules": 9,
-      "withRuntime": 0,
-      "withPassingTests": 0,
+      "withRuntime": 1,
+      "withPassingTests": 1,
       "declared": 50,
       "implemented": 0,
       "requirements": 369,
-      "covered": 0
+      "covered": 38
     },
     {
       "id": "F12",
@@ -194,12 +194,12 @@
       "slug": "security",
       "title": "Security architecture",
       "modules": 8,
-      "withRuntime": 0,
-      "withPassingTests": 0,
+      "withRuntime": 1,
+      "withPassingTests": 1,
       "declared": 30,
       "implemented": 0,
       "requirements": 285,
-      "covered": 0
+      "covered": 34
     },
     {
       "id": "F17",
@@ -1892,12 +1892,12 @@
       "id": "F11.S01.M03",
       "title": "Envelope signatures",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "present",
       "declared": 0,
       "implemented": 0,
       "missing": [],
       "requirements": 38,
-      "covered": 0,
+      "covered": 38,
       "sources": []
     },
     {
@@ -2662,12 +2662,12 @@
       "id": "F16.S02.M03",
       "title": "Signatures",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "present",
       "declared": 0,
       "implemented": 0,
       "missing": [],
       "requirements": 34,
-      "covered": 0,
+      "covered": 34,
       "sources": []
     },
     {

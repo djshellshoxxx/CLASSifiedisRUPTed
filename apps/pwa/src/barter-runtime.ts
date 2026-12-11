@@ -8,13 +8,23 @@ import { coordinationRepo, wantRepo, mutinyDefinitions, validateCoordinationReco
 
 function records<T, K extends string>(scope: ReadScope, repo: RepoDef<T, K>, maximum: number): StoredRecord<T>[] {
   const output: StoredRecord<T>[] = [];
+  const seenCursors = new Set<string>();
   let cursor: string | undefined;
   do {
     const page = scope.repo(repo).query({ limit: 500, ...(cursor ? { cursor } : {}) });
     if (!page.ok) throw new Error('Could not read barter records');
-    output.push(...page.value.items);
-    if (output.length > maximum) throw new Error('Barter record limit exceeded');
-    cursor = page.value.nextCursor;
+    const { items, nextCursor } = page.value;
+    // The repository emits a continuation only for a full page. Reject broken
+    // pagination instead of collecting partial evidence or looping indefinitely.
+    if (items.length > 500 || (nextCursor && (items.length !== 500 || seenCursors.has(nextCursor)))) {
+      throw new Error('Invalid barter pagination');
+    }
+    if (output.length + items.length > maximum || (nextCursor && output.length + items.length === maximum)) {
+      throw new Error('Barter record limit exceeded');
+    }
+    output.push(...items);
+    if (nextCursor) seenCursors.add(nextCursor);
+    cursor = nextCursor;
   } while (cursor);
   return output;
 }

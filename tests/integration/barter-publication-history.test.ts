@@ -2,12 +2,12 @@ import { expect, it } from 'vitest';
 import { createTestKernel } from '../../packages/kernel/src/testing/index.ts';
 import { didFromPublicKey, type UnlockedIdentity } from '../../packages/identity/src/index.ts';
 import { signEnvelope, verifyEnvelope } from '../../packages/federation/src/index.ts';
-import { ok } from '../../packages/kernel/src/index.ts';
+import { ok, type ReadScope } from '../../packages/kernel/src/index.ts';
 import { writeRepo } from '../../packages/kernel/src/storage/repo.ts';
 import { bazaarDefinitions, inventoryHoldRepo } from '../../packages/bazaar/src/index.ts';
 import { discoveryDefinitions } from '../../packages/discovery/src/index.ts';
 import { admitSignedGraph, WANT_TYPE, wantRepo } from '../../packages/mutiny/src/index.ts';
-import { createBarterRuntime, type BarterInputs } from '../../apps/pwa/src/barter-runtime.ts';
+import { barterInputs, createBarterRuntime, type BarterInputs } from '../../apps/pwa/src/barter-runtime.ts';
 
 async function identity(): Promise<UnlockedIdentity> {
   const keys = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
@@ -130,3 +130,72 @@ it('reads only own live recovery holds through the registered query even when gr
     owner.lock(); peer.lock(); await k.storage.close();
   }
 }, 15000);
+
+// Model the repository page contract at the collector boundary. Real signed
+// storage and recovery are separately exercised by the registered queries above.
+function collectorPage(count: number, nextCursor?: string, offset = 0) {
+  return { ok: true as const, value: { items: Array.from({ length: count }, (_, i) => ({ id: String(offset + i) })), ...(nextCursor === undefined ? {} : { nextCursor }) } };
+}
+function collectorFixture(repoType: string, ...pages: (ReturnType<typeof collectorPage> | { ok: false })[]) {
+  const calls: { limit: number; cursor?: string }[] = [];
+  const scope = { repo: (repo: { type: string }) => ({
+    query(q: { limit: number; cursor?: string }) {
+      if (repo.type !== repoType) return collectorPage(0);
+      calls.push(q);
+      const page = pages.shift();
+      if (!page) throw new Error('Unexpected additional repository read');
+      return page;
+    },
+  }) } as unknown as ReadScope;
+  return { calls, read: () => barterInputs(scope) };
+}
+
+it('collects empty and complete multi-page matching input without dropping rows', () => {
+  const empty = collectorFixture(inventoryHoldRepo.type, collectorPage(0));
+  expect(empty.read().holds).toEqual([]);
+  const f = collectorFixture(inventoryHoldRepo.type, collectorPage(500, 'a'), collectorPage(1, undefined, 500));
+  const result = f.read();
+  expect(result.holds.map(r => r.id)).toEqual(Array.from({ length: 501 }, (_, i) => String(i)));
+  expect(f.calls).toEqual([{ limit: 500 }, { limit: 500, cursor: 'a' }]);
+});
+
+it('accepts exactly the existing hold ceiling without another read', () => {
+  const f = collectorFixture(inventoryHoldRepo.type, ...Array.from({ length: 20 }, (_, i) =>
+    collectorPage(500, i === 19 ? undefined : String(i), i * 500)));
+  expect(f.read().holds).toHaveLength(10000);
+  expect(f.calls).toHaveLength(20);
+});
+
+it('refuses a continuation at the existing want ceiling before reading another page', () => {
+  const f = collectorFixture(wantRepo.type, collectorPage(500, 'a'), collectorPage(1));
+  expect(f.read).toThrow('Barter record limit exceeded');
+  expect(f.calls).toHaveLength(1);
+});
+
+it('refuses oversized, short and empty nonterminal pages', () => {
+  const cases = [
+    [collectorPage(501)],
+    [collectorPage(1, 'a'), collectorPage(1)],
+    [collectorPage(0, 'a'), collectorPage(0)],
+  ];
+  for (const pages of cases) {
+    const f = collectorFixture(inventoryHoldRepo.type, ...pages);
+    expect(f.read).toThrow('Invalid barter pagination');
+    expect(f.calls).toHaveLength(1);
+  }
+});
+
+it('refuses repeated and cyclic continuation cursors without partial success', () => {
+  const repeated = collectorFixture(inventoryHoldRepo.type, collectorPage(500, 'a'), collectorPage(500, 'a', 500), collectorPage(1));
+  expect(repeated.read).toThrow('Invalid barter pagination');
+  expect(repeated.calls).toHaveLength(2);
+  const cycle = collectorFixture(inventoryHoldRepo.type, collectorPage(500, 'a'), collectorPage(500, 'b', 500), collectorPage(500, 'a', 1000), collectorPage(1));
+  expect(cycle.read).toThrow('Invalid barter pagination');
+  expect(cycle.calls).toHaveLength(3);
+});
+
+it('does not return partial matching evidence after a storage read fails', () => {
+  const f = collectorFixture(inventoryHoldRepo.type, collectorPage(500, 'a'), { ok: false });
+  expect(f.read).toThrow('Could not read barter records');
+  expect(f.calls).toHaveLength(2);
+});

@@ -69,7 +69,13 @@ export const CAP_FLAG_READ_SETTINGS = 'platform.flag.read_settings';
 async function checkVaultOwner(ctx: { readonly actor: CommandContext['actor']; readonly tenantId: string; readonly ports: CommandContext['ports'] }): Promise<Result<void, AppError>> {
   if (ctx.actor.kind === 'anonymous') return err(appError('UNAUTHENTICATED'));
   const port = ctx.ports[FLAG_PORTS.vaultOwner] as VaultOwnerPort | undefined;
-  if (port && !(await port.isOwner({ actor: ctx.actor, tenantId: ctx.tenantId }))) {
+  if (port) {
+    return (await port.isOwner({ actor: ctx.actor, tenantId: ctx.tenantId })) ? ok(undefined) : err(appError('FORBIDDEN'));
+  }
+  if (ctx.ports[FLAG_PORTS.relayRole] !== undefined || ctx.ports[FLAG_PORTS.tenants] !== undefined) {
+    return err(appError('FORBIDDEN'));
+  }
+  if (ctx.actor.kind !== 'user' && ctx.actor.kind !== 'system') {
     return err(appError('FORBIDDEN'));
   }
   return ok(undefined);
@@ -95,7 +101,7 @@ async function checkRelayOperator(
     return allowed ? ok(undefined) : err(appError('FORBIDDEN'));
   }
   const roles = actor.roles;
-  if (roles.includes('admin') || roles.includes('operator') || roles.includes(`operator:tenant:${tenantId}`)) {
+  if (roles.includes('admin') || roles.includes(`operator:tenant:${tenantId}`)) {
     return ok(undefined);
   }
   return err(appError('FORBIDDEN'));
@@ -216,8 +222,7 @@ async function executeMutation(
   );
   if (!mirrorRes.ok) return mirrorRes;
 
-  // Immediate in-process cache invalidation and last-committed update.
-  runtime.setLastCommitted(scope, tenantId, working);
+  // Immediate in-process cache invalidation (lastCommitted is only updated after committed reads).
   runtime.invalidate(scope, tenantId);
 
   if (scope === 'vault') {

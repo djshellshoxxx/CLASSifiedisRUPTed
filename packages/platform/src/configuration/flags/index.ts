@@ -111,6 +111,7 @@ export {
   isCoreKey,
   isGateOpenForActor,
   isKnownFlagKey,
+  ownModuleGate,
   planFlagMutation,
   ruleMapFromSettings,
   type EvaluationResult,

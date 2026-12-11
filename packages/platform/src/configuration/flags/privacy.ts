@@ -167,7 +167,7 @@ export function createFlagExportSectionPort(opts: FlagPrivacyAdapterOptions): Ex
           skippedInvalid.push({ key: d.key, reason: 'INVALID_VALUE' });
           continue;
         }
-        if (isCoreKey(registry, d.key) && d.value === 'off') {
+        if (isCoreKey(registry, d.key) && d.value !== 'on') {
           skippedInvalid.push({ key: d.key, reason: 'PLATFORM_FLAG_LOCKED' });
           continue;
         }
@@ -209,20 +209,21 @@ export function createFlagExportSectionPort(opts: FlagPrivacyAdapterOptions): Ex
       }
 
       // Sort in dependency order:
-      // 0: on/beta features, 1: on/beta modules (deps before dependents),
-      // 2: off modules (dependents before deps), 3: off features.
+      // 0: off modules (dependents before deps), 1: beta modules (reverse topo),
+      // 2: on modules (deps before dependents), 3: features.
       const orderPos = new Map(registry.order.map((id, i) => [id, i]));
       const phaseOf = (e: (typeof parsedEntries)[number]): number => {
-        const isFeat = idx.features.has(e.key);
-        if (e.value !== 'off') return isFeat ? 0 : 1;
-        return isFeat ? 3 : 2;
+        if (idx.features.has(e.key)) return 3;
+        if (e.value === 'off') return 0;
+        if (e.value === 'beta') return 1;
+        return 2;
       };
       const ordered = [...parsedEntries].sort((a, b) => {
         const pa = phaseOf(a);
         const pb = phaseOf(b);
         if (pa !== pb) return pa - pb;
-        if (pa === 1) return (orderPos.get(a.key) ?? 0) - (orderPos.get(b.key) ?? 0);
-        if (pa === 2) return (orderPos.get(b.key) ?? 0) - (orderPos.get(a.key) ?? 0);
+        if (pa === 2) return (orderPos.get(a.key) ?? 0) - (orderPos.get(b.key) ?? 0);
+        if (pa === 0 || pa === 1) return (orderPos.get(b.key) ?? 0) - (orderPos.get(a.key) ?? 0);
         return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
       });
 
@@ -246,7 +247,10 @@ export function createFlagExportSectionPort(opts: FlagPrivacyAdapterOptions): Ex
       let skippedIdentical = 0;
       const conflicts: ImportConflict[] = [];
       const accepted: typeof ordered = [];
+      let pending: typeof ordered = [];
 
+      // Partition collisions against existing rows and in-batch duplicate keys.
+      const batchByKey = new Map<string, (typeof ordered)[number]>();
       for (const entry of ordered) {
         const existing = existingByKey.get(entry.key);
         if (existing) {
@@ -257,38 +261,67 @@ export function createFlagExportSectionPort(opts: FlagPrivacyAdapterOptions): Ex
           }
           continue;
         }
+        const prevBatch = batchByKey.get(entry.key);
+        if (prevBatch) {
+          if (prevBatch.value === entry.value && sameRoles(prevBatch.betaRoles, entry.betaRoles)) {
+            skippedIdentical += 1;
+          } else {
+            conflicts.push({ key: entry.key, id: prevBatch.id, reason: 'CONFLICT' });
+          }
+          continue;
+        }
+        batchByKey.set(entry.key, entry);
+        pending.push(entry);
+      }
 
-        const plan = planFlagMutation(registry, working, {
-          kind: 'set',
-          scope: 'vault',
-          key: entry.key,
-          value: entry.value,
-          betaRoles: entry.betaRoles,
-          reason: entry.reason ?? (entry.value === 'off' || entry.value === 'beta' ? 'imported' : undefined),
-          expectedRevision: 0,
-          requireReason: false,
-        });
-        if (!plan.ok) {
-          skippedInvalid.push({ key: entry.key, reason: plan.error.code });
-          continue;
+      // Iterative fixed-point pass: apply valid non-cascading entries until convergence.
+      let lastFailures: Array<{ readonly entry: (typeof ordered)[number]; readonly reason: string }> = [];
+      while (pending.length > 0) {
+        let progressed = false;
+        const nextPending: typeof ordered = [];
+        lastFailures = [];
+
+        for (const entry of pending) {
+          const plan = planFlagMutation(registry, working, {
+            kind: 'set',
+            scope: 'vault',
+            key: entry.key,
+            value: entry.value,
+            betaRoles: entry.betaRoles,
+            reason: entry.reason ?? (entry.value === 'off' || entry.value === 'beta' ? 'imported' : undefined),
+            expectedRevision: 0,
+            requireReason: false,
+          });
+          if (!plan.ok) {
+            nextPending.push(entry);
+            lastFailures.push({ entry, reason: plan.error.code });
+            continue;
+          }
+          if (plan.value.ops.length > 1) {
+            nextPending.push(entry);
+            lastFailures.push({ entry, reason: 'PLATFORM_FLAG_DEPENDENCY' });
+            continue;
+          }
+          accepted.push(entry);
+          working.set(entry.key, {
+            key: entry.key,
+            value: entry.value,
+            ...(entry.betaRoles ? { betaRoles: entry.betaRoles } : {}),
+            revision: 1,
+            ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+            changedBy: ctx.ownerDid,
+            updatedAt: entry.updatedAt,
+          });
+          imported += 1;
+          progressed = true;
         }
-        // Only accept if it didn't require cascading onto already-working modules.
-        if (plan.value.ops.length > 1) {
-          skippedInvalid.push({ key: entry.key, reason: 'PLATFORM_FLAG_DEPENDENCY' });
-          continue;
-        }
-        accepted.push(entry);
-        existingByKey.set(entry.key, { id: entry.id, value: entry.value, betaRoles: entry.betaRoles });
-        working.set(entry.key, {
-          key: entry.key,
-          value: entry.value,
-          ...(entry.betaRoles ? { betaRoles: entry.betaRoles } : {}),
-          revision: 1,
-          ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
-          changedBy: ctx.ownerDid,
-          updatedAt: entry.updatedAt,
-        });
-        imported += 1;
+
+        if (!progressed) break;
+        pending = nextPending;
+      }
+
+      for (const fail of lastFailures) {
+        skippedInvalid.push({ key: fail.entry.key, reason: fail.reason });
       }
 
       if (!ctx.dryRun && accepted.length > 0) {
@@ -458,32 +491,35 @@ export async function migrateVaultConstantTenantId(
   if (oldTenantId === vaultId) return 0;
   const res = await storage.transaction((tx) => {
     let migrated = 0;
-    const rows = tx.records.query<FlagSetting>({
-      tenant: oldTenantId,
-      type: flagSettingRepo.type,
-      filters: [{ slot: flagSettingRepo.slots.scope, op: 'eq', value: 'vault' }],
-      orderSlot: 0,
-      dir: 'asc',
-      limit: 500,
-    });
-    for (const row of rows) {
-      const updated: FlagSetting = { ...row.data, tenantId: vaultId };
-      const existingNew = tx.records.get(vaultId, flagSettingRepo.type, row.id);
-      if (!existingNew) {
-        const put = tx.records.put({
-          tenant: vaultId,
-          type: flagSettingRepo.type,
-          id: row.id,
-          data: updated,
-          idx: ['vault', updated.key, `vault\u0001${updated.key}`, null],
-          expectedRevision: 0,
-          now: nowMs,
-        });
-        if (!put.ok) return put;
+    for (;;) {
+      const rows = tx.records.query<FlagSetting>({
+        tenant: oldTenantId,
+        type: flagSettingRepo.type,
+        filters: [{ slot: flagSettingRepo.slots.scope, op: 'eq', value: 'vault' }],
+        orderSlot: 0,
+        dir: 'asc',
+        limit: 200,
+      });
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        const updated: FlagSetting = { ...row.data, tenantId: vaultId };
+        const existingNew = tx.records.get(vaultId, flagSettingRepo.type, row.id);
+        if (!existingNew) {
+          const put = tx.records.put({
+            tenant: vaultId,
+            type: flagSettingRepo.type,
+            id: row.id,
+            data: updated,
+            idx: ['vault', updated.key, `vault\u0001${updated.key}`, null],
+            expectedRevision: 0,
+            now: nowMs,
+          });
+          if (!put.ok) return put;
+        }
+        const rem = tx.records.remove(oldTenantId, flagSettingRepo.type, row.id, row.revision);
+        if (!rem.ok) return rem;
+        migrated += 1;
       }
-      const rem = tx.records.remove(oldTenantId, flagSettingRepo.type, row.id, row.revision);
-      if (!rem.ok) return rem;
-      migrated += 1;
     }
     const oldMirror = tx.records.get<FlagMirror>(oldTenantId, flagMirrorRepo.type, flagMirrorRecordId('vault'));
     if (oldMirror) {

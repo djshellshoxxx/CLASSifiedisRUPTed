@@ -138,7 +138,7 @@ export function isGateOpenForActor(
   return 'off';
 }
 
-function ownModuleGate(
+export function ownModuleGate(
   idx: FlagRegistryIndex,
   settings: ReadonlyMap<string, StoredFlagRule>,
   mod: ModuleRecord,
@@ -446,8 +446,8 @@ export function planFlagMutation(
     targetBetaRoles = undefined;
   }
 
-  // V05: core features F15 and F16 cannot be switched off
-  if (isCoreKey(registry, req.key) && targetValue === 'off') {
+  // V05: core features F15 and F16 cannot be switched off or restricted to beta
+  if (isCoreKey(registry, req.key) && targetValue !== 'on') {
     return err(flagErrors.make('PLATFORM_FLAG_LOCKED', { params: { key: req.key } }));
   }
 
@@ -489,15 +489,10 @@ export function planFlagMutation(
   if (targetGate.kind !== 'off') {
     const mod = idx.modules.get(req.key);
     if (mod) {
-      const featRule = settings.get(mod.feature);
-      const featGate = featRule ? gateFromRule(featRule.value, featRule.betaRoles) : gateFromRule(defaultValueOf(registry, mod.feature));
-      // Check against module's own desired gate AND combined gate with feature
-      const effectiveTarget = intersectGate(featGate, targetGate);
-      const requiredGate = effectiveTarget.kind === 'off' ? targetGate : effectiveTarget;
       const blockedBy: string[] = [];
       for (const depId of mod.dependsOn) {
         const depGate = currentGates.get(depId) ?? GATE_OFF;
-        if (!coversGate(depGate, requiredGate)) blockedBy.push(depId);
+        if (!coversGate(depGate, targetGate)) blockedBy.push(depId);
       }
       if (blockedBy.length > 0) {
         return err(flagErrors.make('PLATFORM_FLAG_DEPENDENCY', { params: { blockedBy: blockedBy.sort() } }));

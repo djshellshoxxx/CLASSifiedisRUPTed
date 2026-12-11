@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { IDBFactory } from 'fake-indexeddb';
 import fc from 'fast-check';
+import YAML from 'yaml';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   ANONYMOUS,
@@ -49,6 +51,7 @@ import {
   createFlagRuntime,
   evaluateAllFlags,
   evaluateFlagsOutput,
+  evaluateWithRuntime,
   exportRelayFlags,
   flagChangedPayloadSchema,
   flagCommands,
@@ -60,9 +63,12 @@ import {
   flagSettingRecordId,
   flagSettingRepo,
   flagsModuleDef,
+  indexFlagRegistry,
   listFlagsOutput,
   migrateVaultConstantTenantId,
+  ownModuleGate,
   planFlagMutation,
+  reconstructSettingsFromMirror,
   type BetaRole,
   type FlagSetting,
   type RelayRolePort,
@@ -377,7 +383,7 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
           fc.array(fc.boolean(), { minLength: n * n, maxLength: n * n }),
           fc.array(
             fc.record({
-              idx: fc.integer({ min: 0, max: n - 1 }),
+              idx: fc.integer({ min: 0, max: n }),
               op: fc.constantFrom<'on' | 'off' | 'beta' | 'reset'>('on', 'off', 'beta', 'reset'),
               cascade: fc.boolean(),
               roles: fc.subarray([...BETA_ROLES], { minLength: 1, maxLength: 3 }),
@@ -413,6 +419,7 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
         });
         if (!built.ok) return;
         const reg = built.value;
+        const regIdx = indexFlagRegistry(reg);
         const settings = new Map<string, { key: string; value: 'off' | 'on' | 'beta'; betaRoles?: BetaRole[]; revision: number }>();
 
         for (const act of actions) {
@@ -443,10 +450,10 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
             }
           }
 
-          // Invariant 1: stored state NEVER violates FLG-2 across any module
+          // Invariant 1: stored state NEVER violates FLG-2 across any module (checked against stored ownModuleGate)
           const gates = computeEffectiveGates(reg, settings);
           for (const m of reg.modules) {
-            const own = gates.get(m.id)!;
+            const own = ownModuleGate(regIdx, settings, m);
             for (const dep of m.dependsOn) {
               expect(coversGate(gates.get(dep)!, own)).toBe(true);
             }
@@ -1135,7 +1142,7 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
     await relay.storage.close();
   });
 
-  it('TEST-PS-124-09.T15 exports complete F15.S04.M02 module definition and declared interfaces', () => {
+  it('TEST-PS-124-09.T15 exports complete F15.S04.M02 module definition, declared interfaces, and 100% PS-124 requirement traceability', () => {
     expect(flagsModuleDef.id).toBe(FLAGS_MODULE_ID);
     expect(flagCommands.map((c) => c.name)).toEqual([
       'platform.flag.set',
@@ -1149,6 +1156,42 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
     ]);
     expect(flagsModuleDef.events.map((e) => e.type)).toEqual(['platform.flag.changed']);
     expect(flagsModuleDef.consumers).toHaveLength(2);
+
+    const here = dirname(fileURLToPath(import.meta.url));
+    const specPath = resolve(here, '../../../../../15_Platform/04_configuration/mod_flags/module.spec.yaml');
+    const spec = YAML.parse(readFileSync(specPath, 'utf8')) as {
+      processes: Record<string, { requirements?: string[]; tests?: string[] }>;
+    };
+    const testSource = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+    const processSections: Array<[string, string]> = [
+      ['01', 'domain_schema'],
+      ['02', 'validation_rules'],
+      ['03', 'workflow_state_machine'],
+      ['04', 'commands_queries_events'],
+      ['05', 'authorization_capabilities'],
+      ['06', 'failure_recovery_idempotency'],
+      ['07', 'privacy_retention_abuse'],
+      ['08', 'observability_performance'],
+      ['09', 'contract_and_acceptance_tests'],
+      ['10', 'import_export_backup_rollback'],
+    ];
+    const testRows = (spec.processes.contract_and_acceptance_tests?.tests ?? []).map((row) =>
+      row.split('|').map((c) => c.trim()),
+    );
+    let totalReqs = 0;
+    for (const [pp, key] of processSections) {
+      const reqs = spec.processes[key]?.requirements ?? [];
+      reqs.forEach((_, idx) => {
+        totalReqs++;
+        const local = `${pp}.R${String(idx + 1).padStart(2, '0')}`;
+        const mapped = testRows
+          .filter(([, , cov]) => (cov ?? '').split(',').map((s) => s.trim()).includes(local))
+          .map(([tid]) => `TEST-PS-124-09.${tid}`);
+        expect(mapped.length, `${local} must map to at least one TEST-PS-124-09.Tnn`).toBeGreaterThan(0);
+        expect(mapped.some((id) => testSource.includes(id)), `${local} mapped tests ${mapped.join(', ')} missing from flags.test.ts`).toBe(true);
+      });
+    }
+    expect(totalReqs).toBe(32);
   });
 
   it('TEST-PS-124-09.T16 produces identical dependency-rule and evaluation results on vault IndexedDB and relay SQLite adapters', async () => {
@@ -1162,7 +1205,7 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
       const tenantId = ids.next();
       const actor: Actor = scope === 'vault'
         ? { kind: 'user', id: 'did:key:z6MkL1', roles: ['member'] }
-        : { kind: 'operator', id: 'did:key:z6MkO1', roles: ['operator'] };
+        : { kind: 'operator', id: 'did:key:z6MkO1', roles: [`operator:tenant:${tenantId}`] };
       const runtime = createFlagRuntime();
       const bus = createBus({
         registry: createRegistry().add(...flagDefinitions),
@@ -1229,24 +1272,42 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
     }
     expect(exportedLines).toHaveLength(3); // A, D, B
 
-    // Import into fresh vault V2 (plus an unknown key, a FUTURE module on, and an FLG-2 violation)
+    // Import into fresh vault V2 (plus an unknown key, a FUTURE module on, and an FLG-2 violation G=off while H=on)
     const exportV2 = createFlagExportSectionPort({ storage: v2Env.kernel.storage, registry: reg, clock: v2Env.clock });
     const importInput = [
       ...exportedLines,
       { schema: FLAG_SETTING_SCHEMA_ID, record: { ...(exportedLines[0]!.record as object), id: v2Env.ids.next(), key: E, value: 'off', extraAdditiveField: 'ignored-by-v1-reader' } },
       { schema: FLAG_SETTING_SCHEMA_ID, record: { ...(exportedLines[0]!.record as object), id: v2Env.ids.next(), key: 'F99.S01.M01', value: 'on' } },
       { schema: FLAG_SETTING_SCHEMA_ID, record: { ...(exportedLines[0]!.record as object), id: v2Env.ids.next(), key: F_FUTURE, value: 'on' } },
-      { schema: FLAG_SETTING_SCHEMA_ID, record: { ...(exportedLines[0]!.record as object), id: v2Env.ids.next(), key: G, value: 'on' } },
+      { schema: FLAG_SETTING_SCHEMA_ID, record: { ...(exportedLines[0]!.record as object), id: v2Env.ids.next(), key: G, value: 'off' } },
+      { schema: FLAG_SETTING_SCHEMA_ID, record: { ...(exportedLines[0]!.record as object), id: v2Env.ids.next(), key: H, value: 'on' } },
     ];
     async function* iter(items: typeof importInput) {
       for (const it2 of items) yield it2;
     }
 
-    // Dry run writes nothing (A, D, B + additive E + G = 5 valid, F99 + FUTURE = 2 skipped)
+    // Dry run writes nothing (A, D, B + additive E + H=on = 5 valid, F99 + FUTURE + G(FLG-2) = 3 skipped)
     const dry = await exportV2.importLines(iter(importInput), { dryRun: true, ownerDid: v2Env.L1.id, tenantId: v2Env.V2 });
     expect(dry.imported).toBe(5);
-    expect(dry.skippedInvalid.length).toBe(2);
+    expect(dry.skippedInvalid.length).toBe(3);
+    expect(dry.skippedInvalid).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: G, reason: 'PLATFORM_FLAG_DEPENDENCY' }),
+      ]),
+    );
     expect(await exportV2.count({ tenantId: v2Env.V2 })).toBe(0);
+
+    // Mixed beta + off import [D=off, A=beta([operator]), B=beta([operator])] (A->B, D->B) succeeds with 0 skipped
+    const v3Env = createVaultEnv(reg);
+    const exportV3 = createFlagExportSectionPort({ storage: v3Env.kernel.storage, registry: reg, clock: v3Env.clock });
+    const mixedInput = [
+      { schema: FLAG_SETTING_SCHEMA_ID, record: { ...(exportedLines[0]!.record as object), id: v3Env.ids.next(), key: D, value: 'off' } },
+      { schema: FLAG_SETTING_SCHEMA_ID, record: { ...(exportedLines[0]!.record as object), id: v3Env.ids.next(), key: A, value: 'beta', betaRoles: ['operator'] } },
+      { schema: FLAG_SETTING_SCHEMA_ID, record: { ...(exportedLines[0]!.record as object), id: v3Env.ids.next(), key: B, value: 'beta', betaRoles: ['operator'] } },
+    ];
+    const mixedRes = await exportV3.importLines(iter(mixedInput), { dryRun: false, ownerDid: v3Env.L1.id, tenantId: v3Env.V2 });
+    expect(mixedRes).toEqual({ imported: 3, skippedIdentical: 0, skippedInvalid: [], conflicts: [] });
+    await v3Env.kernel.storage.close();
 
     // Commit replaces tenantId with V2's vaultId
     const committed = await exportV2.importLines(iter(exportedLines), { dryRun: false, ownerDid: v2Env.L1.id, tenantId: v2Env.V2 });
@@ -1296,10 +1357,27 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
     const evUnknown = okVal(await relay.bus.query({ actor: relay.M1, tenantId: relay.T1, origin: 'remote' }, 'platform.flag.evaluate', { scope: 'relay', tenantId: relay.T1, keys: ['F98.S01.M01'] })).value as { values: Record<string, string> };
     expect(evUnknown.values['F98.S01.M01']).toBe('off');
 
-    // One-time constant tenantId migration
-    const legacyTenant = 'legacy-vault-constant';
-    const movedCount = await migrateVaultConstantTenantId(v1Env.kernel.storage, v1Env.V1, legacyTenant, v1Env.clock.now());
+    // One-time constant tenantId migration: (storage, oldTenantId, vaultId, nowMs)
+    const migratedVaultId = v1Env.ids.next();
+    const movedCount = await migrateVaultConstantTenantId(v1Env.kernel.storage, v1Env.V1, migratedVaultId, v1Env.clock.now());
     expect(movedCount).toBe(3);
+    const oldRowsAfter = await v1Env.kernel.storage.read((tx) =>
+      tx.records.query<FlagSetting>({ tenant: v1Env.V1, type: flagSettingRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 50 }),
+    );
+    const oldMirrorAfter = await v1Env.kernel.storage.read((tx) =>
+      tx.records.get(v1Env.V1, flagMirrorRepo.type, flagMirrorRecordId('vault')),
+    );
+    const migratedRows = await v1Env.kernel.storage.read((tx) =>
+      tx.records.query<FlagSetting>({ tenant: migratedVaultId, type: flagSettingRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 50 }),
+    );
+    const migratedMirror = await v1Env.kernel.storage.read((tx) =>
+      tx.records.get(migratedVaultId, flagMirrorRepo.type, flagMirrorRecordId('vault')),
+    );
+    expect(oldRowsAfter).toEqual([]);
+    expect(oldMirrorAfter).toBeUndefined();
+    expect(migratedRows).toHaveLength(3);
+    expect(migratedRows.every((r) => r.tenantId === migratedVaultId && r.data.tenantId === migratedVaultId)).toBe(true);
+    expect(migratedMirror).toBeDefined();
 
     await v1Env.kernel.storage.close();
     await v2Env.kernel.storage.close();
@@ -1369,7 +1447,7 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
     const V2 = ids.next();
     const T1 = ids.next();
     const L1: Actor = { kind: 'user', id: 'did:key:z6MkL1', roles: ['member'] };
-    const O1: Actor = { kind: 'operator', id: 'did:key:z6MkO1', roles: ['operator'] };
+    const O1: Actor = { kind: 'operator', id: 'did:key:z6MkO1', roles: [`operator:tenant:${T1}`] };
 
     const b1 = createBus({ registry: createRegistry().add(...flagDefinitions), storage: idb1, clock, ids, authz: { authorize: () => ({ allow: true }) }, ports: { [FLAG_PORTS.registry]: reg }, origin: 'vault:v1' });
     const b2 = createBus({ registry: createRegistry().add(...flagDefinitions), storage: idb2, clock, ids, authz: { authorize: () => ({ allow: true }) }, ports: { [FLAG_PORTS.registry]: reg }, origin: 'vault:v2' });
@@ -1465,5 +1543,364 @@ describe('F15.S04.M02 Feature flags (PS-124)', () => {
 
     await kernel.storage.close();
     await k2.storage.close();
+  });
+
+  it('Audit regression (Finding 1): stepping clock across expiresAt on failing storage never promotes empty settings to committed', async () => {
+    const reg = await buildFixtureRegistry();
+    const baseStorage = createStorage(createMemoryDriver());
+    const runtime = createFlagRuntime();
+    let tick = Date.parse(FIXED_TIME);
+    const steppingClock = {
+      now: () => tick,
+      iso: () => new Date(tick).toISOString(),
+    };
+    const ids = createDeterministicIds({ seed: 901, now: () => tick });
+    const T1 = ids.next();
+    const M1: Actor = { kind: 'user', id: 'did:key:z6MkM1', roles: ['member'] };
+    let failReads = true;
+    const flakyStorage: Storage = {
+      ...baseStorage,
+      read: (fn) => (failReads ? Promise.reject(new Error('storage offline')) : baseStorage.read(fn)),
+    };
+    const metrics = createMetricsRegistry();
+    const relayPort = createFeatureFlagPort({
+      storage: flakyStorage,
+      scope: 'relay',
+      clock: steppingClock,
+      registry: reg,
+      runtime,
+      metrics,
+    });
+    const vaultPort = createFeatureFlagPort({
+      storage: flakyStorage,
+      scope: 'vault',
+      clock: steppingClock,
+      registry: reg,
+      runtime: createFlagRuntime(),
+      metrics,
+    });
+
+    // Initial failing read caches fail_closed until t0 + FLAG_FAIL_RETRY_MS
+    await expect(relayPort.isEnabled({ tenantId: T1, module: E, actor: M1, operation: 'op' })).rejects.toMatchObject({
+      error: { code: 'DEPENDENCY_UNAVAILABLE' },
+    });
+    expect(await vaultPort.isEnabled({ tenantId: T1, module: E, actor: M1, operation: 'op' })).toBe(false);
+
+    // Step clock across expiresAt between cache check and evaluation (t0 + 1000 -> t0 + FLAG_FAIL_RETRY_MS + 1000)
+    let callIdx = 0;
+    const baseNow = tick;
+    steppingClock.now = () => {
+      callIdx++;
+      return callIdx === 1 ? baseNow + 1000 : baseNow + FLAG_FAIL_RETRY_MS + 1000;
+    };
+
+    // Must remain fail-closed without re-entering evaluateWithRuntime with fake empty settings
+    await expect(relayPort.isEnabled({ tenantId: T1, module: E, actor: M1, operation: 'op' })).rejects.toMatchObject({
+      error: { code: 'DEPENDENCY_UNAVAILABLE' },
+    });
+    expect(await vaultPort.isEnabled({ tenantId: T1, module: E, actor: M1, operation: 'op' })).toBe(false);
+    expect(metrics.render()).not.toContain('classrup_platform_flag_eval_source_total{source="committed"}');
+
+    failReads = false;
+    await baseStorage.close();
+  });
+
+  it('Audit regression (Finding 3): rejects setting core F15 and F16 keys to beta with PLATFORM_FLAG_LOCKED', async () => {
+    const built = await buildRegistry({
+      features: [
+        { id: 'F15', slug: 'platform', title: 'Platform' },
+        { id: 'F16', slug: 'security', title: 'Security' },
+      ],
+      modules: [
+        mod('F15.S01.M03', [], 'MVP'),
+        mod('F16.S03.M03', [], 'MVP'),
+      ],
+      sourceDigest: DIGEST,
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const reg = built.value;
+    const { kernel, L1, V1 } = createVaultEnv(reg);
+
+    for (const key of ['F15', 'F16', 'F15.S01.M03', 'F16.S03.M03']) {
+      expect(
+        errCode(
+          await kernel.cmd(
+            'platform.flag.set',
+            { key, value: 'beta', betaRoles: ['operator'], reason: 'try beta on core' },
+            { actor: L1, tenantId: V1 },
+          ),
+        ),
+      ).toBe('PLATFORM_FLAG_LOCKED');
+    }
+
+    await kernel.storage.close();
+  });
+
+  it('Audit regression (Finding 4): rejects bare operator role, cross-tenant operator, and remote/relay vault queries', async () => {
+    const reg = await buildFixtureRegistry();
+    const clock = createFakeClock(FIXED_TIME);
+    const ids = createDeterministicIds({ seed: 904, now: () => clock.now() });
+    const T1 = ids.next();
+    const T2 = ids.next();
+    const storage = createStorage(createMemoryDriver());
+
+    // Bus WITHOUT RelayRolePort: must require 'admin' or 'operator:tenant:<tenantId>', never bare 'operator'
+    const noRolePortBus = createBus({
+      registry: createRegistry().add(...flagDefinitions),
+      storage,
+      clock,
+      ids,
+      authz: { authorize: () => ({ allow: true }) },
+      ports: {
+        [FLAG_PORTS.registry]: reg,
+        [FLAG_PORTS.tenants]: { exists: (id) => id === T1 || id === T2 } satisfies TenantDirectoryPort,
+      },
+      origin: 'relay:test',
+    });
+
+    const bareOp: Actor = { kind: 'operator', id: 'did:key:z6MkBareOp', roles: ['operator'] };
+    const crossTenantOp: Actor = { kind: 'operator', id: 'did:key:z6MkOpT2', roles: [`operator:tenant:${T2}`] };
+    const t1Op: Actor = { kind: 'operator', id: 'did:key:z6MkOpT1', roles: [`operator:tenant:${T1}`] };
+
+    expect(errCode(await noRolePortBus.dispatch(
+      { actor: bareOp, tenantId: T1, origin: 'remote' },
+      'platform.flag.set_relay',
+      { tenantId: T1, key: E, value: 'off', reason: 'bare op denied' },
+      { idempotencyKey: ids.next() },
+    ))).toBe('FORBIDDEN');
+
+    expect(errCode(await noRolePortBus.dispatch(
+      { actor: crossTenantOp, tenantId: T1, origin: 'remote' },
+      'platform.flag.set_relay',
+      { tenantId: T1, key: E, value: 'off', reason: 'cross-tenant denied' },
+      { idempotencyKey: ids.next() },
+    ))).toBe('FORBIDDEN');
+
+    okVal(await noRolePortBus.dispatch(
+      { actor: t1Op, tenantId: T1, origin: 'remote' },
+      'platform.flag.set_relay',
+      { tenantId: T1, key: E, value: 'off', reason: 'scoped op allowed' },
+      { idempotencyKey: ids.next() },
+    ));
+
+    expect(errCode(await noRolePortBus.dispatch(
+      { actor: bareOp, tenantId: T1, origin: 'remote' },
+      'platform.flag.reset_relay',
+      { tenantId: T1, key: E, expectedRevision: 1, reason: 'bare op reset denied' },
+      { idempotencyKey: ids.next() },
+    ))).toBe('FORBIDDEN');
+
+    // Relay-configured bus (tenants present, no vaultOwner) rejects scope: 'vault' queries
+    const userActor: Actor = { kind: 'user', id: 'did:key:z6MkUser', roles: ['member'] };
+    expect(errCode(await noRolePortBus.query(
+      { actor: userActor, tenantId: T1, origin: 'remote' },
+      'platform.flag.evaluate',
+      { scope: 'vault' },
+    ))).toBe('FORBIDDEN');
+    expect(errCode(await noRolePortBus.query(
+      { actor: userActor, tenantId: T1, origin: 'remote' },
+      'platform.flag.list',
+      { scope: 'vault' },
+    ))).toBe('FORBIDDEN');
+
+    // Even without relay ports, an operator actor cannot query scope: 'vault'
+    const relay = createRelayEnv(reg);
+    expect(errCode(await relay.bus.query(
+      { actor: relay.O1, tenantId: relay.T1, origin: 'local' },
+      'platform.flag.evaluate',
+      { scope: 'vault' },
+    ))).toBe('FORBIDDEN');
+    expect(errCode(await relay.bus.query(
+      { actor: relay.M1, tenantId: relay.T1, origin: 'remote' },
+      'platform.flag.list',
+      { scope: 'vault' },
+    ))).toBe('FORBIDDEN');
+
+    await storage.close();
+    await relay.storage.close();
+  });
+
+  it('Audit regression (Finding 6): malformed mirror rows fail closed cleanly without throwing', async () => {
+    const reg = await buildFixtureRegistry();
+    expect(reconstructSettingsFromMirror(null, reg)).toBeUndefined();
+    expect(reconstructSettingsFromMirror({ effective: null }, reg)).toBeUndefined();
+    expect(reconstructSettingsFromMirror({ scope: 'vault', tenantId: 'v1', revision: 1, effective: { [E]: 'bogus' } }, reg)).toBeUndefined();
+
+    const baseStorage = createStorage(createMemoryDriver());
+    const clock = createFakeClock(FIXED_TIME);
+    const ids = createDeterministicIds({ seed: 906, now: () => clock.now() });
+    const V1 = ids.next();
+    const L1: Actor = { kind: 'user', id: 'did:key:z6MkL1', roles: ['member'] };
+
+    // Storage where querying FlagSetting throws, while reading mirror returns a corrupt shape
+    const corruptMirrorStorage: Storage = {
+      ...baseStorage,
+      read: (fn) =>
+        baseStorage.read((tx) =>
+          fn({
+            ...tx,
+            records: {
+              ...tx.records,
+              query: () => {
+                throw new Error('corrupt settings table');
+              },
+              get: (() => ({
+                tenantId: V1,
+                type: flagMirrorRepo.type,
+                id: flagMirrorRecordId('vault'),
+                revision: 1,
+                createdAt: clock.iso(),
+                updatedAt: clock.iso(),
+                data: { effective: null, corrupted: true },
+              })) as unknown as typeof tx.records.get,
+            },
+          }),
+        ),
+    };
+
+    const port = createFeatureFlagPort({
+      storage: corruptMirrorStorage,
+      scope: 'vault',
+      clock,
+      registry: reg,
+      runtime: createFlagRuntime(),
+    });
+    // Does not throw and fails closed on non-core module E
+    expect(await port.isEnabled({ tenantId: V1, module: E, actor: L1, operation: 'op' })).toBe(false);
+    await baseStorage.close();
+  });
+
+  it('Audit regression (Finding 7): rolled-back transaction does not poison in-memory lastCommitted', async () => {
+    const reg = await buildFixtureRegistry();
+    const realStorage = createStorage(createMemoryDriver());
+    let failNextCommit = false;
+    const baseStorage: Storage = {
+      ...realStorage,
+      transaction: ((fn: (tx: Parameters<Parameters<Storage['transaction']>[0]>[0]) => unknown) =>
+        realStorage.transaction(async (tx) => {
+          const res = await fn(tx);
+          if (failNextCommit) {
+            failNextCommit = false;
+            return { ok: false, error: appError('DEPENDENCY_UNAVAILABLE') };
+          }
+          return res as Result<unknown, AppError>;
+        })) as Storage['transaction'],
+    };
+    const clock = createFakeClock(FIXED_TIME);
+    const ids = createDeterministicIds({ seed: 907, now: () => clock.now() });
+    const V1 = ids.next();
+    const L1: Actor = { kind: 'user', id: 'did:key:z6MkL1', roles: ['member'] };
+    const runtime = createFlagRuntime();
+    const bus = createBus({
+      registry: createRegistry().add(...flagDefinitions),
+      storage: baseStorage,
+      clock,
+      ids,
+      authz: { authorize: () => ({ allow: true }) },
+      ports: {
+        [FLAG_PORTS.registry]: reg,
+        [FLAG_PORTS.runtime]: runtime,
+        [FLAG_PORTS.vaultOwner]: { isOwner: ({ actor }) => actorKey(actor) === L1.id } satisfies VaultOwnerPort,
+      },
+      origin: 'vault:test',
+    });
+
+    // Commit E = off first, and read via flagPort so lastCommitted records { E: off }
+    okVal(await bus.dispatch({ actor: L1, tenantId: V1 }, 'platform.flag.set', { key: E, value: 'off', reason: 'committed off' }, { idempotencyKey: ids.next() }));
+    let failReads = false;
+    const flakyStorage: Storage = {
+      ...baseStorage,
+      read: (fn) => (failReads ? Promise.reject(new Error('storage offline')) : baseStorage.read(fn)),
+    };
+    const flagPort = createFeatureFlagPort({ storage: flakyStorage, scope: 'vault', clock, registry: reg, runtime });
+    expect(await flagPort.isEnabled({ tenantId: V1, module: J, actor: L1, operation: 'op' })).toBe(true);
+
+    // Attempt J = off where handler runs inside tx and transaction rolls back after handler completes
+    failNextCommit = true;
+    expect(errCode(
+      await bus.dispatch({ actor: L1, tenantId: V1 }, 'platform.flag.set', { key: J, value: 'off', reason: 'should rollback' }, { idempotencyKey: ids.next() }),
+    )).toBe('DEPENDENCY_UNAVAILABLE');
+
+    // Force storage read failure: lastCommitted must still reflect committed { E: off } ONLY, not rolled-back { J: off }
+    failReads = true;
+    expect(await flagPort.isEnabled({ tenantId: V1, module: E, actor: L1, operation: 'op' })).toBe(false);
+    expect(await flagPort.isEnabled({ tenantId: V1, module: J, actor: L1, operation: 'op' })).toBe(true);
+
+    failReads = false;
+    await realStorage.close();
+  });
+
+  it('Audit regression (Finding 8): checks targetGate directly against beta dependency and paginates migration >200 rows', async () => {
+    const reg = await buildFixtureRegistry();
+    const { kernel, L1, V1 } = createVaultEnv(reg);
+
+    // Set F04 to beta(['operator']) -> B is beta(['operator']), then set A explicitly to 'on' must fail FLG-2
+    okVal(await kernel.cmd('platform.flag.set', { key: 'F04', value: 'beta', betaRoles: ['operator'], reason: 'feature beta' }, { actor: L1, tenantId: V1 }));
+    expect(errCode(await kernel.cmd(
+      'platform.flag.set',
+      { key: A, value: 'on', reason: 'cannot store module on when dep B is beta' },
+      { actor: L1, tenantId: V1 },
+    ))).toBe('PLATFORM_FLAG_DEPENDENCY');
+
+    // Migration pagination: >200 rows under oldTenantId must all migrate to newVaultId
+    const oldTenantId = 'legacy-vault-constant';
+    const newVaultId = kernel.ids.next();
+    await kernel.storage.transaction((tx) => {
+      for (let i = 0; i < 250; i++) {
+        const key = `F90.S01.M${String(i).padStart(3, '0')}`;
+        tx.records.put({
+          tenant: oldTenantId,
+          type: flagSettingRepo.type,
+          id: flagSettingRecordId('vault', key),
+          data: {
+            id: kernel.ids.next(),
+            scope: 'vault',
+            tenantId: oldTenantId,
+            key,
+            value: 'off',
+            changedBy: L1.id,
+            revision: 1,
+            createdAt: FIXED_TIME,
+            updatedAt: FIXED_TIME,
+          },
+          idx: ['vault', key, `vault\u0001${key}`, null],
+          expectedRevision: 0,
+          now: kernel.clock.now(),
+        });
+      }
+      tx.records.put({
+        tenant: oldTenantId,
+        type: flagMirrorRepo.type,
+        id: flagMirrorRecordId('vault'),
+        data: { scope: 'vault', tenantId: oldTenantId, revision: 1, effective: {} },
+        idx: ['vault', oldTenantId, null, null],
+        expectedRevision: 0,
+        now: kernel.clock.now(),
+      });
+      return { ok: true, value: undefined };
+    });
+
+    const migrated = await migrateVaultConstantTenantId(kernel.storage, oldTenantId, newVaultId, kernel.clock.now());
+    expect(migrated).toBe(250);
+    const oldRemaining = await kernel.storage.read((tx) =>
+      tx.records.query<FlagSetting>({ tenant: oldTenantId, type: flagSettingRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 300 }),
+    );
+    const oldMirror = await kernel.storage.read((tx) =>
+      tx.records.get(oldTenantId, flagMirrorRepo.type, flagMirrorRecordId('vault')),
+    );
+    const newRows = await kernel.storage.read((tx) =>
+      tx.records.query<FlagSetting>({ tenant: newVaultId, type: flagSettingRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 300 }),
+    );
+    const newMirror = await kernel.storage.read((tx) =>
+      tx.records.get(newVaultId, flagMirrorRepo.type, flagMirrorRecordId('vault')),
+    );
+    expect(oldRemaining).toEqual([]);
+    expect(oldMirror).toBeUndefined();
+    expect(newRows).toHaveLength(250);
+    expect(newRows.every((r) => r.tenantId === newVaultId && r.data.tenantId === newVaultId)).toBe(true);
+    expect(newMirror).toBeDefined();
+
+    await kernel.storage.close();
   });
 });

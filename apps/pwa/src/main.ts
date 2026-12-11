@@ -21,6 +21,13 @@ import { openVault, type UnlockedVault } from '../../../packages/vault/src/index
 import { signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES } from '../../../packages/federation/src/index.ts';
 import { bazaarDefinitions, listingSchema, archiveRecordRepo } from '../../../packages/bazaar/src/index.ts';
 import { discoveryDefinitions, locationDefinitions, type RetainedListing } from '../../../packages/discovery/src/index.ts';
+import { applyA11yTokens, bindSkipLink, observeVisualViewport, setMotionPreference, useRouteFocus } from './a11y/keyboard/index.ts';
+
+applyA11yTokens(document.documentElement);
+setMotionPreference('system', document);
+bindSkipLink(document);
+observeVisualViewport(document);
+const routeFocus = useRouteFocus({ doc: document, appTitle: 'ClassRup' });
 
 
 const CATEGORY = '0195aaaa-0000-7000-8000-000000000001';
@@ -298,7 +305,7 @@ async function connect(session: UnlockedVault): Promise<void> {
     origin: `vault:${session.principal}` });
   element('access').hidden = true; element('workspace').hidden = false; element('principal').textContent = session.principal;
   // The access form is now hidden; focus a heading rather than a temporarily disabled button.
-  element('vault-title').focus();
+  routeFocus.focus({ routeId: 'workspace', target: element('vault-title'), title: 'Your vault' });
   barter?.destroy();
   const sessionMessage = (text: string) => { if (unlocked === session) message(text); };
   blindMatch?.destroy(); blindMatch = undefined;
@@ -402,7 +409,7 @@ async function waitForStorageClose(): Promise<void> {
 async function lockSession(session: UnlockedVault, status: string): Promise<void> {
   if (unlocked !== session) return;
   clearVaultViews();
-  element('access-title').focus();
+  routeFocus.focus({ routeId: 'access', target: element('access-title'), title: 'Open your local vault' });
   message(status);
   await finishStorageClose(() => session.lock());
 }

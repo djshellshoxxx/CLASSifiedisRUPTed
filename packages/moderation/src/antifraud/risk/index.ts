@@ -342,19 +342,32 @@ export function computeRiskScore(input: PureScoreInput): PureScoreResult {
   const activeSignals: StoredRecord<Signal>[] = [];
   const activeAnchorMs: number[] = [];
   const signalIds: string[] = [];
-  const idToKind = (input.subjectType === 'key' || input.subjectType === 'transaction') ? new Map<string, SignalKind>() : undefined;
+  let hasCompensation = false;
+  let signalsSorted = true;
+  let prevId = '';
 
   for (let i = 0; i < input.signals.length; i++) {
     const r = input.signals[i]!;
     const s = r.data;
-    if (idToKind) idToKind.set(r.id, s.kind);
     if (s.capped) continue;
     if (fastIsoMs(s.expiresAt) <= asOfMs) continue;
     const obsMs = fastIsoMs(s.observedAt);
     if (obsMs > asOfMs) continue;
+    if (s.kind === 'compensation') hasCompensation = true;
+    if (signalsSorted && r.id < prevId) signalsSorted = false;
+    prevId = r.id;
     activeSignals.push(r);
     signalIds.push(r.id);
     activeAnchorMs.push(s.anchorAt !== undefined ? fastIsoMs(s.anchorAt) : obsMs);
+  }
+
+  let idToKind: Map<string, SignalKind> | undefined;
+  if (hasCompensation && (input.subjectType === 'key' || input.subjectType === 'transaction')) {
+    idToKind = new Map<string, SignalKind>();
+    for (let i = 0; i < input.signals.length; i++) {
+      const r = input.signals[i]!;
+      idToKind.set(r.id, r.data.kind);
+    }
   }
 
   if (input.subjectType === 'key' || input.subjectType === 'transaction') {
@@ -458,7 +471,7 @@ export function computeRiskScore(input: PureScoreInput): PureScoreResult {
   const level = computeLevel(score, input.previousLevel, t);
   const frictions = frictionsFor(level, input.subjectType, input.storeMode);
 
-  signalIds.sort();
+  if (!signalsSorted) signalIds.sort();
   const firstSeenBucket = input.subjectType === 'key' && input.storeMode === 'relay' && input.enableNewKeyFactor
     ? firstSeenBucketOf(input.firstSeenAtMs, asOfMs)
     : 'none';
@@ -490,7 +503,7 @@ interface PreParsedSignal {
 
 /**
  * Computes earliest time in (asOfMs, asOfMs + 24h] when decay moves score across a hysteresis drop threshold.
- * Pre-parses signal timestamps once and evaluates score-only (no canonicalJson/sha256) in O(N log T) <= 50ms for 5k signals.
+ * Pre-parses signal timestamps once and factors steady-window decay by (kindIdx, halfLifeMs) buckets in O(K) <= 50ms for 5k signals.
  */
 export function computeNextCrossingAt(input: PureScoreInput, currentLevel: RiskLevel): string | undefined {
   if (input.subjectType !== 'key' || currentLevel === 'low') return undefined;
@@ -498,11 +511,16 @@ export function computeNextCrossingAt(input: PureScoreInput, currentLevel: RiskL
   const dropTarget = currentLevel === 'high' ? t.highExit : t.mediumExit;
   const maxAt = input.asOfMs + KEY_VALIDITY_MS;
 
-  const idToKind = new Map<string, SignalKind>();
-  for (let i = 0; i < input.signals.length; i++) {
-    const r = input.signals[i]!;
-    idToKind.set(r.id, r.data.kind);
-  }
+  let idToKind: Map<string, SignalKind> | undefined;
+  const ensureIdToKind = (): Map<string, SignalKind> => {
+    if (idToKind) return idToKind;
+    idToKind = new Map<string, SignalKind>();
+    for (let i = 0; i < input.signals.length; i++) {
+      const r = input.signals[i]!;
+      idToKind.set(r.id, r.data.kind);
+    }
+    return idToKind;
+  };
 
   const kindIndexMap = new Map<SignalKind, number>();
   const parsed: PreParsedSignal[] = [];
@@ -524,7 +542,7 @@ export function computeNextCrossingAt(input: PureScoreInput, currentLevel: RiskL
     } else if (s.kind === 'manual_positive') {
       parsed.push({ kindIdx: -3, weight: s.weight, anchorMs, halfLifeMs, observedAtMs, expiresAtMs, countDelta: 1 });
     } else if (s.kind === 'compensation') {
-      const target = s.supersedesSignalId ? idToKind.get(s.supersedesSignalId) : undefined;
+      const target = s.supersedesSignalId ? ensureIdToKind().get(s.supersedesSignalId) : undefined;
       if (!target) continue;
       if (target === 'deal_completed') {
         parsed.push({ kindIdx: -2, weight: s.weight, anchorMs, halfLifeMs, observedAtMs, expiresAtMs, countDelta: -1 });
@@ -552,15 +570,76 @@ export function computeNextCrossingAt(input: PureScoreInput, currentLevel: RiskL
   const sums = new Float64Array(numKinds);
   const counts = new Int32Array(numKinds);
 
+  interface SteadyBucket {
+    readonly kindIdx: number; // -3 manual_positive, >=0 positive kind
+    readonly halfLifeMs: number;
+    coeffAtAsOf: number;
+  }
+  const bucketMap = new Map<string, SteadyBucket>();
+  const steadyBuckets: SteadyBucket[] = [];
+  const boundarySignals: PreParsedSignal[] = [];
+  let steadyDealCount = 0;
+  let steadyManCount = 0;
+  const steadyKindCounts = new Int32Array(numKinds);
+
+  for (let i = 0; i < parsed.length; i++) {
+    const p = parsed[i]!;
+    if (p.observedAtMs <= input.asOfMs && p.expiresAtMs > maxAt && p.anchorMs <= input.asOfMs) {
+      if (p.kindIdx === -2) {
+        steadyDealCount += p.countDelta;
+      } else {
+        if (p.kindIdx === -3) steadyManCount += p.countDelta;
+        else steadyKindCounts[p.kindIdx] = (steadyKindCounts[p.kindIdx] ?? 0) + p.countDelta;
+        const bKey = `${p.kindIdx}|${p.halfLifeMs}`;
+        let b = bucketMap.get(bKey);
+        if (!b) {
+          b = { kindIdx: p.kindIdx, halfLifeMs: p.halfLifeMs, coeffAtAsOf: 0 };
+          bucketMap.set(bKey, b);
+          steadyBuckets.push(b);
+        }
+        const ageAtAsOf = input.asOfMs - p.anchorMs;
+        b.coeffAtAsOf += ageAtAsOf === 0 ? p.weight : p.weight * 0.5 ** (ageAtAsOf / p.halfLifeMs);
+      }
+    } else {
+      boundarySignals.push(p);
+    }
+  }
+
+  const distinctHalfLives: number[] = [];
+  const hlIndex = new Map<number, number>();
+  const steadyBucketHlIdx: number[] = [];
+  for (let i = 0; i < steadyBuckets.length; i++) {
+    const hl = steadyBuckets[i]!.halfLifeMs;
+    let idx = hlIndex.get(hl);
+    if (idx === undefined) {
+      idx = distinctHalfLives.length;
+      hlIndex.set(hl, idx);
+      distinctHalfLives.push(hl);
+    }
+    steadyBucketHlIdx.push(idx);
+  }
+  const hlDecay = new Float64Array(distinctHalfLives.length);
+
   const scoreOnlyAt = (ms: number): number => {
     sums.fill(0);
-    counts.fill(0);
-    let dealCount = 0;
-    let manCount = 0;
+    for (let k = 0; k < numKinds; k++) counts[k] = steadyKindCounts[k]!;
+    let dealCount = steadyDealCount;
+    let manCount = steadyManCount;
     let manDecayed = 0;
 
-    for (let i = 0; i < parsed.length; i++) {
-      const p = parsed[i]!;
+    const dt = ms - input.asOfMs;
+    for (let h = 0; h < distinctHalfLives.length; h++) {
+      hlDecay[h] = 0.5 ** (dt / distinctHalfLives[h]!);
+    }
+    for (let i = 0; i < steadyBuckets.length; i++) {
+      const b = steadyBuckets[i]!;
+      const contrib = b.coeffAtAsOf * hlDecay[steadyBucketHlIdx[i]!]!;
+      if (b.kindIdx === -3) manDecayed += contrib;
+      else sums[b.kindIdx] = (sums[b.kindIdx] ?? 0) + contrib;
+    }
+
+    for (let i = 0; i < boundarySignals.length; i++) {
+      const p = boundarySignals[i]!;
       if (p.expiresAtMs <= ms || p.observedAtMs > ms) continue;
       if (p.kindIdx === -2) {
         dealCount += p.countDelta;

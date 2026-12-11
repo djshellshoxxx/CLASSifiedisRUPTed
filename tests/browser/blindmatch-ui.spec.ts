@@ -25,6 +25,7 @@ interface Fixture {
   holdNextWriteReceipt(): void;
   writeCommitted(): Promise<void>;
   releaseWriteReceipt(): void;
+  setMatchingClock(at: string): void;
   holdNextLoad(): void;
   loaderStarted(): Promise<void>;
   heldLoadAborted(): boolean;
@@ -241,6 +242,7 @@ test.beforeAll(async () => {
       export function writeCommitted() { return committed; }
       export function releaseWriteReceipt() { resumeWrite(); }
       let startedPromise, completedPromise;
+      export function setMatchingClock(at) { clock.set(at); }
       export function holdNextLoad() {
         heldSignal = undefined;
         waiting = new Promise(resolve => { release = resolve; });
@@ -694,6 +696,56 @@ test('cancelling activation allows a fresh explicit match before its delayed rec
   await expect(results).toContainText(saved.candidates[0]!.cid);
   expect((await snapshot(page)).loaderCalls).toBe(1);
   await expect(page.locator('#blindmatch-error')).toBeEmpty();
+});
+
+test('observed clock rollback withholds verified references and preserves encrypted intent across reopen', async ({ page }) => {
+  await openFixture(page);
+  const enabled = page.getByRole('checkbox', { name: 'Enable local matching for this session', exact: true });
+  await enabled.check();
+  await saveIntent(page);
+  const run = page.getByRole('button', { name: 'Run local match', exact: true });
+  const results = page.locator('#blindmatch-results');
+  const error = page.locator('#blindmatch-error');
+  const initial = await snapshot(page);
+  await run.click();
+  await expect(results).toContainText(initial.candidates[0]!.cid);
+  await expect(run).toBeEnabled();
+  const before = await snapshot(page);
+  expect(before.intents).toMatchObject([{ revision: 2, data: { state: 'active' } }]);
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.holdNextLoad());
+  await run.click();
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.loaderStarted());
+  await expect(results).toBeEmpty();
+  try {
+    await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.setMatchingClock('2026-11-27T11:59:59.000Z'));
+    await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.releaseHeldLoad());
+    await expect(run).toBeEnabled();
+    await expect(error).toBeVisible();
+    await expect(results).toBeEmpty();
+    for (const candidate of before.candidates) {
+      await expect(error).not.toContainText(candidate.cid);
+      await expect(error).not.toContainText(candidate.listingId);
+    }
+    await expect(error).not.toContainText('bicycle');
+    const rejected = await snapshot(page);
+    expect(rejected.intents).toEqual(before.intents);
+    expect(rejected.rawHasQuery).toBe(false);
+    expect(rejected.rawHasIntentId).toBe(false);
+    expect(rejected.loaderCalls).toBe(before.loaderCalls + 1);
+  } finally {
+    await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.setMatchingClock('2026-11-27T12:00:00.000Z'));
+  }
+  await page.evaluate(() => (window as unknown as FixtureWindow).__blindmatchUiTest.reopen());
+  await expect(enabled).not.toBeChecked();
+  expect((await snapshot(page)).loaderCalls).toBe(before.loaderCalls + 1);
+  await expect(results).toBeEmpty();
+  await enabled.check();
+  await expect(run).toBeEnabled();
+  expect((await snapshot(page)).intents).toEqual(before.intents);
+  await run.click();
+  await expect(results).toContainText(before.candidates[0]!.cid);
+  await expect(error).toBeEmpty();
+  expect((await snapshot(page)).loaderCalls).toBe(before.loaderCalls + 2);
 });
 
 for (const change of ['cancel', 'disable', 'lock', 'replace-account'] as const) {

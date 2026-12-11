@@ -185,6 +185,14 @@ it('refuses oversized, short and empty nonterminal pages', () => {
   }
 });
 
+it('refuses non-string and empty matching continuation cursors before another read', () => {
+  for (const invalid of ['', null, 0, 42, false, {}]) {
+    const f = collectorFixture(inventoryHoldRepo.type, collectorPage(500, invalid as unknown as string), collectorPage(0));
+    expect(f.read).toThrow('Invalid barter pagination');
+    expect(f.calls).toHaveLength(1);
+  }
+});
+
 it('refuses repeated and cyclic continuation cursors without partial success', () => {
   const repeated = collectorFixture(inventoryHoldRepo.type, collectorPage(500, 'a'), collectorPage(500, 'a', 500), collectorPage(1));
   expect(repeated.read).toThrow('Invalid barter pagination');

@@ -16,16 +16,17 @@ function records<T, K extends string>(scope: ReadScope, repo: RepoDef<T, K>, max
     const { items, nextCursor } = page.value;
     // The repository emits a continuation only for a full page. Reject broken
     // pagination instead of collecting partial evidence or looping indefinitely.
-    if (items.length > 500 || (nextCursor && (items.length !== 500 || seenCursors.has(nextCursor)))) {
+    if (items.length > 500 || (nextCursor !== undefined &&
+      (typeof nextCursor !== 'string' || nextCursor.length === 0 || items.length !== 500 || seenCursors.has(nextCursor)))) {
       throw new Error('Invalid barter pagination');
     }
-    if (output.length + items.length > maximum || (nextCursor && output.length + items.length === maximum)) {
+    if (output.length + items.length > maximum || (nextCursor !== undefined && output.length + items.length === maximum)) {
       throw new Error('Barter record limit exceeded');
     }
     output.push(...items);
-    if (nextCursor) seenCursors.add(nextCursor);
+    if (nextCursor !== undefined) seenCursors.add(nextCursor);
     cursor = nextCursor;
-  } while (cursor);
+  } while (cursor !== undefined);
   return output;
 }
 /** Bounded local management read, independent of signed matching evidence. */

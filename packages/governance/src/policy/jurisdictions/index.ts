@@ -34,6 +34,7 @@ import {
   SELECTION_RECORD_ID,
   countryCodeSchema,
   didKeySchema,
+  isVerifiedProfile,
   jurisdictionProfileActivated,
   pendingRepo,
   policyProposalDecided,
@@ -57,6 +58,8 @@ import {
   type RetentionFloorSnapshot,
 } from './model.ts';
 import {
+  readPriorDecisionCids,
+  recordUsedDecision,
   type JurisdictionsOptions,
 } from './ports.ts';
 import { receiveProfileStatement, utf8Length, type ReceiveInput, type ReceiveOutput } from './receive.ts';
@@ -90,6 +93,12 @@ function isBundledRef(ref: ProfileRef): boolean {
   return ref.publisherId === BUNDLED_PROJECT_PUBLISHER_ID && ref.code === BUNDLED_GENERIC_CODE;
 }
 
+/** Resolves a code-only reference to the pinned profiles publisher of F18.S02.M01, then the bundled project publisher. */
+export function resolveCodeToProfileRef(code: string, options?: Pick<JurisdictionsOptions, 'pinnedProfilesPublisherId'>): ProfileRef {
+  const pinned = options?.pinnedProfilesPublisherId?.();
+  return { publisherId: pinned ?? BUNDLED_PROJECT_PUBLISHER_ID, code };
+}
+
 export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
   const publisherOf = (ctx: CommandContext): Result<string, AppError> => {
     const publisher = options.localPublisherId();
@@ -121,8 +130,8 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
 
       const { unresolved } = resolveProfileCategories(ctx.tx, content.restrictedCategoryIds, content.taxonomyRef?.publisherId);
 
-      // Determine baseline for governedChange flag.
-      const priorVerified = sameRef.filter((r) => r.data.status !== 'draft').sort((a, b) => b.data.version - a.data.version);
+      // Determine baseline for governedChange flag (verified priors only, excluding discarded drafts).
+      const priorVerified = sameRef.filter((r) => isVerifiedProfile(r.data)).sort((a, b) => b.data.version - a.data.version);
       const baseline = priorVerified[0]?.data ?? BUNDLED_GENERIC_PROFILE;
       const governedChange = !governedEqual(content, baseline);
 
@@ -265,7 +274,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
 
       const ref: ProfileRef = { publisherId: who.value, code: rec.data.code };
       const allVersions = collectAll(repo, { ref: profileRefKey(ref) });
-      const priorVerified = allVersions.filter((r) => r.data.status !== 'draft').sort((a, b) => b.data.version - a.data.version);
+      const priorVerified = allVersions.filter((r) => isVerifiedProfile(r.data)).sort((a, b) => b.data.version - a.data.version);
       const previous = priorVerified[0];
       const baseline = previous?.data ?? BUNDLED_GENERIC_PROFILE;
       const governedDiffers = !governedEqual(rec.data, baseline);
@@ -275,11 +284,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
       let decisionCid: string | undefined;
 
       if (governedDiffers) {
-        const priorDecisionCids: string[] = [];
-        for (const r of priorVerified) {
-          if (r.data.decisionCid) priorDecisionCids.push(r.data.decisionCid);
-          if (r.data.proposalId) priorDecisionCids.push(r.data.proposalId);
-        }
+        const priorDecisionCids = readPriorDecisionCids(ctx.tx, ref);
         if (proposalId === undefined || priorDecisionCids.includes(proposalId)) {
           return err(profileError('GOVERNANCE_PROFILE_PROPOSAL_REQUIRED'));
         }
@@ -290,6 +295,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
           targetRefs: [rec.data.code],
           changeDigest,
           asOf: now,
+          asOfSource: 'publisher_claim',
           proposalId,
           priorDecisionCids,
         });
@@ -375,6 +381,9 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
         { expectedRevision: input.expectedRevision },
       );
       if (!saved.ok) return saved;
+
+      const decRec = recordUsedDecision(ctx.tx, ref, proposalId, decisionCid);
+      if (!decRec.ok) return decRec;
 
       for (const relay of new Set(input.relayIds)) {
         ctx.tx.sync.enqueue(relay, envelope);
@@ -586,13 +595,33 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
       const oldMap = new Map((prior?.data.entries ?? []).map((e) => [profileRefKey(e.profileRef), e] as const));
       const now = nowIso(ctx);
 
+      const effectiveProfilesInUse: JurisdictionProfile[] = [];
       const newEntries = resolvedProfiles.map((p) => {
         const ref: ProfileRef = { publisherId: p.publisherId, code: p.code };
-        const prev = oldMap.get(profileRefKey(ref));
+        const key = profileRefKey(ref);
+        const prev = oldMap.get(key);
+        const keepPending =
+          prev !== undefined &&
+          prev.versionInUse < p.version &&
+          (prev.upgradePending !== undefined || prev.declinedVersion === p.version);
+        if (keepPending) {
+          const prevRec = collectAll(pRepo, { ref: key }).find((r) => r.data.version === prev.versionInUse);
+          effectiveProfilesInUse.push(prevRec ? toProfile(prevRec.id, prevRec.revision, prevRec.data) : p);
+          return {
+            profileRef: ref,
+            versionInUse: prev.versionInUse,
+            ...(prev.upgradePending ? { upgradePending: prev.upgradePending } : {}),
+            ...(prev.declinedVersion !== undefined ? { declinedVersion: prev.declinedVersion } : {}),
+            ...(prev.retentionFloorBeforeUpgrade ? { retentionFloorBeforeUpgrade: prev.retentionFloorBeforeUpgrade } : {}),
+            ...(prev.retentionFloorHistory ? { retentionFloorHistory: prev.retentionFloorHistory } : {}),
+          };
+        }
+        effectiveProfilesInUse.push(p);
         return {
           profileRef: ref,
           versionInUse: p.version,
           ...(prev?.retentionFloorBeforeUpgrade ? { retentionFloorBeforeUpgrade: prev.retentionFloorBeforeUpgrade } : {}),
+          ...(prev?.retentionFloorHistory ? { retentionFloorHistory: prev.retentionFloorHistory } : {}),
         };
       });
 
@@ -661,12 +690,12 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
         }
       }
 
-      const ages = resolvedProfiles.map((p) => p.minimumAge).filter((a): a is number => a !== undefined);
+      const ages = effectiveProfilesInUse.map((p) => p.minimumAge).filter((a): a is number => a !== undefined);
       const effectiveMinimumAge = ages.length > 0 ? Math.max(...ages) : undefined;
 
       return ok({
         selected: newEntries.map((e) => e.profileRef),
-        versions: resolvedProfiles.map((p) => p.version),
+        versions: newEntries.map((e) => e.versionInUse),
         ...(effectiveMinimumAge !== undefined ? { effectiveMinimumAge } : {}),
       });
     },
@@ -695,7 +724,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
       const entry = sel.data.entries[idx]!;
       const pRepo = ctx.tx.repo(profileRepo);
       const rows = collectAll(pRepo, { ref: key });
-      const targetRec = rows.find((r) => r.data.version === input.version && r.data.status !== 'draft');
+      const targetRec = rows.find((r) => r.data.version === input.version && isVerifiedProfile(r.data));
       if (!targetRec) return err(appError('NOT_FOUND'));
 
       if (!entry.upgradePending || entry.upgradePending.version !== input.version) {
@@ -719,16 +748,34 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
       const looserFields = [...entry.upgradePending.looserFields];
       const prevRec = rows.find((r) => r.data.version === entry.versionInUse);
       let retentionFloorBeforeUpgrade: RetentionFloorSnapshot | undefined = entry.retentionFloorBeforeUpgrade;
+      let retentionFloorHistory: RetentionFloorSnapshot[] = entry.retentionFloorHistory ? [...entry.retentionFloorHistory] : [];
       if (
         prevRec &&
         (looserFields.includes('evidenceDays') || looserFields.includes('standardPurgeDays') || looserFields.includes('auditDays'))
       ) {
-        retentionFloorBeforeUpgrade = {
+        const newSnap: RetentionFloorSnapshot = {
           effectiveFrom: entry.upgradePending.effectiveFrom,
           evidenceDays: prevRec.data.retentionOverrides.evidenceDays ?? 730,
           standardPurgeDays: prevRec.data.retentionOverrides.standardPurgeDays ?? 30,
           auditDays: prevRec.data.retentionOverrides.auditDays ?? 365,
         };
+        if (retentionFloorHistory.length === 0 && retentionFloorBeforeUpgrade) {
+          retentionFloorHistory.push(retentionFloorBeforeUpgrade);
+        }
+        retentionFloorHistory = [...retentionFloorHistory, newSnap].sort(
+          (a, b) => Date.parse(a.effectiveFrom) - Date.parse(b.effectiveFrom),
+        );
+        retentionFloorBeforeUpgrade = retentionFloorBeforeUpgrade
+          ? {
+              effectiveFrom:
+                Date.parse(newSnap.effectiveFrom) > Date.parse(retentionFloorBeforeUpgrade.effectiveFrom)
+                  ? newSnap.effectiveFrom
+                  : retentionFloorBeforeUpgrade.effectiveFrom,
+              evidenceDays: Math.max(retentionFloorBeforeUpgrade.evidenceDays, newSnap.evidenceDays),
+              standardPurgeDays: Math.min(retentionFloorBeforeUpgrade.standardPurgeDays, newSnap.standardPurgeDays),
+              auditDays: Math.max(retentionFloorBeforeUpgrade.auditDays, newSnap.auditDays),
+            }
+          : newSnap;
       }
 
       const { upgradePending: _up, declinedVersion: _dv, ...rest } = entry;
@@ -736,6 +783,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
         ...rest,
         versionInUse: input.version,
         ...(retentionFloorBeforeUpgrade ? { retentionFloorBeforeUpgrade } : {}),
+        ...(retentionFloorHistory.length > 0 ? { retentionFloorHistory } : {}),
       };
       const saved = sRepo.put(SELECTION_RECORD_ID, { ...sel.data, entries: nextEntries, updatedAt: now }, { expectedRevision: sel.revision });
       if (!saved.ok) return saved;
@@ -880,6 +928,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
           targetRefs: [payload.code],
           changeDigest,
           asOf: now,
+          asOfSource: 'relay_receipt',
           ...(payload.proposalId ? { proposalId: payload.proposalId } : {}),
           ...(payload.decisionCid ? { decisionCid: payload.decisionCid } : {}),
           ...(payload.decision ? { decision: payload.decision } : {}),
@@ -1016,17 +1065,22 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
         if (input.profileId === BUNDLED_GENERIC_PROFILE.id) return ok({ profile: BUNDLED_GENERIC_PROFILE });
         return err(appError('NOT_FOUND'));
       }
-      const rows = collectAll(repo, { ref: profileRefKey(input.profileRef) });
+      const lookupRef =
+        input.profileRef.publisherId === BUNDLED_PROJECT_PUBLISHER_ID && options.pinnedProfilesPublisherId?.()
+          ? resolveCodeToProfileRef(input.profileRef.code, options)
+          : input.profileRef;
+      const rows = collectAll(repo, { ref: profileRefKey(lookupRef) });
       if (input.version !== undefined) {
         const exact = rows.find((r) => r.data.version === input.version);
         if (exact) return ok({ profile: toProfile(exact.id, exact.revision, exact.data) });
         if (isBundledRef(input.profileRef) && input.version === 1) return ok({ profile: BUNDLED_GENERIC_PROFILE });
         return err(appError('NOT_FOUND'));
       }
+      const verified = rows.filter((r) => isVerifiedProfile(r.data));
       const pick =
-        rows.find((r) => r.data.status === 'active') ??
-        [...rows].filter((r) => r.data.status !== 'draft').sort((a, b) => b.data.version - a.data.version)[0] ??
-        rows[0];
+        verified.find((r) => r.data.status === 'active') ??
+        [...verified].sort((a, b) => b.data.version - a.data.version)[0] ??
+        rows.find((r) => r.data.status === 'draft');
       if (pick) return ok({ profile: toProfile(pick.id, pick.revision, pick.data) });
       if (isBundledRef(input.profileRef)) return ok({ profile: BUNDLED_GENERIC_PROFILE });
       return err(appError('NOT_FOUND'));
@@ -1096,35 +1150,38 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
       const sel = ctx.tx.repo(selectionRepo).get(SELECTION_RECORD_ID)?.data;
       const rRepo = ctx.tx.repo(relayRepo);
 
-      // Resolve category alias through F18.S01.M03 taxonomy if loaded.
-      let resolvedCategoryId: string | undefined;
-      if (input.categoryId !== undefined) {
-        const cats = ctx.tx.repo(categoryRepo);
-        const r = resolveIn((id) => {
-          const c = cats.get(id);
-          return c ? nodeOf(c.id, c.data) : undefined;
-        }, input.categoryId);
-        resolvedCategoryId = r?.resolvedId;
-      }
+      // Resolve category aliases through F18.S01.M03 taxonomy if loaded.
+      const cats = ctx.tx.repo(categoryRepo);
+      const getCat = (id: string) => {
+        const c = cats.get(id);
+        return c ? nodeOf(c.id, c.data) : undefined;
+      };
+      const resolveCatId = (id: string): string | undefined => resolveIn(getCat, id)?.resolvedId;
+      const resolvedCategoryId = input.categoryId !== undefined ? resolveCatId(input.categoryId) : undefined;
 
       const candidates: MergeCandidate[] = [];
       let forceFallback = false;
 
       if (input.profileRefs !== undefined) {
         const selMap = new Map((sel?.entries ?? []).map((e) => [profileRefKey(e.profileRef), e] as const));
-        for (const ref of input.profileRefs) {
+        for (const rawRef of input.profileRefs) {
+          const ref =
+            rawRef.publisherId === BUNDLED_PROJECT_PUBLISHER_ID && options.pinnedProfilesPublisherId?.()
+              ? resolveCodeToProfileRef(rawRef.code, options)
+              : rawRef;
           const key = profileRefKey(ref);
-          const selEntry = selMap.get(key);
+          const selEntry = selMap.get(key) ?? selMap.get(profileRefKey(rawRef));
           const rows = collectAll(pRepo, { ref: key });
           const rec =
-            (selEntry ? rows.find((r) => r.data.version === selEntry.versionInUse) : undefined) ??
-            rows.find((r) => r.data.status === 'active');
+            (selEntry ? rows.find((r) => r.data.version === selEntry.versionInUse && isVerifiedProfile(r.data)) : undefined) ??
+            rows.find((r) => r.data.status === 'active' && isVerifiedProfile(r.data));
           if (rec) {
             candidates.push({
               profile: toProfile(rec.id, rec.revision, rec.data),
               ...(selEntry?.retentionFloorBeforeUpgrade ? { retentionFloor: selEntry.retentionFloorBeforeUpgrade } : {}),
+              ...(selEntry?.retentionFloorHistory ? { retentionFloorHistory: selEntry.retentionFloorHistory } : {}),
             });
-          } else if (isBundledRef(ref)) {
+          } else if (isBundledRef(rawRef)) {
             candidates.push({ profile: BUNDLED_GENERIC_PROFILE });
             forceFallback = true;
           } else {
@@ -1139,11 +1196,14 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
         for (const e of sel.entries) {
           const key = profileRefKey(e.profileRef);
           const rows = collectAll(pRepo, { ref: key });
-          const rec = rows.find((r) => r.data.version === e.versionInUse) ?? rows.find((r) => r.data.status === 'active');
+          const rec =
+            rows.find((r) => r.data.version === e.versionInUse && isVerifiedProfile(r.data)) ??
+            rows.find((r) => r.data.status === 'active' && isVerifiedProfile(r.data));
           if (rec) {
             candidates.push({
               profile: toProfile(rec.id, rec.revision, rec.data),
               ...(e.retentionFloorBeforeUpgrade ? { retentionFloor: e.retentionFloorBeforeUpgrade } : {}),
+              ...(e.retentionFloorHistory ? { retentionFloorHistory: e.retentionFloorHistory } : {}),
             });
           } else if (isBundledRef(e.profileRef)) {
             candidates.push({ profile: BUNDLED_GENERIC_PROFILE });
@@ -1162,10 +1222,11 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
         ...(input.regionCountry !== undefined ? { regionCountry: input.regionCountry } : {}),
         ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
         ...(resolvedCategoryId !== undefined ? { resolvedCategoryId } : {}),
+        resolveCategoryId: resolveCatId,
         ...(input.action !== undefined ? { action: input.action } : {}),
         ...(sel?.declaredAgeAtLeast !== undefined ? { declaredAgeAtLeast: sel.declaredAgeAtLeast } : {}),
         ...(input.recordCreatedAt !== undefined ? { recordCreatedAt: input.recordCreatedAt } : {}),
-        forceFallback: forceFallback && candidates.every((c) => isBundledRef({ publisherId: c.profile.publisherId, code: c.profile.code })),
+        ...(forceFallback && candidates.length === 0 ? { forceFallback: true } : {}),
       });
 
       return ok(result);
@@ -1193,7 +1254,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
         fromProfile = toProfile(fromRec.id, fromRec.revision, fromRec.data);
       } else {
         const prior = rows
-          .filter((r) => r.data.version < input.toVersion && r.data.status !== 'draft')
+          .filter((r) => r.data.version < input.toVersion && isVerifiedProfile(r.data))
           .sort((a, b) => b.data.version - a.data.version)[0];
         fromProfile = prior ? toProfile(prior.id, prior.revision, prior.data) : BUNDLED_GENERIC_PROFILE;
       }

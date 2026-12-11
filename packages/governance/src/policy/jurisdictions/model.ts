@@ -236,6 +236,7 @@ export const selectionEntrySchema = z.strictObject({
   upgradePending: upgradePendingSchema.optional(),
   declinedVersion: z.int().min(1).optional(),
   retentionFloorBeforeUpgrade: retentionFloorSnapshotSchema.optional(),
+  retentionFloorHistory: z.array(retentionFloorSnapshotSchema).optional(),
 });
 export type SelectionEntry = z.output<typeof selectionEntrySchema>;
 
@@ -252,6 +253,29 @@ export const selectionRepo = defineRepo({
   schema: profileSelectionSchema,
   indexes: {},
 });
+
+export const decisionHistorySchema = z.strictObject({
+  publisherId: didKeySchema,
+  code: profileCodeSchema,
+  decisionCids: z.array(z.string().min(1).max(200)),
+  proposalIds: z.array(uuid()),
+});
+export type DecisionHistory = z.output<typeof decisionHistorySchema>;
+
+export const decisionHistoryRepo = defineRepo({
+  type: 'governance.jurisdiction_decision_history',
+  schema: decisionHistorySchema,
+  indexes: {},
+});
+
+/** True only for released/received profiles (excludes un-released and discarded local drafts). */
+export function isVerifiedProfile(d: {
+  readonly status: ProfileStatus;
+  readonly provenance: { readonly statementCid: string };
+  readonly activatedAt?: string | undefined;
+}): boolean {
+  return d.status !== 'draft' && !d.provenance.statementCid.startsWith('draft-') && d.activatedAt !== undefined;
+}
 
 export const pendingReasonSchema = z.enum(['untrusted_publisher', 'paused_publisher', 'decision_unavailable']);
 export type PendingReason = z.output<typeof pendingReasonSchema>;
@@ -349,11 +373,18 @@ export const policyProposalDecided = defineEvent(
   z.strictObject({
     proposalId: z.string(),
     publisherId: z.string(),
+    deciderId: z.string().optional(),
     targetType: z.string(),
     targetRefs: z.array(z.string()),
     outcome: z.enum(['approved', 'rejected', 'conflicted', 'withdrawn']),
+    proposedChange: z.record(z.string(), z.unknown()).optional(),
+    proposedChangeCid: z.string().optional(),
     changeDigest: z.string().optional(),
+    proposalStatementCid: z.string().optional(),
     decisionCid: z.string().optional(),
+    changelogEntry: z.string().optional(),
+    validUntil: z.string().optional(),
+    scope: z.enum(['vault', 'relay']).optional(),
   }),
 );
 

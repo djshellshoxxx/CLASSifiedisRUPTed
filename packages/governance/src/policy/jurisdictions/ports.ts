@@ -10,6 +10,7 @@ import {
 } from '@classrup/kernel';
 import { collectAll } from '../goods/index.ts';
 import {
+  BUNDLED_GENERIC_PROFILE,
   BUNDLED_PROJECT_PUBLISHER_ID,
   DATA_CLASSIFICATION,
   JURISDICTION_MODULE,
@@ -17,6 +18,8 @@ import {
   KEEP_VERSIONS,
   PENDING_TTL_MS,
   SELECTION_RECORD_ID,
+  decisionHistoryRepo,
+  isVerifiedProfile,
   jurisdictionProfileSchema,
   pendingRepo,
   profileError,
@@ -47,6 +50,7 @@ export interface ProposalVerificationInput {
   readonly targetRefs: readonly string[];
   readonly changeDigest: string;
   readonly asOf: string;
+  readonly asOfSource: 'relay_receipt' | 'publisher_claim';
   readonly proposalId?: string;
   readonly decisionCid?: string;
   readonly decision?: { readonly envelope: unknown; readonly receipt?: unknown };
@@ -89,7 +93,7 @@ export interface JurisdictionsOptions {
   readonly trustStatus?: (publisherId: string, scope: 'profiles') => TrustStatus | Promise<TrustStatus>;
   /** Port to F07.S02.M01 key status check at first sight. */
   readonly keyStatus?: (publisherId: string, signerKey?: string) => KeyStatus | Promise<KeyStatus>;
-  /** Optional F18.S02.M01 pinned profiles publisher for code-only resolution. */
+  /** Optional F18.S02.M01 pinned profiles publisher for code-only fallback resolution. */
   readonly pinnedProfilesPublisherId?: () => string | undefined;
   /** Optional hook to mirror held statements in F18.S02.M01 PendingStatement inbox. */
   readonly holdPending?: (record: PendingProfileRecord) => void | Promise<void>;
@@ -97,7 +101,45 @@ export interface JurisdictionsOptions {
   readonly isPendingInInbox?: (statementCid: string) => boolean | Promise<boolean>;
 }
 
-/** Purges retired profile versions beyond KEEP_VERSIONS (3) per ProfileRef (RET-STANDARD, T15). */
+/** Reads all previously used proposalIds and decisionCids for a ProfileRef (persists across RET-STANDARD purge). */
+export function readPriorDecisionCids(tx: ReadScope, ref: ProfileRef): string[] {
+  const key = profileRefKey(ref);
+  const hist = tx.repo(decisionHistoryRepo).get(key)?.data;
+  const out = new Set<string>();
+  if (hist) {
+    for (const id of hist.decisionCids) out.add(id);
+    for (const id of hist.proposalIds) out.add(id);
+  }
+  for (const r of collectAll(tx.repo(profileRepo), { ref: key })) {
+    if (!isVerifiedProfile(r.data)) continue;
+    if (r.data.decisionCid) out.add(r.data.decisionCid);
+    if (r.data.proposalId) out.add(r.data.proposalId);
+  }
+  return [...out];
+}
+
+/** Records a decisionCid/proposalId used to approve a version of `ref` so V13 survives version purges. */
+export function recordUsedDecision(
+  tx: WriteScope,
+  ref: ProfileRef,
+  proposalId?: string,
+  decisionCid?: string,
+): Result<void, AppError> {
+  if (proposalId === undefined && decisionCid === undefined) return ok(undefined);
+  const repo = tx.repo(decisionHistoryRepo);
+  const key = profileRefKey(ref);
+  const cur = repo.get(key);
+  const decisionCids = [...new Set([...(cur?.data.decisionCids ?? []), ...(decisionCid ? [decisionCid] : [])])];
+  const proposalIds = [...new Set([...(cur?.data.proposalIds ?? []), ...(proposalId ? [proposalId] : [])])];
+  const saved = repo.put(
+    key,
+    { publisherId: ref.publisherId, code: ref.code, decisionCids, proposalIds },
+    { expectedRevision: cur?.revision ?? 0 },
+  );
+  return saved.ok ? ok(undefined) : saved;
+}
+
+/** Purges verified retired profile versions beyond KEEP_VERSIONS (3) per ProfileRef (RET-STANDARD, T15). */
 export function purgeOldProfileVersions(tx: WriteScope, keepPerRef = KEEP_VERSIONS): number {
   const repo = tx.repo(profileRepo);
   const selection = tx.repo(selectionRepo).get(SELECTION_RECORD_ID)?.data;
@@ -109,6 +151,8 @@ export function purgeOldProfileVersions(tx: WriteScope, keepPerRef = KEEP_VERSIO
   }
   const byRef = new Map<string, { id: string; revision: number; data: JurisdictionProfileData }[]>();
   for (const r of collectAll(repo)) {
+    // Discarded local drafts are excluded from the verified 3-version retention count.
+    if (!isVerifiedProfile(r.data)) continue;
     const key = `${r.data.publisherId}|${r.data.code}`;
     const list = byRef.get(key) ?? [];
     list.push(r);
@@ -319,8 +363,14 @@ export async function importJurisdictionSections(
   const pRepo = tx.repo(profileRepo);
   const pendRepo = tx.repo(pendingRepo);
 
-  const lines = [...profilesSection.lines].sort((a, b) => a.record.version - b.record.version);
+  const lines = [...profilesSection.lines].sort(
+    (a, b) =>
+      a.record.publisherId.localeCompare(b.record.publisherId) ||
+      a.record.code.localeCompare(b.record.code) ||
+      a.record.version - b.record.version,
+  );
   const priorDecisionsByRef = new Map<string, Set<string>>();
+  const lastVerifiedByRef = new Map<string, JurisdictionProfileData>();
 
   for (const line of lines) {
     if (line.schema !== JURISDICTION_PROFILE_TYPE) {
@@ -381,10 +431,12 @@ export async function importJurisdictionSections(
       continue;
     }
 
-    // Re-verify decision if governed fields differ from generic (for non-bundled active/retired).
-    const refKey = `${rec.publisherId}|${rec.code}`;
-    const priorSet = priorDecisionsByRef.get(refKey) ?? new Set<string>();
-    if (!rec.provenance.bundled && rec.status !== 'draft' && !governedEqual(rec)) {
+    // Re-verify decision against the previous verified version of this ProfileRef (or generic for the first).
+    const ref: ProfileRef = { publisherId: rec.publisherId, code: rec.code };
+    const refKey = profileRefKey(ref);
+    const priorSet = priorDecisionsByRef.get(refKey) ?? new Set<string>(readPriorDecisionCids(tx, ref));
+    const baseline = lastVerifiedByRef.get(refKey) ?? BUNDLED_GENERIC_PROFILE;
+    if (!rec.provenance.bundled && rec.status !== 'draft' && !governedEqual(rec, baseline)) {
       const digest = await computeChangeDigest(rec.code, rec);
       const asOf = rec.activatedAt ?? rec.provenance.verifiedAt;
       const dec = await options.verifyProposal({
@@ -393,6 +445,7 @@ export async function importJurisdictionSections(
         targetRefs: [rec.code],
         changeDigest: digest,
         asOf,
+        asOfSource: rec.activatedAtSource ?? 'publisher_claim',
         ...(rec.proposalId ? { proposalId: rec.proposalId } : {}),
         ...(rec.decisionCid ? { decisionCid: rec.decisionCid } : {}),
         priorDecisionCids: [...priorSet],
@@ -411,6 +464,9 @@ export async function importJurisdictionSections(
       if (rec.decisionCid) priorSet.add(rec.decisionCid);
       if (rec.proposalId) priorSet.add(rec.proposalId);
       priorDecisionsByRef.set(refKey, priorSet);
+    }
+    if (rec.status !== 'draft') {
+      lastVerifiedByRef.set(refKey, rec);
     }
 
     // Check trust status in importing vault.
@@ -447,6 +503,8 @@ export async function importJurisdictionSections(
       importedProfiles += 1;
       continue;
     }
+    const decRec = recordUsedDecision(tx, ref, rec.proposalId, rec.decisionCid);
+    if (!decRec.ok) return decRec;
     const existing = pRepo.get(line.id);
     if (existing) {
       skippedIdentical += 1;
@@ -466,16 +524,16 @@ export async function importJurisdictionSections(
     }
   }
 
-  if (rejected.length > 0) {
-    const firstErr = rejected[0]!;
-    if (firstErr.errorCode === 'GOVERNANCE_PROFILE_BOUNDS' || firstErr.errorCode === 'GOVERNANCE_PROFILE_PRIVACY_FLOOR') {
-      return err(
-        profileError(firstErr.errorCode, {
-          code: firstErr.code,
-          id: firstErr.id,
-        }),
-      );
-    }
+  const fatal = rejected.find(
+    (r) => r.errorCode === 'GOVERNANCE_PROFILE_BOUNDS' || r.errorCode === 'GOVERNANCE_PROFILE_PRIVACY_FLOOR',
+  );
+  if (fatal) {
+    return err(
+      profileError(fatal.errorCode as 'GOVERNANCE_PROFILE_BOUNDS' | 'GOVERNANCE_PROFILE_PRIVACY_FLOOR', {
+        code: fatal.code,
+        id: fatal.id,
+      }),
+    );
   }
 
   const restoredSelectionRefs: ProfileRef[] = [];

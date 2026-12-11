@@ -29,6 +29,7 @@ import {
   STATEMENT_REGISTRY_ENTRIES,
   UI_STRINGS,
   checkPrivacyFloor,
+  compareProfiles,
   exportJurisdictionSections,
   importJurisdictionSections,
   jurisdictionDeletionPort,
@@ -43,10 +44,12 @@ import {
   profileRefKey,
   profileRepo,
   relayRepo,
+  resolveCodeToProfileRef,
   retirementPayloadSchema,
   selectionRepo,
   validateProfileContent,
   type JurisdictionExportBundle,
+  type JurisdictionProfile,
   type JurisdictionsOptions,
   type KeyStatus,
   type ProfilePayload,
@@ -1503,3 +1506,253 @@ describe('governance.jurisdiction_profile (PS-145 / F18.S01.M01)', () => {
     expect(spy[1]!.asOf).not.toBe(vaultNow);
   });
 });
+
+describe('audit regressions (Phase E findings)', () => {
+  it('HIGH-1: stale retirement statement (v1) does not retire newer active v2 and updates pending record on ownerConfirmed', async () => {
+    const decisions = new Map([
+      [uuidOf(9001), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-r1' }],
+      [uuidOf(9002), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-r2' }],
+    ]);
+    const user = makeVault({ decisions, trusted: [KP] });
+
+    const v1 = await sign(KP, JURISDICTION_PROFILE_TYPE, basePayload(KP, 1, { proposalId: uuidOf(9001) }), 1);
+    const v2 = await sign(KP, JURISDICTION_PROFILE_TYPE, basePayload(KP, 2, { breachNotificationHours: 48, proposalId: uuidOf(9002) }), 2);
+    await user.val('governance.jurisdiction_profile.receive', { envelope: v1, provenance: { receivedAt: AT } });
+    await user.val('governance.jurisdiction_profile.receive', { envelope: v2, provenance: { receivedAt: AT } });
+
+    // Stale retirement for v1 arrives when v2 is already active: v2 must stay active!
+    const staleRet = await sign(KP, JURISDICTION_PROFILE_RETIREMENT_TYPE, { publisherId: KP, code: 'eu_de', version: 1, retiredAt: AT }, 2);
+    const rStale = await user.val('governance.jurisdiction_profile.receive', { envelope: staleRet, provenance: { receivedAt: AT } });
+    expect(rStale['stored']).toBe(true);
+    const active = await user.qval('governance.jurisdiction_profile.get', { profileRef: { publisherId: KP, code: 'eu_de' } });
+    expect(active['profile']['version']).toBe(2);
+    expect(active['profile']['status']).toBe('active');
+
+    // Held retirement from paused publisher confirmed via ownerConfirmed marks pending row applied
+    user.paused.add(KP);
+    const retV2 = await sign(KP, JURISDICTION_PROFILE_RETIREMENT_TYPE, { publisherId: KP, code: 'eu_de', version: 2, retiredAt: AT }, 3);
+    const held = await user.val('governance.jurisdiction_profile.receive', { envelope: retV2, provenance: { receivedAt: AT } });
+    expect(held['pendingReason']).toBe('paused_publisher');
+    await user.val('governance.jurisdiction_profile.receive', { envelope: retV2, provenance: { receivedAt: AT }, ownerConfirmed: true });
+    const pend = (await user.dumpAll())['pending']!.find((p) => p.id === retV2.cid);
+    expect(pend?.data.status).toBe('applied');
+    const afterRetire = await user.qval('governance.jurisdiction_profile.get', { profileRef: { publisherId: KP, code: 'eu_de' } });
+    expect(afterRetire['profile']['status']).toBe('retired');
+  });
+
+  it('MEDIUM-1: discarded local drafts are excluded from verified baselines, compare, and KEEP_VERSIONS purge count', async () => {
+    const decisions = new Map([
+      [uuidOf(9101), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-m1v1' }],
+      [uuidOf(9102), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-m1v2' }],
+      [uuidOf(9103), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-m1v3' }],
+      [uuidOf(9104), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-m1v4' }],
+    ]);
+    const pub = makeVault({ publisher: KP, decisions });
+
+    // Release v1 (non-generic), then draft v2 and discard it (draft -> retired)
+    const d1 = await pub.val('governance.jurisdiction_profile.draft', baseDraft());
+    await pub.val('governance.jurisdiction_profile.release', { profileId: d1['profileId'], expectedRevision: 1, proposalId: uuidOf(9101), relayIds: [] });
+
+    const d2Discard = await pub.val('governance.jurisdiction_profile.draft', baseDraft({ breachNotificationHours: 24 }));
+    await pub.val('governance.jurisdiction_profile.retire', { profileId: d2Discard['profileId'], expectedRevision: 1, relayIds: [] });
+
+    // Drafting v3 with exact same governed fields as v1 must report governedChange: false (ignoring discarded v2!)
+    const d3Same = await pub.val('governance.jurisdiction_profile.draft', baseDraft());
+    expect(d3Same['version']).toBe(3);
+    expect(d3Same['governedChange']).toBe(false);
+    // And releasing v3 requires no proposal because governed fields didn't change from verified v1!
+    await pub.val('governance.jurisdiction_profile.release', { profileId: d3Same['profileId'], expectedRevision: 1, relayIds: [] });
+
+    // Compare v3 with omitted fromVersion compares against verified v1 (not discarded v2)
+    const cmp = await pub.qval('governance.jurisdiction_profile.compare', {
+      profileRef: { publisherId: KP, code: 'eu_de' },
+      toVersion: 3,
+    });
+    expect((cmp['fields'] as { direction: string }[]).every((f) => f.direction === 'unchanged')).toBe(true);
+
+    // Discarded drafts do not evict verified versions beyond KEEP_VERSIONS (3)
+    const d4 = await pub.val('governance.jurisdiction_profile.draft', baseDraft({ breachNotificationHours: 48 }));
+    await pub.val('governance.jurisdiction_profile.release', { profileId: d4['profileId'], expectedRevision: 1, proposalId: uuidOf(9102), relayIds: [] });
+    await pub.val('jurtest.retention.purge', {});
+    const verifiedKept = (await pub.dumpAll())['profiles']!.filter((p) => p.data.activatedAt !== undefined).map((p) => p.data.version).sort((a, b) => a - b);
+    expect(verifiedKept).toEqual([1, 3, 4]);
+  });
+
+  it('MEDIUM-2: select preserves upgrade_pending/declinedVersion and confirm_upgrade preserves multi-step retention floors', async () => {
+    const decisions = new Map([
+      [uuidOf(9201), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-m2v1' }],
+      [uuidOf(9202), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-m2v2' }],
+      [uuidOf(9203), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-m2v3' }],
+    ]);
+    const user = makeVault({ decisions });
+    const ref: ProfileRef = { publisherId: KP, code: 'eu_de' };
+
+    const v1 = await sign(KP, JURISDICTION_PROFILE_TYPE, basePayload(KP, 1, { retentionOverrides: { evidenceDays: 1825 }, proposalId: uuidOf(9201) }), 1);
+    await user.val('governance.jurisdiction_profile.receive', { envelope: v1, provenance: { receivedAt: AT } });
+    await user.val('governance.jurisdiction_profile.select', { profileRefs: [ref] });
+
+    const eff1 = '2026-11-10T00:00:00.000Z';
+    const v2 = await sign(
+      KP,
+      JURISDICTION_PROFILE_TYPE,
+      basePayload(KP, 2, { retentionOverrides: { evidenceDays: 730 }, effectiveFrom: eff1, proposalId: uuidOf(9202) }),
+      2,
+    );
+    await user.val('governance.jurisdiction_profile.receive', { envelope: v2, provenance: { receivedAt: AT } });
+
+    // Re-running select while v2 is upgrade_pending must NOT bypass confirmation!
+    const reselect = await user.val('governance.jurisdiction_profile.select', { profileRefs: [ref], declaredAgeAtLeast: 18 });
+    expect(reselect['versions']).toEqual([1]);
+    const selBefore = (await user.dumpAll())['selection']![0]!.data.entries[0]!;
+    expect(selBefore.versionInUse).toBe(1);
+    expect(selBefore.upgradePending?.version).toBe(2);
+
+    // Confirm v2 (evidenceDays 1825 -> 730 at eff1)
+    await user.val('governance.jurisdiction_profile.confirm_upgrade', { profileRef: ref, version: 2, accept: true });
+
+    // Now v3 loosens further (730 -> 365 at eff2)
+    const eff2 = '2026-11-20T00:00:00.000Z';
+    const v3 = await sign(
+      KP,
+      JURISDICTION_PROFILE_TYPE,
+      basePayload(KP, 3, { retentionOverrides: { evidenceDays: 365 }, effectiveFrom: eff2, proposalId: uuidOf(9203) }),
+      3,
+    );
+    await user.val('governance.jurisdiction_profile.receive', { envelope: v3, provenance: { receivedAt: AT } });
+    await user.val('governance.jurisdiction_profile.confirm_upgrade', { profileRef: ref, version: 3, accept: true });
+
+    const beforeEff1 = await user.qval('governance.jurisdiction_profile.resolve', { regionCountry: 'DE', recordCreatedAt: '2026-11-05T00:00:00.000Z' });
+    const betweenEff1And2 = await user.qval('governance.jurisdiction_profile.resolve', { regionCountry: 'DE', recordCreatedAt: '2026-11-15T00:00:00.000Z' });
+    const afterEff2 = await user.qval('governance.jurisdiction_profile.resolve', { regionCountry: 'DE', recordCreatedAt: '2026-11-25T00:00:00.000Z' });
+    expect(beforeEff1['effective']['evidenceDays']).toBe(1825);
+    expect(betweenEff1And2['effective']['evidenceDays']).toBe(730);
+    expect(afterEff2['effective']['evidenceDays']).toBe(365);
+  });
+
+  it('MEDIUM-3: importJurisdictionSections diffs multi-version history against prior version and surfaces bounds/floor error even after earlier rejection', async () => {
+    const decisions = new Map([[D1, { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-m3v1' }]]);
+    const v1Vault = makeVault({ publisher: KP, decisions });
+
+    const d1 = await v1Vault.val('governance.jurisdiction_profile.draft', baseDraft());
+    await v1Vault.val('governance.jurisdiction_profile.release', { profileId: d1['profileId'], expectedRevision: 1, proposalId: D1, relayIds: [] });
+    // v2 has identical governed fields to v1, so it has no proposalId
+    const d2 = await v1Vault.val('governance.jurisdiction_profile.draft', baseDraft());
+    await v1Vault.val('governance.jurisdiction_profile.release', { profileId: d2['profileId'], expectedRevision: 1, relayIds: [] });
+
+    const bundle = (await v1Vault.qval('jurtest.export.run', {})) as JurisdictionExportBundle;
+    expect(bundle.sections['governance.jurisdiction_profiles'].lines).toHaveLength(2);
+
+    // Import into fresh vault: v2 compares against v1 (not generic), so v2 succeeds without proposalId!
+    const v2Vault = makeVault({ decisions, trusted: [KP] });
+    const dryRes = await v2Vault.val('jurtest.import.run', { bundle, dryRun: true });
+    expect(dryRes['valid']).toBe(true);
+    expect(dryRes['importedProfiles']).toBe(2);
+
+    // Even if line 0 fails untrusted signature, line 1 with bad bounds must still surface GOVERNANCE_PROFILE_BOUNDS!
+    const mixedBad = structuredClone(bundle);
+    (mixedBad.sections['governance.jurisdiction_profiles'].lines[0]! as { envelope?: unknown }).envelope = undefined;
+    (mixedBad.sections['governance.jurisdiction_profiles'].lines[1]!.record.retentionOverrides as { evidenceDays?: number }).evidenceDays = 10;
+    const errRes = await v2Vault.cmd('jurtest.import.run', { bundle: mixedBad, dryRun: true });
+    expect(v2Vault.code(errRes)).toBe('GOVERNANCE_PROFILE_BOUNDS');
+  });
+
+  it('MEDIUM-4: V13 reused-decision check persists even after old profile versions are purged beyond KEEP_VERSIONS', async () => {
+    const decisions = new Map<string, ApprovedDecisionSpec>();
+    for (let v = 1; v <= 5; v++) {
+      decisions.set(uuidOf(9300 + v), { publisherId: KP, code: 'eu_de', decisionCid: `sha256-m4v${v}` });
+    }
+    const user = makeVault({ decisions });
+
+    for (let v = 1; v <= 4; v++) {
+      const env = await sign(KP, JURISDICTION_PROFILE_TYPE, basePayload(KP, v, { breachNotificationHours: 24 + v * 10, proposalId: uuidOf(9300 + v) }), v);
+      await user.val('governance.jurisdiction_profile.receive', { envelope: env, provenance: { receivedAt: AT } });
+    }
+    // v1 has now been purged (kept v2, v3, v4)
+    expect((await user.dumpAll())['profiles']!.map((p) => p.data.version).sort((a, b) => a - b)).toEqual([2, 3, 4]);
+
+    // Attempting v5 with v1's purged proposalId must STILL fail with GOVERNANCE_PROFILE_PROPOSAL_REQUIRED!
+    const env5ReusingV1 = await sign(KP, JURISDICTION_PROFILE_TYPE, basePayload(KP, 5, { breachNotificationHours: 96, proposalId: uuidOf(9301) }), 5);
+    expect(user.code(await user.cmd('governance.jurisdiction_profile.receive', { envelope: env5ReusingV1, provenance: { receivedAt: AT } }))).toBe(
+      'GOVERNANCE_PROFILE_PROPOSAL_REQUIRED',
+    );
+  });
+
+  it('LOW-1, LOW-2, LOW-3, LOW-4: asOfSource, F18.S02.M01 fields, pinnedProfilesPublisherId, empty notice categoryIds, generic fallback, and retired category alias resolution', async () => {
+    // LOW-1: asOfSource + policyProposalDecided F18.S02.M01 fields + pinnedProfilesPublisherId
+    const spy: ProposalVerificationInput[] = [];
+    const decisions = new Map([[D1, { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-l1' }]]);
+    const user = makeVault({ decisions, verifySpy: spy });
+    const envClaim = await sign(KP, JURISDICTION_PROFILE_TYPE, basePayload(KP, 1, { proposalId: D1 }), 1);
+    await user.val('governance.jurisdiction_profile.receive', { envelope: envClaim, provenance: { receivedAt: AT } });
+    expect(spy[0]!.asOfSource).toBe('publisher_claim');
+
+    const envReceipt = await sign(KP, JURISDICTION_PROFILE_TYPE, basePayload(KP, 2, { breachNotificationHours: 48, proposalId: uuidOf(9402) }), 2);
+    decisions.set(uuidOf(9402), { publisherId: KP, code: 'eu_de', decisionCid: 'sha256-l1b' });
+    await user.val('governance.jurisdiction_profile.receive', {
+      envelope: envReceipt,
+      receipt: { receivedAt: AT },
+      provenance: { receivedAt: AT },
+    });
+    expect(spy[1]!.asOfSource).toBe('relay_receipt');
+
+    expect(
+      policyProposalDecided.payload.safeParse({
+        proposalId: D1,
+        publisherId: KP,
+        deciderId: KP2,
+        targetType: 'jurisdiction_profile',
+        targetRefs: ['eu_de'],
+        outcome: 'approved',
+        proposedChange: { eu_de: {} },
+        changeDigest: 'sha256-abc',
+        proposalStatementCid: 'sha256-prop',
+        decisionCid: 'sha256-l1',
+        changelogEntry: 'Approved update',
+        validUntil: AT,
+        scope: 'vault',
+      }).success,
+    ).toBe(true);
+    expect(resolveCodeToProfileRef('generic', { pinnedProfilesPublisherId: () => KP })).toEqual({ publisherId: KP, code: 'generic' });
+
+    // LOW-2: compareNotices treats categoryIds: [] identically to categoryIds: undefined
+    const pEmptyCats: JurisdictionProfile = {
+      ...BUNDLED_GENERIC_PROFILE,
+      requiredNotices: [{ noticeId: 'n1', textKey: 't1', appliesTo: 'publish', categoryIds: [] }],
+    };
+    const pUndefCats: JurisdictionProfile = {
+      ...BUNDLED_GENERIC_PROFILE,
+      requiredNotices: [{ noticeId: 'n1', textKey: 't1', appliesTo: 'publish' }],
+    };
+    const cmpEmptyVsUndef = compareProfiles(pEmptyCats, pUndefCats).find((f) => f.field === 'requiredNotices');
+    expect(cmpEmptyVsUndef?.direction).toBe('unchanged');
+    const cmpUndefVsEmpty = compareProfiles(pUndefCats, pEmptyCats).find((f) => f.field === 'requiredNotices');
+    expect(cmpUndefVsEmpty?.direction).toBe('unchanged');
+
+    // LOW-3: [BUNDLED_GENERIC_PROFILE, DE_profile] resolved for US yields fallback: true
+    const fallbackWithGeneric = await user.qval('governance.jurisdiction_profile.resolve', {
+      profileRefs: [
+        { publisherId: BUNDLED_GENERIC_PROFILE.publisherId, code: BUNDLED_GENERIC_PROFILE.code },
+        { publisherId: KP, code: 'eu_de' },
+      ],
+      regionCountry: 'US',
+    });
+    expect(fallbackWithGeneric['fallback']).toBe(true);
+
+    // LOW-4: active profile listing retired category C3_RETIRED (mergedInto: C2) resolves restricted: true when querying C2!
+    await user.seedTaxonomy();
+    decisions.set(uuidOf(9403), { publisherId: KP, code: 'alias_co', decisionCid: 'sha256-alias' });
+    const aliasEnv = await sign(
+      KP,
+      JURISDICTION_PROFILE_TYPE,
+      basePayload(KP, 1, { code: 'alias_co', restrictedCategoryIds: [C3_RETIRED], proposalId: uuidOf(9403) }),
+      1,
+    );
+    await user.val('governance.jurisdiction_profile.receive', { envelope: aliasEnv, provenance: { receivedAt: AT } });
+    const aliasRes = await user.qval('governance.jurisdiction_profile.resolve', {
+      profileRefs: [{ publisherId: KP, code: 'alias_co' }],
+      categoryId: C2,
+    });
+    expect(aliasRes['effective']['restricted']).toBe(true);
+  });
+});
+

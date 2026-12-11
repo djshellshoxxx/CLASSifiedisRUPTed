@@ -24,6 +24,7 @@ import {
   MAX_PROFILE_BYTES,
   PENDING_TTL_MS,
   SELECTION_RECORD_ID,
+  isVerifiedProfile,
   jurisdictionProfileActivated,
   pendingRepo,
   profileError,
@@ -41,6 +42,8 @@ import {
 import {
   discardExpiredPendingProfiles,
   purgeOldProfileVersions,
+  readPriorDecisionCids,
+  recordUsedDecision,
   type JurisdictionsOptions,
   type VerifiedStatement,
 } from './ports.ts';
@@ -189,7 +192,7 @@ export async function receiveProfileStatement(
   }
 
   // V09 version monotonicity & equivocation check.
-  const existingVersions = collectAll(pRepo, { ref: profileRefKey(profileRef) }).filter((r) => r.data.status !== 'draft');
+  const existingVersions = collectAll(pRepo, { ref: profileRefKey(profileRef) }).filter((r) => isVerifiedProfile(r.data));
   for (const r of existingVersions) {
     if (r.data.version === payload.version) {
       if (r.data.provenance.statementCid !== verified.cid) return err(appError('CONFLICT_STATE'));
@@ -248,11 +251,7 @@ export async function receiveProfileStatement(
 
   let verifiedDecisionCid = payload.decisionCid;
   if (governedDiffers) {
-    const priorDecisionCids: string[] = [];
-    for (const r of sortedPrior) {
-      if (r.data.decisionCid) priorDecisionCids.push(r.data.decisionCid);
-      if (r.data.proposalId) priorDecisionCids.push(r.data.proposalId);
-    }
+    const priorDecisionCids = readPriorDecisionCids(ctx.tx, profileRef);
     // V13: a decision already recorded for an earlier version of the same ProfileRef cannot approve a later version.
     if (
       (payload.proposalId !== undefined && priorDecisionCids.includes(payload.proposalId)) ||
@@ -268,6 +267,7 @@ export async function receiveProfileStatement(
       targetRefs: [payload.code],
       changeDigest,
       asOf: activatedAt,
+      asOfSource: activatedAtSource,
       ...(payload.proposalId ? { proposalId: payload.proposalId } : {}),
       ...(payload.decisionCid ? { decisionCid: payload.decisionCid } : {}),
       ...(payload.decision ? { decision: payload.decision } : {}),
@@ -350,6 +350,9 @@ export async function receiveProfileStatement(
 
   const saved = pRepo.put(profileId, data, { expectedRevision: 0 });
   if (!saved.ok) return saved;
+
+  const decRec = recordUsedDecision(ctx.tx, profileRef, payload.proposalId, verifiedDecisionCid);
+  if (!decRec.ok) return decRec;
 
   // Update pending records if this was previously held.
   const pendRow = pendRepo.get(verified.cid);
@@ -448,6 +451,15 @@ async function receiveRetirement(
   const keyState = options.keyStatus ? await options.keyStatus(verified.author, verified.signerKey) : 'active';
   if (keyState !== 'active') return err(profileError('GOVERNANCE_PROFILE_UNTRUSTED'));
 
+  const pendRepo = ctx.tx.repo(pendingRepo);
+  if (input.ownerConfirmed === true) {
+    const inLocalPending = pendRepo.get(verified.cid)?.data.status === 'pending';
+    const inExternalPending = options.isPendingInInbox ? await options.isPendingInInbox(verified.cid) : false;
+    if (!inLocalPending && !inExternalPending) {
+      return err(appError('FORBIDDEN'));
+    }
+  }
+
   const profileRef: ProfileRef = { publisherId: payload.publisherId, code: payload.code };
   if (input.ownerConfirmed !== true) {
     const trust = options.trustStatus ? await options.trustStatus(payload.publisherId, 'profiles') : 'untrusted';
@@ -470,18 +482,34 @@ async function receiveRetirement(
     }
   }
 
+  const markPendingApplied = () => {
+    const pendRow = pendRepo.get(verified.cid);
+    if (pendRow && pendRow.data.status === 'pending') {
+      pendRepo.put(verified.cid, { ...pendRow.data, status: 'applied' }, { expectedRevision: pendRow.revision });
+    }
+  };
+
   const pRepo = ctx.tx.repo(profileRepo);
-  const rows = collectAll(pRepo, { ref: profileRefKey(profileRef) });
-  const target = rows.find((r) => r.data.version === payload.version && r.data.status === 'active') ?? rows.find((r) => r.data.status === 'active');
+  const rows = collectAll(pRepo, { ref: profileRefKey(profileRef) }).filter((r) => isVerifiedProfile(r.data));
+  const target = rows.find((r) => r.data.version === payload.version && r.data.status === 'active');
   if (!target) {
     const alreadyRetired = rows.find((r) => r.data.version === payload.version && r.data.status === 'retired');
-    if (alreadyRetired) return ok({ profileId: alreadyRetired.id, profileRef, stored: true });
+    if (alreadyRetired) {
+      markPendingApplied();
+      return ok({ profileId: alreadyRetired.id, profileRef, stored: true });
+    }
+    const superseded = [...rows].filter((r) => r.data.version > payload.version).sort((a, b) => b.data.version - a.data.version)[0];
+    if (superseded) {
+      markPendingApplied();
+      return ok({ profileId: superseded.id, profileRef, stored: true });
+    }
     return err(appError('NOT_FOUND'));
   }
 
   const now = nowIso(ctx);
   const saved = pRepo.put(target.id, { ...target.data, status: 'retired', updatedAt: now }, { expectedRevision: target.revision });
   if (!saved.ok) return saved;
+  markPendingApplied();
 
   ctx.emit(jurisdictionProfileActivated, {
     aggregate: { type: 'jurisdiction_profile', id: target.id },

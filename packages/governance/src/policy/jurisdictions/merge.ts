@@ -1,6 +1,8 @@
 // Merge table and Compare view logic for JurisdictionProfile (PS-145-02.R05, PS-145-03.R03, PS-145-04.R03).
 import {
+  BUNDLED_GENERIC_CODE,
   BUNDLED_GENERIC_PROFILE,
+  BUNDLED_PROJECT_PUBLISHER_ID,
   DEFAULT_AUDIT_DAYS,
   DEFAULT_BREACH_HOURS,
   DEFAULT_EVIDENCE_DAYS,
@@ -91,6 +93,9 @@ function compareAgeGateCategories(from: JurisdictionProfile, to: JurisdictionPro
   return compareSetMembership(fCats!, tCats!);
 }
 
+const normNoticeCats = (ids?: readonly string[]): readonly string[] | undefined =>
+  ids !== undefined && ids.length > 0 ? ids : undefined;
+
 function compareNotices(fromNotices: readonly RequiredNotice[], toNotices: readonly RequiredNotice[]): CompareDirection {
   const fromMap = new Map(fromNotices.map((n) => [n.noticeId, n] as const));
   const toMap = new Map(toNotices.map((n) => [n.noticeId, n] as const));
@@ -100,9 +105,11 @@ function compareNotices(fromNotices: readonly RequiredNotice[], toNotices: reado
     const tn = toMap.get(id)!;
     const actionDir = compareSetMembership([...expandActions([fn.appliesTo])], [...expandActions([tn.appliesTo])]);
     if (actionDir === 'looser') return 'looser';
-    if (fn.categoryIds === undefined && tn.categoryIds !== undefined) return 'looser';
-    if (fn.categoryIds !== undefined && tn.categoryIds !== undefined) {
-      const catDir = compareSetMembership(fn.categoryIds, tn.categoryIds);
+    const fCats = normNoticeCats(fn.categoryIds);
+    const tCats = normNoticeCats(tn.categoryIds);
+    if (fCats === undefined && tCats !== undefined) return 'looser';
+    if (fCats !== undefined && tCats !== undefined) {
+      const catDir = compareSetMembership(fCats, tCats);
       if (catDir === 'looser') return 'looser';
     }
   }
@@ -110,9 +117,11 @@ function compareNotices(fromNotices: readonly RequiredNotice[], toNotices: reado
     const tn = toMap.get(id)!;
     const actionDir = compareSetMembership([...expandActions([fn.appliesTo])], [...expandActions([tn.appliesTo])]);
     if (actionDir === 'stricter') return 'stricter';
-    if (fn.categoryIds !== undefined && tn.categoryIds === undefined) return 'stricter';
-    if (fn.categoryIds !== undefined && tn.categoryIds !== undefined) {
-      const catDir = compareSetMembership(fn.categoryIds, tn.categoryIds);
+    const fCats = normNoticeCats(fn.categoryIds);
+    const tCats = normNoticeCats(tn.categoryIds);
+    if (fCats !== undefined && tCats === undefined) return 'stricter';
+    if (fCats !== undefined && tCats !== undefined) {
+      const catDir = compareSetMembership(fCats, tCats);
       if (catDir === 'stricter') return 'stricter';
     }
   }
@@ -185,12 +194,14 @@ export function looserFieldsBetween(from: JurisdictionProfile, to: JurisdictionP
 export interface MergeCandidate {
   readonly profile: JurisdictionProfile;
   readonly retentionFloor?: RetentionFloorSnapshot;
+  readonly retentionFloorHistory?: readonly RetentionFloorSnapshot[];
 }
 
 export interface MergeOptions {
   readonly regionCountry?: string;
   readonly categoryId?: string;
   readonly resolvedCategoryId?: string;
+  readonly resolveCategoryId?: (id: string) => string | undefined;
   readonly action?: ResolveAction;
   readonly declaredAgeAtLeast?: number;
   readonly recordCreatedAt?: string;
@@ -202,11 +213,20 @@ function retentionForRecord(c: MergeCandidate, recordCreatedAt?: string): { evid
   let ev = p.retentionOverrides.evidenceDays ?? DEFAULT_EVIDENCE_DAYS;
   let purge = p.retentionOverrides.standardPurgeDays ?? DEFAULT_STANDARD_PURGE_DAYS;
   let audit = p.retentionOverrides.auditDays ?? DEFAULT_AUDIT_DAYS;
-  if (recordCreatedAt !== undefined && c.retentionFloor !== undefined) {
-    if (Date.parse(recordCreatedAt) < Date.parse(c.retentionFloor.effectiveFrom)) {
-      ev = Math.max(ev, c.retentionFloor.evidenceDays);
-      purge = Math.min(purge, c.retentionFloor.standardPurgeDays);
-      audit = Math.max(audit, c.retentionFloor.auditDays);
+  if (recordCreatedAt !== undefined) {
+    const createdMs = Date.parse(recordCreatedAt);
+    const floors =
+      c.retentionFloorHistory && c.retentionFloorHistory.length > 0
+        ? c.retentionFloorHistory
+        : c.retentionFloor
+          ? [c.retentionFloor]
+          : [];
+    for (const floor of floors) {
+      if (createdMs < Date.parse(floor.effectiveFrom)) {
+        ev = Math.max(ev, floor.evidenceDays);
+        purge = Math.min(purge, floor.standardPurgeDays);
+        audit = Math.max(audit, floor.auditDays);
+      }
     }
   }
   return { evidenceDays: ev, standardPurgeDays: purge, auditDays: audit };
@@ -222,8 +242,13 @@ export function mergeProfiles(candidates: readonly MergeCandidate[], opts: Merge
       ? candidates.filter((c) => c.profile.countryCodes.length === 0 || c.profile.countryCodes.includes(opts.regionCountry!))
       : candidates;
 
-  const fallback = opts.forceFallback === true || regional.length === 0;
-  const active: readonly MergeCandidate[] = fallback ? [{ profile: BUNDLED_GENERIC_PROFILE }] : regional;
+  const onlyGeneric =
+    regional.length > 0 &&
+    regional.every(
+      (c) => c.profile.publisherId === BUNDLED_PROJECT_PUBLISHER_ID && c.profile.code === BUNDLED_GENERIC_CODE,
+    );
+  const fallback = opts.forceFallback === true || regional.length === 0 || onlyGeneric;
+  const active: readonly MergeCandidate[] = regional.length === 0 ? [{ profile: BUNDLED_GENERIC_PROFILE }] : regional;
 
   const sources: MergeSource[] = [];
   const addSource = (p: JurisdictionProfile, field: string) => {
@@ -334,7 +359,7 @@ export function mergeProfiles(candidates: readonly MergeCandidate[], opts: Merge
   filteredNotices.sort((a, b) => a.noticeId.localeCompare(b.noticeId));
   for (const p of noticeContributors) addSource(p, 'requiredNotices');
 
-  // 4. Restricted category ids (union, excluding scope_unresolved)
+  // 4. Restricted category ids (union, excluding scope_unresolved, following retired aliases)
   const resolvedRestricted = new Set<string>();
   for (const c of active) {
     const p = c.profile;
@@ -343,6 +368,8 @@ export function mergeProfiles(candidates: readonly MergeCandidate[], opts: Merge
     for (const id of p.restrictedCategoryIds) {
       if (!unresolved.has(id)) {
         resolvedRestricted.add(id);
+        const canonical = opts.resolveCategoryId?.(id);
+        if (canonical !== undefined) resolvedRestricted.add(canonical);
         contributed = true;
       }
     }

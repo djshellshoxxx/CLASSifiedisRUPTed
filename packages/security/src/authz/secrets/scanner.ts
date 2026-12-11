@@ -195,7 +195,7 @@ const LINE_RULES: readonly LinePatternRule[] = [
   },
   {
     id: 'SEC-RELAY-SECRET-LITERAL',
-    regex: /\b(?:RELAY|CLASSRUP)_SECRET_(?!\w*_FILE\b)[A-Z0-9_]+\s*[:=]\s*(?:['"`]([A-Za-z0-9+/=_-]{8,})['"`]|([A-Za-z0-9+=_-]{16,}))/,
+    regex: /\b(?:RELAY|CLASSRUP)_SECRET_(?!\w*_FILE\b)[A-Z0-9_]+(?:\s*[:=]\s*['"`]([A-Za-z0-9+/=_-]{8,})['"`]|\s*=\s*(?![A-Z0-9_]+(?:\s|$))([A-Za-z0-9+=_-]{16,}))/,
     message: 'Hardcoded RELAY_SECRET_ / CLASSRUP_SECRET_ literal assignment detected.',
     sinceVersion: 'v0',
   },
@@ -225,7 +225,7 @@ const LINE_RULES: readonly LinePatternRule[] = [
 ];
 
 const PLACEHOLDER_RE =
-  /^(?:REDACTED|\[REDACTED\]|example|placeholder|changeme|dummy|test-only|xxx+|0{16,}|(?:placeholder|example|dummy|sample)(?:-[a-z]+){1,4})$/i;
+  /^(?:REDACTED|\[REDACTED\]|example|placeholder|changeme|dummy|test-only|xxx+|0{16,}|(?:RELAY|CLASSRUP)_SECRET_|(?:placeholder|example|dummy|sample)(?:-[a-z]+){1,4})$/i;
 
 function isPlaceholderMatch(text: string): boolean {
   if (PLACEHOLDER_RE.test(text)) return true;

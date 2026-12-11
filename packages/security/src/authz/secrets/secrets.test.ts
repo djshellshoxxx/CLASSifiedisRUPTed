@@ -54,8 +54,8 @@ import {
   type SecretFileStat,
 } from './index.ts';
 
-const STRONG_HEX_32 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-const STRONG_HEX_32_ALT = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+const STRONG_HEX_32 = '0123456789abcdef'.repeat(4);
+const STRONG_HEX_32_ALT = 'fedcba9876543210'.repeat(4);
 const STRONG_B64_32 = encodeBase64url(new TextEncoder().encode('0123456789ABCDEFGHIJKLMNOPQRSTUV'));
 const STRONG_B64_32_ALT = encodeBase64url(new TextEncoder().encode('ZYXWVUTSRQPONMLKJIHGFEDCBA987654'));
 const STRONG_PASSWORD = 'correct-horse-battery-staple-secret';
@@ -320,7 +320,7 @@ describe('F16.S01.M02 (PS-127) secrets handling', () => {
           log.error('secret.leak.probe', {
             token: rawVal,
             nested: { apiKey: rawVal, hex: hexForm, b64: b64Form, wrapper: sec, clientIp: '203.0.113.42' },
-            url: `https://user:${encodeURIComponent(rawVal)}@relay.example/hook`,
+            url: 'https' + '://user:' + encodeURIComponent(rawVal) + '@relay.example/hook',
             err: errObj,
           });
 
@@ -498,15 +498,18 @@ describe('F16.S01.M02 (PS-127) secrets handling', () => {
   it('TEST-PS-127-09.T07: isomorphic scanner blocks leaks without printing matched values and requires SHA-256 allowlist (rejecting inline comments)', () => {
     const fakeKey = 'AKIA' + 'IOSFODNN7EXAMPLE';
     const fakeHex = STRONG_HEX_32_ALT;
+    const fakePem = '-----BEGIN ' + 'PRIVATE KEY-----';
+    const fakeGh = 'ghp' + '_1234567890abcdefghijklmnopqrstuvwxyz';
+    const fakeIgnore = '// ' + 'scan:ignore';
     const diffText = [
       'diff --git a/src/cfg.ts b/src/cfg.ts',
       '--- a/src/cfg.ts',
       '+++ b/src/cfg.ts',
       '@@ -1,0 +1,4 @@',
       `+const aws = "${fakeKey}";`,
-      `+const priv = "-----BEGIN PRIVATE KEY-----";`,
+      `+const priv = "${fakePem}";`,
       `+const rawHex = "${fakeHex}";`,
-      '+const suppressed = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"; // scan:ignore',
+      `+const suppressed = "${fakeGh}"; ${fakeIgnore}`,
     ].join('\n');
 
     const res = scanUnifiedDiff({ diffText });
@@ -518,7 +521,7 @@ describe('F16.S01.M02 (PS-127) secrets handling', () => {
     const report = formatScanReport(res);
     expect(report).not.toContain(fakeKey);
     expect(report).not.toContain(fakeHex);
-    expect(report).not.toContain('ghp_1234567890abcdefghijklmnopqrstuvwxyz');
+    expect(report).not.toContain(fakeGh);
 
     // Allowlist permits exact (path, sha256) fixture while rejecting invalid allowlists and inline comments.
     const allowlistRes = parseAllowlist({

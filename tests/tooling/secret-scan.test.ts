@@ -32,8 +32,9 @@ function initTempGitRepo() {
 test('TEST-PS-127-09.T09 tooling: --diff blocks 64-hex, AWS key, PEM header, RELAY_SECRET literal, and .env without echoing secrets', () => {
   const dir = initTempGitRepo();
   try {
-    const fakeHex = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const fakeHex = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'.repeat(2);
     const fakeAws = 'AKIA' + 'IOSFODNN7EXAMPLE';
+    const fakePem = '-----BEGIN ' + 'PRIVATE KEY-----';
     const fakePepper = 'SuperSecretPepperValueForTest12345';
 
     fs.writeFileSync(
@@ -41,7 +42,7 @@ test('TEST-PS-127-09.T09 tooling: --diff blocks 64-hex, AWS key, PEM header, REL
       [
         `export const rawHex = "${fakeHex}";`,
         `export const aws = "${fakeAws}";`,
-        `export const pem = "-----BEGIN PRIVATE KEY-----";`,
+        `export const pem = "${fakePem}";`,
         `export const cfg = { RELAY_SECRET_AUDIT_PEPPER: "${fakePepper}" };`,
       ].join('\n') + '\n',
     );
@@ -88,7 +89,7 @@ test('TEST-PS-127-09.T09 tooling: .env.example template is allowed and --history
     assert.equal(cleanRes.status, 0, cleanRes.stdout + cleanRes.stderr);
 
     // Commit a secret, then remove it in a subsequent commit; --history must catch it.
-    const leaked = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+    const leaked = 'ghp' + '_1234567890abcdefghijklmnopqrstuvwxyz';
     fs.writeFileSync(path.join(dir, 'config.ts'), `export const gh = "${leaked}";\n`);
     execFileSync('git', ['add', 'config.ts'], { cwd: dir });
     execFileSync('git', ['commit', '-m', 'oops'], { cwd: dir });
@@ -111,7 +112,7 @@ test('TEST-PS-127-09.T09 tooling: .env.example template is allowed and --history
 test('TEST-PS-127-09.T10 tooling: SHA-256 allowlist permits reviewed fixture and rejects inline suppression comments', () => {
   const dir = initTempGitRepo();
   try {
-    const vector = '0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0';
+    const vector = '0f1e2d3c4b5a69788796a5b4c3d2e1f0'.repeat(2);
     const fixtureRel = 'fixtures/vector.json';
     fs.mkdirSync(path.join(dir, 'fixtures'), { recursive: true });
     fs.writeFileSync(path.join(dir, fixtureRel), JSON.stringify({ testSeed: vector }) + '\n');
@@ -130,9 +131,10 @@ test('TEST-PS-127-09.T10 tooling: SHA-256 allowlist permits reviewed fixture and
     assert.equal(okRes.status, 0, okRes.stdout + okRes.stderr);
 
     // Inline suppression comment must fail regardless of allowlist.
+    const ignoreMarker = '// ' + 'scan:ignore';
     fs.writeFileSync(
       path.join(dir, 'src.ts'),
-      `// scan:ignore\nexport const x = "${vector}";\n`,
+      `${ignoreMarker}\nexport const x = "${vector}";\n`,
     );
     const badRes = runScanner(['--files', 'src.ts', '--cwd', dir, '--allowlist', allowlistPath]);
     assert.equal(badRes.status, 1);

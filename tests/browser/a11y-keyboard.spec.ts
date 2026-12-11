@@ -6,20 +6,34 @@ import type * as A11yKeyboardModule from '../../apps/pwa/src/a11y/keyboard/index
 
 const ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)), '../..');
 const PRIMITIVES_PATH = '/__test_a11y_keyboard.js';
+const VIEWPORT_PATH = '/__test_a11y_viewport.js';
 
 let bundledPrimitives = '';
+let bundledViewport = '';
 
 test.beforeAll(async () => {
-  const result = await esbuild({
-    entryPoints: [join(ROOT, 'apps/pwa/src/a11y/keyboard/index.ts')],
-    bundle: true,
-    format: 'esm',
-    platform: 'browser',
-    target: ['es2022'],
-    minify: false,
-    write: false,
-  });
-  bundledPrimitives = result.outputFiles[0]!.text;
+  const [prim, vp] = await Promise.all([
+    esbuild({
+      entryPoints: [join(ROOT, 'apps/pwa/src/a11y/keyboard/index.ts')],
+      bundle: true,
+      format: 'esm',
+      platform: 'browser',
+      target: ['es2022'],
+      minify: false,
+      write: false,
+    }),
+    esbuild({
+      entryPoints: [join(ROOT, 'apps/pwa/src/a11y/keyboard/viewport.ts')],
+      bundle: true,
+      format: 'esm',
+      platform: 'browser',
+      target: ['es2022'],
+      minify: false,
+      write: false,
+    }),
+  ]);
+  bundledPrimitives = prim.outputFiles[0]!.text;
+  bundledViewport = vp.outputFiles[0]!.text;
 });
 
 async function mountPrimitivesModule(page: Page) {
@@ -28,6 +42,13 @@ async function mountPrimitivesModule(page: Page) {
       status: 200,
       contentType: 'text/javascript; charset=utf-8',
       body: bundledPrimitives,
+    });
+  });
+  await page.route('http://127.0.0.1:4173/__test_a11y_viewport.js', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/javascript; charset=utf-8',
+      body: bundledViewport,
     });
   });
 }
@@ -329,44 +350,59 @@ test('native <dialog> focus trap, Escape close, nested stack restore, roving tab
   }
 });
 
-test('sticky header & bottom nav with scroll-padding-bottom prevent focused button from being obscured (V06)', async ({ page }) => {
+test('sticky header & bottom nav with scroll-padding-top/bottom prevent focused element from being obscured (V06)', async ({ page }) => {
   await mountPrimitivesModule(page);
   await page.setViewportSize({ width: 320, height: 500 });
   await page.goto('/');
 
-  const result = await page.evaluate(async (url) => {
-    const mod = await import(url) as typeof A11yKeyboardModule;
-    const { tokens } = mod.computeScrollPadding({ topBarHeight: 56, bottomBarHeight: 64 });
-    mod.applyA11yTokens(document.documentElement, tokens);
+  const result = await page.evaluate(async ([primUrl, vpUrl]) => {
+    const mod = await import(primUrl) as typeof A11yKeyboardModule;
+    const vp = await import(vpUrl) as typeof import('../../apps/pwa/src/a11y/keyboard/viewport.ts');
+
+    const stickyTop = document.createElement('header');
+    stickyTop.id = 'sticky-top-bar';
+    stickyTop.style.setProperty('position', 'fixed');
+    stickyTop.style.setProperty('top', '0');
+    stickyTop.style.setProperty('left', '0');
+    stickyTop.style.setProperty('right', '0');
+    stickyTop.style.setProperty('height', '64px');
 
     const stickyNav = document.createElement('nav');
     stickyNav.id = 'sticky-bottom-bar';
-    stickyNav.className = 'a11y-sticky-test';
-    document.body.append(stickyNav);
-    // Position fixed bar via CSS class-free stylesheet? No — CSP blocks <style>, use CSSOM properties on element.style
     stickyNav.style.setProperty('position', 'fixed');
     stickyNav.style.setProperty('bottom', '0');
     stickyNav.style.setProperty('left', '0');
     stickyNav.style.setProperty('right', '0');
     stickyNav.style.setProperty('height', '64px');
+    document.body.prepend(stickyTop);
+    document.body.append(stickyNav);
+
+    const cleanup = mod.observeVisualViewport(document, {
+      topBarSelector: '#sticky-top-bar',
+      bottomBarSelector: '#sticky-bottom-bar',
+    });
 
     const footerLink = document.querySelector<HTMLElement>('.cdl-home')!;
-    footerLink.scrollIntoView({ block: 'nearest' });
+    // Scroll so .cdl-home starts behind the fixed 64px top bar, then focus it
+    const linkTop = footerLink.getBoundingClientRect().top + window.scrollY;
+    window.scrollTo(0, Math.max(0, linkTop - 8));
     footerLink.focus();
 
-    const obscured = mod.checkElementFocusObscured(footerLink, document);
+    const obscured = vp.checkElementFocusObscured(footerLink, document);
+    cleanup();
     return {
+      padTop: getComputedStyle(document.documentElement).scrollPaddingTop,
       padBottom: getComputedStyle(document.documentElement).scrollPaddingBottom,
       obscured,
     };
-  }, PRIMITIVES_PATH);
+  }, [PRIMITIVES_PATH, VIEWPORT_PATH] as const);
 
+  expect(result.padTop).toBe('72px');
   expect(result.padBottom).toBe('72px');
   expect(result.obscured.obscured).toBe(false);
 });
 
 test('CSP blocks inline script injection and received malicious autofocus markup renders as plain text without stealing focus', async ({ page }) => {
-  const cspViolations: string[] = [];
   page.on('pageerror', () => {});
   await page.addInitScript(() => {
     window.addEventListener('securitypolicyviolation', (e) => {
@@ -396,27 +432,67 @@ test('CSP blocks inline script injection and received malicious autofocus markup
   expect(triggered).toBe(false);
   const events = await page.evaluate(() => (window as Window & { __cspEvents?: string[] }).__cspEvents ?? []);
   expect(events.some((d) => d.includes('script-src'))).toBe(true);
-  expect(cspViolations).toEqual([]);
 });
+
+async function tabUntilFocused(page: Page, check: () => Promise<boolean>, maxTabs = 40): Promise<void> {
+  for (let i = 0; i < maxTabs; i++) {
+    await page.keyboard.press('Tab');
+    if (await check()) return;
+  }
+  throw new Error(`Target control not reached within ${maxTabs} Tab presses`);
+}
 
 for (const profile of [
   { name: 'Pixel 7', width: 412, height: 915 },
   { name: 'iPhone 14', width: 390, height: 844 },
 ]) {
-  test(`keyboard-only journey on ${profile.name} profile completes without pointer or trap`, async ({ page }) => {
+  test(`keyboard-only journey on ${profile.name} profile traverses forms, peer search/filter, barter, and focus-visible without trap`, async ({ page }) => {
     await page.setViewportSize({ width: profile.width, height: profile.height });
     await createVaultByKeyboard(page, `mobile-${profile.width}`, 'correct horse mobile keyboard 2026');
 
     const form = page.locator('#listing-form');
-    await form.getByLabel('Title', { exact: true }).focus();
+    const titleInput = form.getByLabel('Title', { exact: true });
+    await tabUntilFocused(page, () => titleInput.evaluate((el) => document.activeElement === el));
     await page.keyboard.type('Mobile keyboard bicycle');
+
     await page.keyboard.press('Tab');
     await expect(form.getByLabel('Description', { exact: true })).toBeFocused();
     await page.keyboard.type('Operated purely with external hardware keyboard.');
-    await form.getByRole('button', { name: 'Save local draft', exact: true }).focus();
+
+    // Tab through kind, condition, value, area, barter toggle, and Save local draft
+    await tabUntilFocused(page, () => form.locator('input[name="barter"]').evaluate((el) => document.activeElement === el));
+    await page.keyboard.press('Space'); // enable barter participation
+    await page.keyboard.press('Tab');
+    const saveBtn = form.getByRole('button', { name: 'Save local draft', exact: true });
+    await expect(saveBtn).toBeFocused();
+
+    const focusRing = await saveBtn.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { style: s.outlineStyle, width: Number.parseFloat(s.outlineWidth), matches: el.matches(':focus-visible') };
+    });
+    expect(focusRing.matches).toBe(true);
+    expect(focusRing.style).not.toBe('none');
+    expect(focusRing.width).toBeGreaterThanOrEqual(2);
+
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#listings').getByRole('heading', { name: 'Mobile keyboard bicycle', exact: true })).toBeVisible();
+
+    // Tab-traverse peer search/filter controls and submit filter purely with keyboard
+    const searchInput = page.locator('#search');
+    await tabUntilFocused(page, () => searchInput.evaluate((el) => document.activeElement === el), 50);
+    await page.keyboard.type('bicycle');
+    await tabUntilFocused(page, () => page.locator('#search-sort').evaluate((el) => document.activeElement === el));
+    await page.keyboard.press('Tab');
+    const applySearch = page.locator('#peer-search-form').getByRole('button', { name: 'Apply search', exact: true });
+    await expect(applySearch).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#peer-search-status')).toBeVisible();
+
+    // Tab-traverse to barter coordination controls and activate without pointer
+    const barterBtn = page.locator('#barter button').first();
+    await tabUntilFocused(page, () => barterBtn.evaluate((el) => document.activeElement === el), 30);
     await page.keyboard.press('Enter');
 
-    await expect(page.locator('#listings').getByRole('heading', { name: 'Mobile keyboard bicycle', exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 }

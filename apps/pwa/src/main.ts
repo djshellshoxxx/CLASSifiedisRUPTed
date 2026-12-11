@@ -25,6 +25,7 @@ import { applyA11yTokens, bindSkipLink, observeVisualViewport, setMotionPreferen
 
 applyA11yTokens(document.documentElement);
 setMotionPreference('system', document);
+document.getElementById('main')?.setAttribute('tabindex', '-1');
 bindSkipLink(document);
 observeVisualViewport(document);
 const routeFocus = useRouteFocus({ doc: document, appTitle: 'ClassRup' });

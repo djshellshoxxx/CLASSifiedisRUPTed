@@ -26,6 +26,7 @@ export interface WaiverEvaluation {
   readonly activeViolations: readonly LintViolation[];
   readonly waivedViolations: readonly LintViolation[];
   readonly warnings: readonly string[];
+  readonly invalidWaivers: readonly string[];
 }
 
 export interface CiViolationReport {
@@ -39,10 +40,24 @@ const INTERACTIVE_TAGS = new Set([
   'a', 'button', 'input', 'select', 'textarea', 'summary', 'details', 'dialog',
 ]);
 
+const NON_INTERACTIVE_DOM_TAGS = new Set([
+  'div', 'span', 'p', 'li', 'ul', 'ol', 'article', 'section', 'header', 'footer',
+  'nav', 'main', 'aside', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'img', 'svg',
+  'td', 'tr', 'th', 'table', 'figure', 'figcaption',
+]);
+
 const INTERACTIVE_ROLES = new Set([
   'button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option',
   'radio', 'checkbox', 'switch', 'tab', 'treeitem', 'slider', 'spinbutton', 'textbox', 'combobox',
 ]);
+
+const TARGET_PRIMITIVES = [
+  'button', '.a11y-btn', '.a11y-target', 'select', 'textarea', 'summary',
+  '.skip', '.cdl-home', '[role="tab"]', '[role="menuitem"]', '[role="option"]',
+] as const;
+
+const NINETY_DAYS_MS = 90 * 86_400_000;
+const FOURTEEN_DAYS_MS = 14 * 86_400_000;
 
 function lineAt(source: string, index: number): number {
   let line = 1;
@@ -50,6 +65,55 @@ function lineAt(source: string, index: number): number {
     if (source.charCodeAt(i) === 10) line++;
   }
   return line;
+}
+
+/** Extracts top-level (depth-1) content of a `{ ... }` object literal starting at `openBraceIndex`. */
+function extractTopLevelObjectText(source: string, openBraceIndex: number): { topLevel: string; endIndex: number } | null {
+  if (source[openBraceIndex] !== '{') return null;
+  let depth = 0;
+  let out = '';
+  let i = openBraceIndex;
+  while (i < source.length) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    // Skip line comments
+    if (ch === '/' && next === '/') {
+      const nl = source.indexOf('\n', i + 2);
+      i = nl === -1 ? source.length : nl + 1;
+      continue;
+    }
+    // Skip block comments
+    if (ch === '/' && next === '*') {
+      const end = source.indexOf('*/', i + 2);
+      i = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    // Skip string / template literals (preserve depth-1 string values for regex checks)
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < source.length) {
+        if (source[j] === '\\') { j += 2; continue; }
+        if (source[j] === quote) { j++; break; }
+        j++;
+      }
+      if (depth === 1) out += source.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+      if (depth === 2) out += '{';
+    } else if (ch === '}') {
+      if (depth === 2) out += '}';
+      depth--;
+      if (depth === 0) return { topLevel: out, endIndex: i };
+    } else if (depth === 1) {
+      out += ch;
+    }
+    i++;
+  }
+  return null;
 }
 
 /** Static linter for V01, V02, V04, V05, V07 on HTML templates and TypeScript UI sources. */
@@ -105,20 +169,50 @@ export function lintTemplateSource(
     }
   }
 
-  // V02 in TypeScript DOM creation: createElement('div'|'span'|'p'|'li'|'article'|'section') followed by click without role + keydown
-  const tsClickRe = /\bcreateElement\(\s*['"](div|span|p|li|article|section|td|tr)['"]\s*\)[\s\S]{0,240}?\.addEventListener\(\s*['"](?:click|pointerdown|pointerup)['"]/g;
-  for (const m of source.matchAll(tsClickRe)) {
-    const snippet = m[0];
-    const hasRole = /\bsetAttribute\(\s*['"]role['"]/.test(snippet);
-    const hasKey = /\.addEventListener\(\s*['"]key(?:down|up|press)['"]/.test(snippet);
-    if (!hasRole || !hasKey) {
+  // V02 in TypeScript/JS DOM creation: track createElement/createElementNS variable bindings across full scope
+  const directChainRe = /\bcreateElement(?:NS)?\(\s*(?:[^,)]+,\s*)?['"]([a-z0-9-]+)['"]\s*\)\s*\.\s*addEventListener\(\s*['"](?:click|pointerdown|pointerup|mousedown)['"]/gi;
+  for (const m of source.matchAll(directChainRe)) {
+    const tag = (m[1] ?? '').toLowerCase();
+    if (!NON_INTERACTIVE_DOM_TAGS.has(tag)) continue;
+    violations.push({
+      rule: 'V02',
+      code: A11Y_RULE_CODES.V02,
+      file,
+      component,
+      line: lineAt(source, m.index ?? 0),
+      message: `Pointer/click listener on non-interactive <${tag}> requires an interactive role and keyboard listener.`,
+    });
+  }
+
+  const varBindings = new Map<string, { tag: string; declIndex: number }>();
+  const varDeclRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;\n]*?\bcreateElement(?:NS)?\(\s*(?:[^,)]+,\s*)?['"]([a-z0-9-]+)['"]\s*\)/gi;
+  for (const m of source.matchAll(varDeclRe)) {
+    const varName = m[1]!;
+    const tag = m[2]!.toLowerCase();
+    if (NON_INTERACTIVE_DOM_TAGS.has(tag)) {
+      varBindings.set(varName, { tag, declIndex: m.index ?? 0 });
+    }
+  }
+
+  for (const [varName, info] of varBindings) {
+    const esc = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const tail = source.slice(info.declIndex);
+    const clickRe = new RegExp(`\\b${esc}\\.(?:addEventListener\\(\\s*['"](?:click|pointerdown|pointerup|mousedown)['"]|on(?:click|pointerdown|pointerup|mousedown)\\s*=)`);
+    const cm = clickRe.exec(tail);
+    if (!cm) continue;
+    const roleRe = new RegExp(`\\b${esc}\\.(?:setAttribute\\(\\s*['"]role['"]\\s*,\\s*['"]([a-z-]+)['"]|role\\s*=\\s*['"]([a-z-]+)['"])`, 'i');
+    const rm = roleRe.exec(tail);
+    const roleVal = (rm?.[1] ?? rm?.[2] ?? '').toLowerCase();
+    const hasInteractiveRole = roleVal !== '' && INTERACTIVE_ROLES.has(roleVal);
+    const keyRe = new RegExp(`\\b${esc}\\.(?:addEventListener\\(\\s*['"]key(?:down|up|press)['"]|onkey(?:down|up|press)\\s*=)`);
+    if (!hasInteractiveRole || !keyRe.test(tail)) {
       violations.push({
         rule: 'V02',
         code: A11Y_RULE_CODES.V02,
         file,
         component,
-        line: lineAt(source, m.index ?? 0),
-        message: `Pointer/click listener on non-interactive <${m[1]}> requires an interactive role and keyboard listener.`,
+        line: lineAt(source, info.declIndex + cm.index),
+        message: `Pointer/click listener on non-interactive <${info.tag}> (${varName}) requires an interactive role and keyboard listener.`,
       });
     }
   }
@@ -140,30 +234,49 @@ export function lintTemplateSource(
     }
   }
 
-  // V05: keyboard trap (preventDefault on Tab or Escape outside modal dialog)
-  const trapRe = /key\s*===\s*['"](?:Tab|Escape)['"][\s\S]{0,120}?preventDefault\(/g;
-  const isModalDialog = /<dialog\b|aria-modal|openDialog/i.test(source);
-  if (!isModalDialog) {
-    for (const m of source.matchAll(trapRe)) {
+  // V05: keyboard trap (preventDefault on Tab or Escape scoped to its enclosing listener/dialog block)
+  const trapRe = /key\s*===\s*['"](?:Tab|Escape)['"][\s\S]{0,120}?(?:preventDefault\(|pd\()/g;
+  for (const m of source.matchAll(trapRe)) {
+    const idx = m.index ?? 0;
+    let balance = 0;
+    let openBrace = -1;
+    for (let p = idx - 1; p >= 0 && idx - p <= 600; p--) {
+      const ch = source[p];
+      if (ch === '}') balance++;
+      else if (ch === '{') {
+        if (balance === 0) { openBrace = p; break; }
+        balance--;
+      }
+    }
+    const headerStart = openBrace >= 0
+      ? Math.max(0, source.lastIndexOf('\n', Math.max(0, openBrace - 1)) + 1, source.lastIndexOf(';', openBrace) + 1)
+      : Math.max(0, idx - 200);
+    const blockEnd = Math.min(source.length, idx + m[0].length + 80);
+    const localContext = source.slice(headerStart, blockEnd);
+    const hasScopedDialogTrap = /<dialog\b|aria-modal|showModal|dialogStack|\bopenDialog\(|on\(\s*dialog\s*,|dialog\.addEventListener|stack\.at\(-1\)/i.test(localContext);
+    if (!hasScopedDialogTrap) {
       violations.push({
         rule: 'V05',
         code: A11Y_RULE_CODES.V05,
         file,
         component,
-        line: lineAt(source, m.index ?? 0),
+        line: lineAt(source, idx),
         message: 'Preventing Tab or Escape outside a modal dialog risks trapping keyboard focus.',
       });
     }
   }
 
-  // V07: single-character shortcut registration without modifier or off switch
-  const shortcutRe = /registerShortcut\(\s*\{([^}]*)\}/g;
-  for (const m of source.matchAll(shortcutRe)) {
-    const body = m[1] ?? '';
-    const keyMatch = /\bkey\s*:\s*['"]([^'"]+)['"]/.exec(body);
-    if (keyMatch && keyMatch[1]!.length === 1) {
-      const hasModifier = /\b(?:ctrl|alt|meta)\s*:\s*true/.test(body);
-      const hasOffSwitch = /\b(?:allowDisable|remappable)\s*:\s*true/.test(body);
+  // V07: single-character shortcut registration (both registerShortcut(...) and .register(...)) with balanced-brace extraction
+  const shortcutCallRe = /(?:\bregisterShortcut|\.[ \t]*register)\s*\(\s*\{/g;
+  for (const m of source.matchAll(shortcutCallRe)) {
+    const braceIndex = (m.index ?? 0) + m[0].length - 1;
+    const extracted = extractTopLevelObjectText(source, braceIndex);
+    if (!extracted) continue;
+    const top = extracted.topLevel;
+    const keyMatch = /\bkey\s*:\s*['"]([^'"]+)['"]/.exec(top);
+    if (keyMatch && keyMatch[1]!.length === 1 && !/\s/.test(keyMatch[1]!)) {
+      const hasModifier = /\b(?:ctrl|alt|meta)\s*:\s*true/.test(top);
+      const hasOffSwitch = /\b(?:allowDisable|remappable)\s*:\s*true/.test(top);
       if (!hasModifier && !hasOffSwitch) {
         violations.push({
           rule: 'V07',
@@ -180,7 +293,29 @@ export function lintTemplateSource(
   return violations;
 }
 
-/** Static CSS linter for V03 (--target-min & fixed interactive sizes < 44px) and V06 (sticky bars without scroll-padding). */
+function isTargetMinSizeValue(raw: string): boolean {
+  const val = raw.trim().toLowerCase();
+  if (/var\(\s*--target-min\b/.test(val)) return true;
+  const px = /^(\d+(?:\.\d+)?)px$/.exec(val);
+  if (px) return Number(px[1]) >= 44;
+  const rem = /^(\d+(?:\.\d+)?)rem$/.exec(val);
+  if (rem) return Number(rem[1]) >= 2.75;
+  return false;
+}
+
+function selectorMatchesPrimitive(part: string, primitive: string): boolean {
+  const trimmed = part.trim();
+  // Skip state pseudo-classes, pseudo-elements, or descendant image/svg rules
+  if (/:(?:hover|focus|focus-visible|focus-within|active|disabled|visited)\b|::|\baria-busy\b/.test(trimmed)) return false;
+  if (/\s+(?:img|svg|span)\b/.test(trimmed)) return false;
+  if (primitive.startsWith('.') || primitive.startsWith('[')) {
+    const esc = primitive.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[\\s,])${esc}(?=$|[\\s,:{\\[.])`).test(trimmed);
+  }
+  return new RegExp(`(?:^|[\\s,])${primitive}(?=$|[\\s,:{\\[.])`, 'i').test(trimmed);
+}
+
+/** Static CSS linter for V03 (--target-min, interactive primitive min-inline/block-size, fixed sizes < 44px) and V06. */
 export function lintCssSource(
   css: string,
   file = '<styles.css>',
@@ -199,38 +334,68 @@ export function lintCssSource(
     });
   }
 
-  // Strip comments so prose inside comments never triggers selector checks
   const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const primitiveCoverage = new Map<string, { seen: boolean; line: number; hasInline: boolean; hasBlock: boolean; hasFixedSizeError: boolean }>();
 
-  // Scan CSS rule blocks for interactive selectors with fixed height/width/min-block-size/min-inline-size < 44px
   const ruleBlockRe = /([^{}]+)\{([^{}]*)\}/g;
   for (const m of strippedCss.matchAll(ruleBlockRe)) {
     const selector = (m[1] ?? '').trim();
     const body = m[2] ?? '';
-    // Skip media query wrappers or inline text links
+    const blockLine = lineAt(strippedCss, m.index ?? 0);
     if (selector.startsWith('@') || /\.inline-link\b/.test(selector)) continue;
-    const isInteractive = /(?:^|[\s,])(?:button|summary|a(?:\.skip|\.cdl-home|\.a11y-target)?|input|select|textarea|\.a11y-btn|\.a11y-target|\[role=["'](?:button|tab|menuitem|slider)["']\])(?=$|[\s,:{[.])/i.test(selector);
+    const isInteractive = /(?:^|[\s,])(?:button|summary|a(?:\.skip|\.cdl-home|\.a11y-target)?|input|select|textarea|\.a11y-btn|\.a11y-target|\[role=["'](?:button|tab|menuitem|option|slider)["']\])(?=$|[\s,:{[.])/i.test(selector);
     if (!isInteractive) continue;
-    // Allow checkbox/radio boxes when explicitly inside .check label (44px label)
-    if (/\.check\s+input/.test(selector)) continue;
+    if (/\.check\s+input|input\[type=["'](?:checkbox|radio)["']\]/.test(selector)) continue;
 
-    const fixedSizeRe = /(?<![-a-z0-9])(?:min-height|min-block-size|height|block-size|min-width|min-inline-size|width|inline-size)\s*:\s*(\d+(?:\.\d+)?)px\b/gi;
+    let blockFixedSizeError = false;
+    const fixedSizeRe = /(?<![-a-z0-9])(?:min-height|min-block-size|height|block-size|min-width|min-inline-size|width|inline-size)\s*:\s*(\d+(?:\.\d+)?)(px|rem)\b/gi;
     for (const sm of body.matchAll(fixedSizeRe)) {
-      const px = Number(sm[1]);
-      if (px > 0 && px < 44) {
+      const n = Number(sm[1]);
+      const unit = sm[2]!.toLowerCase();
+      const tooSmall = unit === 'px' ? (n > 0 && n < 44) : (n > 0 && n < 2.75);
+      if (tooSmall) {
+        blockFixedSizeError = true;
         violations.push({
           rule: 'V03',
           code: A11Y_RULE_CODES.V03,
           file,
           component,
-          line: lineAt(strippedCss, m.index ?? 0),
-          message: `Interactive selector "${selector}" sets ${sm[0]} (< 44px) instead of var(--target-min).`,
+          line: blockLine,
+          message: `Interactive selector "${selector}" sets ${sm[0]} (< 44px / 2.75rem) instead of var(--target-min).`,
         });
+      }
+    }
+
+    const inlineMinMatch = /(?<![-a-z0-9])min-(?:inline-size|width)\s*:\s*([^;]+)/i.exec(body);
+    const blockMinMatch = /(?<![-a-z0-9])min-(?:block-size|height)\s*:\s*([^;]+)/i.exec(body);
+    const setsInline = !!(inlineMinMatch && isTargetMinSizeValue(inlineMinMatch[1]!));
+    const setsBlock = !!(blockMinMatch && isTargetMinSizeValue(blockMinMatch[1]!));
+
+    for (const part of selector.split(',')) {
+      for (const prim of TARGET_PRIMITIVES) {
+        if (!selectorMatchesPrimitive(part, prim)) continue;
+        const cur = primitiveCoverage.get(prim) ?? { seen: true, line: blockLine, hasInline: false, hasBlock: false, hasFixedSizeError: false };
+        if (setsInline) cur.hasInline = true;
+        if (setsBlock) cur.hasBlock = true;
+        if (blockFixedSizeError) cur.hasFixedSizeError = true;
+        primitiveCoverage.set(prim, cur);
       }
     }
   }
 
-  // V06: sticky or fixed bars must accompany scroll-padding-top/bottom
+  for (const [prim, cov] of primitiveCoverage) {
+    if (cov.seen && !cov.hasFixedSizeError && (!cov.hasInline || !cov.hasBlock)) {
+      violations.push({
+        rule: 'V03',
+        code: A11Y_RULE_CODES.V03,
+        file,
+        component,
+        line: cov.line,
+        message: `Interactive primitive "${prim}" must set min-inline-size and min-block-size using var(--target-min) (or >= 44px).`,
+      });
+    }
+  }
+
   if (/position\s*:\s*(?:sticky|fixed)\b/i.test(strippedCss) && !/scroll-padding-(?:top|bottom)\s*:/.test(strippedCss)) {
     violations.push({
       rule: 'V06',
@@ -245,6 +410,29 @@ export function lintCssSource(
   return violations;
 }
 
+/** Validates a waiver entry against F14.S01.M03 V04 schema (single target, reason, owner, created, expires <= created + 90d). */
+export function validateWaiver(w: WaiverEntry): string[] {
+  const errors: string[] = [];
+  if (!w.rule?.trim()) errors.push('Waiver missing required "rule".');
+  const targetKeys = [w.target.component, w.target.glob, w.target.route].filter((v) => typeof v === 'string' && v.trim() !== '');
+  if (targetKeys.length !== 1) {
+    errors.push(`Waiver for ${w.rule || '<unknown>'} must specify exactly one target key (component, glob, or route); found ${targetKeys.length}.`);
+  }
+  if (!w.reason?.trim()) errors.push(`Waiver for ${w.rule || '<unknown>'} missing required "reason".`);
+  if (!w.owner?.trim()) errors.push(`Waiver for ${w.rule || '<unknown>'} missing required "owner".`);
+  const createdMs = Date.parse(w.created);
+  const expiresMs = Date.parse(w.expires);
+  if (!w.created?.trim() || !Number.isFinite(createdMs)) errors.push(`Waiver for ${w.rule || '<unknown>'} has invalid or missing "created" date.`);
+  if (!w.expires?.trim() || !Number.isFinite(expiresMs)) errors.push(`Waiver for ${w.rule || '<unknown>'} has invalid or missing "expires" date.`);
+  if (Number.isFinite(createdMs) && Number.isFinite(expiresMs)) {
+    if (expiresMs < createdMs) errors.push(`Waiver for ${w.rule} expires (${w.expires}) before created (${w.created}).`);
+    else if (expiresMs - createdMs > NINETY_DAYS_MS) {
+      errors.push(`Waiver for ${w.rule} exceeds 90-day maximum duration (${w.created} -> ${w.expires}).`);
+    }
+  }
+  return errors;
+}
+
 /** Parses waiver entries from tests/a11y/waivers.yaml format without external dependencies. */
 export function parseWaiversYaml(yamlText: string): WaiverEntry[] {
   const entries: WaiverEntry[] = [];
@@ -253,9 +441,9 @@ export function parseWaiversYaml(yamlText: string): WaiverEntry[] {
   let targetIndent = -1;
 
   const flush = () => {
-    if (!current || !current['rule'] || !current['expires']) return;
+    if (!current || Object.keys(current).length === 0) return;
     entries.push({
-      rule: current['rule'],
+      rule: current['rule'] ?? '',
       target: {
         ...(current['target.component'] ? { component: current['target.component'] } : {}),
         ...(current['target.glob'] ? { glob: current['target.glob'] } : {}),
@@ -264,7 +452,7 @@ export function parseWaiversYaml(yamlText: string): WaiverEntry[] {
       reason: current['reason'] ?? '',
       owner: current['owner'] ?? '',
       created: current['created'] ?? '',
-      expires: current['expires'],
+      expires: current['expires'] ?? '',
     });
   };
 
@@ -312,7 +500,7 @@ function globMatches(pattern: string, targetPath: string): boolean {
   return new RegExp(`^${escaped}$`).test(targetPath);
 }
 
-/** Evaluates violations against waivers (PS-109-02.R03): expired or non-matching waivers fail with the original rule code. */
+/** Evaluates violations against waivers (PS-109-02.R03 & F14.S01.M03 V04): invalid, expired, or non-matching waivers fail. */
 export function applyWaivers(
   violations: readonly LintViolation[],
   waivers: readonly WaiverEntry[],
@@ -321,14 +509,26 @@ export function applyWaivers(
   const activeViolations: LintViolation[] = [];
   const waivedViolations: LintViolation[] = [];
   const warnings: string[] = [];
+  const invalidWaivers: string[] = [];
   const nowMs = now.getTime();
-  const fourteenDaysMs = 14 * 86_400_000;
+  const validWaivers: WaiverEntry[] = [];
+
+  for (const w of waivers) {
+    const schemaErrors = validateWaiver(w);
+    if (schemaErrors.length > 0) {
+      invalidWaivers.push(...schemaErrors);
+      warnings.push(...schemaErrors);
+    } else {
+      validWaivers.push(w);
+    }
+  }
 
   for (const v of violations) {
-    const matching = waivers.find((w) => {
+    const matching = validWaivers.find((w) => {
       if (w.rule !== v.rule && w.rule !== v.code) return false;
       if (w.target.component && v.component === w.target.component) return true;
       if (w.target.glob && globMatches(w.target.glob, v.file)) return true;
+      if (w.target.route && v.file.includes(w.target.route)) return true;
       return false;
     });
     if (!matching) {
@@ -341,13 +541,13 @@ export function applyWaivers(
       activeViolations.push(v);
       continue;
     }
-    if (expiresMs - nowMs <= fourteenDaysMs) {
+    if (expiresMs - nowMs <= FOURTEEN_DAYS_MS) {
       warnings.push(`Waiver for ${v.code} on ${v.component ?? v.file} expires within 14 days (${matching.expires})`);
     }
     waivedViolations.push(v);
   }
 
-  return { activeViolations, waivedViolations, warnings };
+  return { activeViolations, waivedViolations, warnings, invalidWaivers };
 }
 
 export function formatCiViolationReport(

@@ -10,47 +10,49 @@ import { vaultFromStorage, type BackupCodec } from '../../packages/vault/src/vau
 import { execFileSync } from 'node:child_process';
 import YAML from 'yaml';
 import {
-  A11Y_RULE_CODES,
-  A11Y_TOKENS_VERSION,
   A11yViolationError,
-  DEFAULT_A11Y_TOKENS,
-  DIALOG_CONTRACT,
-  PAN_CONTROL_CONTRACT,
-  REORDER_LIST_CONTRACT,
-  ROUTE_FOCUS_CONTRACT,
-  ROVING_LIST_CONTRACT,
-  SKIP_LINK_CONTRACT,
-  SLIDER_CONTRACT,
   SkipLink,
   applyA11yTokens,
   bindSkipLink,
-  checkElementFocusObscured,
-  closeTopDialog,
   computeScrollPadding,
   createPanControl,
   createReorderList,
   createRovingList,
   createShortcutRegistry,
   createSlider,
-  getMotionPreference,
-  getOpenDialogCount,
-  measureHitTarget,
   openDialog,
-  prefersReducedMotion,
   renderSafeText,
-  resetDialogStack,
-  resolveTokens,
   setMotionPreference,
-  stripUnsafeFocusAttributes,
   useRouteFocus,
 } from '../../apps/pwa/src/a11y/keyboard/index.ts';
 import * as keyboardExports from '../../apps/pwa/src/a11y/keyboard/index.ts';
+import { A11Y_RULE_CODES } from '../../apps/pwa/src/a11y/keyboard/types.ts';
+import { A11Y_TOKENS_VERSION, DEFAULT_A11Y_TOKENS, resolveTokens } from '../../apps/pwa/src/a11y/keyboard/tokens.ts';
+import { getMotionPreference, prefersReducedMotion } from '../../apps/pwa/src/a11y/keyboard/motion.ts';
+import { SKIP_LINK_CONTRACT } from '../../apps/pwa/src/a11y/keyboard/skip-link.ts';
+import { ROUTE_FOCUS_CONTRACT } from '../../apps/pwa/src/a11y/keyboard/route-focus.ts';
+import {
+  DIALOG_CONTRACT,
+  closeTopDialog,
+  getOpenDialogCount,
+  resetDialogStack,
+} from '../../apps/pwa/src/a11y/keyboard/dialog.ts';
+import { ROVING_LIST_CONTRACT } from '../../apps/pwa/src/a11y/keyboard/roving.ts';
+import {
+  PAN_CONTROL_CONTRACT,
+  REORDER_LIST_CONTRACT,
+  SLIDER_CONTRACT,
+} from '../../apps/pwa/src/a11y/keyboard/pointer-alternatives.ts';
+import { SHORTCUT_CONTRACT } from '../../apps/pwa/src/a11y/keyboard/shortcuts.ts';
+import { checkElementFocusObscured, measureHitTarget } from '../../apps/pwa/src/a11y/keyboard/viewport.ts';
+import { stripUnsafeFocusAttributes } from '../../apps/pwa/src/a11y/keyboard/sanitization.ts';
 import {
   applyWaivers,
   formatCiViolationReport,
   lintCssSource,
   lintTemplateSource,
   parseWaiversYaml,
+  validateWaiver,
 } from '../../apps/pwa/src/a11y/keyboard/lint.ts';
 import {
   A11Y_DEV_OVERLAY_MARKER,
@@ -272,8 +274,10 @@ class FakeElement {
     this.setAttribute('open', '');
   }
   close() {
+    const wasOpen = this.open;
     this.open = false;
     this.removeAttribute('open');
+    if (wasOpen) this.dispatchEvent(new Event('close', { bubbles: false }));
   }
   getBoundingClientRect() {
     return this.rect;
@@ -943,6 +947,18 @@ describe('F14.S01.M01 Keyboard operability (PS-109)', () => {
       minify: true,
       write: false,
     });
+    const fullKeyboard = await esbuild({
+      entryPoints: [join(ROOT, 'apps/pwa/src/a11y/keyboard/index.ts')],
+      bundle: true,
+      format: 'esm',
+      platform: 'browser',
+      target: ['es2022'],
+      minify: true,
+      write: false,
+    });
+    const fullKeyboardGzip = gzipSync(fullKeyboard.outputFiles[0]!.contents).byteLength;
+    expect(fullKeyboardGzip).toBeLessThanOrEqual(6144);
+
     const addedGzip = gzipSync(withA11y.outputFiles[0]!.contents).byteLength - gzipSync(withoutA11y.outputFiles[0]!.contents).byteLength;
     expect(addedGzip).toBeLessThanOrEqual(6144);
 
@@ -1052,15 +1068,27 @@ describe('F14.S01.M01 Keyboard operability (PS-109)', () => {
     dragOnly.setAttribute('draggable', 'true');
     dragWidget.append(dragOnly);
 
-    doc.body.append(badTab, smallBtn, dragWidget);
+    const stickyBar = doc.createElement('nav');
+    stickyBar.id = 'sticky-overlay-bar';
+    stickyBar.style.position = 'fixed';
+    stickyBar.rect = { top: 0, left: 0, right: 400, bottom: 64, width: 400, height: 64, x: 0, y: 0, toJSON: () => ({}) };
+
+    const obscuredFocusBtn = doc.createElement('button');
+    obscuredFocusBtn.rect = { top: 8, left: 10, right: 110, bottom: 52, width: 100, height: 44, x: 10, y: 8, toJSON: () => ({}) };
+
+    doc.body.append(badTab, smallBtn, dragWidget, stickyBar, obscuredFocusBtn);
+    obscuredFocusBtn.focus();
+
     const findings = runDevOverlayAudit(doc as unknown as ParentNode, doc as unknown as Document);
     expect(findings.some((f) => f.rule === 'V01' && f.code === A11Y_RULE_CODES.V01)).toBe(true);
     expect(findings.some((f) => f.rule === 'V08' && f.code === A11Y_RULE_CODES.V08)).toBe(true);
     expect(findings.some((f) => f.rule === 'V04' && f.code === A11Y_RULE_CODES.V04)).toBe(true);
+    expect(findings.some((f) => f.rule === 'V06' && f.code === A11Y_RULE_CODES.V06)).toBe(true);
 
     expect(badTab.getAttribute('data-a11y-code')).toBe(A11Y_RULE_CODES.V01);
     expect(smallBtn.getAttribute('data-a11y-code')).toBe(A11Y_RULE_CODES.V08);
     expect(dragOnly.getAttribute('data-a11y-code')).toBe(A11Y_RULE_CODES.V04);
+    expect(obscuredFocusBtn.getAttribute('data-a11y-code')).toBe(A11Y_RULE_CODES.V06);
 
     clearDevOverlay(doc as unknown as ParentNode);
     expect(badTab.hasAttribute('data-a11y-code')).toBe(false);
@@ -1196,5 +1224,75 @@ waivers:
 
     await restored.lock();
     await session.lock();
+  }, 60_000);
+
+  it('Phase E regressions: out-of-order dialog close, native close event, hidden-ancestor restore, menu roving, slash sanitization, and strict waivers', async () => {
+    const doc = new FakeDocument();
+    const bgMain = doc.createElement('main');
+    const hiddenWrap = doc.createElement('div');
+    hiddenWrap.setAttribute('hidden', '');
+    const trig1 = doc.createElement('button');
+    const trig2 = doc.createElement('button');
+    hiddenWrap.append(trig1);
+    bgMain.append(hiddenWrap, trig2);
+    doc.body.append(bgMain);
+
+    trig2.focus();
+    const outerP = openDialog({ title: 'Outer', doc: doc as unknown as Document, trigger: trig1 as unknown as HTMLElement });
+    const outerDlg = doc.body.querySelector('dialog')!;
+    const innerP = openDialog({ title: 'Inner', doc: doc as unknown as Document, trigger: trig2 as unknown as HTMLElement });
+    const dialogs = doc.body.querySelectorAll('dialog');
+    const innerDlg = dialogs[1]!;
+
+    // Out-of-order close of non-top (outer) dialog must not un-inert background or steal focus from inner dialog
+    outerDlg.close();
+    expect(await outerP).toEqual({ confirmed: false, reason: 'programmatic' });
+    expect(getOpenDialogCount()).toBe(1);
+    expect(bgMain.inert).toBe(true);
+    expect(innerDlg.contains(doc.activeElement)).toBe(true);
+
+    // Native close on inner dialog settles and restores focus to trig2
+    innerDlg.close();
+    expect(await innerP).toEqual({ confirmed: false, reason: 'programmatic' });
+    expect(getOpenDialogCount()).toBe(0);
+    expect(bgMain.inert).toBe(false);
+    expect(doc.activeElement).toBe(trig2);
+
+    // Hidden-ancestor trigger fallback skips hidden/inert ancestors and falls back cleanly
+    trig1.focus();
+    const hiddenResP = openDialog({ title: 'Hidden trig', doc: doc as unknown as Document, trigger: trig1 as unknown as HTMLElement });
+    closeTopDialog('cancel');
+    await hiddenResP;
+    expect(hiddenWrap.contains(doc.activeElement)).toBe(false);
+
+    // Roving menu selects [role="menuitem"] without touching <li>
+    const menu = doc.createElement('ul');
+    const li1 = doc.createElement('li');
+    const mi1 = doc.createElement('button'); mi1.setAttribute('role', 'menuitem');
+    const li2 = doc.createElement('li');
+    const mi2 = doc.createElement('button'); mi2.setAttribute('role', 'menuitem');
+    li1.append(mi1); li2.append(mi2);
+    menu.append(li1, li2);
+    const rovingMenu = createRovingList({ container: menu as unknown as HTMLElement, role: 'menu' });
+    expect(mi1.getAttribute('tabindex')).toBe('0');
+    expect(mi2.getAttribute('tabindex')).toBe('-1');
+    expect(li1.hasAttribute('tabindex')).toBe(false);
+    rovingMenu.destroy();
+
+    // Sanitization handles slash-delimited attributes and unclosed/whitespace </script>
+    const dirty = '<input/autofocus><div/onclick=steal()>ok</div><script>x()</script ><script>unclosed';
+    const clean = stripUnsafeFocusAttributes(dirty);
+    expect(clean).not.toMatch(/autofocus|onclick|<script/i);
+
+    // Waiver schema rejects > 90 days, multi-target, missing owner
+    const over90 = validateWaiver({
+      rule: 'V02',
+      target: { component: 'X' },
+      reason: 'wait',
+      owner: 'team',
+      created: '2026-01-01',
+      expires: '2026-06-01',
+    });
+    expect(over90.length).toBeGreaterThan(0);
   });
 });

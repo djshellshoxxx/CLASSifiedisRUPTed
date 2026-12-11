@@ -13,6 +13,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./policy/goods": "./src/policy/goods/index.ts",
-    "./policy/prohibited": "./src/policy/prohibited/index.ts"
+    "./policy/prohibited": "./src/policy/prohibited/index.ts",
+    "./policy/jurisdictions": "./src/policy/jurisdictions/index.ts"
   }
 }

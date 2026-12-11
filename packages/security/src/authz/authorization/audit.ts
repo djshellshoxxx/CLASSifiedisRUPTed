@@ -81,6 +81,16 @@ export const auditLegalHoldRepo = defineRepo({
   },
 });
 
+export const auditTailRepo = defineRepo({
+  type: 'security.audit_tail',
+  schema: z.strictObject({
+    id: z.literal('tail'),
+    seq: z.int().min(1),
+    entryHash: z.string().regex(/^[0-9a-f]{64}$/),
+  }),
+  indexes: {},
+});
+
 export type PepperInput = Secret | Uint8Array | string;
 
 function revealPepperBytes(pepper: PepperInput): Uint8Array {
@@ -109,6 +119,16 @@ export function computeActorKey(
 
 export function hashIdempotencyKey(idempotencyKey: string): string {
   return bytesToHex(nobleSha256(TEXT_ENCODER.encode(idempotencyKey)));
+}
+
+export function hashScopedIdempotencyKey(
+  actorKey: string,
+  capability: string,
+  idempotencyKey: string,
+): string {
+  return bytesToHex(
+    nobleSha256(TEXT_ENCODER.encode(JSON.stringify([actorKey, capability, idempotencyKey]))),
+  );
 }
 
 function jsonStrOrNull(v: string | undefined): string {
@@ -191,6 +211,7 @@ export interface VerifyChainResult {
 export interface VerifyChainOptions {
   readonly seqFrom?: number;
   readonly seqTo?: number;
+  readonly expectedFirstSeq?: number;
   readonly expectedPrevHash?: string;
   readonly anchors?: readonly AuditAnchor[];
   readonly verifyAnchorSignatures?: boolean | 'auto';
@@ -205,27 +226,51 @@ export function verifyAuditChain(
   options: VerifyChainOptions = {},
 ): VerifyChainResult {
   let prevHash = options.expectedPrevHash ?? AUDIT_GENESIS_PREV_HASH;
-  let expectedSeq: number | undefined = options.seqFrom;
+  let expectedSeq: number | undefined = options.expectedFirstSeq ?? options.seqFrom;
   let verifiedCount = 0;
   let firstSeq: number | undefined;
   let lastSeq: number | undefined;
   let headHash: string | undefined;
+  let skippedPrevSeq: number | undefined;
+  let skippedPrevHash: string | undefined;
   const hashBySeq = new Map<number, string>();
   const shouldTrackHashesForAnchors = Boolean(options.anchors && options.anchors.length > 0);
+  const reqFirstSeq = options.expectedFirstSeq ?? options.seqFrom ?? 1;
 
   for (const entry of entries) {
-    if (options.seqFrom !== undefined && entry.seq < options.seqFrom) continue;
+    if (options.seqFrom !== undefined && entry.seq < options.seqFrom) {
+      skippedPrevSeq = entry.seq;
+      skippedPrevHash = entry.entryHash;
+      continue;
+    }
     if (options.seqTo !== undefined && entry.seq > options.seqTo) break;
 
     if (firstSeq === undefined) {
       firstSeq = entry.seq;
-      if (expectedSeq === undefined) {
-        expectedSeq = entry.seq;
+      if (entry.seq !== reqFirstSeq) {
+        options.logger?.error('audit.chain.broken', { breakAtSeq: reqFirstSeq, actualSeq: entry.seq, reason: 'prefix_truncated' });
+        return {
+          status: 'broken',
+          verifiedCount: 0,
+          breakAtSeq: reqFirstSeq,
+          reason: 'prefix_truncated',
+        };
       }
-      if (entry.seq === 1 && options.expectedPrevHash === undefined) {
+      expectedSeq = reqFirstSeq;
+      if (options.expectedPrevHash !== undefined) {
+        prevHash = options.expectedPrevHash;
+      } else if (reqFirstSeq === 1) {
         prevHash = AUDIT_GENESIS_PREV_HASH;
-      } else if (options.expectedPrevHash === undefined && entry.seq > 1) {
-        prevHash = entry.prevHash;
+      } else if (skippedPrevSeq === reqFirstSeq - 1 && skippedPrevHash !== undefined) {
+        prevHash = skippedPrevHash;
+      } else {
+        options.logger?.error('audit.chain.broken', { breakAtSeq: reqFirstSeq, reason: 'prefix_truncated' });
+        return {
+          status: 'broken',
+          verifiedCount: 0,
+          breakAtSeq: reqFirstSeq,
+          reason: 'prefix_truncated',
+        };
       }
     }
 
@@ -304,11 +349,25 @@ export function verifyAuditChain(
       if (prevAnchorRoot !== undefined && anchor.prevAnchorHash !== prevAnchorRoot) {
         return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_chain_mismatch' };
       }
-      if (lastSeq !== undefined && anchor.seqTo > lastSeq) {
+      if (firstSeq === undefined || firstSeq > anchor.seqFrom) {
+        return {
+          status: 'broken',
+          verifiedCount,
+          ...(firstSeq !== undefined ? { seqFrom: firstSeq } : {}),
+          ...(lastSeq !== undefined ? { seqTo: lastSeq } : {}),
+          ...(headHash !== undefined ? { headHash } : {}),
+          breakAtSeq: anchor.seqFrom,
+          reason: 'prefix_truncated',
+        };
+      }
+      if (lastSeq === undefined || anchor.seqTo > lastSeq) {
         return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'tail_truncated_before_anchor' };
       }
       const rootAtSeqTo = hashBySeq.get(anchor.seqTo);
-      if (rootAtSeqTo !== undefined && rootAtSeqTo !== anchor.rootHash) {
+      if (rootAtSeqTo === undefined) {
+        return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_entry_missing' };
+      }
+      if (rootAtSeqTo !== anchor.rootHash) {
         return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_root_mismatch' };
       }
       const shouldVerifySig =
@@ -482,19 +541,29 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
 
   const actorKeyFor = (identifier: string): string => computeActorKey(options.pepper, identifier);
 
-  const readLatestEntry = (scope: ReadScope): Result<AuditEntry | undefined, AppError> => {
+  const readLatestEntry = (
+    scope: ReadScope,
+  ): Result<{ readonly seq: number; readonly entryHash: string } | undefined, AppError> => {
+    const tailRec = scope.repo(auditTailRepo).get('tail');
+    if (tailRec) {
+      return ok({ seq: tailRec.data.seq, entryHash: tailRec.data.entryHash });
+    }
     const page = scope.repo(auditEntryRepo).query({
       orderBy: 'seq',
       dir: 'desc',
       limit: 1,
     });
     if (!page.ok) return page;
-    return ok(page.value.items[0]?.data);
+    const latest = page.value.items[0]?.data;
+    return ok(latest ? { seq: latest.seq, entryHash: latest.entryHash } : undefined);
   };
 
   const appendEntry: AuditService['appendEntry'] = (tx, input) => {
     const repo = tx.repo(auditEntryRepo);
-    const idempotencyKeyHash = input.idempotencyKey ? hashIdempotencyKey(input.idempotencyKey) : undefined;
+    const actorKey = input.actorKey ?? actorKeyFor(input.actorIdentifier ?? 'anonymous');
+    const idempotencyKeyHash = input.idempotencyKey
+      ? hashScopedIdempotencyKey(actorKey, input.capability, input.idempotencyKey)
+      : undefined;
 
     if (idempotencyKeyHash) {
       const existing = repo.query({
@@ -507,13 +576,22 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
       }
     }
 
-    const tailRes = readLatestEntry(tx);
-    if (!tailRes.ok) return tailRes;
-    const tail = tailRes.value;
-    const seq = tail ? tail.seq + 1 : 1;
-    const prevHash = tail ? tail.entryHash : AUDIT_GENESIS_PREV_HASH;
+    const tailRepo = tx.repo(auditTailRepo);
+    const tailRec = tailRepo.get('tail');
+    let seq: number;
+    let prevHash: string;
+    let tailRev = 0;
+    if (tailRec) {
+      seq = tailRec.data.seq + 1;
+      prevHash = tailRec.data.entryHash;
+      tailRev = tailRec.revision;
+    } else {
+      const fallback = readLatestEntry(tx);
+      if (!fallback.ok) return fallback;
+      seq = fallback.value ? fallback.value.seq + 1 : 1;
+      prevHash = fallback.value ? fallback.value.entryHash : AUDIT_GENESIS_PREV_HASH;
+    }
     const nowIso = clock.iso();
-    const actorKey = input.actorKey ?? actorKeyFor(input.actorIdentifier ?? 'anonymous');
 
     const base: Omit<AuditEntry, 'entryHash'> = {
       id: input.id ?? `aud_${seq}_${nextId()}`,
@@ -537,6 +615,8 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
     const fullEntry: AuditEntry = { ...base, entryHash };
     const putRes = repo.put(fullEntry.id, fullEntry, { expectedRevision: 0 });
     if (!putRes.ok) return putRes;
+    const putTail = tailRepo.put('tail', { id: 'tail', seq, entryHash }, { expectedRevision: tailRev });
+    if (!putTail.ok) return putTail;
 
     entryCounter?.inc({ outcome: input.outcome });
     entriesSinceAnchorGauge?.inc();
@@ -804,6 +884,10 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
       }
     }
 
+    if (verifyOpts.seqFrom !== undefined && anchors) {
+      anchors = anchors.filter((a) => a.seqFrom >= verifyOpts.seqFrom!);
+    }
+
     return ok(
       verifyAuditChain(entries, {
         ...(verifyOpts.seqFrom !== undefined ? { seqFrom: verifyOpts.seqFrom } : {}),
@@ -842,27 +926,57 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
     if (!Number.isFinite(days) || days < 1) {
       return err(appError('VALIDATION_FAILED', { fields: [{ path: 'retentionDays', code: 'OUT_OF_RANGE' }] }));
     }
-    const holdsPage = tx.repo(auditLegalHoldRepo).query({ limit: 500 });
-    if (!holdsPage.ok) return holdsPage;
-    const heldActorKeys = new Set(holdsPage.value.items.map((r) => r.data.actorKey));
+
+    const heldActorKeys = new Set<string>();
+    let holdCursor: string | undefined;
+    while (true) {
+      const holdsPage = tx.repo(auditLegalHoldRepo).query({ cursor: holdCursor, limit: 500 });
+      if (!holdsPage.ok) return holdsPage;
+      for (const r of holdsPage.value.items) {
+        heldActorKeys.add(r.data.actorKey);
+      }
+      if (!holdsPage.value.nextCursor) break;
+      holdCursor = holdsPage.value.nextCursor;
+    }
 
     const cutoffMs = clock.now() - days * 86_400_000;
     const repo = tx.repo(auditEntryRepo);
-    const page = repo.query({ orderBy: 'seq', dir: 'asc', limit: 500 });
-    if (!page.ok) return page;
-    let purgedCount = 0;
+    const toRemove: Array<{ readonly id: string; readonly revision: number; readonly seq: number }> = [];
     let skippedLegalHold = false;
-    for (const rec of page.value.items) {
-      if (heldActorKeys.has(rec.data.actorKey)) {
-        skippedLegalHold = true;
-        continue;
+    let entryCursor: string | undefined;
+
+    while (true) {
+      const page = repo.query({ orderBy: 'seq', dir: 'asc', cursor: entryCursor, limit: 500 });
+      if (!page.ok) return page;
+      for (const rec of page.value.items) {
+        if (heldActorKeys.has(rec.data.actorKey)) {
+          skippedLegalHold = true;
+          continue;
+        }
+        if (Date.parse(rec.data.occurredAt) < cutoffMs) {
+          toRemove.push({ id: rec.id, revision: rec.revision, seq: rec.data.seq });
+        }
       }
-      if (Date.parse(rec.data.occurredAt) < cutoffMs) {
-        const rmRes = repo.remove(rec.id, { expectedRevision: rec.revision });
-        if (!rmRes.ok) return rmRes;
-        purgedCount += 1;
+      if (!page.value.nextCursor) break;
+      entryCursor = page.value.nextCursor;
+    }
+
+    let purgedCount = 0;
+    for (const item of toRemove) {
+      const rmRes = repo.remove(item.id, { expectedRevision: item.revision });
+      if (!rmRes.ok) return rmRes;
+      purgedCount += 1;
+    }
+
+    if (purgedCount > 0) {
+      const tailRepo = tx.repo(auditTailRepo);
+      const tailRec = tailRepo.get('tail');
+      if (tailRec && toRemove.some((item) => item.seq === tailRec.data.seq)) {
+        const rmTail = tailRepo.remove('tail', { expectedRevision: tailRec.revision });
+        if (!rmTail.ok) return rmTail;
       }
     }
+
     return ok({ purgedCount, skippedLegalHold });
   };
 
@@ -878,6 +992,12 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
         if (!rm.ok) return rm;
         erasedCount += 1;
       }
+    }
+    const tailRepo = tx.repo(auditTailRepo);
+    const tailRec = tailRepo.get('tail');
+    if (tailRec) {
+      const rmTail = tailRepo.remove('tail', { expectedRevision: tailRec.revision });
+      if (!rmTail.ok) return rmTail;
     }
     return ok({ erasedCount });
   };

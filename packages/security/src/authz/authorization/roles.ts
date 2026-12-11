@@ -26,9 +26,11 @@ import {
   ed25519VerifyStrict,
   encodeBase64url,
   publicKeyFromDid,
+  sha256,
 } from '../../cryptography/index.ts';
+import { z } from '@classrup/kernel';
 import { bytesToHex } from '../secrets/index.ts';
-import { hashIdempotencyKey, type AuditService } from './audit.ts';
+import { hashIdempotencyKey, hashScopedIdempotencyKey, type AuditService } from './audit.ts';
 import { securityAuthorizationErrors } from './errors.ts';
 import {
   APPROVAL_TTL_MS,
@@ -77,6 +79,15 @@ export const keyStatusRepo = defineRepo({
   },
 });
 
+export const roleIdempotencyRepo = defineRepo({
+  type: 'security.role_idempotency',
+  schema: z.strictObject({
+    id: z.string().min(1),
+    assignmentId: z.string().min(1),
+  }),
+  indexes: {},
+});
+
 export interface RoleRevokedEventPayload {
   readonly assignmentId: string;
   readonly subjectDid: string;
@@ -86,6 +97,7 @@ export interface RoleRevokedEventPayload {
   readonly revokedAt: string;
   readonly lastAdmin: boolean;
   readonly lastOperator: boolean;
+  readonly statementCid?: string;
 }
 
 export interface RoleAssignedEventPayload {
@@ -97,6 +109,7 @@ export interface RoleAssignedEventPayload {
   readonly breakGlass: boolean;
   readonly grantedAt: string;
   readonly expiresAt?: string;
+  readonly statementCid?: string;
 }
 
 export function computeRoleStatementSigningBytes(
@@ -235,6 +248,11 @@ export interface RoleServiceOptions {
   readonly isKnownTenant?: (tenantId: string) => boolean;
   /** Optional external KeyStatusPort for checking device key ownership & status. */
   readonly externalKeyStatusPort?: KeyStatusPort;
+  /** Optional relay signer generating classrup.security.role_statement/v1 statement CIDs on grants/revokes. */
+  readonly statementSigner?: {
+    readonly signerDid: string;
+    readonly privateKey: Uint8Array;
+  };
 }
 
 export interface RoleCommandResult<T> {
@@ -273,7 +291,16 @@ export interface RoleService {
   ): Result<KeyStatusRecord, AppError>;
   exportAssignments(scope: ReadScope): Result<readonly RoleAssignment[], AppError>;
   importAssignments(tx: WriteScope, entries: readonly unknown[]): Result<{ readonly importedCount: number }, AppError>;
-  createRoleResolverPort(storage: Storage, tenantId?: string): RoleResolverPort;
+  createRoleResolverPort(
+    storage: Storage,
+    tenantId?: string,
+  ): RoleResolverPort & {
+    roleWithScopeFor(
+      subjectDid: string,
+      tenantScope: string,
+      atMs?: number,
+    ): Promise<{ readonly role: Role; readonly tenantScope: string } | null>;
+  };
   createKeyStatusPort(storage: Storage, tenantId?: string): KeyStatusPort;
   readonly bootstrapPort: RoleBootstrapPort;
 }
@@ -430,12 +457,114 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
     return ok({ tenantScope: scopeNorm, expiresAt: resolvedExpiresAt });
   };
 
-  const assignRole: RoleService['assignRole'] = async (tx, actor, input) => {
-    const nowIso = clock.iso();
+  const LIVE_STATUSES = new Set<RoleAssignmentStatus>(['active', 'pending_approval', 'imported_inactive']);
+
+  const requireRelayAdminInTx = (scope: ReadScope, actor: Actor): Result<string, AppError> => {
     const actorId = actorDidOf(actor);
+    if (!actorId) {
+      return err(appError('UNAUTHENTICATED'));
+    }
+    const actorRoleRes = resolveHighestRole(scope, actorId, 'relay');
+    if (!actorRoleRes.ok) return actorRoleRes;
+    if (actorRoleRes.value !== 'admin') {
+      return err(appError('FORBIDDEN', { params: { reason: 'admin_role_required' } }));
+    }
+    return ok(actorId);
+  };
+
+  const hasDuplicateLiveRole = (
+    scope: ReadScope,
+    tenantScope: string,
+    subjectDid: string,
+    role: Role,
+  ): Result<boolean, AppError> => {
+    const normScope = normalizeTenantScope(tenantScope);
+    let cursor: string | undefined;
+    while (true) {
+      const page = scope.repo(roleAssignmentRepo).query({
+        where: { subjectDid },
+        cursor,
+        limit: 200,
+      });
+      if (!page.ok) return page;
+      for (const rec of page.value.items) {
+        const a = rec.data;
+        if (a.role === role && normalizeTenantScope(a.tenantScope) === normScope && LIVE_STATUSES.has(a.status)) {
+          return ok(true);
+        }
+      }
+      if (!page.value.nextCursor) break;
+      cursor = page.value.nextCursor;
+    }
+    return ok(false);
+  };
+
+  const checkRoleIdempotency = (
+    scope: ReadScope,
+    actorId: string,
+    capability: string,
+    idempotencyKey: string | undefined,
+  ): Result<RoleAssignment | undefined, AppError> => {
+    if (!idempotencyKey) return ok(undefined);
+    const marker = `idem:${hashScopedIdempotencyKey(actorId, capability, idempotencyKey)}`;
+    const idemRec = scope.repo(roleIdempotencyRepo).get(marker);
+    if (!idemRec) return ok(undefined);
+    const rec = scope.repo(roleAssignmentRepo).get(idemRec.data.assignmentId);
+    return ok(rec?.data);
+  };
+
+  const recordRoleIdempotency = (
+    tx: WriteScope,
+    actorId: string,
+    capability: string,
+    idempotencyKey: string | undefined,
+    assignmentId: string,
+  ): Result<void, AppError> => {
+    if (!idempotencyKey) return ok(undefined);
+    const marker = `idem:${hashScopedIdempotencyKey(actorId, capability, idempotencyKey)}`;
+    const put = tx.repo(roleIdempotencyRepo).put(marker, { id: marker, assignmentId }, { expectedRevision: 0 });
+    return put.ok ? ok(undefined) : put;
+  };
+
+  const signRoleStatementAttachment = (params: {
+    readonly statementType: 'grant' | 'revoke';
+    readonly assignmentId: string;
+    readonly subjectDid: string;
+    readonly tenantScope: string;
+    readonly role: Role;
+    readonly issuedAt: string;
+    readonly expiresAt?: string;
+    readonly approvedBy?: string;
+    readonly reason?: string;
+  }): string | undefined => {
+    if (!options.statementSigner) return undefined;
+    const stmt = signRoleStatement(
+      {
+        schema: 'classrup.security.role_statement/v1',
+        id: `stmt_${params.assignmentId}_${params.statementType}`,
+        statementType: params.statementType,
+        issuerDid: options.statementSigner.signerDid,
+        subjectDid: params.subjectDid,
+        tenantScope: params.tenantScope,
+        role: params.role,
+        issuedAt: params.issuedAt,
+        ...(params.expiresAt !== undefined ? { expiresAt: params.expiresAt } : {}),
+        ...(params.approvedBy !== undefined ? { approvedBy: params.approvedBy } : {}),
+        ...(params.reason !== undefined ? { reason: params.reason } : {}),
+      },
+      options.statementSigner.privateKey,
+    );
+    return `sha256-${bytesToHex(sha256(canonicalizeBytes(stmt))).slice(0, 32)}`;
+  };
+
+  const assignRole: RoleService['assignRole'] = async (tx, actor, input) => {
+    const adminCheck = requireRelayAdminInTx(tx, actor);
+    if (!adminCheck.ok) return adminCheck;
+    const actorId = adminCheck.value;
+    const nowIso = clock.iso();
 
     // V04: self-grant forbidden
-    if (actorId && actorId === input.subjectDid) {
+    if (actorId === input.subjectDid) {
       return err(appError('FORBIDDEN', { params: { reason: 'self_grant_forbidden' } }));
     }
 
@@ -473,7 +602,7 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
       }
       if (
         input.approvalSignature.approverDid === input.subjectDid ||
-        (actorId && input.approvalSignature.approverDid === actorId)
+        input.approvalSignature.approverDid === actorId
       ) {
         return err(securityAuthorizationErrors.make('SECURITY_APPROVAL_REQUIRED', { params: { reason: 'two_person_rule_violation' } }));
       }
@@ -484,21 +613,35 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
       }
     }
 
-    const repo = tx.repo(roleAssignmentRepo);
-    if (input.idempotencyKey) {
-      const stmtMarker = `idem:${hashIdempotencyKey(input.idempotencyKey)}`;
-      const existing = repo.query({
-        where: { subjectDid: input.subjectDid, tenantScope },
-        limit: 50,
-      });
-      if (!existing.ok) return existing;
-      const dup = existing.value.items.find((r) => r.data.statementId === stmtMarker);
-      if (dup) {
-        return ok({ data: dup.data, assignedEvents: [], revokedEvents: [] });
-      }
+    const idemRes = checkRoleIdempotency(tx, actorId, 'security.roleassignment.assign', input.idempotencyKey);
+    if (!idemRes.ok) return idemRes;
+    if (idemRes.value) {
+      return ok({ data: idemRes.value, assignedEvents: [], revokedEvents: [] });
     }
 
+    const dupLiveRes = hasDuplicateLiveRole(tx, tenantScope, input.subjectDid, input.role);
+    if (!dupLiveRes.ok) return dupLiveRes;
+    if (dupLiveRes.value) {
+      return err(
+        appError('CONFLICT_STATE', {
+          params: { reason: 'duplicate_live_role', tenantScope, subjectDid: input.subjectDid, role: input.role },
+        }),
+      );
+    }
+
+    const repo = tx.repo(roleAssignmentRepo);
     const id = `ra_${nextId()}`;
+    const statementCid = signRoleStatementAttachment({
+      statementType: 'grant',
+      assignmentId: id,
+      subjectDid: input.subjectDid,
+      tenantScope,
+      role: input.role,
+      issuedAt: nowIso,
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+      ...(input.approvalSignature ? { approvedBy: input.approvalSignature.approverDid } : {}),
+    });
+
     const assignment: RoleAssignment = {
       id,
       tenantScope,
@@ -514,7 +657,11 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
             approvalStatementCid: input.approvalSignature.id,
           }
         : {}),
-      ...(input.idempotencyKey ? { statementId: `idem:${hashIdempotencyKey(input.idempotencyKey)}` } : {}),
+      ...(statementCid !== undefined
+        ? { statementId: statementCid }
+        : input.idempotencyKey
+          ? { statementId: `idem:${hashIdempotencyKey(input.idempotencyKey)}` }
+          : {}),
       via: 'assign',
       breakGlass: false,
     };
@@ -522,8 +669,11 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
     const putRes = repo.put(id, assignment, { expectedRevision: 0 });
     if (!putRes.ok) return putRes;
 
+    const recIdem = recordRoleIdempotency(tx, actorId, 'security.roleassignment.assign', input.idempotencyKey, id);
+    if (!recIdem.ok) return recIdem;
+
     const auditRes = audit.appendEntry(tx, {
-      actorIdentifier: actorId ?? 'system',
+      actorIdentifier: actorId,
       capability: 'security.roleassignment.assign',
       resourceType: 'RoleAssignment',
       resourceId: id,
@@ -546,6 +696,7 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
           breakGlass: false,
           grantedAt: nowIso,
           ...(expiresAt !== undefined ? { expiresAt } : {}),
+          ...(statementCid !== undefined ? { statementCid } : {}),
         },
       ],
       revokedEvents: [],
@@ -553,8 +704,11 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
   };
 
   const proposeRole: RoleService['proposeRole'] = async (tx, actor, input) => {
-    const proposerDid = actorDidOf(actor);
-    if (proposerDid && proposerDid === input.subjectDid) {
+    const adminCheck = requireRelayAdminInTx(tx, actor);
+    if (!adminCheck.ok) return adminCheck;
+    const proposerDid = adminCheck.value;
+
+    if (proposerDid === input.subjectDid) {
       return err(appError('FORBIDDEN', { params: { reason: 'self_grant_forbidden' } }));
     }
     if (input.role !== 'admin') {
@@ -575,17 +729,20 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
     const nowIso = clock.iso();
     const repo = tx.repo(roleAssignmentRepo);
 
-    if (input.idempotencyKey) {
-      const stmtMarker = `idem:${hashIdempotencyKey(input.idempotencyKey)}`;
-      const existing = repo.query({
-        where: { subjectDid: input.subjectDid, tenantScope },
-        limit: 50,
-      });
-      if (!existing.ok) return existing;
-      const dup = existing.value.items.find((r) => r.data.statementId === stmtMarker);
-      if (dup) {
-        return ok({ data: dup.data, assignedEvents: [], revokedEvents: [] });
-      }
+    const idemRes = checkRoleIdempotency(tx, proposerDid, 'security.roleassignment.propose', input.idempotencyKey);
+    if (!idemRes.ok) return idemRes;
+    if (idemRes.value) {
+      return ok({ data: idemRes.value, assignedEvents: [], revokedEvents: [] });
+    }
+
+    const dupLiveRes = hasDuplicateLiveRole(tx, tenantScope, input.subjectDid, 'admin');
+    if (!dupLiveRes.ok) return dupLiveRes;
+    if (dupLiveRes.value) {
+      return err(
+        appError('CONFLICT_STATE', {
+          params: { reason: 'duplicate_live_role', tenantScope, subjectDid: input.subjectDid, role: 'admin' },
+        }),
+      );
     }
 
     const adminCountRes = countActiveRole(tx, 'admin', tenantScope);
@@ -593,6 +750,16 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
     const immediateActivate = adminCountRes.value === 1;
     const id = `ra_${nextId()}`;
     const approvalDeadline = immediateActivate ? undefined : new Date(nowMs + APPROVAL_TTL_MS).toISOString();
+    const statementCid = immediateActivate
+      ? signRoleStatementAttachment({
+          statementType: 'grant',
+          assignmentId: id,
+          subjectDid: input.subjectDid,
+          tenantScope,
+          role: 'admin',
+          issuedAt: nowIso,
+        })
+      : undefined;
 
     const assignment: RoleAssignment = {
       id,
@@ -601,10 +768,14 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
       role: 'admin',
       status: immediateActivate ? 'active' : 'pending_approval',
       grantedAt: nowIso,
-      proposedBy: proposerDid ?? 'did:key:zUnknownProposer',
+      proposedBy: proposerDid,
       proposedAt: nowIso,
       ...(approvalDeadline !== undefined ? { approvalDeadline } : {}),
-      ...(input.idempotencyKey ? { statementId: `idem:${hashIdempotencyKey(input.idempotencyKey)}` } : {}),
+      ...(statementCid !== undefined
+        ? { statementId: statementCid }
+        : input.idempotencyKey
+          ? { statementId: `idem:${hashIdempotencyKey(input.idempotencyKey)}` }
+          : {}),
       via: 'propose',
       breakGlass: false,
     };
@@ -612,8 +783,11 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
     const putRes = repo.put(id, assignment, { expectedRevision: 0 });
     if (!putRes.ok) return putRes;
 
+    const recIdem = recordRoleIdempotency(tx, proposerDid, 'security.roleassignment.propose', input.idempotencyKey, id);
+    if (!recIdem.ok) return recIdem;
+
     const auditRes = audit.appendEntry(tx, {
-      actorIdentifier: proposerDid ?? 'system',
+      actorIdentifier: proposerDid,
       capability: 'security.roleassignment.propose',
       resourceType: 'RoleAssignment',
       resourceId: id,
@@ -639,6 +813,7 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
               via: 'propose',
               breakGlass: false,
               grantedAt: nowIso,
+              ...(statementCid !== undefined ? { statementCid } : {}),
             },
           ]
         : [],
@@ -647,6 +822,10 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
   };
 
   const approveRole: RoleService['approveRole'] = async (tx, actor, input) => {
+    const adminCheck = requireRelayAdminInTx(tx, actor);
+    if (!adminCheck.ok) return adminCheck;
+    const approverDid = adminCheck.value;
+
     const repo = tx.repo(roleAssignmentRepo);
     const got = repo.get(input.assignmentId);
     if (!got) {
@@ -669,11 +848,6 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
       return err(appError('EXPIRED', { params: { reason: 'approval_expired' } }));
     }
 
-    const approverDid = actorDidOf(actor);
-    if (!approverDid) {
-      return err(appError('UNAUTHENTICATED'));
-    }
-
     // Two-person invariant: approver must differ from proposer AND subject.
     if (approverDid === existing.proposedBy || approverDid === existing.subjectDid) {
       return err(
@@ -683,27 +857,44 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
       );
     }
 
-    if (input.approvalSignature) {
-      if (
-        input.approvalSignature.approverDid !== approverDid ||
-        input.approvalSignature.approverDid === existing.proposedBy ||
-        !verifyRoleApprovalSignature(input.approvalSignature, {
-          assignmentId: existing.id,
-          subjectDid: existing.subjectDid,
-          tenantScope: existing.tenantScope,
-          role: existing.role,
-        })
-      ) {
-        return err(securityAuthorizationErrors.make('SECURITY_APPROVAL_REQUIRED', { params: { reason: 'invalid_approval_signature' } }));
-      }
+    if (!input.approvalSignature) {
+      return err(
+        securityAuthorizationErrors.make('SECURITY_APPROVAL_REQUIRED', {
+          params: { reason: 'signed_approval_required', assignmentId: existing.id },
+        }),
+      );
     }
+
+    if (
+      input.approvalSignature.approverDid !== approverDid ||
+      input.approvalSignature.approverDid === existing.proposedBy ||
+      !verifyRoleApprovalSignature(input.approvalSignature, {
+        assignmentId: existing.id,
+        subjectDid: existing.subjectDid,
+        tenantScope: existing.tenantScope,
+        role: existing.role,
+      })
+    ) {
+      return err(securityAuthorizationErrors.make('SECURITY_APPROVAL_REQUIRED', { params: { reason: 'invalid_approval_signature' } }));
+    }
+
+    const statementCid = signRoleStatementAttachment({
+      statementType: 'grant',
+      assignmentId: existing.id,
+      subjectDid: existing.subjectDid,
+      tenantScope: existing.tenantScope,
+      role: existing.role,
+      issuedAt: nowIso,
+      approvedBy: approverDid,
+    });
 
     const updated: RoleAssignment = {
       ...existing,
       status: 'active',
       approvedBy: approverDid,
       approvedAt: nowIso,
-      ...(input.approvalSignature ? { approvalStatementCid: input.approvalSignature.id } : {}),
+      approvalStatementCid: input.approvalSignature.id,
+      ...(statementCid !== undefined ? { statementId: statementCid } : {}),
       via: 'approve',
     };
     const putRes = repo.put(existing.id, updated, { expectedRevision: got.revision });
@@ -728,6 +919,7 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
           subjectDid: existing.subjectDid,
           tenantScope: existing.tenantScope,
           role: existing.role,
+          ...(statementCid !== undefined ? { statementCid } : {}),
           via: 'approve',
           breakGlass: false,
           grantedAt: nowIso,
@@ -782,11 +974,23 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
       return err(appError('FORBIDDEN', { params: { reason: 'invalid_approval_signature' } }));
     }
 
+    const statementCid = signRoleStatementAttachment({
+      statementType: 'grant',
+      assignmentId: existing.id,
+      subjectDid: existing.subjectDid,
+      tenantScope: existing.tenantScope,
+      role: existing.role,
+      issuedAt: nowIso,
+      ...(existing.expiresAt !== undefined ? { expiresAt: existing.expiresAt } : {}),
+      approvedBy: approverDid,
+    });
+
     const updated: RoleAssignment = {
       ...existing,
       status: 'active',
       approvedBy: approverDid,
       approvedAt: nowIso,
+      ...(statementCid !== undefined ? { statementId: statementCid } : {}),
     };
     const putRes = repo.put(existing.id, updated, { expectedRevision: got.revision });
     if (!putRes.ok) return putRes;
@@ -814,6 +1018,7 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
           breakGlass: false,
           grantedAt: nowIso,
           ...(updated.expiresAt !== undefined ? { expiresAt: updated.expiresAt } : {}),
+          ...(statementCid !== undefined ? { statementCid } : {}),
         },
       ],
       revokedEvents: [],
@@ -1022,6 +1227,10 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
   };
 
   const revokeRole: RoleService['revokeRole'] = async (tx, actor, input) => {
+    const adminCheck = requireRelayAdminInTx(tx, actor);
+    if (!adminCheck.ok) return adminCheck;
+    const actorId = adminCheck.value;
+
     const repo = tx.repo(roleAssignmentRepo);
     const got = repo.get(input.assignmentId);
     if (!got) {
@@ -1067,13 +1276,22 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
     }
 
     const nowIso = clock.iso();
-    const actorId = actorDidOf(actor) ?? 'system';
+    const statementCid = signRoleStatementAttachment({
+      statementType: 'revoke',
+      assignmentId: existing.id,
+      subjectDid: existing.subjectDid,
+      tenantScope: existing.tenantScope,
+      role: existing.role,
+      issuedAt: nowIso,
+      reason: input.reason,
+    });
     const updated: RoleAssignment = {
       ...existing,
       status: 'revoked',
       revokedAt: nowIso,
       revokedBy: actorId,
       revokeReason: input.reason,
+      ...(statementCid !== undefined ? { statementId: statementCid } : {}),
     };
 
     const putRes = repo.put(existing.id, updated, { expectedRevision: got.revision });
@@ -1106,6 +1324,7 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
               revokedAt: nowIso,
               lastAdmin: false,
               lastOperator: false,
+              ...(statementCid !== undefined ? { statementCid } : {}),
             },
           ]
         : [],
@@ -1388,15 +1607,27 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
         return err(appError('VALIDATION_FAILED', { fields: [{ path: 'entries', code: 'INVALID_ROLE_ASSIGNMENT' }] }));
       }
 
+      const normScope = normalizeTenantScope(r['tenantScope']);
+      const roleVal = r['role'] as Role;
+      const dupLive = hasDuplicateLiveRole(tx, normScope, r['subjectDid'], roleVal);
+      if (!dupLive.ok) return dupLive;
+      if (dupLive.value) {
+        return err(
+          appError('CONFLICT_STATE', {
+            params: { reason: 'duplicate_live_role', tenantScope: normScope, subjectDid: r['subjectDid'], role: roleVal },
+          }),
+        );
+      }
+
       const id = typeof r['id'] === 'string' && r['id'].length > 0 ? r['id'] : `ra_imp_${nextId()}`;
       const existing = repo.get(id);
       if (existing) continue;
 
       const record: RoleAssignment = {
         id,
-        tenantScope: normalizeTenantScope(r['tenantScope']),
+        tenantScope: normScope,
         subjectDid: r['subjectDid'],
-        role: r['role'] as Role,
+        role: roleVal,
         status: 'imported_inactive',
         grantedAt: r['grantedAt'],
         ...(typeof r['expiresAt'] === 'string' ? { expiresAt: r['expiresAt'] } : {}),
@@ -1503,33 +1734,60 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
     archiveTenant,
   };
 
-  const createRoleResolverPort = (storage: Storage, tenantId: string = 'default'): RoleResolverPort => ({
-    roleFor: async (subjectDid, tenantScope, atMs) => {
-      const res = await storage.transaction(async (tx) => {
-        const now = atMs ?? clock.now();
-        const normTarget = normalizeTenantScope(tenantScope);
-        const slot = roleAssignmentRepo.slots['subjectDid']!;
+  const resolveSubjectBestWithScope = (
+    storage: Storage,
+    tenantId: string,
+    subjectDid: string,
+    tenantScope: string,
+    atMs?: number,
+  ) =>
+    storage.transaction(async (tx) => {
+      const now = atMs ?? clock.now();
+      const normTarget = normalizeTenantScope(tenantScope);
+      const slot = roleAssignmentRepo.slots['subjectDid']!;
+      let best: { readonly role: Role; readonly tenantScope: string } | null = null;
+      let afterCursor: { readonly value: string | null; readonly id: string } | undefined;
+      while (true) {
         const rows = tx.records.query<RoleAssignment>({
           tenant: tenantId,
           type: roleAssignmentRepo.type,
           filters: [{ slot, op: 'eq', value: subjectDid }],
           orderSlot: 0,
           dir: 'asc',
+          after: afterCursor,
           limit: 200,
         });
-        let best: Role | null = null;
         for (const rec of rows) {
           const a = rec.data;
           if (!isLiveActiveAt(a, now)) continue;
           const aScope = normalizeTenantScope(a.tenantScope);
           const scopeMatch = aScope === normTarget || aScope === 'relay';
           if (!scopeMatch) continue;
-          if (!best || ROLE_RANK[a.role] > ROLE_RANK[best]) {
-            best = a.role;
+          if (
+            !best ||
+            ROLE_RANK[a.role] > ROLE_RANK[best.role] ||
+            (ROLE_RANK[a.role] === ROLE_RANK[best.role] && aScope === 'relay' && best.tenantScope !== 'relay')
+          ) {
+            best = { role: a.role, tenantScope: aScope };
           }
         }
-        return ok(best);
-      }, { mode: 'read' });
+        if (rows.length < 200) break;
+        afterCursor = { value: null, id: rows[rows.length - 1]!.id };
+      }
+      return ok(best);
+    }, { mode: 'read' });
+
+  const createRoleResolverPort = (storage: Storage, tenantId: string = 'default') => ({
+    roleFor: async (subjectDid: string, tenantScope: string, atMs?: number): Promise<Role | null> => {
+      const res = await resolveSubjectBestWithScope(storage, tenantId, subjectDid, tenantScope, atMs);
+      return res.ok && res.value ? res.value.role : null;
+    },
+    roleWithScopeFor: async (
+      subjectDid: string,
+      tenantScope: string,
+      atMs?: number,
+    ): Promise<{ readonly role: Role; readonly tenantScope: string } | null> => {
+      const res = await resolveSubjectBestWithScope(storage, tenantId, subjectDid, tenantScope, atMs);
       return res.ok ? res.value : null;
     },
   });

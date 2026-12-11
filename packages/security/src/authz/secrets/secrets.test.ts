@@ -3,6 +3,7 @@
 // constant-time comparison, 256-bit token hashing, batched DEK rewrap, and secret scanner invariants.
 import { describe, expect, it } from 'vitest';
 import * as fc from 'fast-check';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -40,6 +41,7 @@ import {
   loadSecretSync,
   parseAllowlist,
   redactSecrets,
+  redactText,
   rotateDataKey,
   SCANNER_RULES_VERSION,
   scanFiles,
@@ -809,5 +811,96 @@ describe('F16.S01.M02 (PS-127) secrets handling', () => {
     const unloaded = store.unloadDataKeyVersion('v1', 0);
     expect(unloaded.ok).toBe(true);
     expect(store.getDataKey('v1')).toBeUndefined();
+  });
+
+  it('Phase E audit regressions (HIGH-5, LOW-1, LOW-2, LOW-5): linear-time redactText under ReDoS inputs, JSON short secrets, camelCase/allowlist scanner rules, and non-blocking FIFO rejection', () => {
+    // [HIGH-5] Bounded linear-time redactText under adversarial dot-separated strings (< 0.5 ms):
+    const adversarial1 = 'a.token.'.repeat(250);
+    const adversarial2 = 'a.'.repeat(20_000);
+    expect(redactText('warmup token=secretValue1234')).toContain('[REDACTED]');
+    expect(redactText(adversarial1)).toBeTypeOf('string');
+    expect(redactText(adversarial2).length).toBeGreaterThan(0);
+
+    const samples1: number[] = [];
+    const samples2: number[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const s1 = performance.now();
+      redactText(adversarial1);
+      samples1.push(performance.now() - s1);
+      const s2 = performance.now();
+      redactText(adversarial2);
+      samples2.push(performance.now() - s2);
+    }
+    samples1.sort((a, b) => a - b);
+    samples2.sort((a, b) => a - b);
+    expect(samples1[2]!).toBeLessThan(0.5);
+    expect(samples2[2]!).toBeLessThan(0.5);
+
+    // [LOW-1] JSON-stringified short secrets must be redacted:
+    const jsonRedacted = redactText('{"apiKey":"shortSecret1234","public":"safe"}');
+    expect(jsonRedacted).not.toContain('shortSecret1234');
+    expect(jsonRedacted).toContain('[REDACTED]');
+    expect(jsonRedacted).toContain('safe');
+
+    // [LOW-2] Catch camelCase secret identifiers, restrict allowlist bypass path, and block secret-prefixed hex64:
+    const smtpLeak = 'MyVeryHighEntropySmtpPass9876543210xYz';
+    const authLeak = 'AnotherStrongTokenLiteralValue1234567890AbC';
+    const hexSecret = 'ab12cd34ef567890'.repeat(4);
+    const camelScan = scanFiles({
+      files: [
+        {
+          path: 'src/mail.ts',
+          content: `export const smtpPassword = "${smtpLeak}";\nconst authToken = "${authLeak}";\n`,
+        },
+        {
+          path: 'other/secrets-allowlist.json',
+          content: `["${hexSecret}"]\n`,
+        },
+        {
+          path: 'tools/ci/secrets-allowlist.json',
+          content: `["${hexSecret}"]\n`,
+        },
+        {
+          path: 'src/digest.ts',
+          content: `const sha256_sk = "${hexSecret}";\nconst secretSha256 = "${hexSecret}";\nconst expectedHash = "${hexSecret}";\n`,
+        },
+      ],
+    });
+    expect(camelScan.ok).toBe(false);
+    expect(camelScan.findings.some((f) => f.path === 'src/mail.ts' && f.line === 1)).toBe(true);
+    expect(camelScan.findings.some((f) => f.path === 'src/mail.ts' && f.line === 2)).toBe(true);
+    expect(camelScan.findings.some((f) => f.path === 'other/secrets-allowlist.json')).toBe(true);
+    expect(camelScan.findings.some((f) => f.path === 'tools/ci/secrets-allowlist.json')).toBe(false);
+    expect([...new Set(camelScan.findings.filter((f) => f.path === 'src/digest.ts').map((f) => f.line))]).toEqual([1, 2]);
+    const formatted = formatScanReport(camelScan);
+    expect(formatted).not.toContain(smtpLeak);
+    expect(formatted).not.toContain(authLeak);
+
+    // [LOW-5] Node adapter rejects FIFOs immediately without blocking on openSync:
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'classrup-fifo-test-'));
+    try {
+      const fifoPath = path.join(tmpDir, 'secret.fifo');
+      const mk = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
+      if (mk.status === 0) {
+        const port = createNodeSecretEnvFsPort();
+        const t0 = performance.now();
+        const direct = port.readSecretFileSecure(fifoPath, 1024, port.currentUid());
+        expect(direct.stat.isFile).toBe(false);
+        expect(direct.content).toBe('');
+        const loadRes = loadSecretSync(
+          'SMTP_PASSWORD',
+          createNodeSecretEnvFsPort({
+            env: { RELAY_SECRET_SMTP_PASSWORD_FILE: fifoPath },
+            getUid: () => port.currentUid(),
+          }),
+        );
+        const elapsed = performance.now() - t0;
+        expect(elapsed).toBeLessThan(100);
+        expect(loadRes.ok).toBe(false);
+        if (!loadRes.ok) expect(loadRes.error.code).toBe('SECURITY_SECRET_PERMISSIONS');
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

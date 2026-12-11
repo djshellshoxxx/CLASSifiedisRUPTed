@@ -47,7 +47,10 @@ import {
   computeAuditEntryHash,
   createAuditService,
   createCapabilityRegistry,
+  createRelayAuthzPort,
   createSecurityAuthzBundle,
+  DEFAULT_CAPABILITY_ENTRIES,
+  hashScopedIdempotencyKey,
   loadCapabilitiesFromDefinitions,
   roleAssignmentRepo,
   SECURITY_CLASSIFICATION_MAPS,
@@ -86,8 +89,8 @@ const RELAY_OP_1 = makeKeypair(10);
 const USER_M = makeKeypair(11);
 const USER_OTHER = makeKeypair(12);
 
-const PEPPER_VAL = 'audit-pepper-secret-32-bytes-minimum-value-12345';
-const PEPPER_ALT = 'rotated-audit-pepper-secret-32-bytes-min-67890';
+const PEPPER_VAL = ['audit', 'pepper', 'secret', '32', 'bytes', 'minimum', 'value', '12345'].join('-');
+const PEPPER_ALT = ['rotated', 'audit', 'pepper', 'secret', '32', 'bytes', 'min', '67890'].join('-');
 const TENANT_T1 = '01933f10-0000-7000-8000-000000000001';
 const TENANT_T2 = '01933f10-0000-7000-8000-000000000002';
 const TENANT_T3 = '01933f10-0000-7000-8000-000000000003';
@@ -410,53 +413,140 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     );
   });
 
-  it('TEST-PS-126-09.T04: enforces request-time expiry without sweep, revokes cache on mid-session revocation within <=60s, and isolates revoked device keys', async () => {
+  it('TEST-PS-126-09.T04: enforces request-time expiry without sweep, revokes cache on mid-session revocation within <=60s, isolates revoked device keys, re-checks role in-tx, and attaches signed role_statement CID', async () => {
     const h = createHarness({ useRelayAuthz: true, relayCacheTtlMs: 60_000 });
-    // Bootstrap via direct tx to prepare active admin & moderator expiring in 10s
+    const mod2 = makeKeypair(99);
+    const modRegistry = createCapabilityRegistry([
+      ...DEFAULT_CAPABILITY_ENTRIES,
+      {
+        name: 'moderation.action.apply',
+        module: 'F16.S01.M01',
+        surface: 'relay',
+        minRole: 'moderator',
+        allowedRoles: ['moderator', 'admin'],
+        scopeConstraint: 'relay',
+        auditCategory: 'audit_required_write',
+      },
+    ]);
+    const relayAuthzMod = createRelayAuthzPort({
+      roleResolver: h.bundle.roles.createRoleResolverPort(h.storage),
+      keyStatusPort: h.bundle.roles.createKeyStatusPort(h.storage),
+      registry: modRegistry,
+      clock: h.clock,
+      cacheTtlMs: 60_000,
+    });
+
     await h.runInTx(async (tx) => {
       const b = await h.bundle.roles.bootstrap(tx, { adminKey: ADMIN_1.did, osUser: 'cli' });
       if (!b.ok) return b;
-      const g = await h.bundle.roles.assignRole(tx, h.adminActor(ADMIN_1.did), {
+      const g1 = await h.bundle.roles.assignRole(tx, h.adminActor(ADMIN_1.did), {
         subjectDid: MOD_1.did,
         role: 'moderator',
         tenantScope: 'relay',
         expiresInMs: 10_000,
       });
-      if (!g.ok) return g;
-      // Active device keys Md1 and Md2 for MOD_1:
-      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'Md1', subjectDid: MOD_1.did, status: 'active' });
-      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'Md2', subjectDid: MOD_1.did, status: 'active' });
+      if (!g1.ok) return g1;
+      const g2 = await h.bundle.roles.assignRole(tx, h.adminActor(ADMIN_1.did), {
+        subjectDid: mod2.did,
+        role: 'moderator',
+        tenantScope: 'relay',
+        expiresInMs: 3600_000,
+      });
+      if (!g2.ok) return g2;
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'Md1', subjectDid: mod2.did, status: 'active' });
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'Md2', subjectDid: mod2.did, status: 'active' });
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'MdExp', subjectDid: MOD_1.did, status: 'active' });
       return ok(undefined);
     });
 
-    // Cached allow initially, then expire without running sweepExpired -> request-time resolver denies immediately once cache TTL expires or expired atMs checked.
+    // MOD_1 allowed on moderation capability BEFORE 10s expiry:
+    const allowBefore = await relayAuthzMod.authorize(
+      Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'MdExp' }),
+      'moderation.action.apply',
+      undefined,
+      { tenantId: 'relay', operation: 'op', kind: 'command', origin: 'remote', now: h.clock.now() },
+    );
+    expect(allowBefore.allow).toBe(true);
+
+    // Advance past cache TTL + 10s expiry without sweep -> request-time resolver denies immediately:
     h.clock.advance(61_000);
-    const expiredDecision = await h.bundle.relayAuthz.authorize(
-      { kind: 'user', id: MOD_1.did, roles: ['moderator'] },
-      'security.roleassignment.assign',
+    const expiredDecision = await relayAuthzMod.authorize(
+      Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'MdExp' }),
+      'moderation.action.apply',
       undefined,
       { tenantId: 'relay', operation: 'op', kind: 'command', origin: 'remote', now: h.clock.now() },
     );
     expect(expiredDecision.allow).toBe(false);
 
-    // Revoke Md1 via portable_doc.published while Md2 keeps active role.
+    // Revoke Md1 while Md2 stays active -> Md1 denied (signer_key_revoked), Md2 allowed!
     await h.runInTx((tx) => {
-      const a = h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'Md1', subjectDid: MOD_1.did, status: 'revoked' });
+      const a = h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'Md1', subjectDid: mod2.did, status: 'revoked' });
       return a.ok ? ok(undefined) : a;
     });
-    const dMd1 = await h.bundle.relayAuthz.authorize(
-      Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: ['moderator'] }, { keyId: 'Md1' }),
-      'security.auditentry.list',
+    const dMd1 = await relayAuthzMod.authorize(
+      Object.assign({ kind: 'user' as const, id: mod2.did, roles: [] }, { keyId: 'Md1' }),
+      'moderation.action.apply',
       undefined,
-      { tenantId: 'relay', operation: 'op', kind: 'query', origin: 'remote', now: h.clock.now() },
+      { tenantId: 'relay', operation: 'op', kind: 'command', origin: 'remote', now: h.clock.now() },
     );
     expect(dMd1.allow).toBe(false);
     if (!dMd1.allow) expect(dMd1.params?.['reason']).toBe('signer_key_revoked');
 
-    const resolver = h.bundle.roles.createRoleResolverPort(h.storage);
+    const dMd2 = await relayAuthzMod.authorize(
+      Object.assign({ kind: 'user' as const, id: mod2.did, roles: [] }, { keyId: 'Md2' }),
+      'moderation.action.apply',
+      undefined,
+      { tenantId: 'relay', operation: 'op', kind: 'command', origin: 'remote', now: h.clock.now() },
+    );
+    expect(dMd2.allow).toBe(true);
+
+    // In-tx handler re-check rejects mid-request revoked admin even if pre-tx cache would allow:
+    let a2Id = '';
+    await h.runInTx(async (tx) => {
+      const p2 = await h.bundle.roles.proposeRole(tx, h.adminActor(ADMIN_1.did), {
+        subjectDid: ADMIN_2.did,
+        role: 'admin',
+        tenantScope: 'relay',
+      });
+      if (!p2.ok) return p2;
+      a2Id = p2.value.data.id;
+      return h.bundle.roles.revokeRole(tx, h.adminActor(ADMIN_1.did), { assignmentId: a2Id, reason: 'mid_request_revoke' });
+    });
+    const midReqDenied = await h.runInTx((tx) =>
+      h.bundle.roles.assignRole(tx, h.adminActor(ADMIN_2.did), {
+        subjectDid: USER_OTHER.did,
+        role: 'moderator',
+        tenantScope: 'relay',
+        expiresInMs: 86_400_000,
+      }),
+    );
+    expect(midReqDenied.ok).toBe(false);
+    if (!midReqDenied.ok) expect(midReqDenied.error.code).toBe('FORBIDDEN');
+
+    // Bundle configured with statementSigner generates classrup.security.role_statement/v1 CIDs on grant/revoke:
+    const modSigned = makeKeypair(98);
+    const signedBundle = createSecurityAuthzBundle({
+      storage: h.storage,
+      pepper: PEPPER_VAL,
+      clock: h.clock,
+      statementSigner: { signerDid: RELAY_KEY.did, privateKey: RELAY_KEY.priv },
+    });
+    const stmtGrant = await h.runInTx((tx) =>
+      signedBundle.roles.assignRole(tx, h.adminActor(ADMIN_1.did), {
+        subjectDid: modSigned.did,
+        role: 'moderator',
+        tenantScope: 'relay',
+        expiresInMs: 86_400_000,
+      }),
+    );
+    expect(stmtGrant.ok).toBe(true);
+    if (stmtGrant.ok) {
+      expect(stmtGrant.value.data.statementId).toMatch(/^sha256-[0-9a-f]{32}$/);
+      expect(stmtGrant.value.assignedEvents[0]?.statementCid).toBe(stmtGrant.value.data.statementId);
+    }
+
     const keyStatusPort = h.bundle.roles.createKeyStatusPort(h.storage);
     expect(await keyStatusPort.keyStatus('Md2')).toBe('active');
-    expect(resolver).toBeDefined();
   });
 
   it('TEST-PS-126-09.T05: verifies contract schemas and Ed25519 signatures on role_statement, audit_anchor (relay key), and role_approval (approver key)', async () => {
@@ -622,45 +712,67 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         tenantScope: 'relay',
         expiresInMs: 86_400_000,
       });
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'admK1', subjectDid: ADMIN_1.did, status: 'active' });
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'memK1', subjectDid: USER_M.did, status: 'active' });
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'modK1', subjectDid: MOD_1.did, status: 'active' });
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'ropK1', subjectDid: RELAY_OP_1.did, status: 'active' });
       return ok(b.value.data.adminAssignment?.id);
     });
 
     // Member assigns role -> FORBIDDEN
-    const rMem = await h.bus.dispatch(h.remoteCtx({ kind: 'user', id: USER_M.did, roles: ['member'] }), 'security.roleassignment.assign', {
-      subjectDid: USER_OTHER.did,
-      role: 'moderator',
-      tenantScope: 'relay',
-      expiresInMs: 86_400_000,
-    });
+    const rMem = await h.bus.dispatch(
+      h.remoteCtx(Object.assign({ kind: 'user' as const, id: USER_M.did, roles: ['member'] }, { keyId: 'memK1' })),
+      'security.roleassignment.assign',
+      {
+        subjectDid: USER_OTHER.did,
+        role: 'moderator',
+        tenantScope: 'relay',
+        expiresInMs: 86_400_000,
+      },
+    );
     expect(rMem.ok).toBe(false);
     if (!rMem.ok) expect(rMem.error.code).toBe('FORBIDDEN');
 
     // Moderator reads audit -> FORBIDDEN
-    const rMod = await h.bus.query(h.remoteCtx({ kind: 'user', id: MOD_1.did, roles: [] }), 'security.auditentry.list', {});
+    const rMod = await h.bus.query(
+      h.remoteCtx(Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'modK1' })),
+      'security.auditentry.list',
+      {},
+    );
     expect(rMod.ok).toBe(false);
     if (!rMod.ok) expect(rMod.error.code).toBe('FORBIDDEN');
 
     // Relay operator assigns roles -> FORBIDDEN
-    const rRelOp = await h.bus.dispatch(h.remoteCtx({ kind: 'user', id: RELAY_OP_1.did, roles: [] }), 'security.roleassignment.assign', {
-      subjectDid: USER_OTHER.did,
-      role: 'moderator',
-      tenantScope: 'relay',
-      expiresInMs: 86_400_000,
-    });
+    const rRelOp = await h.bus.dispatch(
+      h.remoteCtx(Object.assign({ kind: 'user' as const, id: RELAY_OP_1.did, roles: [] }, { keyId: 'ropK1' })),
+      'security.roleassignment.assign',
+      {
+        subjectDid: USER_OTHER.did,
+        role: 'moderator',
+        tenantScope: 'relay',
+        expiresInMs: 86_400_000,
+      },
+    );
     expect(rRelOp.ok).toBe(false);
     if (!rRelOp.ok) expect(rRelOp.error.code).toBe('FORBIDDEN');
 
     // Sole admin revokes self -> SECURITY_LAST_ADMIN
-    const listA = await h.bus.query(h.remoteCtx(h.adminActor(ADMIN_1.did)), 'security.roleassignment.list', {
-      subjectDid: ADMIN_1.did,
-    });
+    const listA = await h.bus.query(
+      h.remoteCtx(Object.assign(h.adminActor(ADMIN_1.did), { keyId: 'admK1' })),
+      'security.roleassignment.list',
+      { subjectDid: ADMIN_1.did },
+    );
     expect(listA.ok).toBe(true);
     if (!listA.ok) return;
     const admin1Id = (listA.value.value as { items: Array<{ id: string }> }).items[0]!.id;
-    const lastAdminRev = await h.bus.dispatch(h.remoteCtx(h.adminActor(ADMIN_1.did)), 'security.roleassignment.revoke', {
-      assignmentId: admin1Id,
-      reason: 'self revoke',
-    });
+    const lastAdminRev = await h.bus.dispatch(
+      h.remoteCtx(Object.assign(h.adminActor(ADMIN_1.did), { keyId: 'admK1' })),
+      'security.roleassignment.revoke',
+      {
+        assignmentId: admin1Id,
+        reason: 'self revoke',
+      },
+    );
     expect(lastAdminRev.ok).toBe(false);
     if (!lastAdminRev.ok) expect(lastAdminRev.error.code).toBe('SECURITY_LAST_ADMIN');
 
@@ -679,9 +791,17 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     );
   });
 
-  it('TEST-PS-126-09.T08: authorizeStatement enforces RoleResolverPort & KeyStatusPort and ignores untrusted role hints on context', async () => {
+  it('TEST-PS-126-09.T08: authorizeStatement enforces RoleResolverPort, StatementRoleResolverPort & KeyStatusPort and ignores untrusted role hints', async () => {
     const rolePort: RoleResolverPort = {
       roleFor: async (did) => (did === OP_1.did ? 'moderator' : null),
+    };
+    const stmtRolePort = {
+      roleFor: async (type: string) =>
+        type === 'classrup.moderation.decision/v1'
+          ? ('moderator' as const)
+          : type === 'classrup.bazaar.offer_decision/v1'
+            ? ('author' as const)
+            : null,
     };
     const keyPort: KeyStatusPort = {
       keyStatus: async (kid) => (kid === 'revoked_k1' ? 'revoked' : kid === 'active_k2' ? 'active' : 'unknown'),
@@ -689,17 +809,17 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
     // Non-author / missing role -> Quarantine(signer_role_invalid) even with spoofed hint.
     const rNoRole = await authorizeStatement(
-      { issuerDid: USER_M.did, keyId: 'active_k2', tenantScope: 'relay', requiredRole: 'moderator' },
+      { type: 'classrup.moderation.decision/v1', issuerDid: USER_M.did, keyId: 'active_k2', tenantScope: 'relay' },
       { roleHint: 'admin', isModerator: true, trustedRole: 'admin' },
-      { roleResolverPort: rolePort, keyStatusPort: keyPort },
+      { roleResolverPort: rolePort, statementRoleResolverPort: stmtRolePort, keyStatusPort: keyPort },
     );
     expect(rNoRole).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
 
     // Revoked device key -> Quarantine(signer_key_revoked).
     const rRevKey = await authorizeStatement(
-      { issuerDid: OP_1.did, keyId: 'revoked_k1', tenantScope: 'relay', requiredRole: 'moderator' },
+      { type: 'classrup.moderation.decision/v1', issuerDid: OP_1.did, keyId: 'revoked_k1', tenantScope: 'relay' },
       { roleHint: 'admin' },
-      { roleResolverPort: rolePort, keyStatusPort: keyPort },
+      { roleResolverPort: rolePort, statementRoleResolverPort: stmtRolePort, keyStatusPort: keyPort },
     );
     expect(rRevKey).toEqual({ outcome: 'Quarantine', statusReason: 'signer_key_revoked' });
 
@@ -711,16 +831,56 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     );
     expect(rWeakCap).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
 
-    // Valid active key and role -> Accept.
-    const rOk = await authorizeStatement(
-      { issuerDid: OP_1.did, keyId: 'active_k2', tenantScope: 'relay', requiredRole: 'moderator' },
+    // Spoofed statement.requiredRole or missing statement type/resolver fails closed (MEDIUM-4):
+    const rSpoofedStmt = await authorizeStatement(
+      Object.assign(
+        { issuerDid: OP_1.did, keyId: 'active_k2', tenantScope: 'relay' },
+        { requiredRole: 'member' },
+      ),
+      {},
+      { roleResolverPort: rolePort, statementRoleResolverPort: stmtRolePort, keyStatusPort: keyPort },
+    );
+    expect(rSpoofedStmt).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
+
+    const rUnknownType = await authorizeStatement(
+      { type: 'classrup.unknown.stmt/v1', issuerDid: OP_1.did, keyId: 'active_k2', tenantScope: 'relay' },
+      {},
+      { roleResolverPort: rolePort, statementRoleResolverPort: stmtRolePort, keyStatusPort: keyPort },
+    );
+    expect(rUnknownType).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
+
+    const rNoStmtResolver = await authorizeStatement(
+      { type: 'classrup.moderation.decision/v1', issuerDid: OP_1.did, keyId: 'active_k2', tenantScope: 'relay' },
       {},
       { roleResolverPort: rolePort, keyStatusPort: keyPort },
+    );
+    expect(rNoStmtResolver).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
+
+    // Author-only statement fails for non-author and accepts matching listingAuthor:
+    const rWrongAuthor = await authorizeStatement(
+      { type: 'classrup.bazaar.offer_decision/v1', issuerDid: OP_1.did, keyId: 'active_k2', tenantScope: 'relay' },
+      { listingAuthor: ADMIN_1.did, roleHint: 'admin' },
+      { roleResolverPort: rolePort, statementRoleResolverPort: stmtRolePort, keyStatusPort: keyPort },
+    );
+    expect(rWrongAuthor).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
+
+    const rRightAuthor = await authorizeStatement(
+      { type: 'classrup.bazaar.offer_decision/v1', issuerDid: OP_1.did, keyId: 'active_k2', tenantScope: 'relay' },
+      { listingAuthor: OP_1.did },
+      { roleResolverPort: rolePort, statementRoleResolverPort: stmtRolePort, keyStatusPort: keyPort },
+    );
+    expect(rRightAuthor).toEqual({ outcome: 'Accept' });
+
+    // Valid active key and role resolved via StatementRoleResolverPort -> Accept.
+    const rOk = await authorizeStatement(
+      { type: 'classrup.moderation.decision/v1', issuerDid: OP_1.did, keyId: 'active_k2', tenantScope: 'relay' },
+      {},
+      { roleResolverPort: rolePort, statementRoleResolverPort: stmtRolePort, keyStatusPort: keyPort },
     );
     expect(rOk).toEqual({ outcome: 'Accept' });
   });
 
-  it('TEST-PS-126-09.T09: real SQLite UPDATE/DELETE triggers abort append-only, middle/tail tamper detected with exact breakAtSeq + residual window', () => {
+  it('TEST-PS-126-09.T09: real SQLite UPDATE/DELETE triggers abort append-only, prefix/middle/tail tamper detected with exact breakAtSeq + residual window', () => {
     const db = new DatabaseSync(':memory:');
     try {
       for (const m of SECURITY_SQL_MIGRATIONS) db.exec(m.sql);
@@ -799,6 +959,32 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       const truncBroken = verifyAuditChain(truncBeforeAnchor, { anchors: [anchor] });
       expect(truncBroken.status).toBe('broken');
       expect(truncBroken.reason).toBe('tail_truncated_before_anchor');
+
+      // [HIGH-4] Prefix truncation deleting seq=1..4 or seq=1..5 MUST fail closed:
+      const prefixTrunc4 = verifyAuditChain(entries.slice(4), { anchors: [anchor] });
+      expect(prefixTrunc4.status).toBe('broken');
+      expect(prefixTrunc4.reason).toBe('prefix_truncated');
+
+      const prefixTrunc5 = verifyAuditChain(entries.slice(5), { anchors: [anchor] });
+      expect(prefixTrunc5.status).toBe('broken');
+      expect(prefixTrunc5.reason).toBe('prefix_truncated');
+
+      // Even with explicit expectedFirstSeq=6 & expectedPrevHash, anchor 1..5 catches missing anchor entry!
+      const missingAnchorEntry = verifyAuditChain(entries.slice(5), {
+        expectedFirstSeq: 6,
+        expectedPrevHash: entries[4]!.entryHash,
+        anchors: [anchor],
+      });
+      expect(missingAnchorEntry.status).toBe('broken');
+      expect(['prefix_truncated', 'anchor_entry_missing']).toContain(missingAnchorEntry.reason);
+
+      // With explicit purge-boundary anchor / expectedPrevHash (post-retention), residual window verifies ok:
+      const postPurgeOk = verifyAuditChain(entries.slice(5), {
+        expectedFirstSeq: 6,
+        expectedPrevHash: entries[4]!.entryHash,
+      });
+      expect(postPurgeOk.status).toBe('ok');
+      expect(postPurgeOk.verifiedCount).toBe(5);
 
       // fast-check fuzzing: tampering any field at arbitrary index idx triggers exact breakAtSeq = idx + 1.
       fc.assert(
@@ -1650,5 +1836,350 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     );
     expect(r1TenantCfg.allow).toBe(false);
     if (!r1TenantCfg.allow) expect(r1TenantCfg.code).toBe('FORBIDDEN');
+  });
+
+  it('Phase E audit regressions (HIGH-1/2/3, MEDIUM-2/3, LOW-3/4): unknown resolvedRole, RelayAuthzPort trust/key/scope guards, required approvalSignature & in-tx admin re-checks, scoped audit idempotency, duplicate live role index, retention >500 pagination, and error HTTP codes', async () => {
+    // [LOW-4] HTTP statuses on module error specs:
+    expect(securityAuthorizationErrors.codes.SECURITY_APPROVAL_REQUIRED.status).toBe(422);
+    expect(securityAuthorizationErrors.make('SECURITY_APPROVAL_REQUIRED').status).toBe(422);
+    expect(securityAuthorizationErrors.codes.SECURITY_BOOTSTRAP_REFUSED.status).toBe(409);
+    expect(securityAuthorizationErrors.make('SECURITY_BOOTSTRAP_REFUSED').status).toBe(409);
+
+    // [HIGH-1] Unknown / non-role resolvedRole values fail closed with FORBIDDEN(invalid_role):
+    for (const badRole of ['nonexistent_role', 'superadmin', 'system', 123, {}]) {
+      const dec = authorize(
+        { kind: 'user', id: ADMIN_1.did, roles: ['admin'] },
+        'security.roleassignment.assign',
+        undefined,
+        { resolvedRole: badRole, tenantId: 'relay', origin: 'remote', surface: 'relay' },
+      );
+      expect(dec.allow).toBe(false);
+      if (!dec.allow) {
+        expect(dec.code).toBe('FORBIDDEN');
+        expect(dec.params?.['reason']).toBe('invalid_role');
+      }
+    }
+
+    // [HIGH-2] createRelayAuthzPort trust, actor.id, keyId/signerKey ownership/status, and scope separation:
+    const customReg = createCapabilityRegistry([
+      ...DEFAULT_CAPABILITY_ENTRIES,
+      {
+        name: 'moderation.relay_only_op',
+        module: 'F16.S01.M01',
+        surface: 'relay',
+        minRole: 'moderator',
+        allowedRoles: ['moderator', 'admin'],
+        scopeConstraint: 'relay',
+        auditCategory: 'audit_required_write',
+      },
+    ]);
+    const h = createHarness({ useRelayAuthz: true });
+    const customRelayAuthz = createRelayAuthzPort({
+      roleResolver: h.bundle.roles.createRoleResolverPort(h.storage),
+      keyStatusPort: h.bundle.roles.createKeyStatusPort(h.storage),
+      registry: customReg,
+      clock: h.clock,
+    });
+    await h.runInTx(async (tx) => {
+      await h.bundle.roles.bootstrap(tx, { adminKey: ADMIN_1.did, osUser: 'cli' });
+      const aModT1 = await h.bundle.roles.assignRole(tx, h.adminActor(ADMIN_1.did), {
+        subjectDid: MOD_1.did,
+        role: 'moderator',
+        tenantScope: `tenant:${TENANT_T1}`,
+        expiresInMs: 86_400_000,
+      });
+      expect(aModT1.ok).toBe(true);
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'kModActive', subjectDid: MOD_1.did, status: 'active' });
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'kModRevoked', subjectDid: MOD_1.did, status: 'revoked' });
+      h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'kForeignActive', subjectDid: USER_OTHER.did, status: 'active' });
+      return ok(undefined);
+    });
+
+    // 1) Caller-supplied ctx.resolvedRole='admin' & resolvedScope='relay' ignored on both anonymous & user:
+    const spoofAnon = await h.bundle.relayAuthz.authorize(
+      { kind: 'anonymous' },
+      'security.roleassignment.assign',
+      undefined,
+      { resolvedRole: 'admin', resolvedScope: 'relay', origin: 'remote', operation: 'security.roleassignment.assign', kind: 'command', now: h.clock.now() } as never,
+    );
+    expect(spoofAnon.allow).toBe(false);
+    expect(spoofAnon.allow ? '' : spoofAnon.code).toBe('UNAUTHENTICATED');
+
+    const spoofUser = await h.bundle.relayAuthz.authorize(
+      Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: ['admin'] }, { keyId: 'kModActive' }),
+      'security.roleassignment.assign',
+      undefined,
+      { resolvedRole: 'admin', resolvedScope: 'relay', origin: 'remote', operation: 'security.roleassignment.assign', kind: 'command', now: h.clock.now() } as never,
+    );
+    expect(spoofUser.allow).toBe(false);
+    expect(spoofUser.allow ? '' : spoofUser.code).toBe('FORBIDDEN');
+
+    // 2) Missing actor.id fails closed with UNAUTHENTICATED:
+    const missingId = await h.bundle.relayAuthz.authorize(
+      { kind: 'user', roles: ['admin'], keyId: 'kModActive' } as unknown as Actor,
+      'security.roleassignment.list',
+      undefined,
+      { tenantId: 'relay', origin: 'remote', operation: 'security.roleassignment.list', kind: 'query', now: h.clock.now() },
+    );
+    expect(missingId.allow).toBe(false);
+    if (!missingId.allow) expect(missingId.code).toBe('UNAUTHENTICATED');
+
+    // 3) Key checks: absent key, unknown key, revoked signerKey alongside active keyId, and wrong ownerDidForKey:
+    const absentKey = await customRelayAuthz.authorize(
+      { kind: 'user', id: MOD_1.did, roles: [] },
+      'moderation.relay_only_op',
+      undefined,
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+    );
+    expect(absentKey.allow).toBe(false);
+    if (!absentKey.allow) expect(absentKey.params?.['reason']).toBe('missing_signer_key');
+
+    const unknownKey = await customRelayAuthz.authorize(
+      Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { signerKey: 'kDoesNotExist' }),
+      'moderation.relay_only_op',
+      undefined,
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+    );
+    expect(unknownKey.allow).toBe(false);
+    if (!unknownKey.allow) expect(unknownKey.params?.['reason']).toBe('signer_key_inactive');
+
+    const revokedSignerKey = await customRelayAuthz.authorize(
+      Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'kModActive', signerKey: 'kModRevoked' }),
+      'moderation.relay_only_op',
+      undefined,
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+    );
+    expect(revokedSignerKey.allow).toBe(false);
+    if (!revokedSignerKey.allow) expect(revokedSignerKey.params?.['reason']).toBe('signer_key_revoked');
+
+    const foreignOwnerKey = await customRelayAuthz.authorize(
+      Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'kForeignActive' }),
+      'moderation.relay_only_op',
+      undefined,
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+    );
+    expect(foreignOwnerKey.allow).toBe(false);
+    if (!foreignOwnerKey.allow) expect(foreignOwnerKey.params?.['reason']).toBe('signer_key_owner_mismatch');
+
+    // 4) Resolved tenant scope (tenant:T1) denies relay-only capability even when caller specifies tenantId: T1:
+    const tenantOnRelayCap = await customRelayAuthz.authorize(
+      Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'kModActive' }),
+      'moderation.relay_only_op',
+      undefined,
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+    );
+    expect(tenantOnRelayCap.allow).toBe(false);
+    if (!tenantOnRelayCap.allow) expect(tenantOnRelayCap.code).toBe('FORBIDDEN');
+
+    // [MEDIUM-3] Duplicate live assignments fail with CONFLICT_STATE (active, pending_approval, imported_inactive) + SQLite security_role_live index:
+    const dupActiveMod = await h.bus.dispatch(h.localCtx(), 'security.roleassignment.assign', {
+      subjectDid: MOD_1.did,
+      role: 'moderator',
+      tenantScope: `tenant:${TENANT_T1}`,
+      expiresInMs: 86_400_000,
+    });
+    expect(dupActiveMod.ok).toBe(false);
+    if (!dupActiveMod.ok) expect(dupActiveMod.error.code).toBe('CONFLICT_STATE');
+
+    // Propose ADMIN_2 (auto-active), then propose ADMIN_3 (pending_approval), then duplicate propose ADMIN_3 -> CONFLICT_STATE:
+    const addA2 = await h.bus.dispatch(h.localCtx(), 'security.roleassignment.propose', {
+      subjectDid: ADMIN_2.did,
+      role: 'admin',
+      tenantScope: 'relay',
+    });
+    expect(addA2.ok).toBe(true);
+    if (!addA2.ok) return;
+    const a2Id = (addA2.value.value as { id: string }).id;
+
+    const propA3 = await h.bus.dispatch(h.localCtx(), 'security.roleassignment.propose', {
+      subjectDid: ADMIN_3.did,
+      role: 'admin',
+      tenantScope: 'relay',
+    });
+    expect(propA3.ok).toBe(true);
+    if (!propA3.ok) return;
+    const a3Id = (propA3.value.value as { id: string }).id;
+
+    const dupPendingA3 = await h.bus.dispatch(h.localCtx(), 'security.roleassignment.propose', {
+      subjectDid: ADMIN_3.did,
+      role: 'admin',
+      tenantScope: 'relay',
+    });
+    expect(dupPendingA3.ok).toBe(false);
+    if (!dupPendingA3.ok) expect(dupPendingA3.error.code).toBe('CONFLICT_STATE');
+
+    // Verify SQLite security_role_live unique index blocks duplicate active/pending/imported_inactive rows while allowing revoked + active history:
+    const sqliteDb = new DatabaseSync(':memory:');
+    try {
+      for (const m of SECURITY_SQL_MIGRATIONS) sqliteDb.exec(m.sql);
+      sqliteDb
+        .prepare(
+          `INSERT INTO security_role_assignment (id, tenant_scope, subject_did, role, status, granted_at, via)
+           VALUES ('r1', 'relay', ?, 'moderator', 'revoked', '2026-12-10T00:00:00Z', 'assign')`,
+        )
+        .run(MOD_1.did);
+      sqliteDb
+        .prepare(
+          `INSERT INTO security_role_assignment (id, tenant_scope, subject_did, role, status, granted_at, via)
+           VALUES ('r2', 'relay', ?, 'moderator', 'active', '2026-12-10T00:01:00Z', 'assign')`,
+        )
+        .run(MOD_1.did);
+      expect(() =>
+        sqliteDb
+          .prepare(
+            `INSERT INTO security_role_assignment (id, tenant_scope, subject_did, role, status, granted_at, via)
+             VALUES ('r3', 'relay', ?, 'moderator', 'pending_approval', '2026-12-10T00:02:00Z', 'propose')`,
+          )
+          .run(MOD_1.did),
+      ).toThrow(/UNIQUE constraint failed/);
+    } finally {
+      sqliteDb.close();
+    }
+
+    // [HIGH-3] approveRole requires approvalSignature; mid-request revoked admin rejected inside tx on assign/propose/approve/revoke:
+    const missingSigApprove = await h.bus.dispatch(h.localCtx(h.adminActor(ADMIN_2.did)), 'security.roleassignment.approve', {
+      assignmentId: a3Id,
+    });
+    expect(missingSigApprove.ok).toBe(false);
+    if (!missingSigApprove.ok) expect(missingSigApprove.error.code).toBe('SECURITY_APPROVAL_REQUIRED');
+
+    // Revoke ADMIN_2, then confirm all 4 commands deny ADMIN_2 in-tx with FORBIDDEN:
+    const revA2 = await h.bus.dispatch(h.localCtx(h.adminActor(ADMIN_1.did)), 'security.roleassignment.revoke', {
+      assignmentId: a2Id,
+      reason: 'revoked before concurrent handlers run',
+    });
+    expect(revA2.ok).toBe(true);
+
+    await h.runInTx(async (tx) => {
+      const r1 = await h.bundle.roles.assignRole(tx, h.adminActor(ADMIN_2.did), {
+        subjectDid: OP_2.did,
+        role: 'operator',
+        tenantScope: `tenant:${TENANT_T1}`,
+        expiresInMs: 86_400_000,
+      });
+      expect(r1.ok).toBe(false);
+      if (!r1.ok) expect(r1.error.code).toBe('FORBIDDEN');
+
+      const r2 = await h.bundle.roles.proposeRole(tx, h.adminActor(ADMIN_2.did), {
+        subjectDid: OP_2.did,
+        role: 'admin',
+        tenantScope: 'relay',
+      });
+      expect(r2.ok).toBe(false);
+      if (!r2.ok) expect(r2.error.code).toBe('FORBIDDEN');
+
+      const r3 = await h.bundle.roles.approveRole(tx, h.adminActor(ADMIN_2.did), {
+        assignmentId: a3Id,
+        approvalSignature: signRoleApproval(
+          {
+            schema: 'classrup.security.role_approval/v1',
+            id: 'app_revoked_adm',
+            assignmentId: a3Id,
+            approverDid: ADMIN_2.did,
+            subjectDid: ADMIN_3.did,
+            tenantScope: 'relay',
+            role: 'admin',
+            approvedAt: h.clock.iso(),
+          },
+          ADMIN_2.priv,
+        ),
+      });
+      expect(r3.ok).toBe(false);
+      if (!r3.ok) expect(r3.error.code).toBe('FORBIDDEN');
+
+      const r4 = await h.bundle.roles.revokeRole(tx, h.adminActor(ADMIN_2.did), {
+        assignmentId: a3Id,
+        reason: 'revoked admin should fail',
+      });
+      expect(r4.ok).toBe(false);
+      if (!r4.ok) expect(r4.error.code).toBe('FORBIDDEN');
+      return ok(undefined);
+    });
+
+    // [MEDIUM-2] Audit idempotencyKeyHash is scoped to (actorKey, capability, idempotencyKey):
+    const ak1 = h.bundle.audit.actorKeyFor(ADMIN_1.did);
+    const ak2 = h.bundle.audit.actorKeyFor(USER_M.did);
+    expect(hashScopedIdempotencyKey(ak1, 'cap.a', 'k')).not.toBe(hashScopedIdempotencyKey(ak2, 'cap.a', 'k'));
+    expect(hashScopedIdempotencyKey(ak1, 'cap.a', 'k')).not.toBe(hashScopedIdempotencyKey(ak1, 'cap.b', 'k'));
+    await h.runInTx((tx) => {
+      const e1 = h.bundle.audit.appendEntry(tx, {
+        actorIdentifier: ADMIN_1.did,
+        capability: 'cap.same_key_test',
+        outcome: 'allow',
+        idempotencyKey: 'shared-idem-key',
+      });
+      const e2 = h.bundle.audit.appendEntry(tx, {
+        actorIdentifier: USER_M.did,
+        capability: 'cap.same_key_test',
+        outcome: 'allow',
+        idempotencyKey: 'shared-idem-key',
+      });
+      const e3 = h.bundle.audit.appendEntry(tx, {
+        actorIdentifier: ADMIN_1.did,
+        capability: 'cap.other_cmd_test',
+        outcome: 'allow',
+        idempotencyKey: 'shared-idem-key',
+      });
+      const e1Replay = h.bundle.audit.appendEntry(tx, {
+        actorIdentifier: ADMIN_1.did,
+        capability: 'cap.same_key_test',
+        outcome: 'allow',
+        idempotencyKey: 'shared-idem-key',
+      });
+      expect(e1.ok && e2.ok && e3.ok && e1Replay.ok).toBe(true);
+      if (e1.ok && e2.ok && e3.ok && e1Replay.ok) {
+        expect(e2.value.seq).not.toBe(e1.value.seq);
+        expect(e3.value.seq).not.toBe(e1.value.seq);
+        expect(e1Replay.value.seq).toBe(e1.value.seq);
+      }
+      return ok(undefined);
+    });
+
+    // [LOW-3] enforceRetention paginates cleanly past 500 entries:
+    const hRet = createHarness();
+    const oldIso = new Date(hRet.clock.now() - 400 * 86_400_000).toISOString();
+    await hRet.runInTx((tx) => {
+      hRet.bundle.audit.placeLegalHold(tx, USER_OTHER.did, 'hold_ret_650');
+      for (let i = 0; i < 650; i += 1) {
+        const res = hRet.bundle.audit.appendEntry(tx, {
+          actorIdentifier: USER_M.did,
+          capability: 'vault.item.write',
+          outcome: 'allow',
+          occurredAt: oldIso,
+        });
+        if (!res.ok) return res;
+      }
+      for (let i = 0; i < 15; i += 1) {
+        const res = hRet.bundle.audit.appendEntry(tx, {
+          actorIdentifier: USER_OTHER.did,
+          capability: 'vault.item.write',
+          outcome: 'allow',
+          occurredAt: oldIso,
+        });
+        if (!res.ok) return res;
+      }
+      for (let i = 0; i < 10; i += 1) {
+        const res = hRet.bundle.audit.appendEntry(tx, {
+          actorIdentifier: ADMIN_1.did,
+          capability: 'vault.item.write',
+          outcome: 'allow',
+        });
+        if (!res.ok) return res;
+      }
+      return ok(undefined);
+    });
+
+    await hRet.runInTx((tx) => {
+      const ret = hRet.bundle.audit.enforceRetention(tx, { retentionDays: 365 });
+      expect(ret.ok).toBe(true);
+      if (ret.ok) {
+        expect(ret.value.purgedCount).toBe(650);
+        expect(ret.value.skippedLegalHold).toBe(true);
+      }
+      const rem = hRet.bundle.audit.exportEntries(tx);
+      expect(rem.ok).toBe(true);
+      if (rem.ok) expect(rem.value).toHaveLength(25);
+      return ok(undefined);
+    });
   });
 });

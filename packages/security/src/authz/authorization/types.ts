@@ -417,6 +417,9 @@ CREATE INDEX IF NOT EXISTS idx_role_assign_subj
   ON security_role_assignment (subject_did, status);
 CREATE INDEX IF NOT EXISTS idx_role_assign_exp
   ON security_role_assignment (expires_at) WHERE status = 'active' AND expires_at IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS security_role_live
+  ON security_role_assignment (tenant_scope, subject_did, role)
+  WHERE status IN ('active','pending_approval','imported_inactive');
 
 CREATE TRIGGER IF NOT EXISTS trg_role_assign_no_delete
 BEFORE DELETE ON security_role_assignment

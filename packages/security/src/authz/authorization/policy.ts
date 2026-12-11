@@ -544,7 +544,15 @@ export function authorize(
   // Determine effective role from context.resolvedRole > actor.roles > actor.kind.
   let effectiveRole: MinCapabilityRole | undefined;
   if (ctx?.resolvedRole !== undefined) {
-    effectiveRole = ctx.resolvedRole === null ? 'member' : normalizeRole(ctx.resolvedRole) as MinCapabilityRole;
+    if (ctx.resolvedRole === null) {
+      effectiveRole = 'member';
+    } else {
+      const norm = normalizeRole(ctx.resolvedRole);
+      if (norm === undefined || norm === 'system') {
+        return recordDeny('FORBIDDEN', { reason: 'invalid_role' });
+      }
+      effectiveRole = norm;
+    }
   } else {
     const rolesFromActor = Array.isArray(actorObj['roles']) ? highestValidRoleFromArray(actorObj['roles']) : undefined;
     if (rolesFromActor) {
@@ -554,6 +562,10 @@ export function authorize(
     } else {
       effectiveRole = 'member';
     }
+  }
+
+  if (effectiveRole === undefined || ROLE_RANK[effectiveRole] === undefined) {
+    return recordDeny('FORBIDDEN', { reason: 'invalid_role' });
   }
 
   // Local vault/CLI bootstrap capability.
@@ -630,28 +642,41 @@ export function authorize(
   return { allow: true };
 }
 
+export interface StatementRoleResolverPort {
+  roleFor(statementType: string, context: unknown): Promise<Role | 'author' | null | undefined>;
+}
+
+export interface RoleWithScope {
+  readonly role: Role;
+  readonly tenantScope: string;
+}
+
 export interface StatementAuthzDeps {
-  readonly roleResolverPort: RoleResolverPort;
+  readonly roleResolverPort: RoleResolverPort & {
+    readonly statementRoleFor?: (statementType: string, context: unknown) => Promise<Role | 'author' | null | undefined>;
+  };
+  readonly statementRoleResolverPort?: StatementRoleResolverPort;
   readonly keyStatusPort: KeyStatusPort;
   readonly registry?: CapabilityRegistry;
 }
 
 export interface SignedFederationStatementRef {
   readonly id?: string;
+  readonly type?: string;
   readonly issuerDid: string;
   readonly keyId: string;
   readonly tenantScope: string;
   readonly capability?: string;
-  readonly requiredRole?: Role;
 }
 
 /**
- * Authorizes a signed federation statement exclusively via RoleResolverPort & KeyStatusPort,
- * strictly ignoring any untrusted role hints on `context` (PS-126-08, T08/T18).
+ * Authorizes a signed federation statement exclusively via RoleResolverPort, StatementRoleResolverPort
+ * (or CapabilityRegistry), and KeyStatusPort, strictly ignoring any untrusted role hints on `context`
+ * or `statement` (PS-126-08, T08/T18).
  */
 export async function authorizeStatement(
   statement: SignedFederationStatementRef,
-  _untrustedContext: unknown,
+  untrustedContext: unknown,
   deps: StatementAuthzDeps,
 ): Promise<StatementAuthzOutcome> {
   if (!statement || typeof statement.issuerDid !== 'string' || typeof statement.keyId !== 'string') {
@@ -665,22 +690,72 @@ export async function authorizeStatement(
   if (keyStatus !== 'active') {
     return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
   }
+  if (deps.keyStatusPort.ownerDidForKey) {
+    const ownerDid = await deps.keyStatusPort.ownerDidForKey(statement.keyId);
+    if (ownerDid !== statement.issuerDid) {
+      return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
+    }
+  }
 
   const resolvedRole = await deps.roleResolverPort.roleFor(statement.issuerDid, statement.tenantScope);
   if (!resolvedRole) {
     return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
   }
 
-  let requiredRole: Role = statement.requiredRole ?? 'member';
-  if (statement.capability) {
+  let requiredRole: Role | undefined;
+
+  if (statement.type !== undefined) {
+    if (typeof statement.type !== 'string' || statement.type.length === 0) {
+      return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
+    }
+    const stmtRoleResolver = deps.statementRoleResolverPort?.roleFor ?? deps.roleResolverPort.statementRoleFor;
+    if (!stmtRoleResolver) {
+      return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
+    }
+    const reqFromType = await stmtRoleResolver(statement.type, untrustedContext);
+    if (reqFromType === 'author') {
+      const ctxObj = (typeof untrustedContext === 'object' && untrustedContext !== null
+        ? untrustedContext
+        : undefined) as Record<string, unknown> | undefined;
+      const expectedAuthor =
+        typeof ctxObj?.['listingAuthor'] === 'string'
+          ? ctxObj['listingAuthor']
+          : typeof ctxObj?.['ownerDid'] === 'string'
+            ? ctxObj['ownerDid']
+            : undefined;
+      if (!expectedAuthor || expectedAuthor !== statement.issuerDid) {
+        return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
+      }
+      requiredRole = 'member';
+    } else {
+      const norm = normalizeRole(reqFromType);
+      if (!norm || norm === 'anonymous' || norm === 'system') {
+        return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
+      }
+      requiredRole = norm;
+    }
+  }
+
+  if (statement.capability !== undefined) {
     const registry = deps.registry ?? DEFAULT_CAPABILITY_REGISTRY;
     const cap = registry.get(statement.capability);
     if (!cap) {
       return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
     }
-    if (cap.minRole !== 'anonymous' && ROLE_RANK[cap.minRole] > ROLE_RANK[requiredRole]) {
-      requiredRole = cap.minRole;
+    if (cap.allowedRoles && !cap.allowedRoles.includes(resolvedRole)) {
+      return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
     }
+    if (cap.scopeConstraint === 'relay' && !isGlobalRelayScope(statement.tenantScope) && resolvedRole !== 'admin') {
+      return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
+    }
+    const capRole: Role = cap.minRole === 'anonymous' ? 'member' : cap.minRole;
+    if (!requiredRole || ROLE_RANK[capRole] > ROLE_RANK[requiredRole]) {
+      requiredRole = capRole;
+    }
+  }
+
+  if (!requiredRole) {
+    return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
   }
 
   if (ROLE_RANK[resolvedRole] < ROLE_RANK[requiredRole]) {
@@ -701,7 +776,13 @@ export function createVaultAuthzPort(options: PureAuthorizeOptions = {}): AuthzP
 }
 
 export interface RelayAuthzPortOptions extends PureAuthorizeOptions {
-  readonly roleResolver: RoleResolverPort;
+  readonly roleResolver: RoleResolverPort & {
+    readonly roleWithScopeFor?: (
+      subjectDid: string,
+      tenantScope: string,
+      atMs?: number,
+    ) => Promise<RoleWithScope | null>;
+  };
   readonly keyStatusPort?: KeyStatusPort;
   readonly clock?: Clock;
   /** Role cache TTL in ms; clamped at MAX_ROLE_CACHE_TTL_MS (60,000 ms). */
@@ -720,22 +801,31 @@ export interface RelayAuthzPort extends AuthzPort {
 export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthzPort {
   const clock = options.clock ?? createSystemClock();
   const ttlMs = Math.max(0, Math.min(MAX_ROLE_CACHE_TTL_MS, options.cacheTtlMs ?? MAX_ROLE_CACHE_TTL_MS));
-  const cache = new Map<string, { readonly role: Role | null; readonly expiresAtMs: number }>();
+  const cache = new Map<string, { readonly resolved: RoleWithScope | null; readonly expiresAtMs: number }>();
 
   const cacheKey = (subjectDid: string, scope: string): string => `${subjectDid}\0${scope}`;
 
-  const resolveCachedRole = async (subjectDid: string, scope: string): Promise<Role | null> => {
-    const now = clock.now();
+  const resolveCachedRoleAndScope = async (
+    subjectDid: string,
+    scope: string,
+    now: number,
+  ): Promise<RoleWithScope | null> => {
     const k = cacheKey(subjectDid, scope);
     if (ttlMs > 0) {
       const hit = cache.get(k);
       if (hit && hit.expiresAtMs > now) {
-        return hit.role;
+        return hit.resolved;
       }
     }
-    const resolved = await options.roleResolver.roleFor(subjectDid, scope, now);
+    let resolved: RoleWithScope | null;
+    if (options.roleResolver.roleWithScopeFor) {
+      resolved = await options.roleResolver.roleWithScopeFor(subjectDid, scope, now);
+    } else {
+      const role = await options.roleResolver.roleFor(subjectDid, scope, now);
+      resolved = role ? { role, tenantScope: scope } : null;
+    }
     if (ttlMs > 0) {
-      cache.set(k, { role: resolved, expiresAtMs: now + ttlMs });
+      cache.set(k, { resolved, expiresAtMs: now + ttlMs });
     }
     return resolved;
   };
@@ -755,31 +845,106 @@ export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthz
       cache.clear();
     },
     authorize: async (actor, capability, resource, context) => {
-      const ctx = context as AuthzContext & AuthzContextExtras;
-      const actorObj = actor as unknown as Record<string, unknown>;
-      const actorId =
-        actor.kind === 'anonymous'
-          ? undefined
-          : (actor.id ?? (typeof actorObj['did'] === 'string' ? (actorObj['did'] as string) : undefined));
+      const ctxRaw = (typeof context === 'object' && context !== null ? context : {}) as Record<string, unknown>;
+      const actorObj = (typeof actor === 'object' && actor !== null ? actor : undefined) as
+        | Record<string, unknown>
+        | undefined;
+      const rawKind = actorObj?.['kind'] ?? actorObj?.['type'];
+      const now = clock.now();
 
-      if (options.keyStatusPort && typeof actorObj['keyId'] === 'string') {
-        const ks = await options.keyStatusPort.keyStatus(actorObj['keyId'] as string, clock.now());
-        if (ks === 'revoked') {
-          return { allow: false, code: 'FORBIDDEN', params: { reason: 'signer_key_revoked' } };
+      // Strip all untrusted role/scope overrides supplied by caller.
+      const {
+        resolvedRole: _ignoredRole,
+        resolvedScope: _ignoredScope,
+        actorTenantScope: _ignoredActorScope,
+        bootstrapMode: _ignoredBootstrapMode,
+        ...cleanCtx
+      } = ctxRaw;
+
+      const origin = cleanCtx['origin'] === 'local' ? 'local' : 'remote';
+
+      if (!actorObj || rawKind === 'anonymous') {
+        return authorize(
+          actor,
+          capability,
+          resource,
+          { ...(cleanCtx as AuthzContextExtras), surface: 'relay', origin },
+          options,
+        );
+      }
+
+      if (rawKind === 'system') {
+        return authorize(
+          actor,
+          capability,
+          resource,
+          { ...(cleanCtx as AuthzContextExtras), surface: 'relay', origin },
+          options,
+        );
+      }
+
+      // Fail closed when actor.id is missing for non-anonymous / non-system actors.
+      const actorId =
+        typeof actorObj['id'] === 'string' && actorObj['id'].length > 0
+          ? actorObj['id']
+          : typeof actorObj['did'] === 'string' && actorObj['did'].length > 0
+            ? actorObj['did']
+            : typeof actorObj['subjectId'] === 'string' && actorObj['subjectId'].length > 0
+              ? actorObj['subjectId']
+              : undefined;
+      if (!actorId) {
+        return { allow: false, code: 'UNAUTHENTICATED', params: { reason: 'missing_actor_id' } };
+      }
+
+      // Validate device key status & ownership when keyStatusPort is wired.
+      if (options.keyStatusPort) {
+        const candidateKeys: string[] = [];
+        for (const field of ['keyId', 'signerKey'] as const) {
+          const val = actorObj[field];
+          if (val !== undefined) {
+            if (typeof val !== 'string' || val.length === 0) {
+              return { allow: false, code: 'FORBIDDEN', params: { reason: 'signer_key_invalid' } };
+            }
+            if (!candidateKeys.includes(val)) {
+              candidateKeys.push(val);
+            }
+          }
+        }
+        if (candidateKeys.length === 0) {
+          return { allow: false, code: 'FORBIDDEN', params: { reason: 'missing_signer_key' } };
+        }
+        for (const kid of candidateKeys) {
+          const ks = await options.keyStatusPort.keyStatus(kid, now);
+          if (ks === 'revoked') {
+            return { allow: false, code: 'FORBIDDEN', params: { reason: 'signer_key_revoked' } };
+          }
+          if (ks !== 'active') {
+            return { allow: false, code: 'FORBIDDEN', params: { reason: 'signer_key_inactive', status: ks } };
+          }
+          if (options.keyStatusPort.ownerDidForKey) {
+            const ownerDid = await options.keyStatusPort.ownerDidForKey(kid);
+            if (ownerDid !== actorId) {
+              return { allow: false, code: 'FORBIDDEN', params: { reason: 'signer_key_owner_mismatch' } };
+            }
+          }
         }
       }
 
-      const targetScope = extractTargetScope(resource, ctx) ?? 'relay';
-      let resolvedRole: Role | null | undefined = ctx.resolvedRole;
-      if (resolvedRole === undefined && actorId !== undefined && actor.kind !== 'anonymous' && actor.kind !== 'system') {
-        resolvedRole = await resolveCachedRole(actorId, targetScope);
-      }
+      const targetScope =
+        extractTargetScope(
+          (typeof resource === 'object' && resource !== null ? resource : undefined) as
+            | (ResourceRef & { tenantId?: unknown; scope?: unknown })
+            | undefined,
+          cleanCtx as AuthzContextExtras,
+        ) ?? 'relay';
 
+      const resolved = await resolveCachedRoleAndScope(actorId, targetScope, now);
       const nextContext: AuthzContextExtras = {
-        ...ctx,
+        ...(cleanCtx as AuthzContextExtras),
         surface: 'relay',
-        origin: ctx.origin ?? 'remote',
-        ...(resolvedRole !== undefined ? { resolvedRole } : {}),
+        origin,
+        resolvedRole: resolved ? resolved.role : null,
+        ...(resolved ? { resolvedScope: resolved.tenantScope } : {}),
       };
       return authorize(actor, capability, resource, nextContext, options);
     },

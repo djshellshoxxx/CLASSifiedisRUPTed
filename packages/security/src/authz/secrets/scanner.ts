@@ -201,7 +201,7 @@ const LINE_RULES: readonly LinePatternRule[] = [
   },
   {
     id: 'SEC-LABELLED-B64URL-43',
-    regex: /\b(?:secret|token|pepper|vapid|private[_-]?key|api[_-]?key|password|credential)\b[^=\n]{0,40}[:=]\s*['"]([A-Za-z0-9_-]{43}=?)['"]/i,
+    regex: /\b[A-Za-z0-9_-]{0,32}(?:secret|token|pepper|vapid|private[_-]?key|api[_-]?key|password|passwd|credential)[A-Za-z0-9_-]{0,16}['"]?[^=\n]{0,30}[:=]\s*['"]([A-Za-z0-9_-]{43}=?)['"]/i,
     captureGroup: 1,
     message: 'Labelled 43-character base64url secret literal detected.',
     sinceVersion: 'v0',
@@ -216,7 +216,7 @@ const LINE_RULES: readonly LinePatternRule[] = [
   },
   {
     id: 'SEC-ENTROPY-ASSIGNMENT',
-    regex: /\b(?:secret|token|password|passwd|pepper|private[_-]?key|api[_-]?key|signing[_-]?key|data[_-]?key|vapid)\s*[:=]\s*['"]([A-Za-z0-9+/=_-]{20,})['"]/i,
+    regex: /\b[A-Za-z0-9_-]{0,32}(?:secret|token|password|passwd|pepper|private[_-]?key|api[_-]?key|signing[_-]?key|data[_-]?key|vapid|credential)[A-Za-z0-9_-]{0,16}['"]?\s*[:=]\s*['"]([A-Za-z0-9+/=_-]{20,})['"]/i,
     captureGroup: 1,
     minEntropy: 3.8,
     message: 'High-entropy string literal assigned to a secret identifier.',
@@ -235,12 +235,15 @@ function isPlaceholderMatch(text: string): boolean {
 }
 
 function isAllowlistMetadataPath(path: string): boolean {
-  const norm = normalizeScanPath(path);
-  return norm.endsWith('secrets-allowlist.json');
+  const norm = normalizeScanPath(path).replace(/^\/+/, '');
+  return norm === 'tools/ci/secrets-allowlist.json';
 }
 
 const HEX64_DIGEST_LABEL_RE =
   /(?:sha-?256|digest|checksum|commit(?:Sha)?|tree(?:Sha)?|parent(?:Sha)?|head(?:Sha)?|base(?:Sha)?|merge(?:Sha)?|blob|merkle|fileHash|expectedHash|actualHash|contentHash|manifestHash|bundleHash|lockHash|specHash|before|after)\b[^0-9a-fA-F\n]{0,20}$/i;
+
+const HEX64_SECRET_KEYWORD_RE =
+  /(?:secret|token|password|passwd|pepper|private[_-]?key|api[_-]?key|signing[_-]?key|data[_-]?key|vapid|credential|master[_-]?key|encryption[_-]?key|auth[_-]?key|[_-]sk\b)/i;
 
 function isAllowlisted(
   allowlist: SecretScanAllowlist | undefined,
@@ -321,8 +324,8 @@ export function scanLine(options: ScanLineOptions): {
       if (normalizeScanPath(options.path).endsWith('SHA256SUMS.txt')) continue;
       // Skip explicit digest/commit SHA metadata (e.g. sha256/commit/digest labels), while blocking unlabeled or key/secret-labeled 64-hex literals.
       const idx = options.lineText.indexOf(captured);
-      const prefix = options.lineText.slice(Math.max(0, idx - 32), idx);
-      if (HEX64_DIGEST_LABEL_RE.test(prefix)) continue;
+      const prefix = options.lineText.slice(Math.max(0, idx - 48), idx);
+      if (HEX64_DIGEST_LABEL_RE.test(prefix) && !HEX64_SECRET_KEYWORD_RE.test(prefix)) continue;
       // Ignore pure repeated single character (e.g., 64 zeroes used in genesis hashes).
       if (/^(.)\1{63}$/.test(captured)) continue;
     }

@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const SCAN_SCRIPT = path.join(REPO_ROOT, 'tools/ci/scan-secrets.mjs');
 
-function runScanner(args: readonly string[], cwd: string = REPO_ROOT) {
+function runScanner(args, cwd = REPO_ROOT) {
   return spawnSync(process.execPath, [SCAN_SCRIPT, ...args], {
     cwd,
     encoding: 'utf8',
@@ -35,7 +35,7 @@ test('TEST-PS-127-09.T09 tooling: --diff blocks 64-hex, AWS key, PEM header, REL
     const fakeHex = 'a1b2c3d4e5f60718293a4b5c6d7e8f90'.repeat(2);
     const fakeAws = 'AKIA' + 'IOSFODNN7EXAMPLE';
     const fakePem = '-----BEGIN ' + 'PRIVATE KEY-----';
-    const fakePepper = 'SuperSecretPepperValueForTest12345';
+    const fakePepper = 'SuperSecret' + 'PepperValueForTest12345';
 
     fs.writeFileSync(
       path.join(dir, 'leak.ts'),
@@ -151,4 +151,52 @@ test('tooling: scan-secrets supports prior rules version v0 and passes cleanly a
   const resV1 = runScanner(['--all']);
   assert.equal(resV1.status, 0, resV1.stdout + resV1.stderr);
   assert.match(resV1.stdout, /secret-scan \(v1\): ok/);
+});
+
+test('tooling: --diff safely falls back on shallow/single-commit repo without failing git diff range lookup', () => {
+  const dir = initTempGitRepo();
+  const shallowDir = fs.mkdtempSync(path.join(os.tmpdir(), 'classrup-shallow-clone-'));
+  try {
+    const fakeSecret = 'ShallowClone' + 'LeakSecretValue99887766';
+    fs.writeFileSync(path.join(dir, 'app.ts'), `export const smtpPassword = '${fakeSecret}';\n`);
+    execFileSync('git', ['add', 'app.ts'], { cwd: dir });
+    execFileSync('git', ['commit', '-m', 'add leak'], { cwd: dir });
+
+    // Create depth=1 shallow clone where HEAD~1 does not exist.
+    execFileSync('git', ['clone', '--depth=1', `file://${dir}`, shallowDir]);
+    const res = runScanner(['--diff', 'HEAD~1..HEAD'], shallowDir);
+    assert.equal(res.status, 1, 'shallow-clone --diff fallback must detect secret introduced in HEAD');
+    assert.ok(!res.stdout.includes(fakeSecret), 'scanner report must never print leaked secret');
+
+    // Clean shallow clone passes --diff fallback with exit 0.
+    const cleanDir = initTempGitRepo();
+    const cleanShallow = fs.mkdtempSync(path.join(os.tmpdir(), 'classrup-shallow-clean-'));
+    try {
+      execFileSync('git', ['clone', '--depth=1', `file://${cleanDir}`, cleanShallow]);
+      const cleanRes = runScanner(['--diff', 'HEAD~1..HEAD'], cleanShallow);
+      assert.equal(cleanRes.status, 0, cleanRes.stdout + cleanRes.stderr);
+    } finally {
+      fs.rmSync(cleanShallow, { recursive: true, force: true });
+      fs.rmSync(cleanDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(shallowDir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('tooling: scan-secrets restricts allowlist file exemption strictly to tools/ci/secrets-allowlist.json', () => {
+  const dir = initTempGitRepo();
+  try {
+    const fakeHex = 'b1c2d3e4f5a60718'.repeat(4);
+    fs.mkdirSync(path.join(dir, 'evil'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'evil', 'secrets-allowlist.json'), JSON.stringify({ secretHex: fakeHex }));
+    execFileSync('git', ['add', 'evil/secrets-allowlist.json'], { cwd: dir });
+    execFileSync('git', ['commit', '-m', 'fake allowlist path'], { cwd: dir });
+
+    const res = runScanner(['--all'], dir);
+    assert.equal(res.status, 1, 'non-repo-root secrets-allowlist.json must NOT bypass SEC-HEX-64');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

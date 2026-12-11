@@ -61,6 +61,7 @@ export const roleAssignedEventSchema = z.strictObject({
   breakGlass: z.boolean(),
   grantedAt: z.string().min(20),
   expiresAt: z.string().min(20).optional(),
+  statementCid: z.string().min(1).optional(),
 });
 
 export const roleRevokedEventSchema = z.strictObject({
@@ -72,6 +73,7 @@ export const roleRevokedEventSchema = z.strictObject({
   revokedAt: z.string().min(20),
   lastAdmin: z.boolean(),
   lastOperator: z.boolean(),
+  statementCid: z.string().min(1).optional(),
 });
 
 export const securityRoleAssignedEvent = defineEvent(
@@ -164,6 +166,10 @@ export interface SecurityAuthzBundleOptions {
   readonly logger?: Logger;
   readonly metrics?: MetricsRegistry;
   readonly anchorSigner?: AuditSigner;
+  readonly statementSigner?: {
+    readonly signerDid: string;
+    readonly privateKey: Uint8Array;
+  };
   readonly relayCacheTtlMs?: number;
   readonly nextId?: () => string;
   readonly capabilityRegistry?: CapabilityRegistry;
@@ -222,6 +228,7 @@ export function createSecurityAuthzBundle(options: SecurityAuthzBundleOptions): 
     metrics: options.metrics,
     nextId: options.nextId,
     isKnownTenant: options.isKnownTenant,
+    statementSigner: options.statementSigner,
     onInvalidateSubject: (subjectDid, tenantScope) => {
       relayAuthzRef?.invalidate(subjectDid, tenantScope);
     },

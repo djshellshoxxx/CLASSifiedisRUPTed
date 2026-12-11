@@ -64,12 +64,13 @@ export function createNodeSecretEnvFsPort(options: CreateNodeSecretEnvFsOptions 
     readFileUtf8: (filePath) => fs.readFileSync(filePath, 'utf8'),
     readSecretFileSecure: (filePath, maxBytes, expectedUid) => {
       const lstat = fs.lstatSync(filePath);
-      if (lstat.isSymbolicLink()) {
+      if (lstat.isSymbolicLink() || !lstat.isFile()) {
         return { stat: toSecretStat(lstat), content: '' };
       }
 
       const oNoFollow = fs.constants.O_NOFOLLOW ?? 0;
-      const fd = fs.openSync(filePath, fs.constants.O_RDONLY | oNoFollow);
+      const oNonBlock = fs.constants.O_NONBLOCK ?? 0;
+      const fd = fs.openSync(filePath, fs.constants.O_RDONLY | oNoFollow | oNonBlock);
       try {
         const fstat = fs.fstatSync(fd);
         if (fstat.dev !== lstat.dev || fstat.ino !== lstat.ino) {

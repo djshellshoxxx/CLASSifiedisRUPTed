@@ -99,19 +99,18 @@ function isIpKey(key: string): boolean {
   return IP_KEYS.has(normalizeKey(key));
 }
 
-// Fast, non-backtracking patterns for labelled secrets and well-known token formats.
+// Fast, strictly linear (non-backtracking) patterns for labelled secrets and well-known token formats.
 const LABELLED_SECRET_RE =
-  /\b((?:RELAY_SECRET|CLASSRUP_SECRET)_[A-Z0-9_]+|[A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|private[-_]?key|api[-_]?key|passphrase|pepper|data[-_]?key|signing[-_]?key|access[-_]?key|vapid(?:[-_]?private[-_]?key)?|credential(?:s)?)|authorization|bearer)\b(\s*(?:=|:)\s*(?:Bearer\s+|Basic\s+)?["']?)([^\s"',;}{)\]`]{4,})/gi;
+  /(?:^|[^A-Za-z0-9_-])((?:RELAY|CLASSRUP)_SECRET_[A-Z0-9_]+|[A-Za-z0-9_-]{0,32}(?:token|secret|password|passwd|pwd|private[-_]?key|api[-_]?key|passphrase|pepper|data[-_]?key|signing[-_]?key|access[-_]?key|vapid(?:[-_]?private[-_]?key)?|credential(?:s)?)|authorization|bearer)(['"]?\s*(?:=|:)\s*(?:Bearer\s+|Basic\s+)?["']?)([^\s"',;}{)\]`]{4,})/gi;
 
 const BEARER_RE = /\b(Authorization\s*:\s*(?:Bearer|Basic)\s+|Bearer\s+)([A-Za-z0-9_+/=.-]{8,})/gi;
-const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
-const URL_CREDS_RE = /(https?:\/\/)([^/\s:@]{1,128}):([^/\s@]{1,256})@/gi;
+const URL_CREDS_RE = /(https?:\/\/)([^:/\s@]{1,128}):([^\s/@]{1,256})@/gi;
 const KNOWN_TOKEN_RE =
   /\b(?:AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,}|xox[baprs]-[0-9A-Za-z-]{10,}|[sr]k_(?:live|test)_[0-9A-Za-z]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g;
 
-// Standalone 43-char base64url or 64-char hex explicitly preceded by a deny-listed label within 40 chars.
+// Standalone 43-char base64url or 64-char hex explicitly preceded by a deny-listed label within a single token.
 const LABELLED_43_OR_64_RE =
-  /\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|key|pepper|bearer|auth|credential)[A-Za-z0-9_.-]*)\b([^A-Za-z0-9_-]{1,16})([A-Fa-f0-9]{64}|[A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/gi;
+  /(?:^|[^A-Za-z0-9_-])([A-Za-z0-9_-]{0,32}(?:token|secret|password|passwd|pwd|key|pepper|bearer|auth|credential)[A-Za-z0-9_-]{0,24})(['"]?[^A-Za-z0-9_=-]{1,12})([A-Fa-f0-9]{64}|[A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/gi;
 
 export interface RedactOptions {
   readonly knownSecrets?: Iterable<Secret | string>;
@@ -135,11 +134,36 @@ function buildKnownForms(knownSecrets: Iterable<Secret | string> | undefined): s
   return [...forms].sort((a, b) => b.length - a.length);
 }
 
+function stripPemBlocksLinear(text: string): { readonly text: string; readonly changed: boolean } {
+  let out = text;
+  let changed = false;
+  let searchFrom = 0;
+  while (true) {
+    const start = out.indexOf('-----BEGIN ', searchFrom);
+    if (start === -1) break;
+    const headerEnd = out.indexOf('-----', start + 11);
+    if (headerEnd === -1) break;
+    const label = out.slice(start + 11, headerEnd);
+    if (!label.endsWith('PRIVATE KEY')) {
+      searchFrom = headerEnd + 5;
+      continue;
+    }
+    const endMarker = `-----END ${label}-----`;
+    const endIdx = out.indexOf(endMarker, headerEnd + 5);
+    const sliceEnd = endIdx !== -1 ? endIdx + endMarker.length : out.length;
+    out = `${out.slice(0, start)}${SECRET_REDACTED}${out.slice(sliceEnd)}`;
+    changed = true;
+    searchFrom = start + SECRET_REDACTED.length;
+  }
+  return { text: out, changed };
+}
+
 export function redactText(
   text: string,
   options: { readonly knownForms?: readonly string[]; readonly onRedacted?: () => void } = {},
 ): string {
-  let out = text;
+  // Bound input length BEFORE executing any regexes to guarantee linear O(N) runtime.
+  let out = text.length > MAX_STRING + 128 ? text.slice(0, MAX_STRING + 128) : text;
   let changed = false;
 
   if (options.knownForms && options.knownForms.length > 0) {
@@ -151,52 +175,49 @@ export function redactText(
     }
   }
 
-  if (out.includes('-----BEGIN')) {
-    const next = out.replace(PEM_BLOCK_RE, SECRET_REDACTED);
-    if (next !== out) {
-      out = next;
+  if (out.includes('-----BEGIN ')) {
+    const pemRes = stripPemBlocksLinear(out);
+    if (pemRes.changed) {
+      out = pemRes.text;
       changed = true;
     }
   }
 
-  const afterUrl = out.replace(URL_CREDS_RE, (_m, scheme: string, user: string) => {
+  out = out.replace(URL_CREDS_RE, (_m, scheme: string, user: string) => {
     changed = true;
     return `${scheme}${user}:${SECRET_REDACTED}@`;
   });
-  out = afterUrl;
 
-  const afterBearer = out.replace(BEARER_RE, (_m, prefix: string) => {
+  out = out.replace(BEARER_RE, (_m, prefix: string) => {
     changed = true;
     return `${prefix}${SECRET_REDACTED}`;
   });
-  out = afterBearer;
 
-  const afterLabelled43 = out.replace(
+  out = out.replace(
     LABELLED_43_OR_64_RE,
-    (_m, label: string, sep: string, value: string) => {
-      if (value === SECRET_REDACTED) return _m;
+    (full, label: string, sep: string, value: string) => {
+      if (value === SECRET_REDACTED) return full;
       changed = true;
-      return `${label}${sep}${SECRET_REDACTED}`;
+      const prefixChar = full.startsWith(label) ? '' : full[0] ?? '';
+      return `${prefixChar}${label}${sep}${SECRET_REDACTED}`;
     },
   );
-  out = afterLabelled43;
 
-  const afterLabelled = out.replace(
+  out = out.replace(
     LABELLED_SECRET_RE,
     (full, key: string, sep: string, value: string) => {
       if (key.endsWith('_FILE')) return full;
       if (value === SECRET_REDACTED || value === '[redacted]') return full;
       changed = true;
-      return `${key}${sep}${SECRET_REDACTED}`;
+      const prefixChar = full.startsWith(key) ? '' : full[0] ?? '';
+      return `${prefixChar}${key}${sep}${SECRET_REDACTED}`;
     },
   );
-  out = afterLabelled;
 
-  const afterKnown = out.replace(KNOWN_TOKEN_RE, () => {
+  out = out.replace(KNOWN_TOKEN_RE, () => {
     changed = true;
     return SECRET_REDACTED;
   });
-  out = afterKnown;
 
   const ip = truncateIp(out.trim());
   if (ip) {

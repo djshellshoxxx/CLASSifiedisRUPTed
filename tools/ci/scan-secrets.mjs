@@ -32,7 +32,9 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--diff') {
+    if (arg === '--') {
+      continue;
+    } else if (arg === '--diff') {
       opts.mode = 'diff';
       const next = argv[i + 1];
       if (next && !next.startsWith('--')) {
@@ -152,13 +154,39 @@ async function main() {
 
   let result;
   if (opts.mode === 'diff') {
-    const args = ['diff', '-U0', '--no-color'];
-    if (opts.diffTarget) {
-      args.push(...opts.diffTarget.split(/\s+/));
-    } else {
-      args.push('HEAD');
+    const baseArgs = ['diff', '-U0', '--no-color'];
+    const targetParts = opts.diffTarget ? opts.diffTarget.split(/\s+/).filter(Boolean) : ['HEAD'];
+    let diffText = '';
+    try {
+      diffText = runGit([...baseArgs, ...targetParts], opts.cwd);
+    } catch {
+      // Safe fallback for shallow CI clones or single-commit repos lacking merge-base / HEAD~N:
+      // scan the commit patch at HEAD (if any) plus working-tree/staged changes against HEAD.
+      const parts = [];
+      if (opts.diffTarget === '--cached') {
+        try {
+          parts.push(runGit([...baseArgs, '--cached'], opts.cwd));
+        } catch {
+          // ignore if index unavailable
+        }
+      } else {
+        try {
+          parts.push(runGit(['log', '-n', '1', '-p', '-U0', '--no-color', 'HEAD'], opts.cwd));
+        } catch {
+          // unborn HEAD (no commits yet)
+        }
+        try {
+          parts.push(runGit([...baseArgs, 'HEAD'], opts.cwd));
+        } catch {
+          try {
+            parts.push(runGit([...baseArgs, '--cached'], opts.cwd));
+          } catch {
+            // empty repo
+          }
+        }
+      }
+      diffText = parts.join('\n');
     }
-    const diffText = runGit(args, opts.cwd);
     result = scanUnifiedDiff({ diffText, allowlist, rulesVersion });
   } else if (opts.mode === 'history') {
     const args = ['log', '-p', '-U0', '--no-color'];

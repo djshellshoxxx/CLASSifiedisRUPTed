@@ -19,6 +19,8 @@
     ".": "./src/index.ts",
     "./antifraud/rate": "./src/antifraud/rate/index.ts",
     "./antifraud/limits": "./src/antifraud/limits/index.ts",
-    "./antifraud/signals": "./src/antifraud/signals/index.ts"
+    "./antifraud/signals": "./src/antifraud/signals/index.ts",
+    "./antifraud/risk": "./src/antifraud/risk/index.ts",
+    "./policy/spam": "./src/policy/spam/index.ts"
   }
 }

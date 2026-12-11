@@ -59,9 +59,18 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
     return undefined;
   }
 
-  function admissionTime(data: PrivateIntent): Result<number, AppError> {
+  function readClock(): Result<number, AppError> {
     const now = clock.now();
     if (!Number.isSafeInteger(now) || now < 0 || now > 8_640_000_000_000_000) return err(appError('VALIDATION_FAILED'));
+    return ok(now);
+  }
+
+  function admissionTime(data: PrivateIntent, minimum: number): Result<number, AppError> {
+    const sampled = readClock();
+    if (!sampled.ok) return sampled;
+    const now = sampled.value;
+    // An observed clock rollback cannot make previously expired evidence eligible.
+    if (now < minimum) return err(appError('PRECONDITION_FAILED'));
     if (Date.parse(data.expiresAt) <= now) return err(appError('EXPIRED'));
     return ok(now);
   }
@@ -103,15 +112,20 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
       const epoch = intents.epoch();
       const admitted = () => current() && active === controller && !controller.signal.aborted && intents.epoch() === epoch;
       try {
+        // Establish a per-job lower bound before the first asynchronous read.
+        const started = readClock();
+        if (!started.ok) return started;
         const before = await waitFor(controller, () => intents.read(parsed.data.id));
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
         if (!before.ok) return before;
         const beforeError = intentStateError(before.value.data, before.value.revision, parsed.data.expectedRevision);
         if (beforeError) return err(beforeError);
-        const beforeTime = admissionTime(before.value.data);
+        const beforeTime = admissionTime(before.value.data, started.value);
         if (!beforeTime.ok) return beforeTime;
         const snapshot = await waitFor(controller, () => loadCandidates({ signal: controller.signal, limit: 128 }));
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
+        const loadedTime = admissionTime(before.value.data, beforeTime.value);
+        if (!loadedTime.ok) return loadedTime;
         // A second controller may have changed the durable intent; check both
         // revision and local epoch immediately before releasing references.
         const after = await waitFor(controller, () => intents.read(parsed.data.id));
@@ -119,10 +133,12 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
         if (!after.ok) return after;
         const afterError = intentStateError(after.value.data, after.value.revision, parsed.data.expectedRevision);
         if (afterError) return err(afterError);
+        const afterTime = admissionTime(after.value.data, loadedTime.value);
+        if (!afterTime.ok) return afterTime;
         // The policy read can take time. Admit the intent and its listings at the same instant.
         const blocked = blockedOwners ? blockedOwners() : [];
         if (!Array.isArray(blocked)) return err(appError('DEPENDENCY_UNAVAILABLE'));
-        const matchTime = admissionTime(after.value.data);
+        const matchTime = admissionTime(after.value.data, afterTime.value);
         if (!matchTime.ok) return matchTime;
         const matched = matchLocalCandidates(after.value.data.criteria, snapshot, {
           ownerId: principal, now: matchTime.value, signal: controller.signal,

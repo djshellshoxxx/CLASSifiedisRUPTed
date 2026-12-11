@@ -1,22 +1,29 @@
 import { describe, it, expect } from 'vitest';
 import * as fc from 'fast-check';
-import { isAppError, ok } from '@classrup/kernel';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createFakeClock, createLogger, createMetricsRegistry, isAppError, ok, unwrap } from '@classrup/kernel';
 import {
   FEDERATION_PORTABLE_ERRORS,
   MAX_PORTABLE_ENVELOPE_BYTES,
+  MAX_PARTICIPANTS_PAYLOAD_BYTES,
+  MAX_INBOUND_STRING_CODE_POINTS,
   ALLOWLISTS,
   STATEMENT_REGISTRY,
   type StatementPublisherPort,
   type RoleResolutionResolvers,
+  type DelegatedRoleRecord,
   allowlistFor,
   buildDraft,
   previewDraft,
   validateInbound,
   toMirrorView,
   entryFor,
+  registryEntry,
   allTypes,
   exportRegistry,
   roleFor,
+  createRoleResolverPort,
   subjectKeyOf,
   maxAgeOf,
   conflictsWith,
@@ -38,6 +45,11 @@ const LISTING_ID = '0192f3a4-2222-7000-8000-0000000000b1';
 const OFFERING_ID = '0192f3a4-3333-7000-8000-0000000000d1';
 const BASE_HOUR = '2026-11-04T10:00:00.000Z';
 const FINE_TIME = '2026-11-04T10:23:45.678Z';
+const TEST_PORTABLE_DOCS = new Map([
+  [DID_A, { did: DID_A, activeKeys: [DID_A] }],
+  [DID_B, { did: DID_B, activeKeys: [DID_B] }],
+  [DID_C, { did: DID_C, activeKeys: [DID_C] }],
+]);
 
 function makeListingSource(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -281,7 +293,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
           }
         },
       ),
-      { numRuns: 100 },
+      { numRuns: 200 },
     );
   });
 
@@ -393,7 +405,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     }
   });
 
-  it('TEST-PS-083-09.T07 rejects inbound unknown types, unknown payload fields, unsupported schema versions, and >64 KiB payloads', () => {
+  it('TEST-PS-083-09.T07 rejects inbound unknown types (V01), unknown payload fields, unsupported schema versions (V08), >64 KiB payloads (V07), and verifies static import isolation', () => {
     const built = buildDraft({
       type: 'classrup.bazaar.listing/v1',
       author: DID_A,
@@ -422,7 +434,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
 
     const rUnknownType = validateInbound({ ...baseEnv, type: 'classrup.unknown.widget/v1' });
     expect(rUnknownType.ok).toBe(false);
-    if (!rUnknownType.ok) expect(rUnknownType.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
+    if (!rUnknownType.ok) expect(rUnknownType.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
 
     const huge = validateInbound({
       ...baseEnv,
@@ -430,19 +442,48 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     });
     expect(huge.ok).toBe(false);
     if (!huge.ok) expect(huge.error.code).toBe('PAYLOAD_TOO_LARGE');
+
+    // Static boundary scan: production files must not import node:*, @classrup/discovery, or non-index cross-submodule files
+    const portableDir = path.resolve(import.meta.dirname);
+    const dedupDir = path.resolve(import.meta.dirname, '../../relay_sync/dedup');
+    for (const dir of [portableDir, dedupDir]) {
+      for (const file of fs.readdirSync(dir)) {
+        if (!file.endsWith('.ts') || file.endsWith('.test.ts')) continue;
+        const src = fs.readFileSync(path.join(dir, file), 'utf8');
+        expect(src).not.toMatch(/from\s+['"]node:/);
+        expect(src).not.toMatch(/from\s+['"]@classrup\/discovery['"]/);
+        const crossImports = [...src.matchAll(/from\s+['"](\.\.\/[^'"]+)['"]/g)].map((m) => m[1]!);
+        for (const imp of crossImports) {
+          expect(imp.endsWith('/index.ts') || imp.endsWith('/envelope.ts')).toBe(true);
+        }
+      }
+    }
   });
 
-  it('TEST-PS-083-09.T08 rejects missing alt/decorative on listing media and invalid required portable payload fields', () => {
-    const badMedia = buildDraft({
-      type: 'classrup.bazaar.listing/v1',
-      author: DID_A,
-      createdAt: BASE_HOUR,
-      record: makeListingSource({
-        media: [{ ref: 'blob:sha256-photo1', decorative: false }],
-      }),
+  it('TEST-PS-083-09.T08 rejects missing alt/decorative on listing media, invalid required portable payload fields, and verifies structured event/metrics compliance', () => {
+    const metrics = createMetricsRegistry();
+    const logs: Array<Record<string, unknown>> = [];
+    const logger = createLogger({
+      level: 'info',
+      clock: createFakeClock(BASE_HOUR),
+      sink: (line) => logs.push(JSON.parse(line) as Record<string, unknown>),
     });
+
+    const badMedia = buildDraft(
+      {
+        type: 'classrup.bazaar.listing/v1',
+        author: DID_A,
+        createdAt: BASE_HOUR,
+        record: makeListingSource({
+          media: [{ ref: 'blob:sha256-photo1', decorative: false }],
+        }),
+      },
+      { metrics, logger },
+    );
     expect(badMedia.ok).toBe(false);
     if (!badMedia.ok) expect(badMedia.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
+    expect(metrics.value('classrup_federation_draft_total', { outcome: 'invalid' })).toBe(1);
+    expect(logs.some((l) => l['msg'] === 'federation.draft.refused')).toBe(true);
 
     const built = buildDraft({
       type: 'classrup.bazaar.listing/v1',
@@ -463,7 +504,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     if (!inboundMissingTitle.ok) expect(inboundMissingTitle.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
   });
 
-  it('TEST-PS-083-09.T09 enforces inbound geo precision<=5 (DISCOVERY_PRECISION_FORBIDDEN), rejects lat/lon, and checks coarse UTC hour time', () => {
+  it('TEST-PS-083-09.T09 enforces inbound geo precision<=5 (FEDERATION_PAYLOAD_INVALID), rejects lat/lon, checks coarse UTC hour time, and DISCOVERY_PRECISION_FORBIDDEN on export', () => {
     const builtListing = buildDraft({
       type: 'classrup.bazaar.listing/v1',
       author: DID_A,
@@ -473,6 +514,15 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     expect(builtListing.ok).toBe(true);
     if (!builtListing.ok) return;
 
+    const exportBadCell = buildDraft({
+      type: 'classrup.bazaar.listing/v1',
+      author: DID_A,
+      createdAt: BASE_HOUR,
+      record: makeListingSource({ regionCell: 'u3' }),
+    });
+    expect(exportBadCell.ok).toBe(false);
+    if (!exportBadCell.ok) expect(exportBadCell.error.code).toBe('DISCOVERY_PRECISION_FORBIDDEN');
+
     const tooPreciseListing = validateInbound({
       ...builtListing.value.draft,
       seq: 1,
@@ -480,7 +530,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       payload: { ...builtListing.value.draft.payload, regionCell: 'u33db8f' },
     });
     expect(tooPreciseListing.ok).toBe(false);
-    if (!tooPreciseListing.ok) expect(tooPreciseListing.error.code).toBe('DISCOVERY_PRECISION_FORBIDDEN');
+    if (!tooPreciseListing.ok) expect(tooPreciseListing.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
 
     const badGeoProfile = validateInbound({
       v: 1,
@@ -497,7 +547,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       ext: { stream: 'pub', audience: 'public' },
     });
     expect(badGeoProfile.ok).toBe(false);
-    if (!badGeoProfile.ok) expect(badGeoProfile.error.code).toBe('DISCOVERY_PRECISION_FORBIDDEN');
+    if (!badGeoProfile.ok) expect(badGeoProfile.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
 
     const latLonExt = validateInbound({
       ...builtListing.value.draft,
@@ -506,7 +556,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       ext: { stream: 'pub', audience: 'public', lat: 52.5, lon: 13.4 },
     });
     expect(latLonExt.ok).toBe(false);
-    if (!latLonExt.ok) expect(latLonExt.error.code).toBe('FEDERATION_EXPORT_FORBIDDEN_FIELD');
+    if (!latLonExt.ok) expect(latLonExt.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
 
     const fineCreatedAt = validateInbound({
       ...builtListing.value.draft,
@@ -515,10 +565,10 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       createdAt: FINE_TIME,
     });
     expect(fineCreatedAt.ok).toBe(false);
-    if (!fineCreatedAt.ok) expect(fineCreatedAt.error.code).toBe('FEDERATION_EXPORT_FORBIDDEN_FIELD');
+    if (!fineCreatedAt.ok) expect(fineCreatedAt.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
   });
 
-  it('TEST-PS-083-09.T10 produces immutable inbound mirror projections stripping non-mirror metadata', () => {
+  it('TEST-PS-083-09.T10 produces immutable inbound mirror projections stripping non-mirror metadata and rejects unbranded/unstored mirrors', () => {
     const built = buildDraft({
       type: 'classrup.services.offering/v1',
       author: DID_A,
@@ -533,13 +583,20 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     expect(validated.ok).toBe(true);
     if (!validated.ok) return;
 
-    const mirror = toMirrorView(validated.value);
+    const mirror = unwrap(toMirrorView(validated.value));
     expect(mirror.kind).toBe('service_offering');
+    expect(mirror.type).toBe('classrup.services.offering/v1');
+    expect(mirror.remote).toBe(true);
+    expect(mirror.readOnly).toBe(true);
     expect(mirror.author).toBe(DID_A);
     expect(mirror.cid).toBe('sha256-svc-cid');
     expect(mirror.seq).toBe(7);
     expect(mirror.recordKey).toBe(`classrup.services.offering/v1:${OFFERING_ID}`);
+    expect(mirror.fields).toEqual(validated.value.payload);
     expect(Object.isFrozen(mirror)).toBe(true);
+
+    const forged = toMirrorView({ ...validated.value } as unknown as Parameters<typeof toMirrorView>[0]);
+    expect(forged.ok).toBe(false);
   });
 
   it('TEST-PS-083-09.T11 covers every canonical statement type across all domains and resolves aliases cleanly', () => {
@@ -599,10 +656,12 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     if (!relayOnPrincipalStmt.ok) expect(relayOnPrincipalStmt.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
   });
 
-  it('TEST-PS-083-09.T13 verifies delegated authority_list 14-day anchor and blocks self-decision (V13)', () => {
+  it('TEST-PS-083-09.T13 verifies delegated authority_list 14-day anchor via proposalReceipt, supersedes old lists, checks coSignerId, and verifies 10k buildDraft throughput/metrics (V13)', () => {
     const publisher = DID_A;
     const decider = DID_B;
+    const removedDecider = DID_C;
     const resolvers: RoleResolutionResolvers = {
+      portableDocs: TEST_PORTABLE_DOCS,
       authorityLists: new Map([
         [
           publisher,
@@ -611,6 +670,15 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
               publisherId: publisher,
               version: 1,
               anchoredAt: '2026-10-01T00:00:00.000Z',
+              entries: [
+                { key: decider, role: 'decider', firstListedReceiptAt: '2026-10-01T00:00:00.000Z' },
+                { key: removedDecider, role: 'decider', firstListedReceiptAt: '2026-10-01T00:00:00.000Z' },
+              ],
+            },
+            {
+              publisherId: publisher,
+              version: 2,
+              anchoredAt: '2026-10-10T00:00:00.000Z',
               entries: [{ key: decider, role: 'decider', firstListedReceiptAt: '2026-10-01T00:00:00.000Z' }],
             },
           ],
@@ -623,7 +691,12 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       {
         envelope: {
           author: decider,
-          payload: { publisherId: publisher, proposalId: 'p1', decidedAt: '2026-10-20T00:00:00.000Z' },
+          payload: {
+            publisherId: publisher,
+            proposalId: 'p1',
+            proposalReceipt: '2026-10-18T00:00:00.000Z',
+            decidedAt: '2026-10-20T00:00:00.000Z',
+          },
           ext: { signerKey: decider },
         },
         receiptAt: '2026-10-20T00:00:00.000Z',
@@ -632,15 +705,54 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     );
     expect(validDecision.ok).toBe(true);
 
+    // Removed decider in superseded latest list anchored <= proposalReceipt MUST be rejected
+    const removedRes = roleFor(
+      'classrup.governance.policy_decision/v1',
+      {
+        envelope: {
+          author: removedDecider,
+          payload: {
+            publisherId: publisher,
+            proposalId: 'p1',
+            proposalReceipt: '2026-10-18T00:00:00.000Z',
+            decidedAt: '2026-10-20T00:00:00.000Z',
+          },
+          ext: { signerKey: removedDecider },
+        },
+        receiptAt: '2026-10-20T00:00:00.000Z',
+      },
+      resolvers,
+    );
+    expect(removedRes.ok).toBe(false);
+
+    // Missing proposalReceipt does NOT fallback to decidedAt
+    const missingReceipt = roleFor(
+      'classrup.governance.policy_decision/v1',
+      {
+        envelope: {
+          author: decider,
+          payload: { publisherId: publisher, proposalId: 'p1', decidedAt: '2026-10-20T00:00:00.000Z' },
+          ext: { signerKey: decider },
+        },
+      },
+      resolvers,
+    );
+    expect(missingReceipt.ok).toBe(false);
+
     const tooRecent = roleFor(
       'classrup.governance.policy_decision/v1',
       {
         envelope: {
           author: decider,
-          payload: { publisherId: publisher, proposalId: 'p1', decidedAt: '2026-10-10T00:00:00.000Z' },
+          payload: {
+            publisherId: publisher,
+            proposalId: 'p1',
+            proposalReceipt: '2026-10-10T00:00:00.000Z',
+            decidedAt: '2026-10-12T00:00:00.000Z',
+          },
           ext: { signerKey: decider },
         },
-        receiptAt: '2026-10-10T00:00:00.000Z',
+        receiptAt: '2026-10-12T00:00:00.000Z',
       },
       resolvers,
     );
@@ -652,7 +764,12 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       {
         envelope: {
           author: publisher,
-          payload: { publisherId: publisher, proposalId: 'p1', decidedAt: '2026-10-20T00:00:00.000Z' },
+          payload: {
+            publisherId: publisher,
+            proposalId: 'p1',
+            proposalReceipt: '2026-10-18T00:00:00.000Z',
+            decidedAt: '2026-10-20T00:00:00.000Z',
+          },
           ext: { signerKey: publisher },
         },
         receiptAt: '2026-10-20T00:00:00.000Z',
@@ -661,10 +778,43 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     );
     expect(selfDecision.ok).toBe(false);
     if (!selfDecision.ok) expect(selfDecision.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
+
+    // policy_cosign/v1 verifies coSignerId matches author/signer
+    const mismatchedCosign = roleFor(
+      'classrup.governance.policy_cosign/v1',
+      {
+        envelope: {
+          author: decider,
+          payload: {
+            publisherId: publisher,
+            coSignerId: DID_C,
+            proposalReceipt: '2026-10-18T00:00:00.000Z',
+            decidedAt: '2026-10-20T00:00:00.000Z',
+          },
+          ext: { signerKey: decider },
+        },
+      },
+      resolvers,
+    );
+    expect(mismatchedCosign.ok).toBe(false);
+
+    // 10k 4 KiB buildDraft load & metrics test
+    const metrics = createMetricsRegistry();
+    const bigDesc = 'A'.repeat(4096);
+    const loadSource = makeListingSource({ description: bigDesc });
+    const startMs = performance.now();
+    for (let i = 0; i < 10_000; i += 1) {
+      const d = buildDraft({ type: 'classrup.bazaar.listing/v1', author: DID_A, createdAt: BASE_HOUR, record: loadSource }, { metrics });
+      if (!d.ok) throw new Error('unexpected buildDraft error');
+    }
+    const elapsedMs = performance.now() - startMs;
+    expect(elapsedMs).toBeLessThan(10_000);
+    expect(metrics.value('classrup_federation_draft_total', { outcome: 'ok' })).toBe(10_000);
   });
 
-  it('TEST-PS-083-09.T14 validates relay operator keys for transparency drafts/reports and blocks self-review (V13)', () => {
+  it('TEST-PS-083-09.T14 validates relay operator keys for transparency drafts/reports (including nested draft.payload.relayId and context.targetRelayId), move.kind, and blocks self-review (V13)', () => {
     const resolvers: RoleResolutionResolvers = {
+      portableDocs: TEST_PORTABLE_DOCS,
       operatorKeys: new Map([[RELAY_ID_1, [DID_A, DID_B]]]),
       compilerResolver: () => DID_A,
     };
@@ -674,7 +824,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       {
         envelope: {
           author: DID_B,
-          payload: { relayId: RELAY_ID_1, draftCid: 'sha256-draft-1', contentCid: 'sha256-cnt-1' },
+          payload: { draft: { payload: { relayId: RELAY_ID_1 } }, draftCid: 'sha256-draft-1', contentCid: 'sha256-cnt-1' },
           ext: { signerKey: DID_B },
         },
         draftAuthor: DID_A,
@@ -682,6 +832,21 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       resolvers,
     );
     expect(okReport.ok).toBe(true);
+
+    const okViaTargetRelay = roleFor(
+      'classrup.governance.transparency_report/v1',
+      {
+        envelope: {
+          author: DID_B,
+          payload: { draftCid: 'sha256-draft-1', contentCid: 'sha256-cnt-1' },
+          ext: { signerKey: DID_B },
+        },
+        targetRelayId: RELAY_ID_1,
+        draftAuthor: DID_A,
+      },
+      resolvers,
+    );
+    expect(okViaTargetRelay.ok).toBe(true);
 
     const selfReview = roleFor(
       'classrup.governance.transparency_report/v1',
@@ -711,27 +876,46 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     );
     expect(nonOperator.ok).toBe(false);
     if (!nonOperator.ok) expect(nonOperator.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
-  });
 
-  it('TEST-PS-083-09.T15 validates named relay pinned keys and rejects unpinned/wrong relay keys', () => {
-    const resolvers: RoleResolutionResolvers = {
-      pinnedRelayKeys: new Map([[RELAY_ID_1, [RELAY_KEY_1]]]),
-    };
-
-    const goodReceipt = roleFor(
-      'classrup.platform.relay_receipt/v1',
+    const relayMove = roleFor(
+      'classrup.federation.move/v1',
       {
         envelope: {
           author: RELAY_KEY_1,
-          payload: { relayId: RELAY_ID_1, destination: `${RELAY_ID_1}/index` },
+          payload: { kind: 'relay', fromRelay: RELAY_ID_1, toRelay: RELAY_ID_2, relayId: RELAY_ID_1 },
           ext: { signerKey: RELAY_KEY_1 },
         },
       },
-      resolvers,
+      { pinnedRelayKeys: new Map([[RELAY_ID_1, [RELAY_KEY_1]]]) },
     );
-    expect(goodReceipt.ok).toBe(true);
+    expect(relayMove.ok).toBe(true);
+  });
 
-    const wrongKey = roleFor(
+  it('TEST-PS-083-09.T15 validates named relay pinned keys and relayKeyHistory 7-day rotation overlap', () => {
+    const resolvers: RoleResolutionResolvers = {
+      pinnedRelayKeys: new Map([[RELAY_ID_1, [RELAY_KEY_2]]]),
+      relayKeyHistory: new Map([
+        [
+          RELAY_ID_1,
+          [
+            {
+              key: RELAY_KEY_1,
+              status: 'retired',
+              validFrom: '2026-10-01T00:00:00.000Z',
+              retiredAt: '2026-11-01T00:00:00.000Z',
+              overlapUntil: '2026-11-08T00:00:00.000Z',
+            },
+            {
+              key: RELAY_KEY_2,
+              status: 'active',
+              validFrom: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+        ],
+      ]),
+    };
+
+    const goodReceipt = roleFor(
       'classrup.platform.relay_receipt/v1',
       {
         envelope: {
@@ -742,11 +926,54 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       },
       resolvers,
     );
+    expect(goodReceipt.ok).toBe(true);
+
+    // Retired previous key accepted within 7-day rotation overlap window for relay_identity
+    const withinOverlap = roleFor(
+      'classrup.federation.relay_identity/v1',
+      {
+        envelope: {
+          author: RELAY_KEY_1,
+          payload: { relayId: RELAY_ID_1, baseUrl: 'https://relay.example', relayKey: RELAY_KEY_2 },
+          ext: { signerKey: RELAY_KEY_1 },
+        },
+        receiptAt: '2026-11-05T00:00:00.000Z',
+      },
+      resolvers,
+    );
+    expect(withinOverlap.ok).toBe(true);
+
+    // Expired past 7-day overlap window rejected
+    const pastOverlap = roleFor(
+      'classrup.federation.relay_identity/v1',
+      {
+        envelope: {
+          author: RELAY_KEY_1,
+          payload: { relayId: RELAY_ID_1, baseUrl: 'https://relay.example', relayKey: RELAY_KEY_2 },
+          ext: { signerKey: RELAY_KEY_1 },
+        },
+        receiptAt: '2026-11-10T00:00:00.000Z',
+      },
+      resolvers,
+    );
+    expect(pastOverlap.ok).toBe(false);
+
+    const wrongKey = roleFor(
+      'classrup.platform.relay_receipt/v1',
+      {
+        envelope: {
+          author: 'did:key:z6MkUnknownRelayKey123456',
+          payload: { relayId: RELAY_ID_1, destination: `${RELAY_ID_1}/index` },
+          ext: { signerKey: 'did:key:z6MkUnknownRelayKey123456' },
+        },
+      },
+      resolvers,
+    );
     expect(wrongKey.ok).toBe(false);
     if (!wrongKey.ok) expect(wrongKey.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
   });
 
-  it('TEST-PS-083-09.T16 satisfies StatementPublisherPort contract with buildDraft', async () => {
+  it('TEST-PS-083-09.T16 satisfies StatementPublisherPort contract and validates all registry rows', async () => {
     const published: Array<unknown> = [];
     const port: StatementPublisherPort = {
       publish: async (input) => {
@@ -786,7 +1013,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
             createdAt: BASE_HOUR,
             seq: 2,
             prev: 'sha256-published',
-            payload: { targetCid: input.targetCid, reason: input.reason },
+            payload: { targetCid: input.targetCid ?? input.targetRecordKey, reason: input.reason },
             sig: 'sig-2',
           },
         });
@@ -811,13 +1038,25 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     });
     expect(pubRes.ok).toBe(true);
 
-    const tombRes = await port.issueTombstone({ targetCid: 'sha256-published', reason: 'owner_withdrawn' });
+    const tombRes = await port.issueTombstone({ targetRecordKey: `classrup.bazaar.listing/v1:${LISTING_ID}`, reason: 'owner_withdrawn' });
     expect(tombRes.ok).toBe(true);
     expect(published.length).toBe(2);
+
+    // Every single registry entry conforms to schema fields & audience rules
+    for (const row of Object.values(STATEMENT_REGISTRY)) {
+      expect(row.type.startsWith('classrup.')).toBe(true);
+      expect(row.owner.length).toBeGreaterThan(0);
+      expect(['P0', 'P1', 'P2']).toContain(row.privacyClass);
+      expect(['none', 'counterparty', 'destination_relay', 'as_target']).toContain(row.acknowledger);
+    }
+    expect(entryFor('classrup.auctions.auction/v1')?.audience).toBe('public');
+    expect(entryFor('classrup.auctions.bid/v1')?.audience).toBe('relay');
+    expect(entryFor('classrup.mutiny.item_valuation_projection/v1')?.audience).toBe('public');
   });
 
   it('TEST-PS-083-09.T17 checks comms.consent/v1 via SubjectCanonicalizerPort.partyRole and reservation cycle giver rules', () => {
     const resolvers: RoleResolutionResolvers = {
+      portableDocs: TEST_PORTABLE_DOCS,
       subjectCanonicalizers: new Map([
         [
           'bazaar_negotiation',
@@ -865,14 +1104,18 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     expect(invalidParty.ok).toBe(false);
     if (!invalidParty.ok) expect(invalidParty.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
 
-    const cycleNonGiver = roleFor('classrup.bazaar.reservation/v1', {
-      envelope: {
-        author: DID_A,
-        payload: { listingId: LISTING_ID, holder: { type: 'cycle', id: 'cyc-1' } },
-        ext: { signerKey: DID_A },
+    const cycleNonGiver = roleFor(
+      'classrup.bazaar.reservation/v1',
+      {
+        envelope: {
+          author: DID_A,
+          payload: { listingId: LISTING_ID, holder: { type: 'cycle', id: 'cyc-1' } },
+          ext: { signerKey: DID_A },
+        },
+        cycleGivers: [DID_B],
       },
-      cycleGivers: [DID_B],
-    });
+      { portableDocs: TEST_PORTABLE_DOCS },
+    );
     expect(cycleNonGiver.ok).toBe(false);
   });
 
@@ -958,21 +1201,37 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
 
-    const validWithHint = roleFor('classrup.bazaar.listing/v1', {
-      envelope: {
-        author: DID_A,
-        payload: { listingId: LISTING_ID },
-        ext: { signerKey: DID_A },
+    const port = createRoleResolverPort();
+    const validWithHint = port.roleFor(
+      'classrup.bazaar.listing/v1',
+      {
+        envelope: {
+          author: DID_A,
+          payload: { listingId: LISTING_ID },
+          ext: { signerKey: DID_A },
+        },
+        expectedRole: 'relay_operator',
       },
-      expectedRole: 'relay_operator',
-    });
+      { portableDocs: TEST_PORTABLE_DOCS },
+    );
     expect(validWithHint.ok).toBe(true);
-    if (validWithHint.ok) expect(validWithHint.value.role).toBe('listing_author');
+    if (validWithHint.ok) expect(validWithHint.value.role).toBe('listing author');
   });
 
   it('TEST-PS-083-09.T21 validates maxAge durations across statement registry entries', () => {
-    expect(maxAgeOf('classrup.bazaar.listing/v1')).toBe(90 * 86_400_000);
-    expect(maxAgeOf('classrup.services.availability_summary/v1')).toBe(14 * 86_400_000);
+    expect(maxAgeOf('classrup.bazaar.listing/v1')).toBe(120 * 86_400_000);
+    expect(maxAgeOf('classrup.identity.profile/v1')).toBe(400 * 86_400_000);
+    expect(maxAgeOf('classrup.services.offering/v1')).toBe(400 * 86_400_000);
+    expect(maxAgeOf('classrup.rentals.offering/v1')).toBe(400 * 86_400_000);
+    expect(maxAgeOf('classrup.rentals.busy_blocks/v1')).toBe(1 * 86_400_000);
+    expect(maxAgeOf('classrup.federation.ack/v1')).toBe(60 * 86_400_000);
+    expect(maxAgeOf('classrup.federation.peer_offer/v1')).toBe(14 * 86_400_000);
+    expect(maxAgeOf('classrup.federation.relay_identity/v1')).toBe(30 * 86_400_000);
+    expect(maxAgeOf('classrup.federation.blocklist/v1')).toBe(180 * 86_400_000);
+    expect(maxAgeOf('classrup.federation.move/v1')).toBe(210 * 86_400_000);
+    expect(maxAgeOf('classrup.federation.move_cancel/v1')).toBe(210 * 86_400_000);
+    expect(maxAgeOf('classrup.moderation.moderation_key/v1')).toBe(120 * 86_400_000);
+    expect(maxAgeOf('classrup.services.availability_summary/v1')).toBeNull();
     expect(maxAgeOf('classrup.governance.policy_comment/v1')).toBe(45 * 86_400_000);
     expect(maxAgeOf('classrup.governance.policy_cosign/v1')).toBe(60 * 86_400_000);
     expect(maxAgeOf('classrup.notify.quiet_hours_mirror/v1')).toBe(400 * 86_400_000);
@@ -1000,6 +1259,24 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
         payload: { subjectDid: DID_A, toRelay: RELAY_ID_2 },
       }),
     ).toBe(`move:${DID_A}`);
+
+    expect(
+      subjectKeyOf('classrup.federation.move/v1', {
+        author: DID_A,
+        payload: { subject: DID_B, toRelay: RELAY_ID_2 },
+      }),
+    ).toBe(`move:${DID_B}`);
+
+    expect(
+      subjectKeyOf('classrup.comms.consent/v1', {
+        author: DID_A,
+        payload: {
+          subjectType: 'bazaar_negotiation',
+          subjectRef: 'neg-42',
+          statementKey: 'consent.bazaar.negotiation.accept.v1',
+        },
+      }),
+    ).toBe('consent:bazaar_negotiation:neg-42:consent.bazaar.negotiation.accept.v1');
 
     expect(
       subjectKeyOf('classrup.commerce.deal/v1', {
@@ -1042,21 +1319,26 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     expect(snapToPublicCell('u33db7x')).toBe('u33db');
   });
 
-  it('TEST-PS-083-09.T24 validates registry export structure and audience defaults across all entries', () => {
+  it('TEST-PS-083-09.T24 validates registry export structure, subjectKey/version metadata, and audience defaults across all entries', () => {
     const exported = exportRegistry();
     expect(exported.version).toBe(1);
     expect(exported.entries.length).toBe(Object.keys(STATEMENT_REGISTRY).length);
 
     for (const row of exported.entries) {
       if (row.aliasOf) {
-        expect(entryFor(row.aliasOf)).toBeDefined();
+        const target = entryFor(row.aliasOf);
+        expect(target).toBeDefined();
+        expect(row.roleResolution).toBe(target?.roleResolution);
+        expect(row.maxAgeDays).toBe(target?.maxAgeDays);
         continue;
       }
+      expect((row.subjectKey ?? '').length).toBeGreaterThan(0);
+      expect((row.versionField ?? '').length).toBeGreaterThan(0);
       if (row.audience === 'public' || row.audience === 'relay_to_relay' || row.audience === 'relay_local') {
         expect(row.privacyClass).toBe('P0');
         expect(row.acknowledger).toBe('none');
       } else if (row.audience === 'relay' || row.audience === 'community') {
-        expect(row.acknowledger).toBe('destination_relay');
+        expect(['destination_relay', 'as_target', 'none']).toContain(row.acknowledger);
         expect(['P1', 'P2']).toContain(row.privacyClass);
       } else if (row.audience === 'participants') {
         expect(row.privacyClass).toBe('P2');
@@ -1101,7 +1383,11 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     ];
     for (const t of expectedCanonical) {
       expect(entryFor(t), `Missing canonical statement ${t}`).toBeDefined();
+      expect(registryEntry(t)).toBe(entryFor(t));
     }
+    expect(entryFor('classrup.federation.ack/v1')?.roleResolution).toBe('named_relay');
+    expect(entryFor('classrup.federation.blocklist/v1')?.keyClass).toBe('principal_or_relay');
+    expect(entryFor('classrup.federation.key_rotation/v1')?.audience).toBe('public');
   });
 
   it('TEST-PS-083-09.T26 checks services.offering, rentals.offering, and rentals.busy_blocks exact closed key sets', () => {
@@ -1173,8 +1459,12 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     const sellVal = validateInbound({ ...sellBuilt.value.draft, seq: 4, prev: 'sha256-p3', cid: 'sha256-c4', sig: 's4' });
     expect(sellVal.ok).toBe(true);
     if (!sellVal.ok) return;
-    const sellMirror = toMirrorView(sellVal.value);
+    const sellMirror = unwrap(toMirrorView(sellVal.value));
     expect(sellMirror.kind).toBe('listing');
+    expect(sellMirror.type).toBe('classrup.bazaar.listing/v1');
+    expect(sellMirror.remote).toBe(true);
+    expect(sellMirror.readOnly).toBe(true);
+    expect(sellMirror.fields).toEqual(sellVal.value.payload);
     if (sellMirror.kind === 'listing') {
       expect(sellMirror.author).toBe(DID_A);
       expect(sellMirror.recordKey).toBe(`classrup.bazaar.listing/v1:${LISTING_ID}`);
@@ -1207,15 +1497,17 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     const giveVal = validateInbound({ ...giveawayBuilt.value.draft, seq: 5, prev: 'sha256-p4', cid: 'sha256-c5', sig: 's5' });
     expect(giveVal.ok).toBe(true);
     if (giveVal.ok) {
-      const m = toMirrorView(giveVal.value);
+      const m = unwrap(toMirrorView(giveVal.value));
       expect(m.kind).toBe('listing');
+      expect(m.remote).toBe(true);
+      expect(m.readOnly).toBe(true);
       if (m.kind === 'listing') {
         expect(m.closesAt).toBe('2026-11-10T15:00:00.000Z');
       }
     }
   });
 
-  it('TEST-PS-083-09.T28 validates inbound profile and tombstone records and maps clean mirrors', () => {
+  it('TEST-PS-083-09.T28 validates inbound profile and tombstone records, maps clean mirrors, and resolves DelegationsPort', () => {
     const profRes = buildDraft({
       type: 'classrup.identity.profile/v1',
       author: DID_A,
@@ -1227,8 +1519,11 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
       const vProf = validateInbound({ ...profRes.value.draft, seq: 1, prev: null, cid: 'sha256-prof', sig: 'sig' });
       expect(vProf.ok).toBe(true);
       if (vProf.ok) {
-        const m = toMirrorView(vProf.value);
+        const m = unwrap(toMirrorView(vProf.value));
         expect(m.kind).toBe('profile');
+        expect(m.type).toBe('classrup.identity.profile/v1');
+        expect(m.remote).toBe(true);
+        expect(m.readOnly).toBe(true);
         if (m.kind === 'profile') expect(m.displayPseudonym).toBe('RiverTrader');
       }
     }
@@ -1247,18 +1542,51 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
     });
     expect(tombRes.ok).toBe(true);
     if (tombRes.ok) {
-      const m = toMirrorView(tombRes.value);
+      const m = unwrap(toMirrorView(tombRes.value));
       expect(m.kind).toBe('tombstone');
+      expect(m.remote).toBe(true);
+      expect(m.readOnly).toBe(true);
       if (m.kind === 'tombstone') expect(m.targetCid).toBe('sha256-prof');
     }
+
+    const delegatedRole = roleFor(
+      'classrup.governance.policy_decision/v1',
+      {
+        envelope: {
+          author: DID_B,
+          payload: {
+            publisherId: DID_A,
+            proposalId: 'p-del-1',
+            proposalReceipt: '2026-10-18T00:00:00.000Z',
+            decidedAt: '2026-10-20T00:00:00.000Z',
+          },
+          ext: { signerKey: DID_B },
+        },
+      },
+      {
+        portableDocs: TEST_PORTABLE_DOCS,
+        delegations: {
+          listed: (publisherId, key): DelegatedRoleRecord | undefined =>
+            publisherId === DID_A && key === DID_B
+              ? {
+                  role: 'decider',
+                  firstListedReceiptAt: '2026-10-01T00:00:00.000Z',
+                  anchoredAt: '2026-10-01T00:00:00.000Z',
+                  listVersion: 1,
+                }
+              : undefined,
+        },
+      },
+    );
+    expect(delegatedRole.ok).toBe(true);
   });
 
-  it('TEST-PS-083-09.T29 detects commitment conflicts on classrup.federation.move/v1', () => {
+  it('TEST-PS-083-09.T29 detects commitment conflicts on classrup.federation.move/v1 and resolves OperatorKeysPort', () => {
     const moveA = {
       type: 'classrup.federation.move/v1',
       author: DID_A,
       cid: 'sha256-m1',
-      payload: { subjectDid: DID_A, fromRelay: RELAY_ID_1, toRelay: RELAY_ID_2, status: 'open' },
+      payload: { subject: DID_A, fromRelay: RELAY_ID_1, toRelay: RELAY_ID_2, status: 'open' },
     };
     const moveB = {
       type: 'classrup.federation.move/v1',
@@ -1275,6 +1603,24 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
 
     expect(conflictsWith(moveA, moveB)).toBe(true);
     expect(conflictsWith(moveA, moveSameTarget)).toBe(false);
+
+    const opPortCheck = roleFor(
+      'classrup.governance.transparency_draft/v1',
+      {
+        envelope: {
+          author: DID_B,
+          payload: { relayId: RELAY_ID_1, contentCid: 'sha256-draft-op' },
+          ext: { signerKey: DID_B },
+        },
+      },
+      {
+        portableDocs: TEST_PORTABLE_DOCS,
+        operatorKeys: {
+          of: (relayId) => (relayId === RELAY_ID_1 ? [DID_B] : []),
+        },
+      },
+    );
+    expect(opPortCheck.ok).toBe(true);
   });
 
   it('TEST-PS-083-09.T30 distinguishes acknowledger none for comms messages/federation.ack/relay receipts vs counterparty for consent/offers/reservations', () => {
@@ -1490,7 +1836,7 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
               createdAt: fineIso,
             });
             expect(inboundFine.ok).toBe(false);
-            if (!inboundFine.ok) expect(inboundFine.error.code).toBe('FEDERATION_EXPORT_FORBIDDEN_FIELD');
+            if (!inboundFine.ok) expect(inboundFine.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
 
             const inboundBypass = validateInbound({
               ...cleanOut.value.draft,
@@ -1513,7 +1859,189 @@ describe('F11.S01.M01 Portable Records & Statement Registry (PS-083)', () => {
           if (!fineLeakOut.ok) expect(fineLeakOut.error.code).toBe('FEDERATION_EXPORT_FORBIDDEN_FIELD');
         },
       ),
-      { numRuns: 75 },
+      { numRuns: 200 },
     );
+  });
+
+  it('enforces per-field visibility and fieldClasses on identity profiles without leaking non-public fields', () => {
+    const partialVis = unwrap(
+      buildDraft({
+        type: 'classrup.identity.profile/v1',
+        author: DID_A,
+        createdAt: BASE_HOUR,
+        record: makeProfileSource({
+          avatar: { blobId: 'blob:av-1', hash: 'sha256-av', alt: 'Avatar', width: 64, height: 64 },
+          visibility: { bio: 'private', languages: 'contacts', mailboxes: 'private' },
+          fieldClasses: { avatar: 'P1' },
+        }),
+      }),
+    );
+    expect(partialVis.draft.payload['bio']).toBeUndefined();
+    expect(partialVis.draft.payload['languages']).toBeUndefined();
+    expect(partialVis.draft.payload['mailboxes']).toBeUndefined();
+    expect(partialVis.draft.payload['mailboxHints']).toBeUndefined();
+    expect(partialVis.draft.payload['regionCell']).toBeUndefined();
+    expect(partialVis.draft.payload['avatar']).toBeUndefined();
+
+    // Non-visibility-managed public field marked > P0 in record.fieldClasses refuses export
+    const forbiddenCls = buildDraft({
+      type: 'classrup.bazaar.listing/v1',
+      author: DID_A,
+      createdAt: BASE_HOUR,
+      record: makeListingSource({ fieldClasses: { title: 'P2' } }),
+    });
+    expect(forbiddenCls.ok).toBe(false);
+    if (!forbiddenCls.ok) expect(forbiddenCls.error.code).toBe('FEDERATION_EXPORT_FORBIDDEN_FIELD');
+  });
+
+  it('rejects nested unknown keys on inbound sub-objects, strings >10000 code points (V06), non-JSON inputs (V07), and checks V11 participants/control schemas', () => {
+    const baseListing = unwrap(
+      buildDraft({
+        type: 'classrup.bazaar.listing/v1',
+        author: DID_A,
+        createdAt: BASE_HOUR,
+        record: makeListingSource(),
+      }),
+    );
+    const validBase = { ...baseListing.draft, seq: 1, prev: null, cid: 'sha256-c1', sig: 'sig-1' };
+
+    // Nested extra keys rejected in sell, variants, media, mailboxHints
+    const badSell = validateInbound({
+      ...validBase,
+      payload: { ...validBase.payload, sell: { ...(validBase.payload['sell'] as object), secretMargin: 99 } },
+    });
+    expect(badSell.ok).toBe(false);
+    if (!badSell.ok) expect(badSell.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
+
+    const badMedia = validateInbound({
+      ...validBase,
+      payload: { ...validBase.payload, media: [{ ref: 'blob:1', alt: 'ok', gpsExifDump: 'secret' }] },
+    });
+    expect(badMedia.ok).toBe(false);
+
+    const badVariant = validateInbound({
+      ...validBase,
+      payload: {
+        ...validBase.payload,
+        variants: [{ variantId: 'v1', label: 'Blue', inStock: true, internalCost: 100 }],
+      },
+    });
+    expect(badVariant.ok).toBe(false);
+
+    // V06 string cap = 10,000 code points
+    const ok10k = validateInbound({
+      ...validBase,
+      payload: { ...validBase.payload, description: '😀'.repeat(MAX_INBOUND_STRING_CODE_POINTS) },
+    });
+    expect(ok10k.ok).toBe(true);
+    const bad10001 = validateInbound({
+      ...validBase,
+      payload: { ...validBase.payload, description: '😀'.repeat(MAX_INBOUND_STRING_CODE_POINTS + 1) },
+    });
+    expect(bad10001.ok).toBe(false);
+    if (!bad10001.ok) expect(bad10001.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
+
+    // V07 non-JSON payloads return Result err instead of throwing
+    const nanPayload = validateInbound({ ...validBase, payload: { ...validBase.payload, listingRevision: Number.NaN } });
+    expect(nanPayload.ok).toBe(false);
+    const bigIntPayload = validateInbound({ ...validBase, payload: { bigintField: 10n } });
+    expect(bigIntPayload.ok).toBe(false);
+
+    // V11 participants ciphertext shape + 12,288 byte limit
+    const smallPart = validateInbound({
+      v: 1,
+      type: 'classrup.comms.message/v1',
+      author: DID_A,
+      createdAt: FINE_TIME,
+      seq: 1,
+      prev: null,
+      cid: 'sha256-msg',
+      sig: 'sig-msg',
+      payload: { alg: 'xchacha20poly1305', ciphertext: 'abc', recipientsKeyIds: [DID_B] },
+    });
+    expect(smallPart.ok).toBe(true);
+
+    const largePart = validateInbound({
+      v: 1,
+      type: 'classrup.comms.message/v1',
+      author: DID_A,
+      createdAt: FINE_TIME,
+      seq: 1,
+      prev: null,
+      cid: 'sha256-msg-big',
+      sig: 'sig-msg',
+      payload: {
+        alg: 'xchacha20poly1305',
+        ciphertext: 'a'.repeat(MAX_PARTICIPANTS_PAYLOAD_BYTES),
+        recipientsKeyIds: [DID_B],
+      },
+    });
+    expect(largePart.ok).toBe(false);
+    if (!largePart.ok) expect(largePart.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
+
+    // Control schema tombstone accepts targetRecordKey + non-hourly createdAt
+    const tombByRecord = validateInbound({
+      v: 1,
+      type: 'classrup.federation.tombstone/v1',
+      author: DID_A,
+      createdAt: FINE_TIME,
+      seq: 2,
+      prev: 'sha256-1',
+      cid: 'sha256-tomb-rk',
+      sig: 'sig',
+      payload: { targetRecordKey: `classrup.bazaar.listing/v1:${LISTING_ID}`, reason: 'retracted' },
+    });
+    expect(tombByRecord.ok).toBe(true);
+
+    // Unverified / unstored record cannot produce MirrorView
+    const unstored = unwrap(
+      validateInbound({
+        ...validBase,
+        stored: false,
+      }),
+    );
+    const mirrorRejected = toMirrorView(unstored);
+    expect(mirrorRejected.ok).toBe(false);
+    if (!mirrorRejected.ok) expect(mirrorRejected.error.code).toBe('FEDERATION_PAYLOAD_INVALID');
+  });
+
+  it('fails closed in roleFor when required resolvers are omitted and blocks pinned relay keys from principal statements', () => {
+    const missingSub = roleFor('classrup.bazaar.offer/v1', {
+      envelope: { author: DID_A, payload: { listingId: LISTING_ID }, ext: { signerKey: DID_A } },
+    });
+    expect(missingSub.ok).toBe(false);
+    if (!missingSub.ok) expect(missingSub.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
+
+    const missingCurator = roleFor('classrup.moderation.tag/v1', {
+      envelope: { author: DID_A, payload: { targetCid: 'sha256-1' }, ext: { signerKey: DID_A } },
+    });
+    expect(missingCurator.ok).toBe(false);
+
+    const missingAuthList = roleFor('classrup.governance.policy_decision/v1', {
+      envelope: {
+        author: DID_B,
+        payload: { publisherId: DID_A, proposalId: 'p1', proposalReceipt: BASE_HOUR, decidedAt: '2026-12-01T00:00:00.000Z' },
+        ext: { signerKey: DID_B },
+      },
+    });
+    expect(missingAuthList.ok).toBe(false);
+
+    const missingCycle = roleFor('classrup.bazaar.reservation/v1', {
+      envelope: { author: DID_A, payload: { items: [{ listingId: LISTING_ID }] }, ext: { signerKey: DID_A } },
+    });
+    expect(missingCycle.ok).toBe(false);
+
+    const relaySpoofPrincipal = roleFor(
+      'classrup.bazaar.listing/v1',
+      {
+        envelope: { author: RELAY_KEY_1, payload: { listingId: LISTING_ID }, ext: { signerKey: RELAY_KEY_1 } },
+      },
+      {
+        pinnedRelayKeys: new Map([[RELAY_ID_1, [RELAY_KEY_1]]]),
+        portableDocs: new Map([[RELAY_KEY_1, { did: RELAY_KEY_1, activeKeys: [RELAY_KEY_1] }]]),
+      },
+    );
+    expect(relaySpoofPrincipal.ok).toBe(false);
+    if (!relaySpoofPrincipal.ok) expect(relaySpoofPrincipal.error.code).toBe('FEDERATION_SIGNER_ROLE_INVALID');
   });
 });

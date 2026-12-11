@@ -5,7 +5,6 @@ import {
   type AppError,
   type Counter,
   type Gauge,
-  type Histogram,
   type Logger,
   type MetricsRegistry,
   type Result,
@@ -167,7 +166,7 @@ export function createMonotonicClock(initialMs: number): MonotonicClock {
 interface MetricHandles {
   readonly decisions: Counter;
   readonly bufferSize: Gauge;
-  readonly bufferAgeMs: Histogram;
+  readonly bufferAgeMs: Gauge;
   readonly evictions: Counter;
 }
 
@@ -187,11 +186,10 @@ function getMetrics(registry: MetricsRegistry): MetricHandles {
       help: 'Current number of buffered gap envelopes',
       labels: ['tenant'],
     }),
-    bufferAgeMs: registry.histogram({
+    bufferAgeMs: registry.gauge({
       name: 'classrup_federation_gap_buffer_age_ms',
-      help: 'Observed age of buffered gap entries in milliseconds',
+      help: 'Maximum observed age of buffered gap entries in milliseconds',
       labels: ['tenant'],
-      buckets: [1000, 60_000, 3_600_000, 43_200_000, 86_400_000],
     }),
     evictions: registry.counter({
       name: 'classrup_federation_gap_buffer_evictions_total',
@@ -264,6 +262,7 @@ export interface EvictOptions {
   readonly targetTenantCount?: number;
   readonly targetFreshCount?: number;
   readonly maxPerSource?: number;
+  readonly onlyOffending?: boolean;
 }
 
 export function evict(
@@ -273,15 +272,32 @@ export function evict(
   const targetTenant = options.targetTenantCount ?? MAX_BUFFERED_PER_TENANT;
   const targetFresh = options.targetFreshCount ?? MAX_FRESH_SHARE_PER_TENANT;
   const maxPerSource = options.maxPerSource ?? MAX_BUFFERED_PER_SOURCE;
+  const onlyOffending = options.onlyOffending ?? true;
 
   const sourceCounts = new Map<string, number>();
   let total = entries.length;
   let freshCount = 0;
 
-  for (const e of entries) {
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i]!;
     sourceCounts.set(e.source, (sourceCounts.get(e.source) ?? 0) + 1);
     if (e.isFreshAuthor) freshCount += 1;
   }
+
+  let hasOffending = false;
+  for (const cnt of sourceCounts.values()) {
+    if (cnt > maxPerSource) {
+      hasOffending = true;
+      break;
+    }
+  }
+  if (onlyOffending && !hasOffending) {
+    return Object.freeze([]);
+  }
+
+  const candidatePool = onlyOffending
+    ? entries.filter((e) => (sourceCounts.get(e.source) ?? 0) > maxPerSource)
+    : entries;
 
   const evictedIds = new Set<string>();
   const evictedList: BufferedEnvelopeEntry[] = [];
@@ -294,20 +310,19 @@ export function evict(
     return false;
   };
 
-  while (needsEviction() && evictedList.length < entries.length) {
-    // Score candidates: sources currently exceeding maxPerSource have highest priority (most over cap first),
-    // then largest source, then oldest receivedAtMs, then deterministic id tie-break.
+  while (needsEviction() && evictedList.length < candidatePool.length) {
     let best: BufferedEnvelopeEntry | undefined;
     let bestOverCap = -1;
     let bestSourceCount = -1;
 
-    for (const candidate of entries) {
+    for (let i = 0; i < candidatePool.length; i += 1) {
+      const candidate = candidatePool[i]!;
       if (evictedIds.has(candidate.id)) continue;
-      if (total <= targetTenant && freshCount > targetFresh && !candidate.isFreshAuthor) {
-        const sc = sourceCounts.get(candidate.source) ?? 0;
-        if (sc <= maxPerSource) continue;
-      }
       const sc = sourceCounts.get(candidate.source) ?? 0;
+      if (onlyOffending && sc <= maxPerSource) continue;
+      if (!onlyOffending && total <= targetTenant && freshCount > targetFresh && !candidate.isFreshAuthor && sc <= maxPerSource) {
+        continue;
+      }
       const overCap = Math.max(0, sc - maxPerSource);
       if (
         !best ||
@@ -341,14 +356,19 @@ function recordObservability(
   author: string,
   bufferCount: number,
   evictCount: number,
+  evictOutcome?: 'source_cap' | 'fresh_share',
+  maxBufferAgeMs?: number,
 ): void {
   const tenantLabel = context.tenantId ?? 'default';
   if (context.metrics) {
     const m = getMetrics(context.metrics);
     m.decisions.inc({ outcome: decision.kind, tenant: tenantLabel });
     m.bufferSize.set({ tenant: tenantLabel }, bufferCount);
+    if (maxBufferAgeMs !== undefined) {
+      m.bufferAgeMs.set({ tenant: tenantLabel }, maxBufferAgeMs);
+    }
     if (evictCount > 0) {
-      m.evictions.inc({ outcome: 'evicted', tenant: tenantLabel }, evictCount);
+      m.evictions.inc({ outcome: evictOutcome ?? 'source_cap', tenant: tenantLabel }, evictCount);
     }
   }
   if (context.logger) {
@@ -364,6 +384,45 @@ function recordObservability(
       });
     }
   }
+}
+
+function isHeldOnOpenFork(prev: string | null, chain: ChainView): boolean {
+  if (prev === null) return false;
+  const openCids = chain.openForks?.cids;
+  if (setContains(openCids, prev)) return true;
+
+  const buffered = chain.bufferedEntries;
+  if (!buffered || buffered.length === 0) return false;
+  if (!chain.openForks && chain.head && prev === chain.head.cid) return false;
+
+  let firstMatch: BufferedEnvelopeEntry | undefined;
+  for (let i = 0; i < buffered.length; i += 1) {
+    if (buffered[i]!.cid === prev) {
+      firstMatch = buffered[i];
+      break;
+    }
+  }
+  if (!firstMatch) return false;
+  if (firstMatch.heldOnFork === true) return true;
+
+  let cursor = firstMatch.prev;
+  if (cursor === null) return false;
+  if (setContains(openCids, cursor)) return true;
+
+  const byCid = new Map<string, BufferedEnvelopeEntry>();
+  for (let i = 0; i < buffered.length; i += 1) {
+    byCid.set(buffered[i]!.cid, buffered[i]!);
+  }
+  const visited = new Set<string>([prev]);
+  while (cursor !== null && !visited.has(cursor)) {
+    if (setContains(openCids, cursor)) return true;
+    visited.add(cursor);
+    const node = byCid.get(cursor);
+    if (!node) return false;
+    if (node.heldOnFork === true) return true;
+    cursor = node.prev;
+  }
+  return false;
 }
 
 export function decide(
@@ -387,14 +446,14 @@ export function decide(
     return ok(decision);
   }
 
-  // 2. held_on_fork (chaining from an open fork candidate)
-  if (prev !== null && setContains(chain.openForks?.cids, prev)) {
+  // 2. held_on_fork (chaining directly or transitively from an open fork candidate)
+  if (isHeldOnOpenFork(prev, chain)) {
     const decision: DedupDecision = { kind: 'held_on_fork', cid, prev, seq };
     recordObservability(context, decision, author, chain.bufferedEntries?.length ?? 0, 0);
     return ok(decision);
   }
 
-  // 3. fork (collision at same seq or prev contradiction against known head / neighbours)
+  // 3. fork (collision at same seq, open conflict seq, or prev contradiction against known head / neighbours)
   const existingAtSeq =
     getNeighbour(chain.neighbours, seq) ??
     (chain.head && chain.head.seq === seq ? { seq: chain.head.seq, cid: chain.head.cid, prev: null } : undefined);
@@ -404,6 +463,25 @@ export function decide(
       reason: 'seq_collision',
       conflictSeq: seq,
       existingCid: existingAtSeq.cid,
+      incomingCid: cid,
+    };
+    recordObservability(context, decision, author, chain.bufferedEntries?.length ?? 0, 0);
+    return ok(decision);
+  }
+
+  if (setContains(chain.openForks?.conflictSeqs, seq)) {
+    const existingFromBuf = chain.bufferedEntries?.find((e) => e.seq === seq && e.cid !== cid)?.cid;
+    let firstOpenCid: string | undefined;
+    if (chain.openForks?.cids instanceof Set) {
+      firstOpenCid = chain.openForks.cids.values().next().value as string | undefined;
+    } else if (Array.isArray(chain.openForks?.cids)) {
+      firstOpenCid = chain.openForks.cids[0];
+    }
+    const decision: DedupDecision = {
+      kind: 'fork',
+      reason: 'seq_collision',
+      conflictSeq: seq,
+      existingCid: existingFromBuf ?? firstOpenCid ?? 'open_fork',
       incomingCid: cid,
     };
     recordObservability(context, decision, author, chain.bufferedEntries?.length ?? 0, 0);
@@ -528,22 +606,48 @@ export function decide(
   }
 
   let evictIds: string[] = [];
+  let evictOutcome: 'source_cap' | 'fresh_share' | undefined;
   if (pooled.length >= MAX_BUFFERED_PER_TENANT || (isFreshAuthor && freshCount >= MAX_FRESH_SHARE_PER_TENANT)) {
     const candidateEvictions = evict(pooled, {
       targetTenantCount: MAX_BUFFERED_PER_TENANT - 1,
       targetFreshCount: isFreshAuthor ? MAX_FRESH_SHARE_PER_TENANT - 1 : MAX_FRESH_SHARE_PER_TENANT,
       maxPerSource: MAX_BUFFERED_PER_SOURCE,
+      onlyOffending: true,
     });
     const surviving = pooled.length - candidateEvictions.length;
-    const survivingFresh = freshCount - candidateEvictions.filter((e) => e.isFreshAuthor).length;
+    let evictedFresh = 0;
+    for (let i = 0; i < candidateEvictions.length; i += 1) {
+      if (candidateEvictions[i]!.isFreshAuthor) evictedFresh += 1;
+    }
+    const survivingFresh = freshCount - evictedFresh;
     if (
       candidateEvictions.length === 0 ||
       surviving >= MAX_BUFFERED_PER_TENANT ||
       (isFreshAuthor && survivingFresh >= MAX_FRESH_SHARE_PER_TENANT)
     ) {
-      return dedupErr('FEDERATION_BUFFER_FULL', { reason: 'tenant_cap', cap: MAX_BUFFERED_PER_TENANT });
+      return dedupErr('FEDERATION_BUFFER_FULL', {
+        reason: isFreshAuthor && survivingFresh >= MAX_FRESH_SHARE_PER_TENANT ? 'fresh_share_cap' : 'tenant_cap',
+        cap: MAX_BUFFERED_PER_TENANT,
+      });
     }
     evictIds = candidateEvictions.map((e) => e.id);
+    evictOutcome =
+      pooled.length < MAX_BUFFERED_PER_TENANT && isFreshAuthor && freshCount >= MAX_FRESH_SHARE_PER_TENANT
+        ? 'fresh_share'
+        : 'source_cap';
+  }
+
+  let maxBufferAgeMs: number | undefined;
+  if (context.metrics) {
+    const evictedSet = evictIds.length > 0 ? new Set(evictIds) : undefined;
+    let mx = 0;
+    for (let i = 0; i < pooled.length; i += 1) {
+      const e = pooled[i]!;
+      if (evictedSet?.has(e.id)) continue;
+      const age = context.nowMs - e.receivedAtMs;
+      if (age > mx) mx = age;
+    }
+    maxBufferAgeMs = mx;
   }
 
   const bufferedUntilMs = context.nowMs + GAP_BUFFER_WINDOW_MS;
@@ -557,7 +661,7 @@ export function decide(
     bufferedUntilMs,
     evictIds: Object.freeze(evictIds),
   };
-  recordObservability(context, decision, author, projectedCount, evictIds.length);
+  recordObservability(context, decision, author, projectedCount, evictIds.length, evictOutcome, maxBufferAgeMs);
   return ok(decision);
 }
 
@@ -715,8 +819,15 @@ export function planMissingRanges(headSeq: number, knownOrPresentSeqs: readonly 
   return Object.freeze(ranges);
 }
 
+export interface ExpiredChainFetch {
+  readonly chain: ChainKey;
+  readonly headSeq: number;
+  readonly missing: readonly (readonly [number, number])[];
+}
+
 export interface ExpiredOptions {
   readonly headSeq?: number;
+  readonly headSeqByChain?: ReadonlyMap<string, number> | Readonly<Record<string, number>>;
   readonly lastObservedNowMs?: number;
   readonly heldOnForkIds?: ReadonlySet<string> | readonly string[];
   readonly metrics?: MetricsRegistry;
@@ -727,6 +838,7 @@ export interface ExpiredResult {
   readonly released: readonly { readonly entry: BufferedEnvelopeEntry; readonly chainGap: true }[];
   readonly remaining: readonly BufferedEnvelopeEntry[];
   readonly fetch: readonly (readonly [number, number])[];
+  readonly fetchByChain: readonly ExpiredChainFetch[];
   readonly nextObservedNowMs: number;
 }
 
@@ -734,41 +846,100 @@ export function expired(
   buffered: readonly BufferedEnvelopeEntry[],
   nowMs: number,
   options: ExpiredOptions = {},
-): ExpiredResult {
+): Result<ExpiredResult, AppError> {
+  if (!Number.isFinite(nowMs)) {
+    return err(appError('VALIDATION_FAILED', { fields: [{ path: 'nowMs', code: 'invalid_timestamp' }] }));
+  }
+  if (options.lastObservedNowMs !== undefined && !Number.isFinite(options.lastObservedNowMs)) {
+    return err(appError('VALIDATION_FAILED', { fields: [{ path: 'lastObservedNowMs', code: 'invalid_timestamp' }] }));
+  }
+
   const effectiveNowMs = Math.max(nowMs, options.lastObservedNowMs ?? -Infinity);
   const released: Array<{ readonly entry: BufferedEnvelopeEntry; readonly chainGap: true }> = [];
   const remaining: BufferedEnvelopeEntry[] = [];
+  let maxRemainingAgeMs = 0;
 
-  for (const entry of buffered) {
+  for (let i = 0; i < buffered.length; i += 1) {
+    const entry = buffered[i]!;
     const isHeldFork = entry.heldOnFork === true || setContains(options.heldOnForkIds, entry.id);
     if (!isHeldFork && entry.bufferedUntilMs <= effectiveNowMs) {
       released.push({ entry, chainGap: true });
     } else {
       remaining.push(entry);
+      const age = effectiveNowMs - entry.receivedAtMs;
+      if (age > maxRemainingAgeMs) maxRemainingAgeMs = age;
     }
   }
 
-  released.sort((a, b) => a.entry.seq - b.entry.seq);
+  released.sort((a, b) =>
+    a.entry.seq !== b.entry.seq
+      ? a.entry.seq - b.entry.seq
+      : a.entry.cid < b.entry.cid
+        ? -1
+        : a.entry.cid > b.entry.cid
+          ? 1
+          : 0,
+  );
 
   if (options.metrics) {
     const m = getMetrics(options.metrics);
     const tenant = options.tenantId ?? 'default';
     m.bufferSize.set({ tenant }, remaining.length);
-    for (const r of released) {
-      m.bufferAgeMs.observe({ tenant }, Math.max(0, effectiveNowMs - r.entry.receivedAtMs));
+    m.bufferAgeMs.set({ tenant }, maxRemainingAgeMs);
+  }
+
+  const byChain = new Map<string, { chain: ChainKey; seqs: number[] }>();
+  for (let i = 0; i < released.length; i += 1) {
+    const e = released[i]!.entry;
+    const key = `${e.author}|${e.signerKey}|${e.stream}`;
+    let group = byChain.get(key);
+    if (!group) {
+      group = {
+        chain: { author: e.author, signerKey: e.signerKey, stream: e.stream },
+        seqs: [],
+      };
+      byChain.set(key, group);
+    }
+    group.seqs.push(e.seq);
+  }
+
+  const sortedChainKeys = [...byChain.keys()].sort();
+  const fetchByChain: ExpiredChainFetch[] = [];
+  const mergedFetch: Array<readonly [number, number]> = [];
+  const defaultHeadSeq = options.headSeq ?? 0;
+
+  for (let i = 0; i < sortedChainKeys.length; i += 1) {
+    const k = sortedChainKeys[i]!;
+    const group = byChain.get(k)!;
+    let chainHeadSeq = defaultHeadSeq;
+    if (options.headSeqByChain instanceof Map) {
+      chainHeadSeq = options.headSeqByChain.get(k) ?? defaultHeadSeq;
+    } else if (options.headSeqByChain) {
+      chainHeadSeq = (options.headSeqByChain as Readonly<Record<string, number>>)[k] ?? defaultHeadSeq;
+    }
+    const missing = planMissingRanges(chainHeadSeq, group.seqs);
+    fetchByChain.push({
+      chain: group.chain,
+      headSeq: chainHeadSeq,
+      missing,
+    });
+    for (let j = 0; j < missing.length; j += 1) {
+      mergedFetch.push(missing[j]!);
     }
   }
 
-  const headSeq = options.headSeq ?? 0;
-  const releasedSeqs = released.map((r) => r.entry.seq);
-  const fetch = planMissingRanges(headSeq, releasedSeqs);
+  const fetch =
+    fetchByChain.length <= 1
+      ? (fetchByChain[0]?.missing ?? Object.freeze([]))
+      : Object.freeze(mergedFetch.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1])));
 
-  return {
+  return ok({
     released: Object.freeze(released),
     remaining: Object.freeze(remaining),
     fetch,
+    fetchByChain: Object.freeze(fetchByChain),
     nextObservedNowMs: effectiveNowMs,
-  };
+  });
 }
 
 export function continuityStub(env: { readonly cid: string; readonly seq: number; readonly prev: string | null }): ContinuityStub {

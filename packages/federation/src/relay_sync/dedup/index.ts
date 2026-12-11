@@ -43,6 +43,7 @@ export {
   type DrainForkNotice,
   type DrainResult,
   type ExpiredOptions,
+  type ExpiredChainFetch,
   type ExpiredResult,
   type VerifiedChainSegment,
   type VerifyChainResult,

@@ -1,7 +1,9 @@
-import { err, ok, type AppError, type Result } from '@classrup/kernel';
+import { err, ok, type AppError, type Counter, type MetricsRegistry, type Result } from '@classrup/kernel';
 import {
   type AcknowledgerKind,
+  type AuthorityListRecord,
   type PrivacyClass,
+  type RelayKeyHistoryEntry,
   type ResolvedSignerRole,
   type RoleResolutionContext,
   type RoleResolutionMode,
@@ -12,6 +14,7 @@ import {
 import { portableErr } from './errors.ts';
 
 const DAY_MS = 86_400_000;
+const FOURTEEN_DAYS_MS = 14 * DAY_MS;
 
 export interface StatementRegistryEntry {
   readonly type: string;
@@ -25,6 +28,9 @@ export interface StatementRegistryEntry {
   readonly maxAgeDays: number | null;
   readonly maxAgeMs: number | null;
   readonly payloadSchema: string;
+  readonly subjectKey?: string;
+  readonly versionField?: string;
+  readonly statementClass?: string;
   readonly commitment?: boolean;
   readonly aliasOf?: string;
 }
@@ -38,12 +44,16 @@ interface RawRowSpec {
   readonly privacyClass?: PrivacyClass;
   readonly acknowledger?: AcknowledgerKind;
   readonly maxAgeDays: number | null;
+  readonly subjectKey?: string;
+  readonly versionField?: string;
+  readonly statementClass?: string;
   readonly commitment?: boolean;
 }
 
 function defaultAcknowledger(audience: StatementAudience): AcknowledgerKind {
   if (audience === 'participants') return 'counterparty';
   if (audience === 'relay' || audience === 'community') return 'destination_relay';
+  if (audience === 'as_target') return 'as_target';
   return 'none';
 }
 
@@ -54,8 +64,10 @@ function defaultPrivacyClass(audience: StatementAudience): PrivacyClass {
 }
 
 function inferKeyClass(mode: RoleResolutionMode): 'principal' | 'relay' | 'principal_or_relay' {
-  if (mode === 'named_relay' || mode === 'subscribed') return 'relay';
-  if (mode === 'principal_or_relay' || mode === 'curator_or_relay') return 'principal_or_relay';
+  if (mode === 'relay' || mode === 'relay_identity' || mode === 'named_relay' || mode === 'subscribed') return 'relay';
+  if (mode === 'principal_or_relay' || mode === 'curator_or_relay' || mode === 'principal_or_named_relay') {
+    return 'principal_or_relay';
+  }
   return 'principal';
 }
 
@@ -73,255 +85,408 @@ function buildEntry(spec: RawRowSpec): StatementRegistryEntry {
     maxAgeDays: spec.maxAgeDays,
     maxAgeMs: spec.maxAgeDays === null ? null : spec.maxAgeDays * DAY_MS,
     payloadSchema: spec.type,
+    subjectKey: spec.subjectKey ?? 'recordKey:author',
+    versionField: spec.versionField ?? 'seq',
+    statementClass: spec.statementClass ?? (spec.commitment ? 'commitment' : spec.audience === 'public' ? 'public' : 'statement'),
     ...(spec.commitment ? { commitment: true } : {}),
   });
 }
 
-function buildAlias(type: string, owner: string, aliasOf: string, signerRole: string): StatementRegistryEntry {
+function buildAlias(
+  type: string,
+  owner: string,
+  target: StatementRegistryEntry,
+  signerRole: string,
+): StatementRegistryEntry {
   return Object.freeze({
     type,
     owner,
-    audience: 'participants',
+    audience: target.audience,
     signerRole,
-    roleResolution: 'principal',
-    keyClass: 'principal',
-    privacyClass: 'P2',
-    acknowledger: 'counterparty',
-    maxAgeDays: null,
-    maxAgeMs: null,
-    payloadSchema: aliasOf,
-    aliasOf,
+    roleResolution: target.roleResolution,
+    keyClass: target.keyClass,
+    privacyClass: target.privacyClass,
+    acknowledger: target.acknowledger,
+    maxAgeDays: target.maxAgeDays,
+    maxAgeMs: target.maxAgeMs,
+    payloadSchema: target.payloadSchema,
+    ...(target.subjectKey !== undefined ? { subjectKey: target.subjectKey } : {}),
+    ...(target.versionField !== undefined ? { versionField: target.versionField } : {}),
+    ...(target.statementClass !== undefined ? { statementClass: target.statementClass } : {}),
+    ...(target.commitment ? { commitment: true } : {}),
+    aliasOf: target.type,
   });
 }
 
 const CANONICAL_ROWS: readonly RawRowSpec[] = [
-  // F01 LocalBazaar
-  { type: 'classrup.bazaar.listing/v1', owner: 'F01.S01.M03', audience: 'public', signerRole: 'listing_author', maxAgeDays: 90 },
-  { type: 'classrup.bazaar.promotion/v1', owner: 'F01.S01.M03', audience: 'public', signerRole: 'relay_operator_key', roleResolution: 'named_relay', maxAgeDays: 90 },
-  { type: 'classrup.bazaar.giveaway_request/v1', owner: 'F01.S02.M03', audience: 'participants', signerRole: 'requester', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.giveaway_withdrawal/v1', owner: 'F01.S02.M03', audience: 'participants', signerRole: 'requester', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.giveaway_selection/v1', owner: 'F01.S02.M03', audience: 'participants', signerRole: 'listing_author', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.giveaway_decision/v1', owner: 'F01.S02.M03', audience: 'participants', signerRole: 'listing_author', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.reservation/v1', owner: 'F01.S03.M01', audience: 'participants', signerRole: 'listing_author', maxAgeDays: 30, commitment: true },
-  { type: 'classrup.bazaar.reservation_release/v1', owner: 'F01.S03.M01', audience: 'participants', signerRole: 'reservation_signer', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.offer/v1', owner: 'F01.S04.M01', audience: 'participants', signerRole: 'buyer', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.offer_withdrawal/v1', owner: 'F01.S04.M01', audience: 'participants', signerRole: 'buyer', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.offer_decision/v1', owner: 'F01.S04.M01', audience: 'participants', signerRole: 'listing_author', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.negotiation_round/v1', owner: 'F01.S04.M02', audience: 'participants', signerRole: 'proposer', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.negotiation_close/v1', owner: 'F01.S04.M02', audience: 'participants', signerRole: 'closing_party', maxAgeDays: 30 },
-  { type: 'classrup.bazaar.negotiation_confirm/v1', owner: 'F01.S04.M02', audience: 'participants', signerRole: 'seller', maxAgeDays: 30 },
+  // Portable P0 projections + F11 protocol statements (exact mod_portable table)
+  {
+    type: 'classrup.bazaar.listing/v1',
+    owner: 'F01.S01.M03',
+    audience: 'public',
+    signerRole: 'listing author',
+    maxAgeDays: 120,
+    subjectKey: 'recordKey:payload.listingId',
+    versionField: 'listingRevision',
+    statementClass: 'public_projection',
+  },
+  {
+    type: 'classrup.identity.profile/v1',
+    owner: 'F07.S02.M02',
+    audience: 'public',
+    signerRole: 'profile owner',
+    maxAgeDays: 400,
+    subjectKey: 'recordKey:payload.did',
+    statementClass: 'public_projection',
+  },
+  {
+    type: 'classrup.services.offering/v1',
+    owner: 'F03.S01.M01',
+    audience: 'public',
+    signerRole: 'provider',
+    maxAgeDays: 400,
+    subjectKey: 'recordKey:payload.offeringId',
+    versionField: 'seq',
+    statementClass: 'public_projection',
+  },
+  {
+    type: 'classrup.rentals.offering/v1',
+    owner: 'F05.S01.M01',
+    audience: 'public',
+    signerRole: 'owner',
+    maxAgeDays: 400,
+    subjectKey: 'recordKey:payload.offeringId',
+    versionField: 'revision',
+    statementClass: 'public_projection',
+  },
+  {
+    type: 'classrup.rentals.busy_blocks/v1',
+    owner: 'F05.S01.M01',
+    audience: 'public',
+    signerRole: 'owner of the offering',
+    maxAgeDays: 1,
+    subjectKey: 'busy:payload.offeringId',
+    statementClass: 'public_projection',
+  },
+  {
+    type: 'classrup.federation.tombstone/v1',
+    owner: 'F11.S01.M02',
+    audience: 'as_target',
+    signerRole: 'target author',
+    acknowledger: 'as_target',
+    privacyClass: 'P0',
+    maxAgeDays: null,
+    subjectKey: 'target',
+    statementClass: 'control',
+  },
+  {
+    type: 'classrup.federation.relay_removal/v1',
+    owner: 'F11.S01.M02',
+    audience: 'public',
+    signerRole: 'hosting relay',
+    roleResolution: 'relay',
+    maxAgeDays: null,
+    subjectKey: 'target',
+    statementClass: 'advisory',
+  },
+  {
+    type: 'classrup.federation.ack/v1',
+    owner: 'F11.S01.M02',
+    audience: 'participants',
+    signerRole: 'addressed relay',
+    roleResolution: 'named_relay',
+    acknowledger: 'none',
+    privacyClass: 'P2',
+    maxAgeDays: 60,
+    subjectKey: 'ackedCid',
+    statementClass: 'control',
+  },
+  {
+    type: 'classrup.federation.peer_offer/v1',
+    owner: 'F11.S03.M01',
+    audience: 'relay_to_relay',
+    signerRole: 'proposing relay',
+    roleResolution: 'relay',
+    maxAgeDays: 14,
+    statementClass: 'control',
+  },
+  {
+    type: 'classrup.federation.peer_accept/v1',
+    owner: 'F11.S03.M01',
+    audience: 'relay_to_relay',
+    signerRole: 'accepting relay',
+    roleResolution: 'relay',
+    maxAgeDays: null,
+    statementClass: 'control',
+  },
+  {
+    type: 'classrup.federation.key_rotation/v1',
+    owner: 'F11.S03.M01',
+    audience: 'public',
+    signerRole: 'current pinned relay key',
+    roleResolution: 'relay',
+    maxAgeDays: null,
+    statementClass: 'control',
+  },
+  {
+    type: 'classrup.federation.relay_identity/v1',
+    owner: 'F11.S03.M01',
+    audience: 'public',
+    signerRole: 'relay key named in payload',
+    roleResolution: 'relay_identity',
+    maxAgeDays: 30,
+    statementClass: 'control',
+  },
+  {
+    type: 'classrup.federation.blocklist/v1',
+    owner: 'F11.S03.M02',
+    audience: 'public',
+    signerRole: 'any publisher',
+    roleResolution: 'principal_or_relay',
+    maxAgeDays: 180,
+    statementClass: 'advisory',
+  },
+  {
+    type: 'classrup.federation.move/v1',
+    owner: 'F11.S03.M03',
+    audience: 'public',
+    signerRole: 'subject device key or pinned relay key',
+    roleResolution: 'principal_or_relay',
+    maxAgeDays: 210,
+    subjectKey: 'move:subject',
+    statementClass: 'commitment',
+    commitment: true,
+  },
+  {
+    type: 'classrup.federation.move_cancel/v1',
+    owner: 'F11.S03.M03',
+    audience: 'public',
+    signerRole: 'subject non-move key',
+    maxAgeDays: 210,
+    subjectKey: 'move:subject',
+    statementClass: 'control',
+  },
 
-  // F02 LocalMutiny
-  { type: 'classrup.mutiny.proposal_revision/v1', owner: 'F02.S01.M04', audience: 'participants', signerRole: 'party_or_coordinator', maxAgeDays: 60 },
-  { type: 'classrup.mutiny.proposal_response/v1', owner: 'F02.S01.M01', audience: 'participants', signerRole: 'head_author', maxAgeDays: 30 },
-  { type: 'classrup.mutiny.cycle_suggestion/v1', owner: 'F02.S02.M03', audience: 'participants', signerRole: 'computing_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 14 },
-  { type: 'classrup.mutiny.matching_profile/v1', owner: 'F02.S02.M04', audience: 'public', signerRole: 'subject_did', maxAgeDays: 90 },
-  { type: 'classrup.mutiny.cycle_withdrawal/v1', owner: 'F02.S03.M03', audience: 'participants', signerRole: 'withdrawing_participant', maxAgeDays: 60 },
-  { type: 'classrup.mutiny.handover_attestation/v1', owner: 'F02.S03.M04', audience: 'participants', signerRole: 'leg_party', maxAgeDays: 180 },
-  { type: 'classrup.mutiny.recovery_action/v1', owner: 'F02.S03.M04', audience: 'participants', signerRole: 'cycle_participant', maxAgeDays: 180 },
-  { type: 'classrup.mutiny.item_valuation_projection/v1', owner: 'F02.S04.M03', audience: 'participants', signerRole: 'item_owner', maxAgeDays: 60 },
-  { type: 'classrup.mutiny.valuation_flag/v1', owner: 'F02.S04.M03', audience: 'participants', signerRole: 'participant_or_owner', maxAgeDays: 60 },
+  // F01 LocalBazaar contributed rows
+  { type: 'classrup.bazaar.promotion/v1', owner: 'F01.S01.M03', audience: 'public', signerRole: 'relay operator key', roleResolution: 'named_relay', maxAgeDays: null },
+  { type: 'classrup.bazaar.offer/v1', owner: 'F01.S04.M01', audience: 'participants', signerRole: 'buyer', maxAgeDays: null },
+  { type: 'classrup.bazaar.offer_withdrawal/v1', owner: 'F01.S04.M01', audience: 'participants', signerRole: 'buyer', maxAgeDays: null },
+  { type: 'classrup.bazaar.offer_decision/v1', owner: 'F01.S04.M01', audience: 'participants', signerRole: 'listing author', maxAgeDays: null },
+  { type: 'classrup.bazaar.negotiation_round/v1', owner: 'F01.S04.M02', audience: 'participants', signerRole: 'proposer', maxAgeDays: null },
+  { type: 'classrup.bazaar.negotiation_close/v1', owner: 'F01.S04.M02', audience: 'participants', signerRole: 'closing party', maxAgeDays: null },
+  { type: 'classrup.bazaar.negotiation_confirm/v1', owner: 'F01.S04.M02', audience: 'participants', signerRole: 'seller', maxAgeDays: null },
+  { type: 'classrup.bazaar.giveaway_request/v1', owner: 'F01.S02.M03', audience: 'participants', signerRole: 'requester', maxAgeDays: null },
+  { type: 'classrup.bazaar.giveaway_withdrawal/v1', owner: 'F01.S02.M03', audience: 'participants', signerRole: 'requester', maxAgeDays: null },
+  { type: 'classrup.bazaar.giveaway_selection/v1', owner: 'F01.S02.M03', audience: 'participants', signerRole: 'listing author', maxAgeDays: null },
+  { type: 'classrup.bazaar.giveaway_decision/v1', owner: 'F01.S02.M03', audience: 'participants', signerRole: 'listing author', maxAgeDays: null },
+  { type: 'classrup.bazaar.reservation/v1', owner: 'F01.S03.M01', audience: 'participants', signerRole: 'listing author', maxAgeDays: null, subjectKey: 'reservation:<listingId>:<variantId|_>', commitment: true },
+  { type: 'classrup.bazaar.reservation_release/v1', owner: 'F01.S03.M01', audience: 'participants', signerRole: 'signer of the released reservation', maxAgeDays: null },
 
-  // F03 Services
-  { type: 'classrup.services.offering/v1', owner: 'F03.S01.M01', audience: 'public', signerRole: 'provider', maxAgeDays: 90 },
-  { type: 'classrup.services.availability_summary/v1', owner: 'F03.S01.M02', audience: 'public', signerRole: 'provider', maxAgeDays: 14 },
-  { type: 'classrup.services.quote_request/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'client', maxAgeDays: 30 },
-  { type: 'classrup.services.quote/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'provider', maxAgeDays: 30 },
-  { type: 'classrup.services.quote_acceptance/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'client', maxAgeDays: 30 },
-  { type: 'classrup.services.quote_decline/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'client_or_provider', maxAgeDays: 30 },
-  { type: 'classrup.services.booking_confirmation/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'provider', maxAgeDays: 90 },
-  { type: 'classrup.services.booking_cancellation/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'client_or_provider', maxAgeDays: 90 },
-  { type: 'classrup.services.milestone_submission/v1', owner: 'F03.S02.M02', audience: 'participants', signerRole: 'provider', maxAgeDays: 90 },
-  { type: 'classrup.services.milestone_approval/v1', owner: 'F03.S02.M02', audience: 'participants', signerRole: 'client', maxAgeDays: 90 },
-  { type: 'classrup.services.milestone_changes_request/v1', owner: 'F03.S02.M02', audience: 'participants', signerRole: 'client', maxAgeDays: 90 },
-  { type: 'classrup.services.booking_completion/v1', owner: 'F03.S02.M02', audience: 'participants', signerRole: 'client_and_provider', maxAgeDays: 180 },
-  { type: 'classrup.services.dispute_notice/v1', owner: 'F03.S02.M03', audience: 'participants', signerRole: 'opener', maxAgeDays: 180 },
-  { type: 'classrup.services.dispute_withdrawal/v1', owner: 'F03.S02.M03', audience: 'participants', signerRole: 'notice_opener', maxAgeDays: 180 },
+  // F02 LocalMutiny contributed rows
+  { type: 'classrup.mutiny.proposal_revision/v1', owner: 'F02.S01.M04', audience: 'participants', signerRole: 'party of the subject or cycle coordinator', maxAgeDays: null },
+  { type: 'classrup.mutiny.proposal_response/v1', owner: 'F02.S01.M01', audience: 'participants', signerRole: 'head author', maxAgeDays: null },
+  { type: 'classrup.mutiny.cycle_withdrawal/v1', owner: 'F02.S03.M03', audience: 'participants', signerRole: 'withdrawing participant', maxAgeDays: null },
+  { type: 'classrup.mutiny.handover_attestation/v1', owner: 'F02.S03.M04', audience: 'participants', signerRole: 'leg party', maxAgeDays: null },
+  { type: 'classrup.mutiny.recovery_action/v1', owner: 'F02.S03.M04', audience: 'participants', signerRole: 'cycle participant', maxAgeDays: null },
+  { type: 'classrup.mutiny.matching_profile/v1', owner: 'F02.S02.M04', audience: 'public', signerRole: 'subject did', maxAgeDays: null },
+  { type: 'classrup.mutiny.cycle_suggestion/v1', owner: 'F02.S02.M03', audience: 'participants', signerRole: 'computing relay', roleResolution: 'relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.mutiny.item_valuation_projection/v1', owner: 'F02.S04.M03', audience: 'public', signerRole: 'item owner', maxAgeDays: null },
+  { type: 'classrup.mutiny.valuation_flag/v1', owner: 'F02.S04.M03', audience: 'participants', signerRole: 'participant or item owner', maxAgeDays: null },
 
-  // F04 Auctions
-  { type: 'classrup.auctions.auction/v1', owner: 'F04.S01.M01', audience: 'participants', signerRole: 'seller', maxAgeDays: 90 },
-  { type: 'classrup.auctions.auction_cancel/v1', owner: 'F04.S01.M01', audience: 'participants', signerRole: 'seller', maxAgeDays: 90 },
-  { type: 'classrup.auctions.host_acceptance/v1', owner: 'F04.S01.M01', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.auctions.auction_opened/v1', owner: 'F04.S01.M01', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.auctions.host_cancel/v1', owner: 'F04.S01.M01', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.auctions.bid/v1', owner: 'F04.S01.M02', audience: 'participants', signerRole: 'bidder', maxAgeDays: 30 },
-  { type: 'classrup.auctions.bid_retraction/v1', owner: 'F04.S01.M02', audience: 'participants', signerRole: 'bidder', maxAgeDays: 30 },
-  { type: 'classrup.auctions.bid_receipt/v1', owner: 'F04.S01.M02', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.auctions.retraction_receipt/v1', owner: 'F04.S01.M02', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.auctions.bid_outbid/v1', owner: 'F04.S01.M02', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 30 },
-  { type: 'classrup.auctions.extension/v1', owner: 'F04.S02.M02', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 30 },
-  { type: 'classrup.auctions.result/v1', owner: 'F04.S01.M03', audience: 'public', signerRole: 'auction_host', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.auctions.result_disclosure/v1', owner: 'F04.S01.M03', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 180 },
-  { type: 'classrup.auctions.non_payment_report/v1', owner: 'F04.S01.M03', audience: 'participants', signerRole: 'seller', maxAgeDays: 90 },
-  { type: 'classrup.auctions.second_chance_candidates/v1', owner: 'F04.S01.M03', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 30 },
-  { type: 'classrup.auctions.second_chance_offer/v1', owner: 'F04.S01.M03', audience: 'participants', signerRole: 'seller', maxAgeDays: 30 },
-  { type: 'classrup.auctions.second_chance_response/v1', owner: 'F04.S01.M03', audience: 'participants', signerRole: 'candidate', maxAgeDays: 30 },
-  { type: 'classrup.auctions.void/v1', owner: 'F04.S02.M03', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
-  { type: 'classrup.auctions.void_rescission/v1', owner: 'F04.S02.M03', audience: 'participants', signerRole: 'auction_host', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  // F03 Services contributed rows
+  { type: 'classrup.services.availability_summary/v1', owner: 'F03.S01.M02', audience: 'public', signerRole: 'provider', maxAgeDays: null },
+  { type: 'classrup.services.quote_request/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'client', maxAgeDays: null },
+  { type: 'classrup.services.quote/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'provider', maxAgeDays: null },
+  { type: 'classrup.services.quote_acceptance/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'client', maxAgeDays: null },
+  { type: 'classrup.services.quote_decline/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'client or provider', maxAgeDays: null },
+  { type: 'classrup.services.booking_confirmation/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'provider', maxAgeDays: null },
+  { type: 'classrup.services.booking_cancellation/v1', owner: 'F03.S02.M01', audience: 'participants', signerRole: 'client or provider', maxAgeDays: null },
+  { type: 'classrup.services.milestone_submission/v1', owner: 'F03.S02.M02', audience: 'participants', signerRole: 'provider', maxAgeDays: null },
+  { type: 'classrup.services.milestone_approval/v1', owner: 'F03.S02.M02', audience: 'participants', signerRole: 'client', maxAgeDays: null },
+  { type: 'classrup.services.milestone_changes_request/v1', owner: 'F03.S02.M02', audience: 'participants', signerRole: 'client', maxAgeDays: null },
+  { type: 'classrup.services.booking_completion/v1', owner: 'F03.S02.M02', audience: 'participants', signerRole: 'client and provider', maxAgeDays: null },
+  { type: 'classrup.services.dispute_notice/v1', owner: 'F03.S02.M03', audience: 'participants', signerRole: 'opener', maxAgeDays: null },
+  { type: 'classrup.services.dispute_withdrawal/v1', owner: 'F03.S02.M03', audience: 'participants', signerRole: 'notice opener', maxAgeDays: null },
 
-  // F05 Rentals
-  { type: 'classrup.rentals.offering/v1', owner: 'F05.S01.M01', audience: 'public', signerRole: 'owner', maxAgeDays: 90 },
-  { type: 'classrup.rentals.busy_blocks/v1', owner: 'F05.S01.M01', audience: 'public', signerRole: 'owner', maxAgeDays: 365 },
-  { type: 'classrup.rentals.rental_request/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'renter', maxAgeDays: 90 },
-  { type: 'classrup.rentals.rental_confirmation/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.rental_cancellation/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'renter_or_owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.reservation_frozen/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'owner_or_renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.reservation_renegotiation/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'owner_and_renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.deposit_terms/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.deposit_withdrawal/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner_or_renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.deposit_release_attestation/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.forfeit_claim/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.forfeit_response/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.deposit_dispute_notice/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'designated_opener', maxAgeDays: 180 },
-  { type: 'classrup.rentals.deposit_renegotiation/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner_and_renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.handoff_report/v1', owner: 'F05.S02.M01', audience: 'participants', signerRole: 'owner_or_renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.handoff_changes_request/v1', owner: 'F05.S02.M01', audience: 'participants', signerRole: 'non_author_party', maxAgeDays: 180 },
-  { type: 'classrup.rentals.handoff_attestation/v1', owner: 'F05.S02.M01', audience: 'participants', signerRole: 'non_author_party', maxAgeDays: 180 },
-  { type: 'classrup.rentals.return_report/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.return_attestation/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.owner_receipt/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.late_fee_adjustment/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.return_waiver/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.not_returned_declaration/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.return_renegotiation/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner_and_renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.rental_completion/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner_and_renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.damage_claim/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.damage_response/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'renter', maxAgeDays: 180 },
-  { type: 'classrup.rentals.damage_counter_acceptance/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.damage_withdrawal/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'owner', maxAgeDays: 180 },
-  { type: 'classrup.rentals.damage_escalation/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'designated_opener', maxAgeDays: 180 },
-  { type: 'classrup.rentals.damage_renegotiation/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'owner_and_renter', maxAgeDays: 180 },
+  // F04 Auctions contributed rows (exact mod_portable table)
+  { type: 'classrup.auctions.auction/v1', owner: 'F04.S01.M01', audience: 'public', signerRole: 'seller key sellerId', maxAgeDays: null },
+  { type: 'classrup.auctions.auction_cancel/v1', owner: 'F04.S01.M01', audience: 'public', signerRole: 'seller key sellerId', maxAgeDays: null },
+  { type: 'classrup.auctions.bid/v1', owner: 'F04.S01.M02', audience: 'relay', signerRole: 'bidder key bidderId', maxAgeDays: null },
+  { type: 'classrup.auctions.bid_retraction/v1', owner: 'F04.S01.M02', audience: 'relay', signerRole: 'bidder key bidderId', maxAgeDays: null },
+  { type: 'classrup.auctions.non_payment_report/v1', owner: 'F04.S01.M03', audience: 'relay', signerRole: 'seller key sellerId', maxAgeDays: null },
+  { type: 'classrup.auctions.second_chance_offer/v1', owner: 'F04.S01.M03', audience: 'participants', signerRole: 'seller key sellerId', maxAgeDays: null },
+  { type: 'classrup.auctions.second_chance_response/v1', owner: 'F04.S01.M03', audience: 'participants', signerRole: 'nominated candidate key', maxAgeDays: null },
+  { type: 'classrup.auctions.host_acceptance/v1', owner: 'F04.S01.M01', audience: 'public', signerRole: 'host key named in terms', roleResolution: 'named_relay', maxAgeDays: null },
+  { type: 'classrup.auctions.auction_opened/v1', owner: 'F04.S01.M01', audience: 'public', signerRole: 'host key named in terms', roleResolution: 'named_relay', maxAgeDays: null },
+  { type: 'classrup.auctions.host_cancel/v1', owner: 'F04.S01.M01', audience: 'public', signerRole: 'host key named in terms', roleResolution: 'named_relay', maxAgeDays: null },
+  { type: 'classrup.auctions.result/v1', owner: 'F04.S01.M03', audience: 'public', signerRole: 'host key named in terms', roleResolution: 'named_relay', maxAgeDays: null },
+  { type: 'classrup.auctions.bid_receipt/v1', owner: 'F04.S01.M02', audience: 'participants', signerRole: 'host key named in terms', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.auctions.retraction_receipt/v1', owner: 'F04.S01.M02', audience: 'participants', signerRole: 'host key named in terms', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.auctions.bid_outbid/v1', owner: 'F04.S01.M02', audience: 'participants', signerRole: 'host key named in terms', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.auctions.extension/v1', owner: 'F04.S02.M02', audience: 'participants', signerRole: 'host key named in terms', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.auctions.result_disclosure/v1', owner: 'F04.S01.M03', audience: 'participants', signerRole: 'host key named in terms', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.auctions.second_chance_candidates/v1', owner: 'F04.S01.M03', audience: 'participants', signerRole: 'host key named in terms', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.auctions.void/v1', owner: 'F04.S02.M03', audience: 'participants', signerRole: 'host key named in terms', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.auctions.void_rescission/v1', owner: 'F04.S02.M03', audience: 'participants', signerRole: 'host key named in terms', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+
+  // F05 Rentals contributed rows (offering & busy_blocks are in top table)
+  { type: 'classrup.rentals.rental_request/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'renter', maxAgeDays: null },
+  { type: 'classrup.rentals.rental_confirmation/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.rental_cancellation/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'renter or owner', maxAgeDays: null },
+  { type: 'classrup.rentals.reservation_frozen/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'owner or renter', maxAgeDays: null },
+  { type: 'classrup.rentals.reservation_renegotiation/v1', owner: 'F05.S01.M01', audience: 'participants', signerRole: 'owner and renter', maxAgeDays: null },
+  { type: 'classrup.rentals.deposit_terms/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.deposit_withdrawal/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner or renter', maxAgeDays: null },
+  { type: 'classrup.rentals.deposit_release_attestation/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.forfeit_claim/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.forfeit_response/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'renter', maxAgeDays: null },
+  { type: 'classrup.rentals.deposit_dispute_notice/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'designated opener', maxAgeDays: null },
+  { type: 'classrup.rentals.deposit_renegotiation/v1', owner: 'F05.S01.M02', audience: 'participants', signerRole: 'owner and renter', maxAgeDays: null },
+  { type: 'classrup.rentals.handoff_report/v1', owner: 'F05.S02.M01', audience: 'participants', signerRole: 'owner or renter', maxAgeDays: null },
+  { type: 'classrup.rentals.handoff_changes_request/v1', owner: 'F05.S02.M01', audience: 'participants', signerRole: 'non-author party', maxAgeDays: null },
+  { type: 'classrup.rentals.handoff_attestation/v1', owner: 'F05.S02.M01', audience: 'participants', signerRole: 'non-author party', maxAgeDays: null },
+  { type: 'classrup.rentals.return_report/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'renter', maxAgeDays: null },
+  { type: 'classrup.rentals.return_attestation/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.owner_receipt/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.late_fee_adjustment/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.return_waiver/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.not_returned_declaration/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.return_renegotiation/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner and renter', maxAgeDays: null },
+  { type: 'classrup.rentals.rental_completion/v1', owner: 'F05.S02.M02', audience: 'participants', signerRole: 'owner and renter', maxAgeDays: null },
+  { type: 'classrup.rentals.damage_claim/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.damage_response/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'renter', maxAgeDays: null },
+  { type: 'classrup.rentals.damage_counter_acceptance/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.damage_withdrawal/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'owner', maxAgeDays: null },
+  { type: 'classrup.rentals.damage_escalation/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'designated opener', maxAgeDays: null },
+  { type: 'classrup.rentals.damage_renegotiation/v1', owner: 'F05.S02.M03', audience: 'participants', signerRole: 'owner and renter', maxAgeDays: null },
 
   // F06 Discovery
-  { type: 'classrup.discovery.location_share/v1', owner: 'F06.S02.M02', audience: 'participants', signerRole: 'sharer', maxAgeDays: 1 },
-  { type: 'classrup.discovery.location_share_revoke/v1', owner: 'F06.S02.M02', audience: 'participants', signerRole: 'sharer', maxAgeDays: 1 },
-  { type: 'classrup.discovery.ranking_config/v1', owner: 'F06.S03.M01', audience: 'public', signerRole: 'publishing_relay', roleResolution: 'named_relay', maxAgeDays: null },
+  { type: 'classrup.discovery.location_share/v1', owner: 'F06.S02.M02', audience: 'participants', signerRole: 'sharer', maxAgeDays: null },
+  { type: 'classrup.discovery.location_share_revoke/v1', owner: 'F06.S02.M02', audience: 'participants', signerRole: 'sharer', maxAgeDays: null },
+  { type: 'classrup.discovery.ranking_config/v1', owner: 'F06.S03.M01', audience: 'public', signerRole: 'relay key', roleResolution: 'relay', maxAgeDays: null },
 
   // F07 Identity
-  { type: 'classrup.identity.device_link/v1', owner: 'F07.S01.M01', audience: 'public', signerRole: 'root_key_plus_possession', maxAgeDays: null },
-  { type: 'classrup.identity.handle_claim/v1', owner: 'F07.S01.M01', audience: 'public', signerRole: 'active_device', maxAgeDays: null },
-  { type: 'classrup.identity.handle_release/v1', owner: 'F07.S01.M01', audience: 'public', signerRole: 'active_device', maxAgeDays: null },
-  { type: 'classrup.identity.recovery_notice/v1', owner: 'F07.S01.M03', audience: 'public', signerRole: 'root_key', maxAgeDays: 30 },
-  { type: 'classrup.identity.recovery_dispute/v1', owner: 'F07.S01.M03', audience: 'public', signerRole: 'existing_active_device', maxAgeDays: 30 },
-  { type: 'classrup.identity.recovery_kit_notice/v1', owner: 'F07.S01.M03', audience: 'participants', signerRole: 'root_device', maxAgeDays: 90 },
-  { type: 'classrup.identity.portable_doc/v1', owner: 'F07.S02.M01', audience: 'public', signerRole: 'root_key', maxAgeDays: null },
-  { type: 'classrup.identity.profile/v1', owner: 'F07.S02.M02', audience: 'public', signerRole: 'owner_device', maxAgeDays: null },
-  { type: 'classrup.identity.review/v1', owner: 'F07.S03.M01', audience: 'public', signerRole: 'review_author', maxAgeDays: null },
-  { type: 'classrup.identity.review_ticket/v1', owner: 'F07.S03.M01', audience: 'participants', signerRole: 'issuing_party', maxAgeDays: 90 },
-  { type: 'classrup.identity.attestation/v1', owner: 'F07.S03.M02', audience: 'public', signerRole: 'issuer_or_relay_email_check', roleResolution: 'principal_or_relay', maxAgeDays: null },
-  { type: 'classrup.identity.attestation_revocation/v1', owner: 'F07.S03.M02', audience: 'public', signerRole: 'original_issuer', roleResolution: 'principal_or_relay', maxAgeDays: null },
-  { type: 'classrup.identity.attestation_endorsement/v1', owner: 'F07.S03.M02', audience: 'public', signerRole: 'subject_did', maxAgeDays: null },
+  { type: 'classrup.identity.device_link/v1', owner: 'F07.S01.M01', audience: 'public', signerRole: 'root key plus possession', maxAgeDays: null },
+  { type: 'classrup.identity.handle_claim/v1', owner: 'F07.S01.M01', audience: 'public', signerRole: 'active device', maxAgeDays: null },
+  { type: 'classrup.identity.handle_release/v1', owner: 'F07.S01.M01', audience: 'public', signerRole: 'active device', maxAgeDays: null },
+  { type: 'classrup.identity.recovery_notice/v1', owner: 'F07.S01.M03', audience: 'public', signerRole: 'root key', maxAgeDays: null },
+  { type: 'classrup.identity.recovery_dispute/v1', owner: 'F07.S01.M03', audience: 'public', signerRole: 'existing active device', maxAgeDays: null },
+  { type: 'classrup.identity.recovery_kit_notice/v1', owner: 'F07.S01.M03', audience: 'participants', signerRole: 'root device', maxAgeDays: null },
+  { type: 'classrup.identity.portable_doc/v1', owner: 'F07.S02.M01', audience: 'public', signerRole: 'root key', maxAgeDays: null },
+  { type: 'classrup.identity.review/v1', owner: 'F07.S03.M01', audience: 'public', signerRole: 'review author', maxAgeDays: null },
+  { type: 'classrup.identity.review_ticket/v1', owner: 'F07.S03.M01', audience: 'participants', signerRole: 'issuing party', maxAgeDays: null },
+  { type: 'classrup.identity.attestation/v1', owner: 'F07.S03.M02', audience: 'public', signerRole: 'issuer or relay_email_check', roleResolution: 'principal_or_relay', maxAgeDays: null },
+  { type: 'classrup.identity.attestation_revocation/v1', owner: 'F07.S03.M02', audience: 'public', signerRole: 'original issuer', roleResolution: 'principal_or_relay', maxAgeDays: null },
+  { type: 'classrup.identity.attestation_endorsement/v1', owner: 'F07.S03.M02', audience: 'public', signerRole: 'subject did', maxAgeDays: null },
 
   // F08 Communications
-  { type: 'classrup.comms.message/v1', owner: 'F08.S01.M01', audience: 'participants', signerRole: 'thread_participant', acknowledger: 'none', maxAgeDays: 30 },
-  { type: 'classrup.comms.message_delete/v1', owner: 'F08.S01.M01', audience: 'participants', signerRole: 'message_author', acknowledger: 'none', maxAgeDays: 30 },
-  { type: 'classrup.comms.message_receipt/v1', owner: 'F08.S01.M01', audience: 'participants', signerRole: 'recipient', acknowledger: 'none', maxAgeDays: 30 },
-  { type: 'classrup.comms.mailbox_close/v1', owner: 'F08.S01.M01', audience: 'relay', signerRole: 'mailbox_owner', maxAgeDays: 30 },
-  { type: 'classrup.comms.thread_open/v1', owner: 'F08.S01.M02', audience: 'participants', signerRole: 'created_by', maxAgeDays: 30 },
-  { type: 'classrup.comms.attachment_share/v1', owner: 'F08.S01.M03', audience: 'participants', signerRole: 'uploader', maxAgeDays: 30 },
-  { type: 'classrup.comms.offer_card/v1', owner: 'F08.S02.M01', audience: 'participants', signerRole: 'record_party', maxAgeDays: 30 },
-  { type: 'classrup.comms.consent/v1', owner: 'F08.S02.M02', audience: 'participants', signerRole: 'subject_party_role', roleResolution: 'delegated_canonicalizer', maxAgeDays: 180, commitment: true },
-  { type: 'classrup.comms.safe_spot/v1', owner: 'F08.S03.M01', audience: 'public', signerRole: 'curator', roleResolution: 'curator_listed', maxAgeDays: null },
-  { type: 'classrup.comms.safe_spot_retirement/v1', owner: 'F08.S03.M01', audience: 'public', signerRole: 'curator_or_relay', roleResolution: 'curator_or_relay', maxAgeDays: null },
-  { type: 'classrup.comms.curator_list/v1', owner: 'F08.S03.M01', audience: 'public', signerRole: 'hosting_relay', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.comms.checkin/v1', owner: 'F08.S03.M02', audience: 'participants', signerRole: 'checkin_party', maxAgeDays: 30 },
-  { type: 'classrup.comms.no_show_report/v1', owner: 'F08.S03.M02', audience: 'participants', signerRole: 'checked_in_party', maxAgeDays: 30 },
-  { type: 'classrup.comms.meetup/v1', owner: 'F08.S03.M03', audience: 'participants', signerRole: 'thread_party', maxAgeDays: 30 },
-  { type: 'classrup.comms.meetup_cancel/v1', owner: 'F08.S03.M03', audience: 'participants', signerRole: 'meetup_party', maxAgeDays: 30 },
+  {
+    type: 'classrup.comms.consent/v1',
+    owner: 'F08.S02.M02',
+    audience: 'participants',
+    signerRole: 'party returned by SubjectCanonicalizerPort.partyRole',
+    roleResolution: 'delegated_canonicalizer',
+    maxAgeDays: null,
+    subjectKey: 'consent:<subjectType>:<subjectRef>:<statementKey>',
+    statementClass: 'commitment',
+    commitment: true,
+  },
+  { type: 'classrup.comms.thread_open/v1', owner: 'F08.S01.M02', audience: 'participants', signerRole: 'createdBy device', maxAgeDays: null },
+  { type: 'classrup.comms.message/v1', owner: 'F08.S01.M01', audience: 'participants', signerRole: 'thread participant', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.comms.message_delete/v1', owner: 'F08.S01.M01', audience: 'participants', signerRole: 'message author', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.comms.message_receipt/v1', owner: 'F08.S01.M01', audience: 'participants', signerRole: 'recipient', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.comms.mailbox_close/v1', owner: 'F08.S01.M01', audience: 'relay', signerRole: 'registered mailbox device key', maxAgeDays: null },
+  { type: 'classrup.comms.attachment_share/v1', owner: 'F08.S01.M03', audience: 'participants', signerRole: 'uploader', maxAgeDays: null },
+  { type: 'classrup.comms.offer_card/v1', owner: 'F08.S02.M01', audience: 'participants', signerRole: 'record party', maxAgeDays: null },
+  { type: 'classrup.comms.meetup/v1', owner: 'F08.S03.M03', audience: 'participants', signerRole: 'meetup party', maxAgeDays: null },
+  { type: 'classrup.comms.meetup_cancel/v1', owner: 'F08.S03.M03', audience: 'participants', signerRole: 'meetup party', maxAgeDays: null },
+  { type: 'classrup.comms.checkin/v1', owner: 'F08.S03.M02', audience: 'participants', signerRole: 'meetup party', maxAgeDays: null },
+  { type: 'classrup.comms.no_show_report/v1', owner: 'F08.S03.M02', audience: 'participants', signerRole: 'checked-in party', maxAgeDays: null },
+  { type: 'classrup.comms.safe_spot/v1', owner: 'F08.S03.M01', audience: 'public', signerRole: 'curator or relay', roleResolution: 'curator_or_relay', maxAgeDays: null },
+  { type: 'classrup.comms.safe_spot_retirement/v1', owner: 'F08.S03.M01', audience: 'public', signerRole: 'curator or relay', roleResolution: 'curator_or_relay', maxAgeDays: null },
+  { type: 'classrup.comms.curator_list/v1', owner: 'F08.S03.M01', audience: 'public', signerRole: 'hosting relay', roleResolution: 'relay', maxAgeDays: null },
 
   // F09 Commerce
-  { type: 'classrup.commerce.deal/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'context_opener', maxAgeDays: 180, commitment: true },
-  { type: 'classrup.commerce.deal_cancel/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'party_or_context_owner', maxAgeDays: 180 },
-  { type: 'classrup.commerce.deal_completion/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'deal_party', maxAgeDays: 180 },
-  { type: 'classrup.commerce.payment_claim/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'obligation_payer', maxAgeDays: 180 },
-  { type: 'classrup.commerce.payment_ack/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'obligation_payee', maxAgeDays: 180 },
-  { type: 'classrup.commerce.payment_dispute/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'obligation_payee', maxAgeDays: 180 },
-  { type: 'classrup.commerce.cash_terms/v1', owner: 'F09.S01.M02', audience: 'participants', signerRole: 'obligation_payee', maxAgeDays: 90 },
-  { type: 'classrup.commerce.cash_terms_accept/v1', owner: 'F09.S01.M02', audience: 'participants', signerRole: 'obligation_payer', maxAgeDays: 90 },
-  { type: 'classrup.commerce.cash_terms_decline/v1', owner: 'F09.S01.M02', audience: 'participants', signerRole: 'obligation_payer', maxAgeDays: 90 },
-  { type: 'classrup.commerce.crypto_request/v1', owner: 'F09.S01.M03', audience: 'participants', signerRole: 'obligation_payee', maxAgeDays: 90 },
-  { type: 'classrup.commerce.crypto_request_cancel/v1', owner: 'F09.S01.M03', audience: 'participants', signerRole: 'obligation_payee', maxAgeDays: 90 },
-  { type: 'classrup.commerce.receipt/v1', owner: 'F09.S02.M01', audience: 'participants', signerRole: 'claim_party', maxAgeDays: 180 },
-  { type: 'classrup.commerce.dispute/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'dispute_opener', maxAgeDays: 180 },
-  { type: 'classrup.commerce.dispute_evidence/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'party_or_mediator', maxAgeDays: 180 },
-  { type: 'classrup.commerce.dispute_response/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'respondent', maxAgeDays: 180 },
-  { type: 'classrup.commerce.dispute_mediator/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'dispute_party', maxAgeDays: 180 },
-  { type: 'classrup.commerce.dispute_mediator_accept/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'dispute_party', maxAgeDays: 180 },
-  { type: 'classrup.commerce.dispute_outcome/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'party_or_mediator', maxAgeDays: 180 },
-  { type: 'classrup.commerce.dispute_outcome_accept/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'dispute_party', maxAgeDays: 180 },
-  { type: 'classrup.commerce.dispute_withdraw/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'dispute_opener', maxAgeDays: 180 },
-  { type: 'classrup.commerce.fx_quote_revocation/v1', owner: 'F09.S03.M02', audience: 'participants', signerRole: 'quote_issuer', maxAgeDays: 30 },
+  { type: 'classrup.commerce.deal/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'context opener', maxAgeDays: null, subjectKey: 'deal:<dealId>', statementClass: 'commitment', commitment: true },
+  { type: 'classrup.commerce.deal_cancel/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'party or context owner', maxAgeDays: null },
+  { type: 'classrup.commerce.deal_completion/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'each party', maxAgeDays: null },
+  { type: 'classrup.commerce.payment_claim/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'payer', maxAgeDays: null },
+  { type: 'classrup.commerce.payment_ack/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'payee', maxAgeDays: null },
+  { type: 'classrup.commerce.payment_dispute/v1', owner: 'F09.S01.M01', audience: 'participants', signerRole: 'payee', maxAgeDays: null },
+  { type: 'classrup.commerce.cash_terms/v1', owner: 'F09.S01.M02', audience: 'participants', signerRole: 'payee', maxAgeDays: null },
+  { type: 'classrup.commerce.cash_terms_accept/v1', owner: 'F09.S01.M02', audience: 'participants', signerRole: 'payer', maxAgeDays: null },
+  { type: 'classrup.commerce.cash_terms_decline/v1', owner: 'F09.S01.M02', audience: 'participants', signerRole: 'payer', maxAgeDays: null },
+  { type: 'classrup.commerce.crypto_request/v1', owner: 'F09.S01.M03', audience: 'participants', signerRole: 'payee', maxAgeDays: null },
+  { type: 'classrup.commerce.crypto_request_cancel/v1', owner: 'F09.S01.M03', audience: 'participants', signerRole: 'payee', maxAgeDays: null },
+  { type: 'classrup.commerce.receipt/v1', owner: 'F09.S02.M01', audience: 'participants', signerRole: 'claim payer or payee', maxAgeDays: null },
+  { type: 'classrup.commerce.dispute/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'opener', maxAgeDays: null },
+  { type: 'classrup.commerce.dispute_evidence/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'authoring party', maxAgeDays: null },
+  { type: 'classrup.commerce.dispute_response/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'respondent', maxAgeDays: null },
+  { type: 'classrup.commerce.dispute_mediator/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'party', maxAgeDays: null },
+  { type: 'classrup.commerce.dispute_mediator_accept/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'each party', maxAgeDays: null },
+  { type: 'classrup.commerce.dispute_outcome/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'party or active mediator', maxAgeDays: null },
+  { type: 'classrup.commerce.dispute_outcome_accept/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'each party', maxAgeDays: null },
+  { type: 'classrup.commerce.dispute_withdraw/v1', owner: 'F09.S02.M02', audience: 'participants', signerRole: 'opener', maxAgeDays: null },
+  { type: 'classrup.commerce.fx_quote_revocation/v1', owner: 'F09.S03.M02', audience: 'participants', signerRole: 'manual quote issuer', maxAgeDays: null },
 
-  // F10 Privacy
-  { type: 'classrup.privacy.consent_statement/v1', owner: 'F10.S01.M01', audience: 'relay', signerRole: 'principal', privacyClass: 'P2', maxAgeDays: 365 },
-  { type: 'classrup.privacy.consent_withdrawal/v1', owner: 'F10.S01.M01', audience: 'relay', signerRole: 'principal', privacyClass: 'P2', maxAgeDays: 365 },
-  { type: 'classrup.privacy.deletion_statement/v1', owner: 'F10.S01.M04', audience: 'relay', signerRole: 'principal', maxAgeDays: 30 },
-  { type: 'classrup.privacy.deletion_notice/v1', owner: 'F10.S01.M04', audience: 'participants', signerRole: 'principal', maxAgeDays: 30 },
-
-  // F11 Federation
-  { type: 'classrup.federation.tombstone/v1', owner: 'F11.S01.M02', audience: 'public', signerRole: 'target_author', maxAgeDays: null },
-  { type: 'classrup.federation.ack/v1', owner: 'F11.S01.M02', audience: 'participants', signerRole: 'recipient', acknowledger: 'none', maxAgeDays: 30 },
-  { type: 'classrup.federation.relay_removal/v1', owner: 'F11.S01.M02', audience: 'public', signerRole: 'hosting_relay', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.federation.peer_offer/v1', owner: 'F11.S03.M01', audience: 'relay_to_relay', signerRole: 'proposing_relay', roleResolution: 'named_relay', maxAgeDays: 30 },
-  { type: 'classrup.federation.peer_accept/v1', owner: 'F11.S03.M01', audience: 'relay_to_relay', signerRole: 'accepting_relay', roleResolution: 'named_relay', maxAgeDays: 30 },
-  { type: 'classrup.federation.key_rotation/v1', owner: 'F11.S03.M01', audience: 'relay_to_relay', signerRole: 'rotating_relay', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.federation.relay_identity/v1', owner: 'F11.S03.M01', audience: 'public', signerRole: 'relay_self', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.federation.blocklist/v1', owner: 'F11.S03.M02', audience: 'relay_to_relay', signerRole: 'publishing_relay', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.federation.move/v1', owner: 'F11.S03.M03', audience: 'public', signerRole: 'subject_or_relay', roleResolution: 'principal_or_relay', maxAgeDays: null, commitment: true },
-  { type: 'classrup.federation.move_cancel/v1', owner: 'F11.S03.M03', audience: 'public', signerRole: 'subject_non_move_key', maxAgeDays: null },
+  // F10 Privacy (relay rows follow mod_portable default P1 + destination_relay)
+  { type: 'classrup.privacy.consent_statement/v1', owner: 'F10.S01.M01', audience: 'relay', signerRole: 'principal', maxAgeDays: null },
+  { type: 'classrup.privacy.consent_withdrawal/v1', owner: 'F10.S01.M01', audience: 'relay', signerRole: 'principal', maxAgeDays: null },
+  { type: 'classrup.privacy.deletion_statement/v1', owner: 'F10.S01.M04', audience: 'relay', signerRole: 'principal', maxAgeDays: null },
+  { type: 'classrup.privacy.deletion_notice/v1', owner: 'F10.S01.M04', audience: 'participants', signerRole: 'principal', maxAgeDays: null },
 
   // F12 Moderation
-  { type: 'classrup.moderation.report/v1', owner: 'F12.S01.M01', audience: 'relay', signerRole: 'reporter', privacyClass: 'P2', maxAgeDays: 90 },
-  { type: 'classrup.moderation.reportwithdrawal/v1', owner: 'F12.S01.M01', audience: 'relay', signerRole: 'reporter', privacyClass: 'P2', maxAgeDays: 90 },
-  { type: 'classrup.moderation.reportreceipt/v1', owner: 'F12.S01.M01', audience: 'participants', signerRole: 'addressed_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.moderation.reportlinked/v1', owner: 'F12.S01.M01', audience: 'participants', signerRole: 'addressed_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.moderation.reportoutcome/v1', owner: 'F12.S01.M01', audience: 'participants', signerRole: 'addressed_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.moderation.appeal/v1', owner: 'F12.S01.M03', audience: 'relay', signerRole: 'appellant', privacyClass: 'P2', maxAgeDays: 90 },
-  { type: 'classrup.moderation.appealwithdrawal/v1', owner: 'F12.S01.M03', audience: 'relay', signerRole: 'appellant', privacyClass: 'P2', maxAgeDays: 90 },
-  { type: 'classrup.moderation.appealreceipt/v1', owner: 'F12.S01.M03', audience: 'participants', signerRole: 'issuing_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.moderation.appealstatus/v1', owner: 'F12.S01.M03', audience: 'participants', signerRole: 'issuing_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.moderation.appealdecision/v1', owner: 'F12.S01.M03', audience: 'participants', signerRole: 'issuing_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 180 },
-  { type: 'classrup.moderation.appealmoot/v1', owner: 'F12.S01.M03', audience: 'participants', signerRole: 'issuing_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 90 },
-  { type: 'classrup.moderation.reasons/v1', owner: 'F12.S02.M01', audience: 'participants', signerRole: 'issuing_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 180 },
-  { type: 'classrup.moderation.reversal/v1', owner: 'F12.S02.M01', audience: 'participants', signerRole: 'issuing_relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 180 },
-  { type: 'classrup.moderation.moderation_key/v1', owner: 'F12.S02.M01', audience: 'public', signerRole: 'relay_identity', roleResolution: 'named_relay', maxAgeDays: 365 },
-  { type: 'classrup.moderation.advisory/v1', owner: 'F12.S02.M01', audience: 'public', signerRole: 'subscribed_publisher', roleResolution: 'subscribed', maxAgeDays: 90 },
-  { type: 'classrup.moderation.advisoryretraction/v1', owner: 'F12.S02.M01', audience: 'public', signerRole: 'subscribed_publisher', roleResolution: 'subscribed', maxAgeDays: 90 },
-  { type: 'classrup.moderation.policy/v1', owner: 'F12.S02.M03', audience: 'public', signerRole: 'publishing_relay', roleResolution: 'named_relay', maxAgeDays: null },
+  { type: 'classrup.moderation.report/v1', owner: 'F12.S01.M01', audience: 'relay', signerRole: 'reporter device key', maxAgeDays: null },
+  { type: 'classrup.moderation.reportwithdrawal/v1', owner: 'F12.S01.M01', audience: 'relay', signerRole: 'reporter device key', maxAgeDays: null },
+  { type: 'classrup.moderation.appeal/v1', owner: 'F12.S01.M03', audience: 'relay', signerRole: 'appellant device key', maxAgeDays: null },
+  { type: 'classrup.moderation.appealwithdrawal/v1', owner: 'F12.S01.M03', audience: 'relay', signerRole: 'appellant device key', maxAgeDays: null },
+  { type: 'classrup.moderation.reportreceipt/v1', owner: 'F12.S01.M01', audience: 'participants', signerRole: 'addressed relay key', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.moderation.reportlinked/v1', owner: 'F12.S01.M01', audience: 'participants', signerRole: 'addressed relay key', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.moderation.reportoutcome/v1', owner: 'F12.S01.M01', audience: 'participants', signerRole: 'addressed relay key', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.moderation.reasons/v1', owner: 'F12.S02.M01', audience: 'participants', signerRole: 'addressed relay key', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.moderation.reversal/v1', owner: 'F12.S02.M01', audience: 'participants', signerRole: 'addressed relay key', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.moderation.appealreceipt/v1', owner: 'F12.S01.M03', audience: 'participants', signerRole: 'addressed relay key', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.moderation.appealstatus/v1', owner: 'F12.S01.M03', audience: 'participants', signerRole: 'addressed relay key', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.moderation.appealdecision/v1', owner: 'F12.S01.M03', audience: 'participants', signerRole: 'addressed relay key', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.moderation.appealmoot/v1', owner: 'F12.S01.M03', audience: 'participants', signerRole: 'addressed relay key', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.moderation.policy/v1', owner: 'F12.S02.M03', audience: 'public', signerRole: 'addressed relay key', roleResolution: 'relay', maxAgeDays: null },
+  { type: 'classrup.moderation.moderation_key/v1', owner: 'F12.S02.M01', audience: 'public', signerRole: 'relay identity key of payload.relayId', roleResolution: 'relay_identity', maxAgeDays: 120 },
+  { type: 'classrup.moderation.advisory/v1', owner: 'F12.S02.M01', audience: 'public', signerRole: 'subscribed publisher key', roleResolution: 'subscribed', maxAgeDays: null },
+  { type: 'classrup.moderation.advisoryretraction/v1', owner: 'F12.S02.M01', audience: 'public', signerRole: 'subscribed publisher key', roleResolution: 'subscribed', maxAgeDays: null },
 
-  // F13 Notifications
+  // F13 Notifications (relay rows follow mod_portable default P1 + destination_relay)
+  { type: 'classrup.notify.channel_consent_statement/v1', owner: 'F13.S02.M03', audience: 'relay', signerRole: 'principal', maxAgeDays: 400 },
+  { type: 'classrup.notify.channel_withdrawal/v1', owner: 'F13.S02.M03', audience: 'relay', signerRole: 'principal', maxAgeDays: 400 },
   { type: 'classrup.notify.quiet_hours_mirror/v1', owner: 'F13.S02.M02', audience: 'relay', signerRole: 'principal', maxAgeDays: 400 },
   { type: 'classrup.notify.preference_mirror/v1', owner: 'F13.S02.M04', audience: 'relay', signerRole: 'principal', maxAgeDays: 400 },
-  { type: 'classrup.notify.channel_consent_statement/v1', owner: 'F13.S02.M03', audience: 'relay', signerRole: 'principal', privacyClass: 'P2', maxAgeDays: 400 },
-  { type: 'classrup.notify.channel_withdrawal/v1', owner: 'F13.S02.M03', audience: 'relay', signerRole: 'principal', privacyClass: 'P2', maxAgeDays: 400 },
-  { type: 'classrup.notify.channel_withdrawal_receipt/v1', owner: 'F13.S02.M03', audience: 'participants', signerRole: 'relay_identity', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 400 },
+  { type: 'classrup.notify.channel_withdrawal_receipt/v1', owner: 'F13.S02.M03', audience: 'participants', signerRole: 'registered relay key', roleResolution: 'relay_identity', acknowledger: 'none', maxAgeDays: 400 },
 
   // F15 Platform
-  { type: 'classrup.platform.relay_receipt/v1', owner: 'F15.S02.M01', audience: 'participants', signerRole: 'relay_identity', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 30 },
-  { type: 'classrup.platform.relay_rotation/v1', owner: 'F15.S02.M01', audience: 'public', signerRole: 'relay_identity', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.platform.relay_key_revocation/v1', owner: 'F15.S02.M01', audience: 'public', signerRole: 'relay_identity', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.platform.relay_restore/v1', owner: 'F15.S03.M03', audience: 'public', signerRole: 'relay_identity', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.platform.tenant_config/v1', owner: 'F15.S04.M03', audience: 'public', signerRole: 'relay_identity', roleResolution: 'named_relay', maxAgeDays: null },
+  { type: 'classrup.platform.relay_receipt/v1', owner: 'F15.S02.M01', audience: 'participants', signerRole: 'relay identity', roleResolution: 'relay_identity', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.platform.relay_rotation/v1', owner: 'F15.S02.M01', audience: 'public', signerRole: 'relay identity', roleResolution: 'relay_identity', maxAgeDays: null },
+  { type: 'classrup.platform.relay_key_revocation/v1', owner: 'F15.S02.M01', audience: 'public', signerRole: 'relay identity', roleResolution: 'relay_identity', maxAgeDays: null },
+  { type: 'classrup.platform.relay_restore/v1', owner: 'F15.S03.M03', audience: 'public', signerRole: 'relay identity', roleResolution: 'relay_identity', maxAgeDays: null },
+  { type: 'classrup.platform.tenant_config/v1', owner: 'F15.S04.M03', audience: 'public', signerRole: 'relay identity', roleResolution: 'relay_identity', maxAgeDays: null },
 
   // F16 Security
-  { type: 'classrup.security.role_statement/v1', owner: 'F16.S01.M01', audience: 'public', signerRole: 'relay', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.security.role_approval/v1', owner: 'F16.S01.M01', audience: 'relay_local', signerRole: 'relay_admin', maxAgeDays: 30 },
-  { type: 'classrup.security.audit_anchor/v1', owner: 'F16.S01.M01', audience: 'public', signerRole: 'relay', roleResolution: 'named_relay', maxAgeDays: null },
-  { type: 'classrup.security.keyrevocation/v1', owner: 'F16.S02.M02', audience: 'public', signerRole: 'key_revoker', roleResolution: 'principal_or_relay', maxAgeDays: null },
-  { type: 'classrup.security.incident_notice/v1', owner: 'F16.S03.M02', audience: 'participants', signerRole: 'relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 180 },
+  { type: 'classrup.security.role_statement/v1', owner: 'F16.S01.M01', audience: 'public', signerRole: 'relay current key', roleResolution: 'relay', maxAgeDays: null },
+  { type: 'classrup.security.audit_anchor/v1', owner: 'F16.S01.M01', audience: 'public', signerRole: 'relay current key', roleResolution: 'relay', maxAgeDays: null },
+  { type: 'classrup.security.role_approval/v1', owner: 'F16.S01.M01', audience: 'relay_local', signerRole: 'active relay admin principal', maxAgeDays: null },
+  { type: 'classrup.security.incident_notice/v1', owner: 'F16.S03.M02', audience: 'participants', signerRole: 'relay', roleResolution: 'relay', acknowledger: 'none', maxAgeDays: null },
+  { type: 'classrup.security.keyrevocation/v1', owner: 'F16.S02.M02', audience: 'public', signerRole: 'revoked key, root key, active device key, or relay key', roleResolution: 'principal_or_relay', maxAgeDays: null },
 
   // F18 Governance
+  { type: 'classrup.governance.policy_proposal/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
+  { type: 'classrup.governance.policy_withdrawal/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
+  { type: 'classrup.governance.authority_list/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
+  { type: 'classrup.governance.taxonomy_pack/v1', owner: 'F18.S01.M03', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
+  { type: 'classrup.governance.rule_pack/v1', owner: 'F18.S01.M02', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
   { type: 'classrup.governance.jurisdiction_profile/v1', owner: 'F18.S01.M01', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
   { type: 'classrup.governance.jurisdiction_profile_retirement/v1', owner: 'F18.S01.M01', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
-  { type: 'classrup.governance.rule_pack/v1', owner: 'F18.S01.M02', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
-  { type: 'classrup.governance.taxonomy_pack/v1', owner: 'F18.S01.M03', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
-  { type: 'classrup.governance.policy_proposal/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
-  { type: 'classrup.governance.policy_decision/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'delegated_decider', roleResolution: 'delegated_authority_list', maxAgeDays: null },
-  { type: 'classrup.governance.policy_withdrawal/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
-  { type: 'classrup.governance.policy_cosign/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'delegated_cosigner', roleResolution: 'delegated_authority_list', maxAgeDays: 60 },
-  { type: 'classrup.governance.authority_list/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'publisher', maxAgeDays: null },
-  { type: 'classrup.governance.policy_comment/v1', owner: 'F18.S02.M01', audience: 'community', signerRole: 'comment_author', maxAgeDays: 45 },
-  { type: 'classrup.governance.transparency_counts/v1', owner: 'F18.S02.M02', audience: 'participants', signerRole: 'relay', roleResolution: 'named_relay', acknowledger: 'none', maxAgeDays: 30 },
+  { type: 'classrup.governance.policy_decision/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'delegated decider', roleResolution: 'delegated_authority_list', maxAgeDays: null },
+  { type: 'classrup.governance.policy_cosign/v1', owner: 'F18.S02.M01', audience: 'public', signerRole: 'delegated co-signer', roleResolution: 'delegated_authority_list', maxAgeDays: 60 },
+  { type: 'classrup.governance.policy_comment/v1', owner: 'F18.S02.M01', audience: 'community', signerRole: 'comment author', maxAgeDays: 45 },
+  { type: 'classrup.governance.transparency_counts/v1', owner: 'F18.S02.M02', audience: 'participants', signerRole: 'relay named in payload.relayId', roleResolution: 'relay_identity', acknowledger: 'none', maxAgeDays: 30 },
   { type: 'classrup.governance.transparency_draft/v1', owner: 'F18.S02.M02', audience: 'participants', signerRole: 'compiler', roleResolution: 'relay_operator', maxAgeDays: 30 },
   { type: 'classrup.governance.transparency_report/v1', owner: 'F18.S02.M02', audience: 'public', signerRole: 'reviewer', roleResolution: 'relay_operator', maxAgeDays: null },
 ];
@@ -333,14 +498,14 @@ for (const row of CANONICAL_ROWS) {
 REGISTRY_RECORD['classrup.bazaar.negotiation_accept/v1'] = buildAlias(
   'classrup.bazaar.negotiation_accept/v1',
   'F01.S04.M02',
-  'classrup.comms.consent/v1',
-  'accepting_party',
+  REGISTRY_RECORD['classrup.comms.consent/v1']!,
+  'accepting party',
 );
 REGISTRY_RECORD['classrup.mutiny.reservation_release/v1'] = buildAlias(
   'classrup.mutiny.reservation_release/v1',
   'F02.S03.M02',
-  'classrup.bazaar.reservation_release/v1',
-  'reservation_signer',
+  REGISTRY_RECORD['classrup.bazaar.reservation_release/v1']!,
+  'signer of the released reservation',
 );
 
 export const STATEMENT_REGISTRY: Readonly<Record<string, StatementRegistryEntry>> = Object.freeze(REGISTRY_RECORD);
@@ -353,6 +518,8 @@ export function entryFor(type: string, options: { readonly followAlias?: boolean
   }
   return first;
 }
+
+export const registryEntry = entryFor;
 
 export function allTypes(): readonly string[] {
   return Object.freeze(Object.keys(STATEMENT_REGISTRY).sort());
@@ -386,19 +553,37 @@ export interface StatementComparable {
 
 export function subjectKeyOf(
   type: string,
-  envelope: { readonly author: string; readonly payload: Readonly<Record<string, unknown>> },
+  input:
+    | Readonly<Record<string, unknown>>
+    | { readonly author: string; readonly payload: Readonly<Record<string, unknown>> },
 ): string | undefined {
   const resolved = entryFor(type, { followAlias: true });
   if (!resolved) return undefined;
   const canonicalType = resolved.type;
-  const p = envelope.payload;
 
-  if (canonicalType === 'classrup.federation.move/v1') {
-    const subject = typeof p['subjectDid'] === 'string' && p['subjectDid'].length > 0 ? p['subjectDid'] : envelope.author;
-    return `move:${subject}`;
+  const isEnvelopeLike =
+    typeof input === 'object' &&
+    input !== null &&
+    'payload' in input &&
+    typeof input['payload'] === 'object' &&
+    input['payload'] !== null &&
+    'author' in input;
+  const p = isEnvelopeLike
+    ? (input['payload'] as Readonly<Record<string, unknown>>)
+    : (input as Readonly<Record<string, unknown>>);
+  const author = isEnvelopeLike && typeof input['author'] === 'string' ? input['author'] : '';
+
+  if (canonicalType === 'classrup.federation.move/v1' || canonicalType === 'classrup.federation.move_cancel/v1') {
+    const subject =
+      typeof p['subject'] === 'string' && p['subject'].length > 0
+        ? p['subject']
+        : typeof p['subjectDid'] === 'string' && p['subjectDid'].length > 0
+          ? p['subjectDid']
+          : author;
+    return subject ? `move:${subject}` : undefined;
   }
   if (canonicalType === 'classrup.comms.consent/v1') {
-    return `consent:${envelope.author}:${String(p['subjectType'] ?? '')}:${String(p['subjectRef'] ?? '')}:${String(p['statementKey'] ?? '')}`;
+    return `consent:${String(p['subjectType'] ?? '')}:${String(p['subjectRef'] ?? '')}:${String(p['statementKey'] ?? '')}`;
   }
   if (canonicalType === 'classrup.bazaar.reservation/v1') {
     const items = Array.isArray(p['items']) ? (p['items'] as ReadonlyArray<Readonly<Record<string, unknown>>>) : undefined;
@@ -413,6 +598,28 @@ export function subjectKeyOf(
   if (canonicalType === 'classrup.commerce.deal/v1') {
     if (typeof p['dealId'] === 'string') return `deal:${p['dealId']}`;
     return undefined;
+  }
+  if (canonicalType === 'classrup.federation.tombstone/v1') {
+    const target = p['target'] ?? p['targetCid'] ?? p['targetRecordKey'];
+    return typeof target === 'string' && target.length > 0 ? target : undefined;
+  }
+  if (canonicalType === 'classrup.federation.relay_removal/v1') {
+    return typeof p['target'] === 'string' ? p['target'] : undefined;
+  }
+  if (canonicalType === 'classrup.federation.ack/v1') {
+    return typeof p['ackedCid'] === 'string' ? p['ackedCid'] : undefined;
+  }
+  if (canonicalType === 'classrup.bazaar.listing/v1') {
+    return typeof p['listingId'] === 'string' ? p['listingId'] : undefined;
+  }
+  if (canonicalType === 'classrup.identity.profile/v1') {
+    return typeof p['did'] === 'string' ? p['did'] : undefined;
+  }
+  if (canonicalType === 'classrup.services.offering/v1' || canonicalType === 'classrup.rentals.offering/v1') {
+    return typeof p['offeringId'] === 'string' ? p['offeringId'] : undefined;
+  }
+  if (canonicalType === 'classrup.rentals.busy_blocks/v1') {
+    return typeof p['offeringId'] === 'string' ? `busy:${p['offeringId']}` : undefined;
   }
   return undefined;
 }
@@ -432,8 +639,8 @@ export function conflictsWith(
   const pb = b.payload;
 
   if (t === 'classrup.federation.move/v1') {
-    const subA = typeof pa['subjectDid'] === 'string' ? pa['subjectDid'] : a.author;
-    const subB = typeof pb['subjectDid'] === 'string' ? pb['subjectDid'] : b.author;
+    const subA = typeof pa['subject'] === 'string' ? pa['subject'] : typeof pa['subjectDid'] === 'string' ? pa['subjectDid'] : a.author;
+    const subB = typeof pb['subject'] === 'string' ? pb['subject'] : typeof pb['subjectDid'] === 'string' ? pb['subjectDid'] : b.author;
     if (subA !== subB) return false;
     const openA = pa['status'] === undefined || pa['status'] === 'open';
     const openB = pb['status'] === undefined || pb['status'] === 'open';
@@ -495,84 +702,327 @@ export function conflictsWith(
   return false;
 }
 
+const ROLE_METRIC_CACHE = new WeakMap<MetricsRegistry, Counter>();
+
+function countRoleOutcome(metrics: MetricsRegistry | undefined, outcome: 'ok' | 'unregistered' | 'role_invalid'): void {
+  if (!metrics) return;
+  let c = ROLE_METRIC_CACHE.get(metrics);
+  if (!c) {
+    c = metrics.counter({
+      name: 'classrup_federation_role_resolution_total',
+      help: 'Role resolution outcomes per statement check',
+      labels: ['outcome'],
+    });
+    ROLE_METRIC_CACHE.set(metrics, c);
+  }
+  c.inc({ outcome });
+}
+
 function lookupMapOrFn<T>(source: ReadonlyMap<string, T> | ((key: string) => T | undefined) | undefined, key: string): T | undefined {
   if (!source) return undefined;
   return typeof source === 'function' ? source(key) : source.get(key);
 }
 
-const FOURTEEN_DAYS_MS = 14 * DAY_MS;
+function getPinnedKeysForRelay(resolvers: RoleResolutionResolvers, relayId: string): readonly string[] | undefined {
+  const plural = lookupMapOrFn(resolvers.pinnedRelayKeys, relayId);
+  if (plural && plural.length > 0) return plural;
+  if (!resolvers.pinnedRelayKey) return undefined;
+  const singleOrList =
+    typeof resolvers.pinnedRelayKey === 'function'
+      ? resolvers.pinnedRelayKey(relayId)
+      : resolvers.pinnedRelayKey.get(relayId);
+  if (!singleOrList) return undefined;
+  return typeof singleOrList === 'string' ? [singleOrList] : singleOrList;
+}
+
+function getPortableDocFor(resolvers: RoleResolutionResolvers, did: string) {
+  return lookupMapOrFn(resolvers.portableDocs, did) ?? lookupMapOrFn(resolvers.portableDoc, did);
+}
+
+function hasPinnedRelayKeyResolver(resolvers: RoleResolutionResolvers): boolean {
+  return Boolean(resolvers.pinnedRelayKeys || resolvers.pinnedRelayKey);
+}
+
+function hasPortableDocResolver(resolvers: RoleResolutionResolvers): boolean {
+  return Boolean(resolvers.portableDocs || resolvers.portableDoc);
+}
+
+function isKeyInPinnedSet(resolvers: RoleResolutionResolvers, candidate: string, relayIdHint?: string): boolean {
+  if (relayIdHint) {
+    const pinned = getPinnedKeysForRelay(resolvers, relayIdHint);
+    if (pinned?.includes(candidate)) return true;
+  }
+  if (resolvers.pinnedRelayKeys instanceof Map) {
+    for (const keys of resolvers.pinnedRelayKeys.values()) {
+      if (keys.includes(candidate)) return true;
+    }
+  }
+  if (resolvers.pinnedRelayKey instanceof Map) {
+    for (const v of resolvers.pinnedRelayKey.values()) {
+      if (typeof v === 'string' ? v === candidate : v.includes(candidate)) return true;
+    }
+  }
+  if (resolvers.relayKeyHistory instanceof Map) {
+    for (const entries of resolvers.relayKeyHistory.values() as IterableIterator<readonly RelayKeyHistoryEntry[]>) {
+      if (entries.some((e: RelayKeyHistoryEntry) => e.key === candidate)) return true;
+    }
+  }
+  return false;
+}
+
+function getOperatorKeys(resolvers: RoleResolutionResolvers, relayId: string): readonly string[] | undefined {
+  const okResolver = resolvers.operatorKeys;
+  if (!okResolver) return undefined;
+  if (typeof okResolver === 'function') return okResolver(relayId);
+  if (okResolver instanceof Map) return okResolver.get(relayId);
+  if ('of' in okResolver && typeof okResolver.of === 'function') return okResolver.of(relayId);
+  return undefined;
+}
+
+function verifyPrincipalKey(
+  resolvers: RoleResolutionResolvers,
+  author: string,
+  signerKey: string,
+  type: string,
+): Result<void, AppError> {
+  if (
+    resolvers.keyClassResolver?.(signerKey) === 'relay' ||
+    resolvers.keyClassResolver?.(author) === 'relay' ||
+    isKeyInPinnedSet(resolvers, author) ||
+    isKeyInPinnedSet(resolvers, signerKey)
+  ) {
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_key_cannot_hold_principal_role' });
+  }
+  if (!hasPortableDocResolver(resolvers)) {
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'portable_doc_resolver_missing' });
+  }
+  const doc = getPortableDocFor(resolvers, author);
+  if (!doc) {
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'portable_doc_missing' });
+  }
+  if (doc.revokedKeys?.includes(signerKey) || !doc.activeKeys.includes(signerKey)) {
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'signer_key_not_active' });
+  }
+  return ok(undefined);
+}
+
+function verifyRelayHistory(
+  resolvers: RoleResolutionResolvers,
+  relayId: string,
+  author: string,
+  signerKey: string,
+  receiptIso: string | undefined,
+  requireOverlapForRetired: boolean,
+  type: string,
+): Result<void, AppError> {
+  if (!resolvers.relayKeyHistory) {
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_key_history_resolver_missing' });
+  }
+  if (!relayId) {
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_id_missing' });
+  }
+  const history = lookupMapOrFn(resolvers.relayKeyHistory, relayId);
+  if (!history || history.length === 0) {
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_key_history_empty' });
+  }
+  const match = history.find((h: RelayKeyHistoryEntry) => h.key === signerKey || h.key === author);
+  if (!match) {
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_key_not_in_history' });
+  }
+  if (match.status === 'revoked') {
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_key_revoked' });
+  }
+  if (match.revokedAt && receiptIso) {
+    const recMs = Date.parse(receiptIso);
+    const revMs = Date.parse(match.revokedAt);
+    if (!Number.isNaN(recMs) && !Number.isNaN(revMs) && recMs >= revMs) {
+      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_key_revoked_at_receipt' });
+    }
+  }
+  if (match.status === 'retired' && requireOverlapForRetired) {
+    const recMs = receiptIso ? Date.parse(receiptIso) : NaN;
+    if (match.overlapUntil) {
+      const ovMs = Date.parse(match.overlapUntil);
+      if (Number.isNaN(recMs) || Number.isNaN(ovMs) || recMs > ovMs) {
+        return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_key_overlap_expired' });
+      }
+    } else if (match.retiredAt) {
+      const retMs = Date.parse(match.retiredAt);
+      if (Number.isNaN(recMs) || Number.isNaN(retMs) || recMs - retMs > 7 * DAY_MS) {
+        return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_key_overlap_expired' });
+      }
+    } else {
+      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'relay_key_retired_without_overlap' });
+    }
+  }
+  return ok(undefined);
+}
+
+const HISTORY_NAMED_RELAY_TYPES = new Set([
+  'classrup.moderation.moderation_key/v1',
+  'classrup.governance.transparency_counts/v1',
+  'classrup.notify.channel_withdrawal_receipt/v1',
+]);
 
 export function roleFor(
   type: string,
   context: RoleResolutionContext,
   resolvers: RoleResolutionResolvers = {},
 ): Result<ResolvedSignerRole, AppError> {
-  // Ignore context.expectedRole completely per F16.S01.M01 RoleResolverPort invariant
+  // Ignore context.expectedRole strictly per F16.S01.M01 RoleResolverPort contract
   const resolvedEntry = entryFor(type, { followAlias: true });
   if (!resolvedEntry) {
+    countRoleOutcome(context.metrics, 'unregistered');
     return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'unregistered_statement_type' });
   }
+
+  const fail = (reason: string): Result<ResolvedSignerRole, AppError> => {
+    countRoleOutcome(context.metrics, 'role_invalid');
+    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason });
+  };
+  const succeed = (res: ResolvedSignerRole): Result<ResolvedSignerRole, AppError> => {
+    countRoleOutcome(context.metrics, 'ok');
+    return ok(res);
+  };
 
   const { envelope } = context;
   const author = envelope.author;
   if (typeof author !== 'string' || author.length === 0) {
-    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type, reason: 'missing_author' });
+    return fail('missing_author');
   }
   const signerKey =
     typeof envelope.ext?.['signerKey'] === 'string' && envelope.ext['signerKey'].length > 0
       ? envelope.ext['signerKey']
       : author;
-
   const p = envelope.payload;
-  const keyClassFromResolver = resolvers.keyClassResolver?.(signerKey) ?? resolvers.keyClassResolver?.(author);
 
-  // Determine effective required keyClass for principal_or_relay types
+  // Determine effective required keyClass for dual-class types
   let effectiveClass: 'principal' | 'relay' = resolvedEntry.keyClass === 'relay' ? 'relay' : 'principal';
   if (resolvedEntry.type === 'classrup.identity.attestation/v1' && p['kind'] === 'relay_email_check') {
     effectiveClass = 'relay';
-  } else if (
-    resolvedEntry.type === 'classrup.federation.move/v1' &&
-    p['issuerKind'] === 'relay'
-  ) {
+  } else if (resolvedEntry.type === 'classrup.federation.move/v1' && p['kind'] === 'relay') {
     effectiveClass = 'relay';
   } else if (
     resolvedEntry.type === 'classrup.security.keyrevocation/v1' &&
     (p['reason'] === 'administrative' || p['keyScope'] === 'relay_owned')
   ) {
     effectiveClass = 'relay';
+  } else if (resolvedEntry.roleResolution === 'principal_or_named_relay') {
+    const hasRelayTarget = Boolean(p['relayId'] ?? context.targetRelayId);
+    if (
+      hasRelayTarget ||
+      resolvers.keyClassResolver?.(signerKey) === 'relay' ||
+      resolvers.keyClassResolver?.(author) === 'relay' ||
+      isKeyInPinnedSet(resolvers, signerKey) ||
+      isKeyInPinnedSet(resolvers, author)
+    ) {
+      effectiveClass = 'relay';
+    }
+  } else if (resolvedEntry.roleResolution === 'curator_or_relay') {
+    const relayId = String(p['relayId'] ?? context.targetRelayId ?? '');
+    const pinned = relayId ? getPinnedKeysForRelay(resolvers, relayId) : undefined;
+    if (
+      resolvers.keyClassResolver?.(signerKey) === 'relay' ||
+      (pinned && (pinned.includes(signerKey) || pinned.includes(author)))
+    ) {
+      effectiveClass = 'relay';
+    }
+  } else if (resolvedEntry.type === 'classrup.federation.blocklist/v1') {
+    if (
+      resolvers.keyClassResolver?.(signerKey) === 'relay' ||
+      resolvers.keyClassResolver?.(author) === 'relay' ||
+      isKeyInPinnedSet(resolvers, signerKey) ||
+      isKeyInPinnedSet(resolvers, author)
+    ) {
+      effectiveClass = 'relay';
+    }
   }
 
   // V10: Strict separation between principal and relay key classes
-  if (keyClassFromResolver && keyClassFromResolver !== 'unknown' && keyClassFromResolver !== effectiveClass) {
-    return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'key_class_mismatch' });
+  const resolverClass = resolvers.keyClassResolver?.(signerKey) ?? resolvers.keyClassResolver?.(author);
+  if (resolverClass && resolverClass !== 'unknown' && resolverClass !== effectiveClass) {
+    return fail('key_class_mismatch');
   }
 
-  if (effectiveClass === 'principal' && resolvers.portableDocs) {
-    const doc = lookupMapOrFn(resolvers.portableDocs, author);
-    if (!doc) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'portable_doc_missing' });
+  if (effectiveClass === 'principal') {
+    const pCheck = verifyPrincipalKey(resolvers, author, signerKey, resolvedEntry.type);
+    if (!pCheck.ok) {
+      countRoleOutcome(context.metrics, 'role_invalid');
+      return pCheck;
     }
-    if (doc.revokedKeys?.includes(signerKey) || !doc.activeKeys.includes(signerKey)) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'signer_key_not_active' });
-    }
+  } else if (hasPortableDocResolver(resolvers) && getPortableDocFor(resolvers, author)) {
+    // Relay role cannot be satisfied by a user principal key
+    return fail('principal_key_cannot_hold_relay_role');
   }
 
   const mode = resolvedEntry.roleResolution;
 
-  if (mode === 'named_relay' || (resolvedEntry.keyClass === 'principal_or_relay' && effectiveClass === 'relay')) {
-    const relayId = String(p['relayId'] ?? p['hostRelayId'] ?? context.targetRelayId ?? author);
-    if (resolvers.pinnedRelayKeys) {
-      const pinned = lookupMapOrFn(resolvers.pinnedRelayKeys, relayId);
-      if (!pinned || (!pinned.includes(signerKey) && !pinned.includes(author))) {
-        return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'relay_key_unpinned' });
+  if (
+    mode === 'relay_identity' ||
+    ((mode === 'named_relay' || mode === 'relay') && HISTORY_NAMED_RELAY_TYPES.has(resolvedEntry.type))
+  ) {
+    const relayId = String(p['relayId'] ?? context.targetRelayId ?? '');
+    const requireOverlap = mode === 'relay_identity' || HISTORY_NAMED_RELAY_TYPES.has(resolvedEntry.type);
+    const hRes = verifyRelayHistory(
+      resolvers,
+      relayId,
+      author,
+      signerKey,
+      context.receiptAt ?? envelope.createdAt,
+      requireOverlap,
+      resolvedEntry.type,
+    );
+    if (!hRes.ok) {
+      countRoleOutcome(context.metrics, 'role_invalid');
+      return hRes;
+    }
+    return succeed({
+      type: resolvedEntry.type,
+      role: resolvedEntry.signerRole,
+      keyClass: 'relay',
+      signerKey,
+      author,
+      verifiedBy: mode,
+    });
+  }
+
+  if (
+    mode === 'relay' ||
+    mode === 'named_relay' ||
+    ((mode === 'principal_or_relay' || mode === 'principal_or_named_relay') && effectiveClass === 'relay')
+  ) {
+    if (!hasPinnedRelayKeyResolver(resolvers)) {
+      return fail('pinned_relay_resolver_missing');
+    }
+    const relayId = String(p['relayId'] ?? p['hostRelayId'] ?? context.targetRelayId ?? '');
+    const hostKeyId = typeof p['hostKeyId'] === 'string' ? p['hostKeyId'] : context.hostKeyId;
+
+    if (hostKeyId && signerKey !== hostKeyId && author !== hostKeyId) {
+      return fail('host_key_mismatch');
+    }
+
+    if (mode === 'named_relay' || mode === 'principal_or_named_relay') {
+      if (!relayId && !hostKeyId) {
+        return fail('named_relay_context_missing');
       }
-    } else if (keyClassFromResolver !== 'relay' || (relayId.startsWith('relay:') && relayId !== author)) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'relay_pin_required' });
+      if (relayId) {
+        const pinned = getPinnedKeysForRelay(resolvers, relayId);
+        if (!pinned || (!pinned.includes(signerKey) && !pinned.includes(author))) {
+          return fail('relay_key_unpinned');
+        }
+      } else if (!isKeyInPinnedSet(resolvers, signerKey) && !isKeyInPinnedSet(resolvers, author)) {
+        return fail('relay_key_unpinned');
+      }
+    } else if (relayId) {
+      const pinned = getPinnedKeysForRelay(resolvers, relayId);
+      if (!pinned || (!pinned.includes(signerKey) && !pinned.includes(author))) {
+        return fail('relay_key_unpinned');
+      }
+    } else if (!isKeyInPinnedSet(resolvers, signerKey) && !isKeyInPinnedSet(resolvers, author)) {
+      return fail('relay_key_unpinned');
     }
-    if (author === 'did:key:anonymous') {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'relay_key_required' });
-    }
-    return ok({
+
+    return succeed({
       type: resolvedEntry.type,
       role: resolvedEntry.signerRole,
       keyClass: 'relay',
@@ -584,54 +1034,92 @@ export function roleFor(
 
   if (mode === 'delegated_authority_list') {
     const publisherId = typeof p['publisherId'] === 'string' ? p['publisherId'] : '';
-    if (!publisherId) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'publisher_id_missing' });
+    if (!publisherId) return fail('publisher_id_missing');
+    // V13: Decider / cosigner must differ from publisher
+    if (author === publisherId) return fail('self_decision_forbidden');
+
+    if (resolvedEntry.type === 'classrup.governance.policy_cosign/v1') {
+      const expectedCoSigner =
+        typeof context.coSignerId === 'string' && context.coSignerId.length > 0
+          ? context.coSignerId
+          : typeof p['coSignerId'] === 'string' && p['coSignerId'].length > 0
+            ? p['coSignerId']
+            : '';
+      if (!expectedCoSigner || author !== expectedCoSigner) {
+        return fail('cosigner_id_mismatch');
+      }
     }
-    // V13: Decider/cosigner must differ from publisher
-    if (author === publisherId) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'self_decision_forbidden' });
-    }
-    const lists = lookupMapOrFn(resolvers.authorityLists, publisherId);
-    if (!lists || lists.length === 0) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'authority_list_missing' });
-    }
+
     const decidedAtStr = typeof p['decidedAt'] === 'string' ? p['decidedAt'] : envelope.createdAt;
-    const decidedAtMs = decidedAtStr ? Date.parse(decidedAtStr) : Number.POSITIVE_INFINITY;
-    const refReceiptStr = context.receiptAt ?? (typeof p['proposalReceiptAt'] === 'string' ? p['proposalReceiptAt'] : decidedAtStr);
-    const refReceiptMs = refReceiptStr ? Date.parse(refReceiptStr) : NaN;
-    if (Number.isNaN(refReceiptMs)) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'receipt_time_missing' });
+    const decidedAtMs = decidedAtStr ? Date.parse(decidedAtStr) : NaN;
+    if (resolvedEntry.type === 'classrup.governance.policy_decision/v1' && Number.isNaN(decidedAtMs)) {
+      return fail('decided_at_missing');
     }
+
+    const receiptRaw = p['proposalReceipt'];
+    const proposalReceiptStr =
+      typeof receiptRaw === 'string'
+        ? receiptRaw
+        : typeof receiptRaw === 'object' && receiptRaw !== null
+          ? String(
+              (receiptRaw as Record<string, unknown>)['issuedAt'] ??
+                (receiptRaw as Record<string, unknown>)['receivedAt'] ??
+                '',
+            )
+          : context.receiptAt;
+    const proposalReceiptMs = proposalReceiptStr ? Date.parse(proposalReceiptStr) : NaN;
 
     const requiredRoles =
       resolvedEntry.type === 'classrup.governance.policy_decision/v1' ? new Set(['decider']) : new Set(['decider', 'cosigner']);
 
-    let matched = false;
-    for (const list of lists) {
-      const anchoredMs = Date.parse(list.anchoredAt);
-      if (Number.isNaN(anchoredMs) || (!Number.isNaN(decidedAtMs) && anchoredMs > decidedAtMs)) {
-        continue;
-      }
-      for (const entry of list.entries) {
-        if ((entry.key === author || entry.key === signerKey) && requiredRoles.has(entry.role)) {
-          const listedMs = Date.parse(entry.firstListedReceiptAt);
-          if (!Number.isNaN(listedMs) && refReceiptMs - listedMs >= FOURTEEN_DAYS_MS) {
-            matched = true;
-            break;
-          }
+    let matchedRole: string | undefined;
+    let firstListedMs = NaN;
+
+    if (resolvers.delegations) {
+      const rec =
+        typeof resolvers.delegations === 'function'
+          ? resolvers.delegations(publisherId, author)
+          : resolvers.delegations.listed(publisherId, author);
+      if (rec && requiredRoles.has(rec.role)) {
+        const anchMs = Date.parse(rec.anchoredAt);
+        if (!Number.isNaN(anchMs) && (Number.isNaN(decidedAtMs) || anchMs <= decidedAtMs)) {
+          matchedRole = rec.role;
+          firstListedMs = Date.parse(rec.firstListedReceiptAt);
         }
       }
-      if (matched) break;
+    } else if (resolvers.authorityLists) {
+      const lists = lookupMapOrFn(resolvers.authorityLists, publisherId);
+      if (!lists || lists.length === 0) return fail('authority_list_missing');
+      const eligible = lists
+        .filter((l: AuthorityListRecord) => {
+          const anchMs = Date.parse(l.anchoredAt);
+          if (Number.isNaN(anchMs)) return false;
+          return Number.isNaN(decidedAtMs) ? true : anchMs <= decidedAtMs;
+        })
+        .sort((a, b) => {
+          if (b.version !== a.version) return b.version - a.version;
+          return Date.parse(b.anchoredAt) - Date.parse(a.anchoredAt);
+        });
+      const latest = eligible[0];
+      if (!latest) return fail('no_anchored_authority_list');
+      const entry = latest.entries.find((e) => (e.key === author || e.key === signerKey) && requiredRoles.has(e.role));
+      if (entry) {
+        matchedRole = entry.role;
+        firstListedMs = Date.parse(entry.firstListedReceiptAt);
+      }
+    } else {
+      return fail('delegations_resolver_missing');
     }
 
-    if (!matched) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', {
-        type: resolvedEntry.type,
-        reason: 'delegated_authority_not_anchored_14d',
-      });
+    if (!matchedRole) return fail('delegated_role_not_listed');
+
+    if (resolvedEntry.type === 'classrup.governance.policy_decision/v1') {
+      if (Number.isNaN(proposalReceiptMs) || Number.isNaN(firstListedMs) || proposalReceiptMs - firstListedMs < FOURTEEN_DAYS_MS) {
+        return fail('delegated_authority_not_anchored_14d');
+      }
     }
 
-    return ok({
+    return succeed({
       type: resolvedEntry.type,
       role: resolvedEntry.signerRole,
       keyClass: 'principal',
@@ -642,33 +1130,32 @@ export function roleFor(
   }
 
   if (mode === 'relay_operator') {
-    const relayId = String(p['relayId'] ?? context.targetRelayId ?? '');
-    if (!relayId) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'relay_id_missing' });
-    }
-    const opKeys = lookupMapOrFn(resolvers.operatorKeys, relayId);
+    const draftObj = typeof p['draft'] === 'object' && p['draft'] !== null ? (p['draft'] as Record<string, unknown>) : undefined;
+    const draftPayload =
+      typeof draftObj?.['payload'] === 'object' && draftObj['payload'] !== null
+        ? (draftObj['payload'] as Record<string, unknown>)
+        : undefined;
+    const relayId = String(p['relayId'] ?? draftPayload?.['relayId'] ?? context.targetRelayId ?? '');
+    if (!relayId) return fail('relay_id_missing');
+    if (!resolvers.operatorKeys) return fail('operator_keys_resolver_missing');
+    const opKeys = getOperatorKeys(resolvers, relayId);
     if (!opKeys || (!opKeys.includes(author) && !opKeys.includes(signerKey))) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'operator_key_unauthorized' });
+      return fail('operator_key_unauthorized');
     }
 
     if (resolvedEntry.type === 'classrup.governance.transparency_report/v1') {
-      const draftObj = typeof p['draft'] === 'object' && p['draft'] !== null ? (p['draft'] as Record<string, unknown>) : undefined;
       const draftCid = typeof p['draftCid'] === 'string' ? p['draftCid'] : undefined;
       const compiler =
         context.draftAuthor ??
-        (typeof p['compilerDid'] === 'string' ? p['compilerDid'] : undefined) ??
         (typeof draftObj?.['author'] === 'string' ? draftObj['author'] : undefined) ??
+        (typeof p['compilerDid'] === 'string' ? p['compilerDid'] : undefined) ??
         (draftCid ? resolvers.compilerResolver?.(draftCid) : undefined);
-
       if (!compiler || compiler === author) {
-        return portableErr('FEDERATION_SIGNER_ROLE_INVALID', {
-          type: resolvedEntry.type,
-          reason: 'transparency_self_review_forbidden',
-        });
+        return fail('transparency_self_review_forbidden');
       }
     }
 
-    return ok({
+    return succeed({
       type: resolvedEntry.type,
       role: resolvedEntry.signerRole,
       keyClass: 'principal',
@@ -679,24 +1166,16 @@ export function roleFor(
   }
 
   if (mode === 'delegated_canonicalizer') {
+    if (!resolvers.subjectCanonicalizers) return fail('subject_canonicalizer_resolver_missing');
     const subjectType = typeof p['subjectType'] === 'string' ? p['subjectType'] : '';
     const subjectRef = typeof p['subjectRef'] === 'string' ? p['subjectRef'] : '';
     const statementKey = typeof p['statementKey'] === 'string' ? p['statementKey'] : undefined;
     const canonicalizer = lookupMapOrFn(resolvers.subjectCanonicalizers, subjectType);
-    if (!canonicalizer) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', {
-        type: resolvedEntry.type,
-        reason: 'subject_canonicalizer_missing',
-      });
-    }
+    if (!canonicalizer) return fail('subject_canonicalizer_missing');
     const resolvedParty = canonicalizer.partyRole(subjectRef, author, statementKey);
-    if (!resolvedParty || resolvedParty === 'none') {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', {
-        type: resolvedEntry.type,
-        reason: 'party_not_authorized',
-      });
-    }
-    return ok({
+    if (!resolvedParty || resolvedParty === 'none') return fail('party_not_authorized');
+
+    return succeed({
       type: resolvedEntry.type,
       role: resolvedParty,
       keyClass: 'principal',
@@ -706,19 +1185,36 @@ export function roleFor(
     });
   }
 
-  if (mode === 'curator_listed' || mode === 'curator_or_relay') {
+  if (mode === 'curator_or_relay') {
     const relayId = String(p['relayId'] ?? context.targetRelayId ?? '');
-    const curators = relayId ? lookupMapOrFn(resolvers.curatorLists, relayId) : undefined;
-    const pinned = relayId ? lookupMapOrFn(resolvers.pinnedRelayKeys, relayId) : undefined;
-    const isCurator = Boolean(curators && (curators.includes(author) || curators.includes(signerKey)));
-    const isRelay = mode === 'curator_or_relay' && Boolean(pinned && (pinned.includes(author) || pinned.includes(signerKey)));
-    if ((resolvers.curatorLists || resolvers.pinnedRelayKeys) && !isCurator && !isRelay) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'curator_or_relay_unauthorized' });
+    if (!relayId) return fail('relay_id_missing');
+    if (effectiveClass === 'relay') {
+      if (resolvedEntry.type !== 'classrup.comms.safe_spot_retirement/v1') {
+        return fail('relay_cannot_author_safe_spot');
+      }
+      if (!hasPinnedRelayKeyResolver(resolvers)) return fail('pinned_relay_resolver_missing');
+      const pinned = getPinnedKeysForRelay(resolvers, relayId);
+      if (!pinned || (!pinned.includes(signerKey) && !pinned.includes(author))) {
+        return fail('relay_key_unpinned');
+      }
+      return succeed({
+        type: resolvedEntry.type,
+        role: resolvedEntry.signerRole,
+        keyClass: 'relay',
+        signerKey,
+        author,
+        verifiedBy: mode,
+      });
     }
-    return ok({
+    if (!resolvers.curatorLists) return fail('curator_list_resolver_missing');
+    const curators = lookupMapOrFn(resolvers.curatorLists, relayId);
+    if (!curators || (!curators.includes(author) && !curators.includes(signerKey))) {
+      return fail('curator_unauthorized');
+    }
+    return succeed({
       type: resolvedEntry.type,
       role: resolvedEntry.signerRole,
-      keyClass: isRelay ? 'relay' : 'principal',
+      keyClass: 'principal',
       signerKey,
       author,
       verifiedBy: mode,
@@ -726,13 +1222,12 @@ export function roleFor(
   }
 
   if (mode === 'subscribed') {
-    if (resolvers.subscriptions) {
-      const subs = lookupMapOrFn(resolvers.subscriptions, context.targetRelayId ?? 'default') ?? [];
-      if (!subs.includes(author) && !subs.includes(signerKey)) {
-        return portableErr('FEDERATION_SIGNER_ROLE_INVALID', { type: resolvedEntry.type, reason: 'publisher_not_subscribed' });
-      }
+    if (!resolvers.subscriptions) return fail('subscriptions_resolver_missing');
+    const subs = lookupMapOrFn(resolvers.subscriptions, context.targetRelayId ?? 'default') ?? [];
+    if (!subs.includes(author) && !subs.includes(signerKey)) {
+      return fail('publisher_not_subscribed');
     }
-    return ok({
+    return succeed({
       type: resolvedEntry.type,
       role: resolvedEntry.signerRole,
       keyClass: 'relay',
@@ -742,29 +1237,56 @@ export function roleFor(
     });
   }
 
-  // Default: 'principal' (plus reservation cycle giver & explicit owner checks)
+  // Principal context role checks (V10 + cycle givers + payload author bindings)
   if (resolvedEntry.type === 'classrup.bazaar.reservation/v1') {
     const holder = typeof p['holder'] === 'object' && p['holder'] !== null ? (p['holder'] as Record<string, unknown>) : undefined;
-    if (holder?.['type'] === 'cycle' && context.cycleGivers && !context.cycleGivers.includes(author)) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', {
-        type: resolvedEntry.type,
-        reason: 'cycle_reservation_requires_giver',
-      });
+    if (holder?.['type'] === 'cycle') {
+      if (!context.cycleGivers || !context.cycleGivers.includes(author)) {
+        return fail('cycle_reservation_requires_giver');
+      }
     }
   }
 
-  const ownerCheckFields = ['publisherId', 'providerId', 'ownerId', 'did', 'sellerId', 'sharerDid'] as const;
+  if (resolvedEntry.type === 'classrup.federation.move_cancel/v1') {
+    const moveSigner = context.moveSigner ?? (typeof p['moveSigner'] === 'string' ? p['moveSigner'] : undefined);
+    if (moveSigner && (signerKey === moveSigner || (author === moveSigner && !envelope.ext?.['signerKey']))) {
+      return fail('veto_must_differ_from_move_signer');
+    }
+  }
+
+  if (resolvedEntry.type === 'classrup.federation.tombstone/v1' && context.targetAuthor && context.targetAuthor !== author) {
+    return fail('tombstone_target_author_mismatch');
+  }
+
+  if (context.expectedAuthorDid && context.expectedAuthorDid !== author) {
+    return fail('expected_author_mismatch');
+  }
+  if (
+    (resolvedEntry.type === 'classrup.bazaar.offer_decision/v1' ||
+      resolvedEntry.type === 'classrup.bazaar.giveaway_selection/v1' ||
+      resolvedEntry.type === 'classrup.bazaar.giveaway_decision/v1') &&
+    (context.listingAuthor ?? p['listingAuthor']) &&
+    (context.listingAuthor ?? p['listingAuthor']) !== author
+  ) {
+    return fail('listing_author_mismatch');
+  }
+  if (
+    (resolvedEntry.type === 'classrup.bazaar.offer/v1' || resolvedEntry.type === 'classrup.bazaar.offer_withdrawal/v1') &&
+    (context.buyerId ?? p['buyerId']) &&
+    (context.buyerId ?? p['buyerId']) !== author
+  ) {
+    return fail('buyer_mismatch');
+  }
+
+  const ownerCheckFields = ['publisherId', 'providerId', 'ownerId', 'did', 'sellerId', 'bidderId', 'sharerDid', 'createdBy'] as const;
   for (const field of ownerCheckFields) {
     const expectedDid = p[field];
     if (typeof expectedDid === 'string' && expectedDid.length > 0 && expectedDid !== author) {
-      return portableErr('FEDERATION_SIGNER_ROLE_INVALID', {
-        type: resolvedEntry.type,
-        reason: 'author_payload_mismatch',
-      });
+      return fail('author_payload_mismatch');
     }
   }
 
-  return ok({
+  return succeed({
     type: resolvedEntry.type,
     role: resolvedEntry.signerRole,
     keyClass: 'principal',
@@ -776,16 +1298,4 @@ export function roleFor(
 
 export function createRoleResolverPort(): RoleResolverPort {
   return { roleFor };
-}
-
-export function clearRoleCaches(): void {
-  // Registry is stateless & immutable; explicit no-op hook for test symmetry
-}
-
-export function isOkResult<T>(r: Result<T, AppError>): r is { readonly ok: true; readonly value: T } {
-  return r.ok;
-}
-
-export function noopErrResult<T>(e: AppError): Result<T, AppError> {
-  return err(e);
 }

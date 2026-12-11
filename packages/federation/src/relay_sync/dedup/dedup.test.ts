@@ -187,7 +187,7 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     expect(dHeld.kind).toBe('held_on_fork');
   });
 
-  it('TEST-PS-087-09.T02 drains buffered envelopes in ascending seq order checking prev and stops at gaps or forks', () => {
+  it('TEST-PS-087-09.T02 drains buffered envelopes in ascending seq order checking prev, stops at gaps or forks, and converges on 50-envelope permutations (numRuns=200)', () => {
     const seqs = makeChainSequence(6, 1, null);
     const [e1, e2, e3, e4, e5, e6] = seqs as DedupVerifiedEnvelope[];
     const mkEntry = (env: DedupVerifiedEnvelope): BufferedEnvelopeEntry => ({
@@ -219,9 +219,74 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     expect(resultFork.forks).toHaveLength(1);
     expect(resultFork.forks[0]?.reason).toBe('prev_mismatch');
     expect(resultFork.remaining.map((r) => r.seq)).toEqual([6]);
+
+    // 50-envelope arbitrary arrival permutation convergence property (200 runs)
+    const chain50 = makeChainSequence(50, 1, null);
+    const idx50 = Array.from({ length: 50 }, (_, i) => i);
+    fc.assert(
+      fc.property(
+        fc.shuffledSubarray(idx50, { minLength: 50, maxLength: 50 }),
+        (order) => {
+          let head: ChainHead | null = null;
+          const knownCids = new Set<string>();
+          const neighbours = new Map<number, ReturnType<typeof continuityStub>>();
+          let buffered: BufferedEnvelopeEntry[] = [];
+          for (let step = 0; step < order.length; step += 1) {
+            const env = chain50[order[step]!]!;
+            const d = unwrap(
+              decide(
+                env,
+                {
+                  head,
+                  knownCids,
+                  neighbours,
+                  authorAnchoredAtMs: BASE_NOW_MS - GAP_BUFFER_WINDOW_MS - 1,
+                  authorAcceptedCount: 25,
+                  bufferedEntries: buffered,
+                },
+                { source: 'relay-perm', nowMs: BASE_NOW_MS + step },
+              ),
+            );
+            if (d.kind === 'anchor' || d.kind === 'next') {
+              knownCids.add(env.cid);
+              neighbours.set(env.seq, continuityStub(env));
+              const drained = drain(buffered, d.head);
+              for (const acc of drained.accepted) {
+                knownCids.add(acc.cid);
+                neighbours.set(acc.seq, continuityStub(acc));
+              }
+              head = drained.head;
+              buffered = [...drained.remaining];
+            } else if (d.kind === 'backfill') {
+              knownCids.add(env.cid);
+              neighbours.set(env.seq, continuityStub(env));
+            } else if (d.kind === 'buffer') {
+              buffered.push({
+                id: env.cid,
+                cid: env.cid,
+                author: env.author,
+                signerKey: AUTHOR_1,
+                stream: STREAM_1,
+                seq: env.seq,
+                prev: env.prev,
+                source: 'relay-perm',
+                isFreshAuthor: false,
+                receivedAtMs: BASE_NOW_MS + step,
+                bufferedUntilMs: d.bufferedUntilMs,
+                envelope: env,
+              });
+            }
+          }
+          expect(head).toEqual({ seq: 50, cid: chain50[49]!.cid });
+          expect(knownCids.size).toBe(50);
+          expect(buffered).toHaveLength(0);
+        },
+      ),
+      { numRuns: 200 },
+    );
   });
 
-  it('TEST-PS-087-09.T03 enforces exact MAX_GAP_AHEAD=100 boundary for buffer vs reanchor', () => {
+  it('TEST-PS-087-09.T03 enforces exact MAX_GAP_AHEAD=100 boundary and refuses full non-offending tenant/fresh buffers instead of evicting innocent rows', () => {
     expect(MAX_GAP_AHEAD).toBe(100);
     const e1 = makeSignedVerifiedChainEnv(1, null);
     const head: ChainHead = { seq: 1, cid: e1.cid };
@@ -251,9 +316,66 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
       expect(d101.reason).toBe('FEDERATION_GAP_TOO_LARGE');
       expect(d101.missing).toEqual([2, 102]);
     }
+
+    // 10 innocent sources each at 500 (= 5000 total, none > 500) -> NO innocent row evicted; incoming refused with FEDERATION_BUFFER_FULL
+    const innocent5000: BufferedEnvelopeEntry[] = Array.from({ length: MAX_BUFFERED_PER_TENANT }, (_, i) => ({
+      id: `inn-${i}`,
+      cid: `sha256-inn-${i}`,
+      author: `did:key:zInn${i}`,
+      signerKey: `did:key:zInn${i}`,
+      stream: 'pub',
+      seq: 4,
+      prev: 'sha256-3',
+      source: `innocent-src-${i % 10}`,
+      isFreshAuthor: false,
+      receivedAtMs: BASE_NOW_MS + i,
+      bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + i,
+    }));
+    expect(evict(innocent5000, { targetTenantCount: 4999 })).toHaveLength(0);
+    const fullRefused = decide(
+      makeSignedVerifiedChainEnv(5, 'sha256-4'),
+      {
+        head,
+        knownCids: new Set([e1.cid]),
+        authorAnchoredAtMs: BASE_NOW_MS - GAP_BUFFER_WINDOW_MS - 1,
+        authorAcceptedCount: 25,
+        bufferedEntries: innocent5000,
+      },
+      { source: 'new-clean-src', nowMs: BASE_NOW_MS + 10 },
+    );
+    expect(fullRefused.ok).toBe(false);
+    if (!fullRefused.ok) expect(fullRefused.error.code).toBe('FEDERATION_BUFFER_FULL');
+
+    // Fresh share at 1000 with NO offending source -> fresh author refused cleanly
+    const innocentFresh1000: BufferedEnvelopeEntry[] = Array.from({ length: MAX_FRESH_SHARE_PER_TENANT }, (_, i) => ({
+      id: `fr-${i}`,
+      cid: `sha256-fr-${i}`,
+      author: `did:key:zFr${i}`,
+      signerKey: `did:key:zFr${i}`,
+      stream: 'pub',
+      seq: 4,
+      prev: 'sha256-3',
+      source: `innocent-fr-${i % 5}`,
+      isFreshAuthor: true,
+      receivedAtMs: BASE_NOW_MS + i,
+      bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + i,
+    }));
+    const freshShareRefused = decide(
+      makeSignedVerifiedChainEnv(5, 'sha256-4'),
+      {
+        head,
+        knownCids: new Set([e1.cid]),
+        authorAnchoredAtMs: BASE_NOW_MS - 10_000,
+        authorAcceptedCount: 1,
+        bufferedEntries: innocentFresh1000,
+      },
+      { source: 'new-clean-src', nowMs: BASE_NOW_MS + 10 },
+    );
+    expect(freshShareRefused.ok).toBe(false);
+    if (!freshShareRefused.ok) expect(freshShareRefused.error.code).toBe('FEDERATION_BUFFER_FULL');
   });
 
-  it('TEST-PS-087-09.T04 enforces 50 buffered items for history authors and 5 for fresh authors', () => {
+  it('TEST-PS-087-09.T04 enforces 50 history / 5 fresh caps and rejects chain splices across random splice positions (numRuns=200)', () => {
     expect(MAX_BUFFERED_PER_HISTORY_AUTHOR).toBe(50);
     expect(MAX_BUFFERED_PER_FRESH_AUTHOR).toBe(5);
     const e1 = makeSignedVerifiedChainEnv(1, null);
@@ -274,7 +396,6 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
         bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + idx,
       }));
 
-    // Fresh author (anchored < 24h and < 10 accepted) -> 6th item rejected
     const freshNext = makeSignedVerifiedChainEnv(20, 'sha256-19');
     const freshRes = decide(
       freshNext,
@@ -290,7 +411,6 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     expect(freshRes.ok).toBe(false);
     if (!freshRes.ok) expect(freshRes.error.code).toBe('FEDERATION_BUFFER_FULL');
 
-    // History author (anchored >= 24h) -> 51st item rejected
     const histRes = decide(
       freshNext,
       {
@@ -304,6 +424,31 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     );
     expect(histRes.ok).toBe(false);
     if (!histRes.ok) expect(histRes.error.code).toBe('FEDERATION_BUFFER_FULL');
+
+    // Chain splice property test (200 runs): splicing another CID/prev at seq 2..12 always yields fork
+    const baseChain = makeChainSequence(12, 1, null);
+    const spliceBySeq = new Map<number, DedupVerifiedEnvelope>();
+    for (let s = 2; s <= 12; s += 1) {
+      spliceBySeq.set(s, makeSignedVerifiedChainEnv(s, `sha256-splice-prev-${s}`, { payload: { seq: s, spliced: true } }));
+    }
+    const neighbours = new Map(baseChain.map((env) => [env.seq, continuityStub(env)]));
+    const known = new Set(baseChain.map((env) => env.cid));
+    const chainHead: ChainHead = { seq: 12, cid: baseChain[11]!.cid };
+
+    fc.assert(
+      fc.property(fc.integer({ min: 2, max: 12 }), (spliceSeq) => {
+        const splicedEnv = spliceBySeq.get(spliceSeq)!;
+        const d = unwrap(
+          decide(
+            splicedEnv,
+            { head: chainHead, knownCids: known, neighbours },
+            { source: 'relay-splice', nowMs: BASE_NOW_MS },
+          ),
+        );
+        expect(d.kind).toBe('fork');
+      }),
+      { numRuns: 200 },
+    );
   });
 
   it('TEST-PS-087-09.T05 enforces source/tenant/fresh caps and evicts offending noisy sources first', () => {
@@ -479,7 +624,7 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     expect(dHeld.kind).toBe('held_on_fork');
   });
 
-  it('TEST-PS-087-09.T08 releases expired buffered entries after 24h with chainGap=true and emits catch-up missing ranges while keeping heldOnFork entries', () => {
+  it('TEST-PS-087-09.T08 releases expired buffered entries after 24h with chainGap=true, groups multi-chain fetchByChain, records gauge, and rejects NaN clocks', () => {
     const bufEntries: BufferedEnvelopeEntry[] = [
       {
         id: 'b-3',
@@ -522,10 +667,14 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
       },
     ];
 
-    const res = expired(bufEntries, BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + 1, {
-      headSeq: 1,
-      heldOnForkIds: new Set(['b-fork-6']),
-    });
+    const metrics = createMetricsRegistry();
+    const res = unwrap(
+      expired(bufEntries, BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + 1, {
+        headSeq: 1,
+        heldOnForkIds: new Set(['b-fork-6']),
+        metrics,
+      }),
+    );
     expect(res.released.map((r) => ({ id: r.entry.id, chainGap: r.chainGap }))).toEqual([
       { id: 'b-3', chainGap: true },
       { id: 'b-5', chainGap: true },
@@ -535,9 +684,43 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
       [2, 2],
       [4, 4],
     ]);
+    expect(metrics.value('classrup_federation_gap_buffer_age_ms', { tenant: 'default' })).toBe(GAP_BUFFER_WINDOW_MS + 1);
+
+    // Multi-chain grouping keeps author chains independent in fetchByChain
+    const multiChainRes = unwrap(
+      expired(
+        [
+          bufEntries[0]!,
+          {
+            ...bufEntries[0]!,
+            id: 'a2-8',
+            cid: 'sha256-a2-8',
+            author: AUTHOR_2,
+            signerKey: AUTHOR_2,
+            seq: 8,
+            prev: 'sha256-a2-7',
+          },
+        ],
+        BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + 10,
+        {
+          headSeqByChain: {
+            [`${AUTHOR_1}|${AUTHOR_1}|${STREAM_1}`]: 1,
+            [`${AUTHOR_2}|${AUTHOR_2}|${STREAM_1}`]: 5,
+          },
+        },
+      ),
+    );
+    expect(multiChainRes.fetchByChain).toHaveLength(2);
+    const a2Fetch = multiChainRes.fetchByChain.find((c) => c.chain.author === AUTHOR_2);
+    expect(a2Fetch?.missing).toEqual([[6, 7]]);
+
+    // NaN / non-finite clock rejected cleanly
+    const nanRes = expired(bufEntries, Number.NaN);
+    expect(nanRes.ok).toBe(false);
+    if (!nanRes.ok) expect(nanRes.error.code).toBe('VALIDATION_FAILED');
   });
 
-  it('TEST-PS-087-09.T09 guards against backwards wall-clock jumps without extending bufferedUntil', () => {
+  it('TEST-PS-087-09.T09 guards against backwards wall-clock jumps and absorbs 10,000 forged future seqs in bounded memory', () => {
     const entry: BufferedEnvelopeEntry = {
       id: 'b-1',
       cid: 'sha256-b1',
@@ -558,12 +741,23 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     const jumpedBackMs = clock.advance(BASE_NOW_MS + 4 * 3_600_000);
     expect(jumpedBackMs).toBe(futureMs);
 
-    const res = expired([entry], BASE_NOW_MS + 1000, { lastObservedNowMs: jumpedBackMs, headSeq: 1 });
+    const res = unwrap(expired([entry], BASE_NOW_MS + 1000, { lastObservedNowMs: jumpedBackMs, headSeq: 1 }));
     expect(res.released).toHaveLength(1);
     expect(entry.bufferedUntilMs).toBe(BASE_NOW_MS + GAP_BUFFER_WINDOW_MS);
+
+    // 10,000 forged future seqs (> MAX_GAP_AHEAD or capped per author/source) stay bounded
+    const [e1] = makeChainSequence(1, 1, null) as [DedupVerifiedEnvelope];
+    const forgedBase = makeSignedVerifiedChainEnv(500, 'sha256-499');
+    let reanchors = 0;
+    for (let i = 0; i < 10_000; i += 1) {
+      const forged = { ...forgedBase, seq: 500 + i, cid: `sha256-forged-${i}` } as DedupVerifiedEnvelope;
+      const d = decide(forged, { head: { seq: 1, cid: e1.cid }, knownCids: new Set([e1.cid]) }, { source: 'attacker', nowMs: BASE_NOW_MS });
+      if (d.ok && d.value.kind === 'reanchor') reanchors += 1;
+    }
+    expect(reanchors).toBe(10_000);
   });
 
-  it('TEST-PS-087-09.T10 executes dedup classification without inspecting payload contents (V01)', () => {
+  it('TEST-PS-087-09.T10 executes dedup classification without inspecting payload contents (V01) and meets 100k decide / 5k expired perf budgets', () => {
     const [e1] = makeChainSequence(1, 1, null) as [DedupVerifiedEnvelope];
     const e2 = makeSignedVerifiedChainEnv(2, e1.cid, { payload: { marker: 'ok' } });
     const guarded = new Proxy(e2, {
@@ -578,6 +772,37 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     const d = decide(guarded, { head: { seq: 1, cid: e1.cid }, knownCids: new Set([e1.cid]) }, { source: 'relay-1', nowMs: BASE_NOW_MS });
     expect(d.ok).toBe(true);
     if (d.ok) expect(d.value.kind).toBe('next');
+
+    // 100,000 decide() throughput budget
+    const known = new Set([e1.cid]);
+    const chainCtx: ChainView = { head: { seq: 1, cid: e1.cid }, knownCids: known };
+    const t0 = performance.now();
+    for (let i = 0; i < 100_000; i += 1) {
+      const r = decide(e2, chainCtx, { source: 'relay-1', nowMs: BASE_NOW_MS });
+      if (!r.ok) throw new Error('unexpected decide error');
+    }
+    const decideMs = performance.now() - t0;
+    expect(decideMs).toBeLessThan(5000);
+
+    // 5,000-row expired() scan budget
+    const pool5k: BufferedEnvelopeEntry[] = Array.from({ length: 5000 }, (_, i) => ({
+      id: `perf-${i}`,
+      cid: `sha256-perf-${i}`,
+      author: AUTHOR_1,
+      signerKey: AUTHOR_1,
+      stream: STREAM_1,
+      seq: 2 + i,
+      prev: `sha256-${i + 1}`,
+      source: `relay-${i % 20}`,
+      isFreshAuthor: false,
+      receivedAtMs: BASE_NOW_MS,
+      bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS,
+    }));
+    const t1 = performance.now();
+    const exp5k = unwrap(expired(pool5k, BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + 1, { headSeq: 1 }));
+    const expMs = performance.now() - t1;
+    expect(exp5k.released).toHaveLength(5000);
+    expect(expMs).toBeLessThan(1000);
   });
 
   it('TEST-PS-087-09.T11 handles aged-out or tombstoned predecessors via minimal continuityStub', () => {
@@ -643,7 +868,7 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     expect(verified.segments.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('TEST-PS-087-09.T15 records dedup metrics, buffer occupancy >=80% alert, and redacted 16-char author prefixes in debug logs', () => {
+  it('TEST-PS-087-09.T15 records dedup metrics (incl. bufferAgeMs gauge & source_cap evictions), >=80% alert, 16-char author prefixes, and isolates 200 Sybil authors on source P from source Q', () => {
     const metrics = createMetricsRegistry();
     const logs: Array<{ level: string; msg: string; authorPrefix?: string; [k: string]: unknown }> = [];
     const baseLogger = createLogger({
@@ -663,7 +888,7 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
       prev: 'sha256-2',
       source: `relay-${i % 10}`,
       isFreshAuthor: false,
-      receivedAtMs: BASE_NOW_MS,
+      receivedAtMs: BASE_NOW_MS - 5000,
       bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS,
     }));
 
@@ -687,18 +912,139 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     const rendered = metrics.render();
     expect(rendered).toContain('classrup_federation_dedup_decisions_total');
     expect(rendered).toContain('classrup_federation_gap_buffer_size');
+    expect(rendered).toContain('classrup_federation_gap_buffer_age_ms');
     expect(metrics.value('classrup_federation_dedup_decisions_total', { outcome: 'buffer', tenant: 'default' })).toBe(1);
     expect(metrics.value('classrup_federation_gap_buffer_size', { tenant: 'default' })).toBe(4001);
+    expect(metrics.value('classrup_federation_gap_buffer_age_ms', { tenant: 'default' })).toBe(5000);
 
     const decisionLog = logs.find((l) => l.msg === 'federation.dedup.decision');
     expect(decisionLog).toBeDefined();
     expect(String(decisionLog?.authorPrefix ?? '')).toHaveLength(16);
     expect(logs.some((l) => l.level === 'warn' && l.msg.includes('occupancy'))).toBe(true);
+
+    // 200 Sybil authors on offending source P (> 500 total) vs honest author Y on clean source Q
+    const sybilAndCleanPool: BufferedEnvelopeEntry[] = [];
+    for (let i = 0; i < 600; i += 1) {
+      const sybilAuthor = `did:key:zSybil${i % 200}`;
+      sybilAndCleanPool.push({
+        id: `sybil-p-${i}`,
+        cid: `sha256-syb-${i}`,
+        author: sybilAuthor,
+        signerKey: sybilAuthor,
+        stream: 'pub',
+        seq: 10 + Math.floor(i / 200),
+        prev: 'sha256-prev',
+        source: 'source-P',
+        isFreshAuthor: true,
+        receivedAtMs: BASE_NOW_MS + i,
+        bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + i,
+      });
+    }
+    for (let i = 0; i < 4400; i += 1) {
+      sybilAndCleanPool.push({
+        id: `honest-${i}`,
+        cid: `sha256-hon-${i}`,
+        author: `did:key:zHonest${i}`,
+        signerKey: `did:key:zHonest${i}`,
+        stream: 'pub',
+        seq: 5,
+        prev: 'sha256-4',
+        source: `honest-src-${i % 15}`,
+        isFreshAuthor: false,
+        receivedAtMs: BASE_NOW_MS + i,
+        bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + i,
+      });
+    }
+    const cleanQEnv = makeSignedVerifiedChainEnv(4, 'sha256-3');
+    const qRes = unwrap(
+      decide(
+        cleanQEnv,
+        {
+          head: { seq: 1, cid: e1.cid },
+          knownCids: new Set([e1.cid]),
+          authorAnchoredAtMs: BASE_NOW_MS - GAP_BUFFER_WINDOW_MS - 1,
+          authorAcceptedCount: 30,
+          bufferedEntries: sybilAndCleanPool,
+        },
+        { source: 'source-Q', nowMs: BASE_NOW_MS + 1000, metrics },
+      ),
+    );
+    expect(qRes.kind).toBe('buffer');
+    if (qRes.kind === 'buffer') {
+      expect(qRes.evictIds.every((id) => id.startsWith('sybil-p-'))).toBe(true);
+      expect(metrics.value('classrup_federation_gap_buffer_evictions_total', { outcome: 'source_cap', tenant: 'default' })).toBeGreaterThanOrEqual(1);
+    }
   });
 
-  it('TEST-PS-087-09.T16 fuzzes out-of-order arrivals, duplicates, adversarial floods, and forks via fast-check', () => {
+  it('TEST-PS-087-09.T16 fuzzes out-of-order arrivals, transitive held_on_fork, conflictSeqs, and post-resolution drain (numRuns=200)', () => {
     const chain = makeChainSequence(12, 1, null);
     const forkAlt = makeSignedVerifiedChainEnv(5, chain[3]!.cid, { payload: { seq: 5, fork: true } });
+    const forkChild1 = makeSignedVerifiedChainEnv(6, forkAlt.cid, { payload: { seq: 6, branch: 'b' } });
+    const forkChild2 = makeSignedVerifiedChainEnv(7, forkChild1.cid, { payload: { seq: 7, branch: 'b' } });
+
+    // Transitive held_on_fork + openForks.conflictSeqs + post-resolution drain
+    const openForkBuffered: BufferedEnvelopeEntry[] = [
+      {
+        id: forkChild1.cid,
+        cid: forkChild1.cid,
+        author: forkChild1.author,
+        signerKey: AUTHOR_1,
+        stream: STREAM_1,
+        seq: forkChild1.seq,
+        prev: forkChild1.prev,
+        source: 'relay-fork',
+        isFreshAuthor: false,
+        receivedAtMs: BASE_NOW_MS,
+        bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS,
+        heldOnFork: true,
+        envelope: forkChild1,
+      },
+    ];
+    const transitiveHeld = unwrap(
+      decide(
+        forkChild2,
+        {
+          head: { seq: 4, cid: chain[3]!.cid },
+          knownCids: new Set([chain[0]!.cid, chain[1]!.cid, chain[2]!.cid, chain[3]!.cid, forkAlt.cid]),
+          openForks: { cids: new Set([forkAlt.cid]), conflictSeqs: new Set([5]) },
+          bufferedEntries: openForkBuffered,
+        },
+        { source: 'relay-fork', nowMs: BASE_NOW_MS },
+      ),
+    );
+    expect(transitiveHeld.kind).toBe('held_on_fork');
+
+    const conflictSeqHit = unwrap(
+      decide(
+        makeSignedVerifiedChainEnv(5, chain[3]!.cid, { payload: { seq: 5, thirdFork: true } }),
+        {
+          head: { seq: 4, cid: chain[3]!.cid },
+          knownCids: new Set([chain[0]!.cid, chain[1]!.cid, chain[2]!.cid, chain[3]!.cid]),
+          openForks: { cids: new Set([forkAlt.cid]), conflictSeqs: new Set([5]) },
+        },
+        { source: 'relay-fork', nowMs: BASE_NOW_MS },
+      ),
+    );
+    expect(conflictSeqHit.kind).toBe('fork');
+
+    // Post-resolution drain once fork branch wins at seq 5
+    const resolvedDrain = drain(
+      [
+        ...openForkBuffered,
+        {
+          ...openForkBuffered[0]!,
+          id: forkChild2.cid,
+          cid: forkChild2.cid,
+          seq: forkChild2.seq,
+          prev: forkChild2.prev,
+          heldOnFork: false,
+          envelope: forkChild2,
+        },
+      ],
+      { seq: forkAlt.seq, cid: forkAlt.cid },
+    );
+    expect(resolvedDrain.accepted.map((a) => a.seq)).toEqual([6, 7]);
+    expect(resolvedDrain.head).toEqual({ seq: 7, cid: forkChild2.cid });
 
     const indices = Array.from({ length: chain.length }, (_, i) => i);
     fc.assert(
@@ -766,7 +1112,6 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
 
           for (const idx of order) {
             feed(chain[idx]!);
-            // Replay duplicate immediately
             feed(chain[idx]!);
           }
 
@@ -780,7 +1125,6 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
             if (beforeFork.ok) expect(beforeFork.value.kind).toBe('fork');
           }
 
-          // Every non-tail arrival permutation converging around anchor must produce valid monotonic head & known set
           expect(head).not.toBeNull();
           expect(knownCids.size).toBe(chain.length);
           expect(buffered.length).toBeLessThanOrEqual(MAX_BUFFERED_PER_HISTORY_AUTHOR);
@@ -788,51 +1132,52 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
           expect(AUTHOR_2).not.toBe(AUTHOR_1);
         },
       ),
-      { numRuns: 50 },
+      { numRuns: 200 },
     );
   });
 
-  it('fuzzes adversarial gap floods across offending vs clean sources preserving isolation and buffer bounds', () => {
+  it('fuzzes adversarial gap floods across offending vs clean sources preserving isolation and buffer bounds (numRuns=200)', () => {
     const e1 = makeSignedVerifiedChainEnv(1, null);
+    const maxNoisy = 650;
+    const preNoisy: BufferedEnvelopeEntry[] = Array.from({ length: maxNoisy }, (_, i) => ({
+      id: `flood-${i}`,
+      cid: `sha256-flood-${i}`,
+      author: `did:key:zFlood${i}`,
+      signerKey: `did:key:zFlood${i}`,
+      stream: 'pub',
+      seq: 3 + (i % 20),
+      prev: 'sha256-2',
+      source: 'flood-source',
+      isFreshAuthor: false,
+      receivedAtMs: BASE_NOW_MS + i,
+      bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + i,
+    }));
+    const preLegit: BufferedEnvelopeEntry[] = Array.from({ length: MAX_BUFFERED_PER_TENANT }, (_, i) => ({
+      id: `legit-${i}`,
+      cid: `sha256-legit-${i}`,
+      author: `did:key:zLegit${i}`,
+      signerKey: `did:key:zLegit${i}`,
+      stream: 'pub',
+      seq: 3 + (i % 15),
+      prev: 'sha256-2',
+      source: `legit-source-${i % 25}`,
+      isFreshAuthor: false,
+      receivedAtMs: BASE_NOW_MS + i,
+      bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + i,
+    }));
+    const cleanByOffset = new Map<number, DedupVerifiedEnvelope>();
+    for (let off = 2; off <= 95; off += 1) {
+      cleanByOffset.set(off, makeSignedVerifiedChainEnv(1 + off, `sha256-${off}`));
+    }
+
     fc.assert(
       fc.property(
         fc.integer({ min: 505, max: 650 }),
         fc.integer({ min: 2, max: 95 }),
         (noisyCount, cleanGapOffset) => {
           const goodCount = MAX_BUFFERED_PER_TENANT - noisyCount;
-          const pool: BufferedEnvelopeEntry[] = [];
-          for (let i = 0; i < noisyCount; i += 1) {
-            pool.push({
-              id: `flood-${i}`,
-              cid: `sha256-flood-${i}`,
-              author: `did:key:zFlood${i}`,
-              signerKey: `did:key:zFlood${i}`,
-              stream: 'pub',
-              seq: 3 + (i % 20),
-              prev: 'sha256-2',
-              source: 'flood-source',
-              isFreshAuthor: false,
-              receivedAtMs: BASE_NOW_MS + i,
-              bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + i,
-            });
-          }
-          for (let i = 0; i < goodCount; i += 1) {
-            pool.push({
-              id: `legit-${i}`,
-              cid: `sha256-legit-${i}`,
-              author: `did:key:zLegit${i}`,
-              signerKey: `did:key:zLegit${i}`,
-              stream: 'pub',
-              seq: 3 + (i % 15),
-              prev: 'sha256-2',
-              source: `legit-source-${i % 25}`,
-              isFreshAuthor: false,
-              receivedAtMs: BASE_NOW_MS + i,
-              bufferedUntilMs: BASE_NOW_MS + GAP_BUFFER_WINDOW_MS + i,
-            });
-          }
-
-          const cleanEnv = makeSignedVerifiedChainEnv(1 + cleanGapOffset, `sha256-${cleanGapOffset}`);
+          const pool = preNoisy.slice(0, noisyCount).concat(preLegit.slice(0, goodCount));
+          const cleanEnv = cleanByOffset.get(cleanGapOffset)!;
           const res = unwrap(
             decide(
               cleanEnv,
@@ -855,7 +1200,7 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
           }
         },
       ),
-      { numRuns: 15 },
+      { numRuns: 200 },
     );
   });
 });

@@ -1,10 +1,11 @@
-import { appError, err, ok, type AppError, type Result } from '@classrup/kernel';
+import { appError, err, ok, type AppError, type Logger, type MetricsRegistry, type Result } from '@classrup/kernel';
 import { metadata } from '@classrup/privacy';
 import type { ProtocolEnvelope } from '../signatures/index.ts';
 import { portableErr, precisionForbiddenErr } from './errors.ts';
 
 export const MAX_PORTABLE_ENVELOPE_BYTES = 65_536;
 export const MAX_PARTICIPANTS_PAYLOAD_BYTES = 12_288;
+export const MAX_INBOUND_STRING_CODE_POINTS = 10_000;
 
 const CELL_RE = /^[0123456789bcdefghjkmnpqrstuvwxyz]+$/;
 const UTC_ISO_END_RE = /Z$/;
@@ -123,18 +124,21 @@ export type StatementAudience =
   | 'relay'
   | 'relay_local'
   | 'community'
-  | 'relay_to_relay';
+  | 'relay_to_relay'
+  | 'as_target';
 
-export type AcknowledgerKind = 'none' | 'counterparty' | 'destination_relay';
+export type AcknowledgerKind = 'none' | 'counterparty' | 'destination_relay' | 'as_target';
 export type PrivacyClass = 'P0' | 'P1' | 'P2';
 export type RoleResolutionMode =
   | 'principal'
+  | 'relay'
+  | 'relay_identity'
   | 'named_relay'
+  | 'principal_or_named_relay'
   | 'delegated_authority_list'
   | 'delegated_canonicalizer'
   | 'relay_operator'
   | 'subscribed'
-  | 'curator_listed'
   | 'curator_or_relay'
   | 'principal_or_relay';
 
@@ -166,7 +170,8 @@ export interface PublishedStatement {
 }
 
 export interface TombstoneIssueInput {
-  readonly targetCid: string;
+  readonly targetCid?: string;
+  readonly targetRecordKey?: string;
   readonly reason: string;
   readonly audience?: StatementAudience;
   readonly sourceRecordId?: string;
@@ -200,17 +205,52 @@ export interface AuthorityListRecord {
   readonly anchoredAt: string;
 }
 
+export interface DelegatedRoleRecord {
+  readonly role: 'decider' | 'cosigner';
+  readonly firstListedReceiptAt: string;
+  readonly anchoredAt: string;
+  readonly listVersion: number;
+}
+
+export interface DelegationsPort {
+  listed(publisherId: string, key: string): DelegatedRoleRecord | undefined;
+}
+
+export interface OperatorKeysPort {
+  of(relayId: string): readonly string[] | undefined;
+}
+
 export interface PortableDocKeys {
   readonly did: string;
   readonly activeKeys: readonly string[];
   readonly revokedKeys?: readonly string[];
 }
 
+export interface RelayKeyHistoryEntry {
+  readonly key: string;
+  readonly status: 'active' | 'retired' | 'revoked';
+  readonly validFrom?: string;
+  readonly retiredAt?: string;
+  readonly overlapUntil?: string;
+  readonly revokedAt?: string;
+}
+
 export interface RoleResolutionResolvers {
+  readonly pinnedRelayKey?:
+    | ReadonlyMap<string, readonly string[] | string>
+    | ((relayId: string) => readonly string[] | string | undefined);
   readonly pinnedRelayKeys?: ReadonlyMap<string, readonly string[]> | ((relayId: string) => readonly string[] | undefined);
+  readonly relayKeyHistory?:
+    | ReadonlyMap<string, readonly RelayKeyHistoryEntry[]>
+    | ((relayId: string) => readonly RelayKeyHistoryEntry[] | undefined);
+  readonly portableDoc?: ReadonlyMap<string, PortableDocKeys> | ((did: string) => PortableDocKeys | undefined);
   readonly portableDocs?: ReadonlyMap<string, PortableDocKeys> | ((did: string) => PortableDocKeys | undefined);
+  readonly delegations?: DelegationsPort | ((publisherId: string, key: string) => DelegatedRoleRecord | undefined);
   readonly authorityLists?: ReadonlyMap<string, readonly AuthorityListRecord[]> | ((publisherId: string) => readonly AuthorityListRecord[] | undefined);
-  readonly operatorKeys?: ReadonlyMap<string, readonly string[]> | ((relayId: string) => readonly string[] | undefined);
+  readonly operatorKeys?:
+    | OperatorKeysPort
+    | ReadonlyMap<string, readonly string[]>
+    | ((relayId: string) => readonly string[] | undefined);
   readonly curatorLists?: ReadonlyMap<string, readonly string[]> | ((relayId: string) => readonly string[] | undefined);
   readonly subjectCanonicalizers?: ReadonlyMap<string, SubjectCanonicalizerPort> | ((subjectType: string) => SubjectCanonicalizerPort | undefined);
   readonly subscriptions?: ReadonlyMap<string, readonly string[]> | ((subscriberId?: string) => readonly string[] | undefined);
@@ -231,9 +271,18 @@ export interface RoleResolutionContext {
   readonly firstSeenAt?: string;
   readonly targetRelayId?: string;
   readonly draftAuthor?: string;
+  readonly coSignerId?: string;
+  readonly listingAuthor?: string;
+  readonly buyerId?: string;
+  readonly hostKeyId?: string;
+  readonly moveSigner?: string;
+  readonly targetAuthor?: string;
+  readonly expectedAuthorDid?: string;
   readonly subjectParties?: readonly string[];
   readonly cycleGivers?: readonly string[];
   readonly expectedRole?: string;
+  readonly metrics?: MetricsRegistry;
+  readonly logger?: Logger;
 }
 
 export interface ResolvedSignerRole {

@@ -8,6 +8,7 @@ export {
 export {
   MAX_PORTABLE_ENVELOPE_BYTES,
   MAX_PARTICIPANTS_PAYLOAD_BYTES,
+  MAX_INBOUND_STRING_CODE_POINTS,
   assertPublicCell,
   snapToPublicCell,
   floorToPublicHour,
@@ -30,7 +31,11 @@ export {
   type SubjectCanonicalizerPort,
   type AuthorityListEntry,
   type AuthorityListRecord,
+  type DelegatedRoleRecord,
+  type DelegationsPort,
+  type OperatorKeysPort,
   type PortableDocKeys,
+  type RelayKeyHistoryEntry,
   type RoleResolutionResolvers,
   type RoleResolutionContext,
   type ResolvedSignerRole,
@@ -67,6 +72,7 @@ export {
 export {
   STATEMENT_REGISTRY,
   entryFor,
+  registryEntry,
   allTypes,
   exportRegistry,
   maxAgeOf,

@@ -3,6 +3,7 @@ import { createTestKernel } from '../../packages/kernel/src/testing/index.ts';
 import { didFromPublicKey, type UnlockedIdentity } from '../../packages/identity/src/index.ts';
 import { signEnvelope, verifyEnvelope } from '../../packages/federation/src/index.ts';
 import { ok } from '../../packages/kernel/src/index.ts';
+import { writeRepo } from '../../packages/kernel/src/storage/repo.ts';
 import { bazaarDefinitions, inventoryHoldRepo } from '../../packages/bazaar/src/index.ts';
 import { discoveryDefinitions } from '../../packages/discovery/src/index.ts';
 import { admitSignedGraph, WANT_TYPE, wantRepo } from '../../packages/mutiny/src/index.ts';
@@ -92,14 +93,16 @@ it('reads only own live recovery holds through the registered query even when gr
     k.registry.add(...createBarterRuntime({ principal: owner.principal, identity: owner }).definitions);
     const context = { actor: { kind: 'user' as const, id: owner.principal, roles: ['member'] }, tenantId: owner.principal };
     const future = new Date(k.clock.now() + 86400000).toISOString();
-    const wants = [];
+    const wants: Awaited<ReturnType<typeof signEnvelope>>[] = [];
     for (let i = 0; i < 501; i++) {
       wants.push(await signEnvelope(owner, { type: WANT_TYPE, createdAt: k.clock.iso(), seq: 1, prev: null,
         payload: { offeringListingCid: 'sha256-' + i.toString(16).padStart(64, '0'), requestedListingCid: 'sha256-' + 'f'.repeat(64), expiresAt: future } }));
     }
     const ownIds: string[] = [];
     const seeded = await k.storage.transaction(tx => {
-      const holds = tx.repo(inventoryHoldRepo);
+      const scope = { tx, tenantId: owner.principal, now: () => k.clock.now() };
+      const holds = writeRepo(scope, inventoryHoldRepo);
+      const wantRecords = writeRepo(scope, wantRepo);
       const base = { listingId: k.ids.next(), subjectId: k.ids.next(), revisionHash: 'synthetic-revision', ownerId: owner.principal, expiresAt: future, state: 'active' as const };
       for (let i = 0; i < 501; i++) {
         const id = k.ids.next();
@@ -110,7 +113,7 @@ it('reads only own live recovery holds through the registered query even when gr
       expect(holds.put(k.ids.next(), { ...base, state: 'released' }, { expectedRevision: 0 }).ok).toBe(true);
       expect(holds.put(k.ids.next(), { ...base, expiresAt: k.clock.iso() }, { expectedRevision: 0 }).ok).toBe(true);
       for (const envelope of wants) {
-        expect(tx.repo(wantRepo).put(envelope.cid, { ownerId: owner.principal, envelope, receivedAtLocal: k.clock.now() }, { expectedRevision: 0 }).ok).toBe(true);
+        expect(wantRecords.put(envelope.cid, { ownerId: owner.principal, envelope, receivedAtLocal: k.clock.now() }, { expectedRevision: 0 }).ok).toBe(true);
       }
       return ok(undefined);
     });

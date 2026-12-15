@@ -474,3 +474,172 @@ describe('local matching reentrant cancellation and epoch-port failure', () => {
     expect(loader).not.toHaveBeenCalled();
   });
 });
+
+// Regression cases prepared from the isolated late-settlement qualification.
+// The setup below is the existing native memory-backed intent-store fixture.
+describe('local matching retired dependency settlement', () => {
+  const stopped = { ok: false, error: { code: 'PRECONDITION_FAILED' } };
+  const matched = { ok: true, value: { mode: 'local', intentRevision: 2, items: refs } };
+  const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+  it.each([
+    ['cancel', 'resolve'], ['cancel', 'reject'],
+    ['supersede', 'resolve'], ['supersede', 'reject'],
+  ] as const)('keeps the reentrant successor pending after %s and retired load %s', async (action, settlement) => {
+    const h = await setup(), ready = deferred<void>(), successorReady = deferred<void>();
+    const retired = deferred<readonly unknown[]>(), successor = deferred<readonly unknown[]>();
+    let rejectRetired!: (reason: Error) => void;
+    const retiredFailure = new Promise<never>((_, reject) => { rejectRetired = reject; });
+    let nested: ReturnType<ReturnType<typeof createLocalMatchSession>['match']> | undefined;
+    let loads = 0, reads = 0, successorSignal: AbortSignal | undefined;
+    const before = structuredClone([...h.durable]);
+    const intents: LocalIntentStore = { ...h.store, read(id) { reads++; return h.store.read(id); } };
+    const session = h.session({ intents, loadCandidates: async ({ signal, limit }) => {
+      expect(limit).toBe(128);
+      if (++loads === 1) {
+        signal.addEventListener('abort', () => { nested = session.match(h.request); }, { once: true });
+        ready.resolve();
+        return Promise.race([retired.promise, retiredFailure]);
+      }
+      if (loads === 2) {
+        successorSignal = signal;
+        successorReady.resolve();
+        return successor.promise;
+      }
+      throw new Error('unexpected fixture load');
+    } });
+    const old = session.match(h.request);
+    try {
+      await ready.promise;
+      const middle = action === 'supersede' ? session.match(h.request) : undefined;
+      if (action === 'cancel') session.cancel();
+      expect(await old).toMatchObject(stopped);
+      expect(nested).toBeDefined();
+      if (!nested) throw new Error('successor was not requested');
+      expect(await Promise.race([successorReady.promise.then(() => 'ready'), nested.then(() => 'settled')])).toBe('ready');
+      if (middle) expect(await middle).toMatchObject(stopped);
+      let settled = false;
+      void nested.then(() => { settled = true; });
+      if (settlement === 'resolve') retired.resolve([candidate()]);
+      else rejectRetired(new Error('synthetic retired dependency failure'));
+      await flush();
+      expect(settled).toBe(false);
+      expect(successorSignal?.aborted).toBe(false);
+      expect(reads).toBe(2);
+      expect([...h.durable]).toEqual(before);
+      successor.resolve([candidate()]);
+      expect(await nested).toEqual(matched);
+      expect(reads).toBe(3);
+      expect(loads).toBe(2);
+      expect([...h.durable]).toEqual(before);
+    } finally { retired.resolve([]); successor.resolve([]); session.cancel(); }
+  });
+
+  it.each([
+    [1, 'cancel', 'resolve'], [1, 'cancel', 'reject'],
+    [1, 'supersede', 'resolve'], [1, 'supersede', 'reject'],
+    [2, 'cancel', 'resolve'], [2, 'cancel', 'reject'],
+    [2, 'supersede', 'resolve'], [2, 'supersede', 'reject'],
+  ] as const)('keeps a successor isolated from retired intent read %i after %s and %s', async (heldRead, action, settlement) => {
+    const h = await setup(), ready = deferred<void>(), successorReady = deferred<void>();
+    const retired = deferred<void>(), successor = deferred<readonly unknown[]>();
+    let rejectRetired!: (reason: Error) => void;
+    const retiredFailure = new Promise<never>((_, reject) => { rejectRetired = reject; });
+    let loads = 0, reads = 0, successorSignal: AbortSignal | undefined;
+    const before = structuredClone([...h.durable]);
+    const intents: LocalIntentStore = { ...h.store, async read(id) {
+      const number = ++reads;
+      const result = await h.store.read(id);
+      if (number === heldRead) {
+        ready.resolve();
+        await Promise.race([retired.promise, retiredFailure]);
+      }
+      return result;
+    } };
+    const session = h.session({ intents, loadCandidates: async ({ signal }) => {
+      if (++loads < heldRead) return [candidate()];
+      if (loads === heldRead) {
+        successorSignal = signal;
+        successorReady.resolve();
+        return successor.promise;
+      }
+      throw new Error('unexpected fixture load');
+    } });
+    const old = session.match(h.request);
+    try {
+      await ready.promise;
+      if (action === 'cancel') session.cancel();
+      const next = session.match(h.request);
+      expect(await old).toMatchObject(stopped);
+      expect(await Promise.race([successorReady.promise.then(() => 'ready'), next.then(() => 'settled')])).toBe('ready');
+      let settled = false;
+      void next.then(() => { settled = true; });
+      if (settlement === 'resolve') retired.resolve();
+      else rejectRetired(new Error('synthetic retired intent read failure'));
+      await flush();
+      expect(settled).toBe(false);
+      expect(successorSignal?.aborted).toBe(false);
+      expect(reads).toBe(heldRead + 1);
+      expect(loads).toBe(heldRead);
+      expect([...h.durable]).toEqual(before);
+      successor.resolve([candidate()]);
+      expect(await next).toEqual(matched);
+      expect(reads).toBe(heldRead + 2);
+      expect(loads).toBe(heldRead);
+      expect([...h.durable]).toEqual(before);
+    } finally { retired.resolve(); successor.resolve([]); session.cancel(); }
+  });
+});
+
+describe('local matching release-time intent admission', () => {
+  it.each([
+    ['expiry', Date.parse(EXPIRY), 'EXPIRED'],
+    ['past expiry', Date.parse(EXPIRY) + 1, 'EXPIRED'],
+    ['rollback', NOW - 1, 'PRECONDITION_FAILED'],
+    ['valid', NOW + 2, null],
+  ] as const)('rechecks observed time after synchronous matching: %s', async (_label, end, code) => {
+    const h = await setup();
+    let afterPolicy = false, samples = 0;
+    const clock = { ...h.clock, now() {
+      if (!afterPolicy) return NOW;
+      return ++samples === 1 ? NOW + 1 : end;
+    } };
+    const before = structuredClone([...h.durable]);
+    const session = h.session({ clock, blockedOwners: () => { afterPolicy = true; return []; },
+      loadCandidates: async () => [candidate(new Date(Date.parse(EXPIRY) + 60_000).toISOString())] });
+    const result = await session.match(h.request);
+    if (code) {
+      expect(result).toMatchObject({ ok: false, error: { code } });
+      expect(result).not.toHaveProperty('value');
+    } else {
+      expect(result).toEqual({ ok: true, value: { mode: 'local', intentRevision: 2, items: refs } });
+    }
+    expect([...h.durable]).toEqual(before);
+  });
+});
+
+describe('local matching final clock failure and cancellation', () => {
+  it.each(['invalid', 'throw', 'cancel', 'caller-abort'] as const)('contains %s at release and allows a fresh explicit match', async action => {
+    const h = await setup(), external = new AbortController();
+    let afterPolicy = false, samples = 0, first = true;
+    const clock = { ...h.clock, now() {
+      if (!afterPolicy || ++samples === 1 || !first) return NOW;
+      if (action === 'invalid') return NaN;
+      if (action === 'throw') throw new Error('synthetic-private-clock');
+      if (action === 'cancel') session.cancel();
+      else external.abort('synthetic-private-clock');
+      return Date.parse(EXPIRY);
+    } };
+    const before = structuredClone([...h.durable]);
+    const session: ReturnType<typeof createLocalMatchSession> = h.session({ clock, blockedOwners: () => { afterPolicy = true; return []; } });
+    const result = await session.match(h.request, { signal: external.signal });
+    const code = action === 'invalid' ? 'VALIDATION_FAILED' : action === 'throw' ? 'DEPENDENCY_UNAVAILABLE' : 'PRECONDITION_FAILED';
+    expect(result).toMatchObject({ ok: false, error: { code } });
+    expect(result).not.toHaveProperty('value');
+    expect(JSON.stringify(result)).not.toContain('synthetic-private-clock');
+    expect([...h.durable]).toEqual(before);
+    first = false; afterPolicy = false; samples = 0;
+    expect(await session.match(h.request)).toEqual({ ok: true, value: { mode: 'local', intentRevision: 2, items: refs } });
+    expect([...h.durable]).toEqual(before);
+  });
+});

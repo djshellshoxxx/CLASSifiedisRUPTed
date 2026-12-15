@@ -159,7 +159,11 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
           blockedOwners: blocked,
         });
         if (!matched.ok) return matched;
+        // Synchronous filtering can outlive the intent's remaining lifetime.
+        // Reject observed expiry or rollback before releasing the snapshot references.
+        const releaseTime = admissionTime(after.value.data, matchTime.value);
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
+        if (!releaseTime.ok) return releaseTime;
         return ok({ mode: 'local', intentRevision: after.value.revision, items: matched.value });
       } catch {
         const stillCurrent = epoch === undefined ? alive() && current() && alive() : admitted();

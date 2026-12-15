@@ -44,8 +44,9 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
   let active: AbortController | undefined;
 
   function cancel(): void {
-    active?.abort();
+    const previous = active;
     active = undefined;
+    previous?.abort();
   }
 
   function current(): boolean {
@@ -96,22 +97,35 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
   return {
     cancel,
     async match(input, callOptions) {
-      cancel();
-      if (!enabled) return err(appError('FEATURE_DISABLED'));
-      if (!current()) return err(appError('FORBIDDEN'));
-      let parsed: ReturnType<typeof requestSchema.safeParse>;
-      try { parsed = requestSchema.safeParse(input); }
-      catch { return err(appError('VALIDATION_FAILED')); }
-      if (!parsed.success) return err(appError('VALIDATION_FAILED'));
-      if (parsed.data.mode !== 'local') return err(appError('DEPENDENCY_UNAVAILABLE'));
-      if (callOptions?.signal?.aborted) return err(appError('PRECONDITION_FAILED'));
+      // Install this invocation before aborting the previous one. Abort listeners
+      // run synchronously and may explicitly start or cancel a newer job.
+      const previous = active;
       const controller = new AbortController();
       active = controller;
+      const alive = () => active === controller && !controller.signal.aborted;
       const abort = () => controller.abort();
-      callOptions?.signal?.addEventListener('abort', abort, { once: true });
-      const epoch = intents.epoch();
-      const admitted = () => current() && active === controller && !controller.signal.aborted && intents.epoch() === epoch;
+      let signal: AbortSignal | undefined;
+      let epoch: object | undefined;
+      const admitted = () => {
+        try {
+          return alive() && current() && epoch !== undefined && intents.epoch() === epoch && alive();
+        } catch { return false; }
+      };
       try {
+        previous?.abort();
+        if (!alive()) return err(appError('PRECONDITION_FAILED'));
+        if (!enabled) return err(appError('FEATURE_DISABLED'));
+        if (!current()) return err(appError('FORBIDDEN'));
+        let parsed: ReturnType<typeof requestSchema.safeParse>;
+        try { parsed = requestSchema.safeParse(input); }
+        catch { return err(appError('VALIDATION_FAILED')); }
+        if (!parsed.success) return err(appError('VALIDATION_FAILED'));
+        if (parsed.data.mode !== 'local') return err(appError('DEPENDENCY_UNAVAILABLE'));
+        signal = callOptions?.signal;
+        if (!alive() || signal?.aborted) return err(appError('PRECONDITION_FAILED'));
+        signal?.addEventListener('abort', abort, { once: true });
+        epoch = intents.epoch();
+        if (!alive()) return err(appError('PRECONDITION_FAILED'));
         // Establish a per-job lower bound before the first asynchronous read.
         const started = readClock();
         if (!started.ok) return started;
@@ -148,9 +162,10 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
         return ok({ mode: 'local', intentRevision: after.value.revision, items: matched.value });
       } catch {
-        return err(appError(admitted() ? 'DEPENDENCY_UNAVAILABLE' : 'PRECONDITION_FAILED'));
+        const stillCurrent = epoch === undefined ? alive() && current() && alive() : admitted();
+        return err(appError(stillCurrent ? 'DEPENDENCY_UNAVAILABLE' : 'PRECONDITION_FAILED'));
       } finally {
-        callOptions?.signal?.removeEventListener('abort', abort);
+        signal?.removeEventListener('abort', abort);
         if (active === controller) active = undefined;
       }
     },

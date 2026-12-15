@@ -377,3 +377,100 @@ describe('private local matching session composition', () => {
     }
   });
 });
+
+describe('local matching reentrant cancellation and epoch-port failure', () => {
+  const stopped = { ok: false, error: { code: 'PRECONDITION_FAILED' } };
+  const matched = { ok: true, value: { mode: 'local', intentRevision: 2, items: refs } };
+
+  it.each(['cancel', 'supersede'] as const)('keeps the newest explicitly requested job across %s abort callbacks', async action => {
+    const h = await setup(), ready = deferred<void>();
+    let nested: ReturnType<ReturnType<typeof createLocalMatchSession>['match']> | undefined;
+    let loads = 0;
+    const session = h.session({ loadCandidates: async ({ signal }) => {
+      if (++loads === 1) {
+        signal.addEventListener('abort', () => { nested = session.match(h.request); }, { once: true });
+        ready.resolve();
+        return new Promise<readonly unknown[]>(() => undefined);
+      }
+      return [candidate()];
+    } });
+    const before = structuredClone([...h.durable]);
+    const old = session.match(h.request);
+    await ready.promise;
+    const middle = action === 'supersede' ? session.match(h.request) : undefined;
+    if (action === 'cancel') session.cancel();
+    expect(await old).toMatchObject(stopped);
+    if (middle) expect(await middle).toMatchObject(stopped);
+    expect(nested).toBeDefined();
+    expect(await nested).toEqual(matched);
+    expect(loads).toBe(2);
+    expect([...h.durable]).toEqual(before);
+  });
+
+  it('keeps a cancellation issued by an abort listener during supersession', async () => {
+    const h = await setup(), ready = deferred<void>();
+    let loads = 0;
+    const session = h.session({ loadCandidates: async ({ signal }) => {
+      if (++loads === 1) {
+        signal.addEventListener('abort', () => session.cancel(), { once: true });
+        ready.resolve();
+        return new Promise<readonly unknown[]>(() => undefined);
+      }
+      return [candidate()];
+    } });
+    const old = session.match(h.request);
+    await ready.promise;
+    const next = session.match(h.request);
+    expect(await old).toMatchObject(stopped);
+    expect(await next).toMatchObject(stopped);
+    expect(loads).toBe(1);
+  });
+
+  it('contains an initial epoch port failure, removes the abort listener and permits a fresh call', async () => {
+    const h = await setup(), external = new AbortController();
+    const add = vi.spyOn(external.signal, 'addEventListener'), remove = vi.spyOn(external.signal, 'removeEventListener');
+    const loader = vi.fn(async () => [candidate()]);
+    let first = true;
+    const intents: LocalIntentStore = { ...h.store, epoch() {
+      if (first) { first = false; throw new Error('synthetic-private-fixture'); }
+      return h.store.epoch();
+    } };
+    const session = h.session({ intents, loadCandidates: loader });
+    try {
+      expect(await session.match(h.request, { signal: external.signal })).toMatchObject({ ok: false, error: { code: 'DEPENDENCY_UNAVAILABLE' } });
+      expect(add).toHaveBeenCalledTimes(1);
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(remove.mock.calls[0]?.slice(0, 2)).toEqual(add.mock.calls[0]?.slice(0, 2));
+      expect(loader).not.toHaveBeenCalled();
+      expect(await session.match(h.request)).toEqual(matched);
+    } finally { add.mockRestore(); remove.mockRestore(); }
+  });
+
+  it.each(['throw', 'cancel'] as const)('does not release references when the final epoch port causes %s', async action => {
+    const h = await setup();
+    let samples = 0;
+    const intents: LocalIntentStore = { ...h.store, epoch() {
+      if (++samples >= 5) {
+        if (action === 'throw') throw new Error('synthetic-private-fixture');
+        session.cancel();
+      }
+      return h.store.epoch();
+    } };
+    const session = h.session({ intents });
+    const before = structuredClone([...h.durable]);
+    const result = await session.match(h.request);
+    expect(result).toMatchObject(stopped);
+    expect(result).not.toHaveProperty('value');
+    expect([...h.durable]).toEqual(before);
+  });
+
+  it('does not read or load when an external abort occurs during initial epoch capture', async () => {
+    const h = await setup(), external = new AbortController();
+    const read = vi.fn((id: unknown) => h.store.read(id)), loader = vi.fn(async () => [candidate()]);
+    const intents: LocalIntentStore = { ...h.store, read, epoch() { external.abort(); return h.store.epoch(); } };
+    const session = h.session({ intents, loadCandidates: loader });
+    expect(await session.match(h.request, { signal: external.signal })).toMatchObject(stopped);
+    expect(read).not.toHaveBeenCalled();
+    expect(loader).not.toHaveBeenCalled();
+  });
+});

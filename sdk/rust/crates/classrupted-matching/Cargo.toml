@@ -12,8 +12,17 @@ workspace = true
 [features]
 default = ["std"]
 std = []
+# Unicode NFC for the local matcher via the `unicode-normalization` crate (no_std, alloc-free tables).
+# Without it callers inject their own `local::TextNormalizer`.
+nfc = ["dep:unicode-normalization"]
 
 [dependencies]
 classrupted-types.workspace = true
 classrupted-codec.workspace = true
 classrupted-crypto.workspace = true
+unicode-normalization = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+proptest.workspace = true
+unicode-normalization.workspace = true

@@ -18,3 +18,7 @@ ed25519 = ["classrupted-crypto/ed25519"]
 classrupted-types.workspace = true
 classrupted-codec.workspace = true
 classrupted-crypto.workspace = true
+
+[dev-dependencies]
+classrupted-crypto = { workspace = true, features = ["ed25519"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }

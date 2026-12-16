@@ -1,8 +1,17 @@
-//! `classrupted-matching` — Portable matching: bounded cycle discovery (mutiny) and local filter matcher (blindmatch).
+//! `classrupted-matching` — portable, deterministic matching.
 //!
-//! STUB: owner fills this crate; see `sdk/rust/docs/ARCHITECTURE.md` for the
-//! responsibility, dependency policy and public-interface contract.
+//! * [`cycle`] — bounded discovery of barter cycles (Mutiny), a port of
+//!   `packages/mutiny/src/cycle_matching/index.ts`.
+//! * [`local`] — the BlindMatch local candidate matcher, a port of
+//!   `packages/blindmatch/src/local_matching/matcher/index.ts`.
+//!
+//! Both are pure functions: no clock (it is injected), no randomness, no I/O, no global state, no
+//! `std`. See `README.md` for rules, bounds and preserved quirks.
 #![no_std]
+#![forbid(unsafe_code)]
 extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
+
+pub mod cycle;
+pub mod local;

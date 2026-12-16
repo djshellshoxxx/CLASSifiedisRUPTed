@@ -1,0 +1,1700 @@
+{
+ "suite": "local-supplement",
+ "version": 1,
+ "source": {
+  "generator": "protocol/conformance/reference-python/supplement/gen_supplement.mjs",
+  "matcher": "packages/blindmatch/src/local_matching/matcher/index.ts",
+  "note": "Synthetic data only; same case format as protocol/test-vectors/blindmatch/local-matcher.json; now = 1795651200000."
+ },
+ "caseCount": 27,
+ "cases": [
+  {
+   "id": "supp-price-currency-only",
+   "covers": [
+    "filter:price"
+   ],
+   "input": {
+    "criteria": {
+     "price": {
+      "currency": "CAD"
+     }
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-price-currency-only-other",
+   "covers": [
+    "filter:price"
+   ],
+   "input": {
+    "criteria": {
+     "price": {
+      "currency": "USD"
+     }
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": []
+   }
+  },
+  {
+   "id": "supp-price-min-only",
+   "covers": [
+    "filter:price"
+   ],
+   "input": {
+    "criteria": {
+     "price": {
+      "currency": "CAD",
+      "min": "100"
+     }
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-price-78-digit-bound",
+   "covers": [
+    "filter:price"
+   ],
+   "input": {
+    "criteria": {
+     "price": {
+      "currency": "CAD",
+      "min": "111111111111111111111111111111111111111111111111111111111111111111111111111111"
+     }
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": []
+   }
+  },
+  {
+   "id": "supp-query-null-invalid",
+   "covers": [
+    "filter:query"
+   ],
+   "input": {
+    "criteria": {
+     "query": null
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": false,
+    "code": "VALIDATION_FAILED"
+   }
+  },
+  {
+   "id": "supp-query-trailing-space-no-tags",
+   "covers": [
+    "filter:query",
+    "haystack-join"
+   ],
+   "input": {
+    "criteria": {
+     "query": "testing. "
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-query-trailing-space-with-tag",
+   "covers": [
+    "filter:query",
+    "haystack-join"
+   ],
+   "input": {
+    "criteria": {
+     "query": "testing. "
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-query-single-space",
+   "covers": [
+    "filter:query"
+   ],
+   "input": {
+    "criteria": {
+     "query": " "
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-query-u0130-matches-title",
+   "covers": [
+    "filter:query",
+    "lowercase"
+   ],
+   "input": {
+    "criteria": {
+     "query": "İ"
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Biİke",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-query-i-dot-matches-u0130-title",
+   "covers": [
+    "filter:query",
+    "lowercase"
+   ],
+   "input": {
+    "criteria": {
+     "query": "i̇"
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Biİke",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-tags-duplicates-allowed",
+   "covers": [
+    "projection-schema"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike",
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-locale-one-astral-too-short",
+   "covers": [
+    "code-points"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "𐀀",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": false,
+    "code": "VALIDATION_FAILED"
+   }
+  },
+  {
+   "id": "supp-locale-two-astral-ok",
+   "covers": [
+    "code-points"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "𐀀𐀀",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-title-two-astral-too-short",
+   "covers": [
+    "code-points"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "𐀀𐀀",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": false,
+    "code": "VALIDATION_FAILED"
+   }
+  },
+  {
+   "id": "supp-description-nine-astral-too-short",
+   "covers": [
+    "code-points"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "𐀀𐀀𐀀𐀀𐀀𐀀𐀀𐀀𐀀",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": false,
+    "code": "VALIDATION_FAILED"
+   }
+  },
+  {
+   "id": "supp-description-ten-astral-ok",
+   "covers": [
+    "code-points"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "𐀀𐀀𐀀𐀀𐀀𐀀𐀀𐀀𐀀𐀀",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-envelope-elements-opaque",
+   "covers": [
+    "envelopes"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       null,
+       5
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1",
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-blocked-duplicates-ok",
+   "covers": [
+    "limit:blocked"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000,
+     "blockedOwners": [
+      "did:key:zA",
+      "did:key:zA"
+     ]
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": []
+   }
+  },
+  {
+   "id": "supp-blocked-null-invalid",
+   "covers": [
+    "limit:blocked"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000,
+     "blockedOwners": null
+    }
+   },
+   "expect": {
+    "ok": false,
+    "code": "VALIDATION_FAILED"
+   }
+  },
+  {
+   "id": "supp-options-null-invalid",
+   "covers": [
+    "options"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": null,
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": false,
+    "code": "VALIDATION_FAILED"
+   }
+  },
+  {
+   "id": "supp-wanted-no-condition-ok",
+   "covers": [
+    "projection-schema"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "wanted",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-sell-without-value-invalid",
+   "covers": [
+    "projection-schema"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": false,
+    "code": "VALIDATION_FAILED"
+   }
+  },
+  {
+   "id": "supp-value-minus-zero-invalid",
+   "covers": [
+    "projection-schema"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "-0",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": false,
+    "code": "VALIDATION_FAILED"
+   }
+  },
+  {
+   "id": "supp-currency-ten-chars-ok",
+   "covers": [
+    "projection-schema"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "1",
+        "currency": "ABCDEFGHI1"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-observed-at-unused-year-0000",
+   "covers": [
+    "observed-at"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "0000-01-01T00:00:00.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "supp-cid-lone-surrogate",
+   "covers": [
+    "lone-surrogate"
+   ],
+   "input": {
+    "criteria": {},
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c\ud800",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bicycle 1",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c\ud800"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c\ud800"
+     }
+    ]
+   },
+   "knownDivergence": "KD-46"
+  },
+  {
+   "id": "supp-query-lone-low-surrogate-matches-astral",
+   "covers": [
+    "lone-surrogate"
+   ],
+   "input": {
+    "criteria": {
+     "query": "\ude00"
+    },
+    "candidates": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "remoteRevision": 1,
+      "cid": "c1",
+      "envelopes": [
+       {
+        "synthetic": true
+       }
+      ],
+      "projection": {
+       "listingId": "0195aaaa-0000-7000-8000-000000000001",
+       "ownerId": "did:key:zA",
+       "revision": 1,
+       "kind": "sell",
+       "title": "Bike 😀",
+       "description": "A public description for testing.",
+       "categoryId": "0195aaaa-0000-7000-8000-000000000900",
+       "condition": "good",
+       "tags": [
+        "bike"
+       ],
+       "locale": "en",
+       "regionCell": "u4pru",
+       "barterOptIn": false,
+       "availability": "available",
+       "value": {
+        "amount": "100",
+        "currency": "CAD"
+       },
+       "expiresAt": "2026-11-26T00:01:00.000Z"
+      },
+      "observedAt": "2026-11-25T23:59:59.000Z",
+      "conflicted": false,
+      "evidenceCids": [
+       "c1"
+      ]
+     }
+    ],
+    "options": {
+     "ownerId": "did:key:zMe",
+     "now": 1795651200000
+    }
+   },
+   "expect": {
+    "ok": true,
+    "value": [
+     {
+      "ownerId": "did:key:zA",
+      "listingId": "0195aaaa-0000-7000-8000-000000000001",
+      "revision": 1,
+      "cid": "c1"
+     }
+    ]
+   },
+   "knownDivergence": "KD-46"
+  }
+ ]
+}

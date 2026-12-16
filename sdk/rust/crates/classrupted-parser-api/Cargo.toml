@@ -15,3 +15,6 @@ std = []
 
 [dependencies]
 classrupted-types.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

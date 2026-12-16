@@ -59,7 +59,8 @@ Status vocabulary used in every document: **Implemented-TS** (behaviour present 
 | Security envelope with domain-separated header (`ctx`) | Implemented-TS (library, unwired) | CR-PROTO-0003 Annex B |
 | Legacy alpha envelope sign/verify (app) | Implemented-TS (production, legacy) | CR-PROTO-0003 Annex A |
 | Chains, dedup, tombstones, registry, delegation, key lifecycle, relay receipts, inbox transport | Spec-only | CR-PROTO-0003 §9 |
-| Cycle discovery (Mutiny) and local candidate matching (BlindMatch) | Implemented-TS in apps' packages | CR-PROTO-0004/0005 (later phase, not yet written) |
+| Cycle discovery (Mutiny) | Implemented-TS in apps' packages | CR-PROTO-0004 |
+| Local candidate matching, private intent lifecycle and matching session (BlindMatch); Mutiny trade-proposal machine | Implemented-TS in apps' packages (proposal machine: alpha, informative); confidential matching modes: Spec-only | CR-PROTO-0005 |
 
 ## 5. Trust boundaries (summary; diagram `protocol/diagrams/trust-boundaries.mmd`, normative text CR-PROTO-0007 §3)
 
@@ -82,7 +83,9 @@ Three independent axes: **wire version** (`v`, an integer; 1 today; fixed semant
 | CC-3 | Envelope verifier | CC-1, CC-2, CRP-ENV-001..016, 030..043, CRP-LIM-* |
 | CC-4 | Envelope producer | CC-3, CRP-ENV-020..024 |
 | CC-5 | Request signer/verifier | CC-2, CRP-SIG-040..064 |
-| CC-6 | Matching engine | CR-PROTO-0004/0005 (not yet written) |
+| CC-6a | Cycle engine (`discover_cycles`, `canonical_ring`, `cycle_key`) | CRP-CYC-* (CR-PROTO-0004) |
+| CC-6b | Local matcher (`match_local_candidates`) | CRP-LOC-001..089 (CR-PROTO-0005) |
+| CC-6c | Intent lifecycle and matching-session admission | CRP-STM-001..019, CRP-LOC-100..107 (CR-PROTO-0005; model-checked, no vectors) |
 
 - **CRP-VER-002** An implementation MUST NOT claim a class if any rule marked Implemented-TS in that class is knowingly unimplemented, MUST NOT weaken a MUST, and MAY implement stricter behaviour only where this specification says "MAY reject". Spec-only and Proposed rules are conformance targets only when a later revision of the document promotes them.
 
@@ -116,14 +119,15 @@ Three independent axes: **wire version** (`v`, an integer; 1 today; fixed semant
 | CR-PROTO-0001 | This overview | CRP-VER-001..009 |
 | CR-PROTO-0002 | Canonical serialization | CRP-SER-001..052 |
 | CR-PROTO-0003 (+ annex) | Signed envelope; did:key; Ed25519; limits; legacy and related formats | CRP-ENV-001..079, CRP-DID-001..005, CRP-SIG-001..007, CRP-LIM-001..008 |
-| CR-PROTO-0004, 0005 | Matching (reserved, later phase) | CRP-MAT-* (not allocated by this worker) |
+| CR-PROTO-0004 | Cycle matching (Mutiny `discoverCycles`) | CRP-CYC-001..189 |
+| CR-PROTO-0005 | Local matching (BlindMatch matcher, intent lifecycle, session, Mutiny proposal machine) | CRP-LOC-001..107, CRP-STM-001..029 |
 | CR-PROTO-0006 | Versioning and compatibility | CRP-VER-020..049 |
 | CR-PROTO-0007 | Security and privacy | CRP-SEC-001..099 |
 | CR-PROTO-0008 | Request signatures | CRP-SIG-040..064 |
 | IP-BOUNDARY | Proprietary-component boundary | CRP-IP-001..012 |
 | OWNER-DECISIONS | Open owner decisions OD-01.. | - |
 
-Companions: `protocol/schemas/envelope.schema.json`, `error-codes.json`, `protocol/diagrams/*.mmd`, `protocol/test-vectors/` and `protocol/conformance/` (other workers). Tests and vectors cite rules in a `covers` field using these IDs. IDs are never renumbered or reused; a withdrawn rule is marked `WITHDRAWN`.
+Companions: `protocol/schemas/envelope.schema.json`, `error-codes.json`, `protocol/diagrams/*.mmd` (matching: `matching-flowchart`, `matching-data-flow`, `blindmatch-intent-state`, `mutiny-proposal-state`), `protocol/state-machines/` (`blindmatch-intent.json`, `mutiny-proposal.json`, `check_state_machine.py`), the matching schemas (`match-edge`, `cycle-discovery-input`, `cycle-discovery-output`, `local-match-input`, `local-match-output`), `protocol/test-vectors/` and `protocol/conformance/` (including `reference-python/`, the clean-room Python references for CR-PROTO-0004 and 0005). Tests and vectors cite rules in a `covers` field using these IDs. IDs are never renumbered or reused; a withdrawn rule is marked `WITHDRAWN`.
 
 ## 11. References
 

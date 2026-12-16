@@ -24,6 +24,18 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 | OD-14 | Error-catalogue ownership, drift control, API names | `error-codes.json` is the single source; CI drift check | Rust `ErrorCode`, TS parity |
 | OD-15 | Algorithm agility, post-quantum, DID methods | None in v1; decide before 1.0 | A future `v=2` |
 | OD-16 | Security-findings tracker reconciliation | Update S3-04, keep others open | Readiness statements |
+| OD-17 | Which module-spec matching features become protocol-normative | None in 0.x; CC-6a/CC-6b/CC-6c describe only what the code does | Scope of CC-6a, CR-PROTO-0004 Annex B |
+| OD-18 | Matching error-code vocabulary and `MUTINY_GRAPH_TOO_LARGE` status | Per-message `MUTINY_INVALID_*` codes (Proposed); keep 422 for graph size | Rust `MatchErrorCode`, TS parity, HTTP bindings |
+| OD-19 | Determinism under time budgets | Time budget stays non-deterministic; vectors use scripted clocks | Cross-implementation result comparison |
+| OD-20 | Strictness of matching input (unknown members, coerced types, lone surrogates) | Strict as Proposed rules in the Rust SDK; TS unchanged until approved | CRP-CYC-012..014, CRP-LOC-018 |
+| OD-21 | Stability and domain separation of `cycleKey` and `inputHash` | Keep bare `digest(JCS(...))` in 0.x; decide before a consent protocol references the key | Proposal and consent references |
+| OD-22 | Length units of ids and text fields (UTF-16 units vs code points) | Per component as measured; pin zod 4.6.7 and test it | Rust field validators, vectors |
+| OD-23 | Unicode version pin for matching text rules | Pin Unicode 17.0 with published tables | Rust `Cc`/`Cf`, NFC and lower-casing |
+| OD-24 | Tolerance and compensation filtering of cycles | Ranking only; no exclusion | Planning MNY-5, CRP-CYC-111 |
+| OD-25 | Intent lifecycle and session semantics | Keep self-transitions and revise expiry; adopt the small Proposed fixes | CC-6c, KD-38..43 |
+| OD-26 | Admission versus engine money domain (denial of service by one edge) | Tighten admission to the engine domain | Edge admission, CRP-CYC-152/161 |
+| OD-27 | `CONFLICT_REVISION` for duplicate local candidates | Keep in 0.x; adopt a validation code when TS may change | CRP-LOC-071, vectors |
+| OD-28 | Alpha trade-proposal statement types vs canonical envelope | Alpha machine stays informative, not a conformance target | CRP-STM-020..029 |
 
 ## OD-01 Licence, copyright holder, patent grant, brand
 
@@ -145,3 +157,111 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Options.** (A) Reconcile S3-04 to "addressed, pending independent review". (B) Leave. (C) Commission an external review of the signature layer first.
 - **Recommended default.** A, and C before any production use.
 - **Blocks.** Readiness statements; no technical rule.
+
+## OD-17 Which module-spec matching features become protocol-normative
+
+- **Question.** The planning documents (`02_LocalMutiny/02_cycle_matching/mod_n`, `mod_three`, `mod_four`, `mod_feasibility`, `mod_party`) describe a matching engine much larger than the one in `packages/mutiny`: strongly-connected-component and reverse-BFS pruning, partitioning of the graph by L1 cell (`graph_cap`), a 5 % value tolerance (MNY-5) with compensation legs, `CycleSuggestion` records with rank, status, trust panel and expiry, a tenant `maxCycleLength` of 3..6, rate limits (6 runs per hour), a mutex, 24 h expiry and 30-day dismissal. Which of these, if any, are part of the protocol?
+- **Facts.** The engine implements the elementary-cycle search, ranking and greedy disjoint selection only (CR-PROTO-0004 sections 8 to 12). The differences are KD-18, KD-21, KD-24..KD-28. The Rust crate `classrupted-matching` follows the engine, not the module spec.
+- **Options.** (A) None in 0.x: conformance class CC-6a is the behaviour of the code; the module-spec features stay Spec-only (Annex B). (B) Specify chosen features as Proposed with their own vectors (for example graph partitioning, tolerance), outside CC-6a. (C) Adopt the module spec as the target and change the engine.
+- **Recommended default.** A. Writing normative rules for behaviour that has no implementation and no vector invites incompatible readings; B can follow feature by feature.
+- **Blocks.** The scope statement of CC-6a; any claim that an implementation "implements cycle matching" beyond the engine.
+- **Affects.** CRP-CYC-003, CRP-CYC-004, CR-PROTO-0004 Annex B, KD-18, KD-21, KD-24..KD-28.
+
+## OD-18 Matching error-code vocabulary and the status of `MUTINY_GRAPH_TOO_LARGE`
+
+- **Question.** The TS engine reports failures as native `TypeError`/`RangeError` with messages such as `Invalid lmax`; only `MUTINY_GRAPH_TOO_LARGE` (engine) and `MUTINY_MATCHING_NOT_ENABLED` (admission) are code-like strings, and the app worker maps every throw to `MATCH_FAILED`. The module spec names other codes (`MUTINY_LMAX_INVALID`, `MUTINY_EDGE_INVALID`, ...). Which vocabulary is the protocol's, and which HTTP status does a graph above the size limit carry?
+- **Facts.** The catalogue (`protocol/schemas/error-codes.json`, `matching` section, 32 entries) defines one Proposed code per distinct TS message (for example `MUTINY_INVALID_LMAX`, `MUTINY_INVALID_EDGE_MONEY`), with the TS class and message recorded for differential tests, and keeps the module-spec codes as Spec-only command-layer codes (`relatedSpecCode`). `MUTINY_GRAPH_TOO_LARGE` is 422 in the module spec (`mod_n/module.spec.yaml:230`); the Rust crate maps it to the common code `PAYLOAD_TOO_LARGE`, HTTP 413 (`sdk/rust/crates/classrupted-matching/src/cycle/error.rs`). `MUTINY_INVALID_MONOTONIC_CLOCK` is catalogued as 412 (parent `PRECONDITION_FAILED`), a choice with no source. `verify_error_catalog.py` reports the 422 versus 413 difference.
+- **Options.** (A) Per-message codes as catalogued; module-spec codes remain command-layer aliases; graph size stays 422 under its own code, and the Rust mapping is aligned to the catalogue. (B) Collapse to the module-spec codes (`MUTINY_LMAX_INVALID`, `MUTINY_EDGE_INVALID`): fewer codes, less detail for differential tests. (C) Use only the common codes (`VALIDATION_FAILED`, `PAYLOAD_TOO_LARGE`, `PRECONDITION_FAILED`): no new vocabulary, no distinction between a bad option and a bad edge.
+- **Recommended default.** A. It keeps the differential tests precise and the module spec's status for the one code that exists in code. Until decided, the catalogue records both values and no implementation is wrong.
+- **Blocks.** Rust `MatchErrorCode` and its HTTP bindings; TS parity (OD-14); any API that returns these codes.
+- **Affects.** CRP-CYC-082, CRP-CYC-140..142, KD-27, KD-28, the `matching` section of `error-codes.json`.
+
+## OD-19 Determinism under time budgets
+
+- **Question.** The planning documents say "equal `inputHash` must give equal output; only the time budget shortens the search". The engine takes `timeBudgetMs` into `inputHash` but measures it with an injected clock, so a run truncated by `time` depends on the machine. What may a conforming implementation promise?
+- **Facts.** CRP-CYC-070 states what is identical on every implementation (suggestions, `inputHash`, all stats but `durationMs`) provided no truncation by `time` happens; CRP-CYC-071 lists the exceptions; the vectors drive scripted clocks (`clock` descriptors in `cycle-discovery.json`). `inputHash` excludes the clock, so equal `inputHash` can give different results (KD-22).
+- **Options.** (A) Keep: the time budget is a host safeguard; results truncated by `time` are not comparable; conformance uses scripted clocks. (B) Require a "deterministic profile" with `timeBudgetMs` ignored and only `expansionBudget` limiting the search. (C) Remove the time budget from the protocol and bind the engine to the expansion budget alone.
+- **Recommended default.** A in 0.x; offer B as a documented profile for cross-implementation comparison and audits.
+- **Blocks.** Any claim that two implementations produce the same suggestions for the same input in production.
+- **Affects.** CRP-CYC-060..064, CRP-CYC-070..072, KD-22.
+
+## OD-20 Strictness of matching input
+
+- **Question.** Should an implementation reject what the TS code accepts leniently: unknown members in an edge (copied to the output and hashed, KD-30), JS-coerced types such as `currency: ["CAD"]` (KD-31), unvalidated `receiverOfferingListingCid`, lone UTF-16 surrogates in strings (KD-46), and should a `null` option mean "default" (as the code does for four options) or "invalid"?
+- **Facts.** Each lenient behaviour was verified by running the TS code (CR-PROTO-0004 CRP-CYC-012..014, CRP-CYC-020; CR-PROTO-0005 CRP-LOC-018). The Proposed rules are strict. The supplement (`protocol/conformance/reference-python/supplement/`) records the TS answers and marks the cases where the specification differs on purpose. OD-10 sets the same posture for the envelope layer (Rust strict, fix TS later).
+- **Options.** (A) Adopt the TS leniency as normative. (B) Strict everywhere (Proposed rules), TS changed. (C) Strict in the Rust SDK and the specification now; TS unchanged until the owner approves a change, with the differences marked `knownDivergence`.
+- **Recommended default.** C, consistent with OD-10.
+- **Blocks.** Differential tests between TS and Rust on those inputs; hashing portability of edges that carry unknown members.
+- **Affects.** CRP-CYC-012..014, CRP-CYC-020, CRP-LOC-018, KD-30, KD-31, KD-46.
+
+## OD-21 Stability and domain separation of `cycleKey` and `inputHash`
+
+- **Question.** `cycleKey` is `digest(JCS(canonical ring))` over the whole leg objects, including `valueMinor`, `distanceBucket` and `wantCreatedAt`, with no domain prefix; `inputHash` is `digest(JCS({edges, now, localPrincipal, options}))`. Is that the identity that proposals and consent will reference, and should the digests carry a domain-separation prefix?
+- **Facts.** A re-priced but otherwise identical cycle has a different `cycleKey` (CRP-CYC-130); neither digest commits to any signed content (CRP-CYC-134); the digest is base64url without padding of SHA-256 (kernel `digest`). The module spec calls for a key over `{listingId, listingCid, variantId?, wantCid, indicativeValue}` (KD-20). OD-12 inventories the other signing domains.
+- **Options.** (A) Keep as is in 0.x and document that the key changes with any edge member. (B) Add a domain-separation prefix (a new version of the digest, `v2`). (C) Define a second, stable identity over the ring's `(listingCid, wantCid)` pairs for proposal references and keep `cycleKey` as the content hash.
+- **Recommended default.** A for 0.x; decide B or C before any proposal or consent statement references a cycle.
+- **Blocks.** The consent and proposal protocol; cross-implementation caching by key.
+- **Affects.** CRP-CYC-130..134, KD-19, KD-20.
+
+## OD-22 Length units of ids and text fields
+
+- **Question.** Mutiny ids are limited to 1..512 UTF-16 code units (engine), BlindMatch and kernel strings to code points, and `query` explicitly to 120 UTF-16 units. Which unit does the protocol use, and how is the zod behaviour pinned?
+- **Facts.** zod 4.6.7 `string().min/max` count code points, verified by reading the source and by probes (CR-PROTO-0005 CRP-LOC-021, KD-36); earlier notes and the vector generator README say "UTF-16 units". The engine's own check counts `.length` (UTF-16 units). The two differ only for characters outside the Basic Multilingual Plane. The committed vectors cover the reject side of the bounds; the accept side of the 512-unit and 256-character cycle ids is in the supplement (CRP-CYC-011).
+- **Options.** (A) Per component as measured, the unit written in each rule; pin the zod version and keep a probe test. (B) One unit (code points) everywhere, changing the engine's id check. (C) UTF-8 byte limits, the form a Rust or wire implementation sees natively.
+- **Recommended default.** A in 0.x; B or C only with a version bump of the affected components.
+- **Blocks.** Rust field validators and their boundary vectors; a zod upgrade.
+- **Affects.** CRP-CYC-011, CRP-LOC-020, CRP-LOC-021, KD-23, KD-36.
+
+## OD-23 Unicode version pin for matching text rules
+
+- **Question.** The `Cc`/`Cf` rejection, NFC and lower-casing of `query`, `title`, tags and the haystack depend on the Unicode Character Database of the runtime. Which version does the protocol pin?
+- **Facts.** The vectors were generated on Node 22.23.5 (ICU 78.3, Unicode 17.0); `unicode-text.json` records the tables. Python 3.13 carries Unicode 15.1.0 and differs in 55 of 1488 single-code-point lower-case mappings (none exercised by a vector). Behaviour changes with the runtime without a code change (KD-48).
+- **Options.** (A) Pin Unicode 17.0; implementations report their version; the tables are regenerated and compared when the runtime changes. (B) Pin an older version for wider library availability. (C) Restrict the accepted text to a subset whose properties are stable and reject the rest.
+- **Recommended default.** A, with the generator rerun and the diff reviewed on every Node or ICU upgrade.
+- **Blocks.** The Rust matcher's `Cc`/`Cf` set, normalizer and case-folder dependencies (their Unicode versions must match); a claim of full conformance on the 17.0 table by any non-TS implementation.
+- **Affects.** CRP-LOC-022..024, CRP-LOC-027, CRP-LOC-028, KD-48.
+
+## OD-24 Tolerance and compensation filtering of cycles
+
+- **Question.** The module spec excludes cycles outside a 5 % value tolerance (MNY-5) unless compensation legs bring them within 250 permille. The engine only ranks by the quantized imbalance and never excludes. Does the protocol add exclusion?
+- **Facts.** `imbalancePermille` is the worst per-party relative gap, ranks by `ceil(permille / 10)` ascending, and never filters (CRP-CYC-111, KD-24). No edge type for compensation exists.
+- **Options.** (A) Ranking only, as the code does. (B) An optional `tolerancePermille` option (Proposed) excluding cycles above it, default none, folded into `inputHash`. (C) Implement compensation legs, which needs a new edge member and a new vector family.
+- **Recommended default.** A. Exclusion by value is a policy that belongs to the host until the owner defines the money model (OD-07 for the number domain).
+- **Blocks.** Any user-visible claim of "fair" or "balanced" cycles.
+- **Affects.** CRP-CYC-111, CRP-CYC-122, KD-24, CR-PROTO-0004 Annex B.
+
+## OD-25 Intent lifecycle and session semantics
+
+- **Question.** The intent store and session coordinator behave differently from the planning documents in six places: self-transitions advance the revision (KD-38); `revise` checks the new expiry (KD-39); the block list is an optional port, absent meaning nobody is blocked (KD-40); the session request id accepts upper-case UUIDs that the store then rejects (KD-41); an intent owner `did:key:` of 8 code points is accepted by the store but rejected by the matcher (KD-42); the clock bounds and error codes differ between store (`0..253402300799999`, `PRECONDITION_FAILED`) and session (`0..8.64e15`, `VALIDATION_FAILED`) (KD-43). Which are rules and which are defects?
+- **Facts.** Derived from `packages/blindmatch/src/intents/local/index.ts` and `.../session/index.ts` and the package's 27 vitest tests (passing); the lifecycle's state, revision and error code per step are replayed from 819 recorded traces of the TS store (`protocol/state-machines/check_intent_trace.py`), and there are no vectors for the session (CR-PROTO-0005 section 15).
+- **Options.** (A) Freeze the TS behaviour as normative. (B) Treat KD-40, KD-41 and KD-42 as defects (Proposed fixes: block list required, lower-case id only, one `Did` type with minimum 9) and keep the rest. (C) Rewrite the lifecycle to the planning table (no self-transitions).
+- **Recommended default.** B: the three fixes are small and remove a fail-open path and two silent mismatches; self-transitions and the revise expiry check are harmless and already relied on by the tests.
+- **Blocks.** CC-6c; an independent implementation of the intent store; any host that omits the block list.
+- **Affects.** CRP-STM-001, CRP-STM-008, CRP-STM-010, CRP-STM-011, CRP-LOC-100..105, KD-38..KD-43.
+
+## OD-26 Admission versus engine money domain
+
+- **Question.** Edge admission (in `packages/mutiny`) accepts amounts of up to 78 digits and currencies of 3 to 10 characters `[A-Z0-9]`; the engine accepts 30 digits and exactly 3 letters and fails the **whole** run on one other edge. One hostile or odd listing therefore denies the matching run of every participant in the graph. What closes the gap?
+- **Facts.** By inspection of `admission.ts:110,113` and kernel `schemas.ts:50-51`; not exercised by any test (KD-34). The engine's fail-closed rule is deliberate (CRP-CYC-161).
+- **Options.** (A) Hosts validate admitted edges against the engine domain before the call (Proposed CRP-CYC-161). (B) Admission tightens to the engine domain, so an out-of-domain listing never becomes an edge. (C) The engine drops invalid edges and reports them, changing the fail-closed rule.
+- **Recommended default.** B with A as a host duty. C weakens the integrity of the input check.
+- **Blocks.** Any shared or multi-party matching run.
+- **Affects.** CRP-CYC-152, CRP-CYC-161, CR-PROTO-0004 Annex A, KD-34.
+
+## OD-27 `CONFLICT_REVISION` for duplicate local candidates
+
+- **Question.** The local matcher returns `CONFLICT_REVISION` when the candidate snapshot lists the same (`ownerId`, `listingId`) twice. The code otherwise means an optimistic-concurrency conflict (CTR-ERR-001) and a client may retry it as a race.
+- **Facts.** TS behaviour verified and vectored (`duplicate-pair*` cases; the check runs before the skip rules, so a duplicate is an error even when both copies would be skipped). A retry cannot succeed unless the snapshot changes.
+- **Options.** (A) Keep in 0.x; document that the correct reaction is to rebuild the snapshot (CRP-LOC-071). (B) `VALIDATION_FAILED`. (C) A dedicated code (for example `BLINDMATCH_DUPLICATE_CANDIDATE`).
+- **Recommended default.** A until TS may change; then C, so the vectors keep a distinct case.
+- **Blocks.** Client retry logic; the 567 local vectors if the code changes.
+- **Affects.** CRP-LOC-071, KD-44.
+
+## OD-28 Alpha trade-proposal statement types versus the canonical envelope
+
+- **Question.** The proposal, consent and lock flow in `packages/mutiny/src/trade_proposals` uses `classrup.alpha.*` statement types and the alpha envelope, with a smaller state machine than the planning documents (handover, compensation, dropout phases, relay mirrors are absent). Is that machine part of the protocol?
+- **Facts.** The machine is modelled in `protocol/state-machines/mutiny-proposal.json` (6 states, 13 events, 25 transitions, checked by `check_state_machine.py`); eight error codes are catalogued from its literals; there are no vectors and the module is marked alpha/experimental (CR-PROTO-0005 section 11, KD-51).
+- **Options.** (A) Informative only; replaced when the OD-02 migration to canonical statement types lands. (B) Re-specify now over canonical types. (C) Remove from the specification set.
+- **Recommended default.** A. The statement types are expected to change with OD-02, and a model with no vectors must not become a conformance target.
+- **Blocks.** Consent and proposal interoperability between app and SDK.
+- **Affects.** CRP-STM-020..029, KD-51, the `proposal` stage of the `matching` catalogue.

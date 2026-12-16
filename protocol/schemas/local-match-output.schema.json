@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:classrup:protocol:schema:local-match-output:1",
+  "title": "match_local_candidates result (CR-PROTO-0005 sections 2.6, 7)",
+  "description": "The Result encoding of the test vectors: success with the sorted suggestions, or a failure code. A failure never carries a partial array.",
+  "$comment": "CRP-LOC-016, CRP-LOC-060..061, CRP-LOC-070. Status: Implemented-TS (matcher), schema Proposed. Not expressible: the order (ascending by ownerId then listingId in code-point order) and the uniqueness of (ownerId, listingId). The failure codes are common catalogue codes (error-codes.json `common`); no message or detail accompanies them.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "value"
+      ],
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "value": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ownerId",
+              "listingId",
+              "revision",
+              "cid"
+            ],
+            "properties": {
+              "ownerId": {
+                "type": "string",
+                "minLength": 9,
+                "maxLength": 128,
+                "pattern": "^did:key:",
+                "$comment": "CRP-LOC section 2.1 `Did`. Lengths in code points (JSON Schema counts code points: equal to the protocol)."
+              },
+              "listingId": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "cid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "$comment": "`Cid`: 1..200 code points."
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ok",
+        "code"
+      ],
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "code": {
+          "enum": [
+            "VALIDATION_FAILED",
+            "PAYLOAD_TOO_LARGE",
+            "CONFLICT_REVISION",
+            "PRECONDITION_FAILED"
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,1416 @@
+{
+ "suite": "cycle-supplement",
+ "version": 1,
+ "source": {
+  "generator": "protocol/conformance/reference-python/supplement/gen_supplement.mjs",
+  "engine": "packages/mutiny/src/cycle_matching/index.ts",
+  "note": "Synthetic data only; same case format as protocol/test-vectors/matching/cycle-discovery.json (clock kind zero only)."
+ },
+ "caseCount": 20,
+ "cases": [
+  {
+   "id": "supp-id-512-units-ascii",
+   "covers": [
+    "id-length",
+    "accept-side"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "receiverId": "b",
+      "inventoryItemId": "item-a",
+      "listingCid": "l-a",
+      "wantCid": "w-b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "inventoryItemId": "item-b",
+      "listingCid": "l-b",
+      "wantCid": "w-a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "receiverId": "b",
+         "inventoryItemId": "item-a",
+         "listingCid": "l-a",
+         "wantCid": "w-b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        },
+        {
+         "giverId": "b",
+         "receiverId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+         "inventoryItemId": "item-b",
+         "listingCid": "l-b",
+         "wantCid": "w-a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 1
+       },
+       "cycleKey": "UITETuaDy9zsySIgS9XBIldoKwQf8S9VT_QuSyYU9T8"
+      }
+     ],
+     "inputHash": "9pJMpt1kStWQM00mRb47McwRAZVamgwBnw7qDINaJRo",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-id-513-units-ascii",
+   "covers": [
+    "id-length",
+    "accept-side"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "receiverId": "b",
+      "inventoryItemId": "item-a",
+      "listingCid": "l-a",
+      "wantCid": "w-b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "inventoryItemId": "item-b",
+      "listingCid": "l-b",
+      "wantCid": "w-a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "error": {
+     "type": "TypeError",
+     "message": "Invalid edge identity"
+    }
+   }
+  },
+  {
+   "id": "supp-id-256-astral",
+   "covers": [
+    "id-length",
+    "accept-side"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "receiverId": "b",
+      "inventoryItemId": "item-a",
+      "listingCid": "l-a",
+      "wantCid": "w-b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "inventoryItemId": "item-b",
+      "listingCid": "l-b",
+      "wantCid": "w-a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "b",
+         "receiverId": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+         "inventoryItemId": "item-b",
+         "listingCid": "l-b",
+         "wantCid": "w-a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        },
+        {
+         "giverId": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+         "receiverId": "b",
+         "inventoryItemId": "item-a",
+         "listingCid": "l-a",
+         "wantCid": "w-b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 1
+       },
+       "cycleKey": "DsnHSZsBbKSYAM3n5wuT1kX883j3l8C1N4QTy_pnnRE"
+      }
+     ],
+     "inputHash": "AOeVUj9XKQt0MKXSd9Bob3HXQLa2TPIRJSBll9yMH9s",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-id-257-astral",
+   "covers": [
+    "id-length",
+    "accept-side"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "receiverId": "b",
+      "inventoryItemId": "item-a",
+      "listingCid": "l-a",
+      "wantCid": "w-b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "inventoryItemId": "item-b",
+      "listingCid": "l-b",
+      "wantCid": "w-a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "error": {
+     "type": "TypeError",
+     "message": "Invalid edge identity"
+    }
+   }
+  },
+  {
+   "id": "supp-null-lmax",
+   "covers": [
+    "options-null"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {
+     "lmax": null
+    },
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "a",
+         "receiverId": "b",
+         "inventoryItemId": "item:a",
+         "listingCid": "listing:a",
+         "wantCid": "want:b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        },
+        {
+         "giverId": "b",
+         "receiverId": "a",
+         "inventoryItemId": "item:b",
+         "listingCid": "listing:b",
+         "wantCid": "want:a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 1
+       },
+       "cycleKey": "7J21638m4eA5mmBPNTHPZvRlgsQTsxKq5KOdB4TJ3U8"
+      }
+     ],
+     "inputHash": "-mchJuaOwGUK9KvjBksT-YtaJtuWw5EAtFmHgoel4QM",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-null-all-four",
+   "covers": [
+    "options-null"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {
+     "lmax": null,
+     "expansionBudget": null,
+     "timeBudgetMs": null,
+     "maxSuggestions": null
+    },
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "a",
+         "receiverId": "b",
+         "inventoryItemId": "item:a",
+         "listingCid": "listing:a",
+         "wantCid": "want:b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        },
+        {
+         "giverId": "b",
+         "receiverId": "a",
+         "inventoryItemId": "item:b",
+         "listingCid": "listing:b",
+         "wantCid": "want:a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 1
+       },
+       "cycleKey": "7J21638m4eA5mmBPNTHPZvRlgsQTsxKq5KOdB4TJ3U8"
+      }
+     ],
+     "inputHash": "-mchJuaOwGUK9KvjBksT-YtaJtuWw5EAtFmHgoel4QM",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-explicit-defaults-same-hash",
+   "covers": [
+    "options-null",
+    "input-hash"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {
+     "lmax": 5,
+     "expansionBudget": 100000,
+     "timeBudgetMs": 250,
+     "maxSuggestions": 500
+    },
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "a",
+         "receiverId": "b",
+         "inventoryItemId": "item:a",
+         "listingCid": "listing:a",
+         "wantCid": "want:b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        },
+        {
+         "giverId": "b",
+         "receiverId": "a",
+         "inventoryItemId": "item:b",
+         "listingCid": "listing:b",
+         "wantCid": "want:a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 1
+       },
+       "cycleKey": "7J21638m4eA5mmBPNTHPZvRlgsQTsxKq5KOdB4TJ3U8"
+      }
+     ],
+     "inputHash": "-mchJuaOwGUK9KvjBksT-YtaJtuWw5EAtFmHgoel4QM",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-null-local-principal",
+   "covers": [
+    "options-null"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {
+     "localPrincipal": null
+    },
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "error": {
+     "type": "TypeError",
+     "message": "Invalid local principal"
+    }
+   }
+  },
+  {
+   "id": "supp-null-now-is-error",
+   "covers": [
+    "options-null"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "a",
+         "receiverId": "b",
+         "inventoryItemId": "item:a",
+         "listingCid": "listing:a",
+         "wantCid": "want:b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        },
+        {
+         "giverId": "b",
+         "receiverId": "a",
+         "inventoryItemId": "item:b",
+         "listingCid": "listing:b",
+         "wantCid": "want:a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 1
+       },
+       "cycleKey": "7J21638m4eA5mmBPNTHPZvRlgsQTsxKq5KOdB4TJ3U8"
+      }
+     ],
+     "inputHash": "-mchJuaOwGUK9KvjBksT-YtaJtuWw5EAtFmHgoel4QM",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-float-token-integers",
+   "covers": [
+    "numbers"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {
+     "lmax": 5,
+     "maxSuggestions": 1
+    },
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "a",
+         "receiverId": "b",
+         "inventoryItemId": "item:a",
+         "listingCid": "listing:a",
+         "wantCid": "want:b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        },
+        {
+         "giverId": "b",
+         "receiverId": "a",
+         "inventoryItemId": "item:b",
+         "listingCid": "listing:b",
+         "wantCid": "want:a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 1
+       },
+       "cycleKey": "7J21638m4eA5mmBPNTHPZvRlgsQTsxKq5KOdB4TJ3U8"
+      }
+     ],
+     "inputHash": "OztsOXWpfPpudX0wp9GO_qJgJyA3BN1xop_aiI-uHTE",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-fractional-lmax",
+   "covers": [
+    "numbers"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {
+     "lmax": 2.5
+    },
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "error": {
+     "type": "TypeError",
+     "message": "Invalid lmax"
+    }
+   }
+  },
+  {
+   "id": "supp-string-lmax",
+   "covers": [
+    "numbers"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {
+     "lmax": "5"
+    },
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "error": {
+     "type": "TypeError",
+     "message": "Invalid lmax"
+    }
+   }
+  },
+  {
+   "id": "supp-want-created-at-equals-now",
+   "covers": [
+    "timestamp"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 2000000000000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 2000000000000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "a",
+         "receiverId": "b",
+         "inventoryItemId": "item:a",
+         "listingCid": "listing:a",
+         "wantCid": "want:b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 2000000000000
+        },
+        {
+         "giverId": "b",
+         "receiverId": "a",
+         "inventoryItemId": "item:b",
+         "listingCid": "listing:b",
+         "wantCid": "want:a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 2000000000000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 0
+       },
+       "cycleKey": "F08ykTuY144CfzfhDcz8yredTRpephCH2_E1iG3ykhg"
+      }
+     ],
+     "inputHash": "FDhHpoQPuJmmSK5NTpRGIr4-XxjR6jBQHY7OyZpEquU",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-want-created-at-now-plus-one",
+   "covers": [
+    "timestamp"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 2000000000001
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "error": {
+     "type": "TypeError",
+     "message": "Invalid want timestamp"
+    }
+   }
+  },
+  {
+   "id": "supp-now-max-safe",
+   "covers": [
+    "now"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 9007199254740991,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 0
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 0
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "a",
+         "receiverId": "b",
+         "inventoryItemId": "item:a",
+         "listingCid": "listing:a",
+         "wantCid": "want:b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 0
+        },
+        {
+         "giverId": "b",
+         "receiverId": "a",
+         "inventoryItemId": "item:b",
+         "listingCid": "listing:b",
+         "wantCid": "want:a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 0
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 104249991
+       },
+       "cycleKey": "c_XOFZu6oAhoHdZmS_oufK6cgpajc63eQGqOCzvDxHo"
+      }
+     ],
+     "inputHash": "OiApiOfnjbSYGO9iMQxVd61Xv9msFeYsRBnV3o6G5X8",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-unknown-edge-member",
+   "covers": [
+    "unknown-member"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000,
+      "extra": 1
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "a",
+         "receiverId": "b",
+         "inventoryItemId": "item:a",
+         "listingCid": "listing:a",
+         "wantCid": "want:b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000,
+         "extra": 1
+        },
+        {
+         "giverId": "b",
+         "receiverId": "a",
+         "inventoryItemId": "item:b",
+         "listingCid": "listing:b",
+         "wantCid": "want:a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 1
+       },
+       "cycleKey": "rP5iWbo-8aYwGuMLP5Ef3s6OLhvaQiJc-YkoLprBa0U"
+      }
+     ],
+     "inputHash": "vADSuMUzOxSxAC4DlE_n5c62W3X0v0P5TAEKqtVaDL8",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   },
+   "knownDivergence": "KD-30"
+  },
+  {
+   "id": "supp-offer-matching",
+   "covers": [
+    "offer"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000,
+      "receiverOfferingListingCid": "listing:b"
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [
+      {
+       "legs": [
+        {
+         "giverId": "a",
+         "receiverId": "b",
+         "inventoryItemId": "item:a",
+         "listingCid": "listing:a",
+         "wantCid": "want:b",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000,
+         "receiverOfferingListingCid": "listing:b"
+        },
+        {
+         "giverId": "b",
+         "receiverId": "a",
+         "inventoryItemId": "item:b",
+         "listingCid": "listing:b",
+         "wantCid": "want:a",
+         "valueMinor": "100",
+         "currency": "CAD",
+         "distanceBucket": 0,
+         "wantCreatedAt": 1999913600000
+        }
+       ],
+       "score": {
+        "participants": 2,
+        "imbalancePermille": 0,
+        "maxDistanceBucket": 0,
+        "oldestWantAgeDays": 1
+       },
+       "cycleKey": "6Vhxc1KBwD6ReDugf3KVrtTCF2fYodVxyjAJ1kcT_Yw"
+      }
+     ],
+     "inputHash": "-UwPy6dSSPOZR9Lo31zViKQb2-qpYakOZP9AciS6NBc",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-offer-number-drops-ring",
+   "covers": [
+    "offer"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000,
+      "receiverOfferingListingCid": 5
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [],
+     "inputHash": "utODvhCAlnFi8QXCUphajAedVBY3Pqk4xzIuSzInhSo",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-offer-null-drops-ring",
+   "covers": [
+    "offer"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000,
+      "receiverOfferingListingCid": null
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [],
+     "inputHash": "MEkBWBCo40B5R8193vmaOhMBZtXEKb0A84lbL--M_Qg",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 1,
+      "truncated": "none"
+     }
+    }
+   }
+  },
+  {
+   "id": "supp-currency-array-coerced",
+   "covers": [
+    "coercion"
+   ],
+   "input": {
+    "op": "discover",
+    "now": 2000000000000,
+    "edges": [
+     {
+      "giverId": "a",
+      "receiverId": "b",
+      "inventoryItemId": "item:a",
+      "listingCid": "listing:a",
+      "wantCid": "want:b",
+      "valueMinor": "100",
+      "currency": [
+       "CAD"
+      ],
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     },
+     {
+      "giverId": "b",
+      "receiverId": "a",
+      "inventoryItemId": "item:b",
+      "listingCid": "listing:b",
+      "wantCid": "want:a",
+      "valueMinor": "100",
+      "currency": [
+       "CAD"
+      ],
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+     }
+    ],
+    "options": {},
+    "clock": {
+     "kind": "zero"
+    }
+   },
+   "expect": {
+    "result": {
+     "suggestions": [],
+     "inputHash": "6XoQ06Ok54MObvtp5XBJcoY7Jv2yk27BzqiPlh1JfmM",
+     "stats": {
+      "nodes": 2,
+      "edges": 2,
+      "expansions": 3,
+      "durationMs": 0,
+      "cyclesFound": 0,
+      "truncated": "none"
+     }
+    }
+   },
+   "knownDivergence": "KD-31"
+  }
+ ]
+}

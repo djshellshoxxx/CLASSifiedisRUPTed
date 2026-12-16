@@ -367,9 +367,13 @@ describe('W4-PORT equivalence: direct legacy verify vs ProtocolPort path behind 
     it('between the port limit (256 KiB) and the legacy limit (1 MiB) the port wire is stricter: the port will not even hash it, legacy accepts it', async () => {
       const fields = { ...base, payload: { blob: 'z'.repeat(300_000) } };
       expect(await oldPath(await alphaEnvelope(fields, signWith(secretKey)))).toEqual({ ok: true });
-      expect((await port.cidOf(fields)).ok).toBe(false);
+      const hashed = await port.cidOf(fields);
+      expect(hashed.ok ? 'OK' : hashed.error.code).toBe('PORT_LIMIT_EXCEEDED');
       const unsigned = { ...fields, cid: `sha256-${'A'.repeat(43)}`, sig: encodeBase64url(new Uint8Array(64)) };
-      expect((await newPath(unsigned)).ok).toBe(false);
+      expect(await portDirect(unsigned)).toBe('PORT_LIMIT_EXCEEDED'); // the size verdict precedes cid and signature on the port
+      expect(await newPath(unsigned)).toEqual({ ok: false, message: 'Envelope too large' }); // the legacy text for the same fault
+      const error = await portVerify(unsigned, { now: NOW }).catch((e: unknown) => e);
+      expect((error as { portCode?: string }).portCode).toBe('PORT_LIMIT_EXCEEDED');
     });
   });
 

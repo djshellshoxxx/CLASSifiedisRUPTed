@@ -11,13 +11,15 @@
 //     With several faults at once the FIRST reported reason can differ, because the port reports its own checks (DID,
 //     CID, signature) where legacy interleaves them. The verdict (reject) never differs. This module can only REJECT more
 //     than the port, never less;
-//   - the port returns only {cid, author, signerKey, signerIsAuthor}. The remaining fields are read from the very bytes
-//     the port verified (canonical JSON of the input), then cross-checked against the port's verdict. The returned value
-//     is a fresh object: never the caller's input.
+//   - the verified CONTENT is the port's `PortVerifiedEnvelope.envelope`, nothing else: the app never re-parses the bytes it
+//     handed over (the verifier accepts several texts for one signature, only that object is what the signature covers).
+//     It is copied, policy-checked AS COPIED, and returned deep-frozen: a fresh object, never the caller's input and never
+//     an object the adapter still holds. A cheap policy PRE-screen on the caller's input runs before the port verifies, so
+//     a wrong type, author or clock is refused without spending a signature check; it is reject-only and not authoritative.
 //
 // STATUS: not wired to live data. The port speaks the CTR-FED-001 wire (base64url CID); every stored PWA record and
 // every signing path still emits the hex CID (IR-002). See ./protocol.ts and ./protocol-port-wire.ts.
-import type { PortErrorCode, PortResult, ProtocolPort, VerifiedEnvelope as PortVerifiedEnvelope } from '../../../packages/protocol-port/src/index.ts';
+import type { PortErrorCode, PortResult, ProtocolPort } from '../../../packages/protocol-port/src/index.ts';
 
 export interface AppVerifyOptions {
   readonly expectedType?: string;
@@ -45,13 +47,20 @@ export type AppEnvelopeVerifier = (input: unknown, options?: AppVerifyOptions) =
 
 const UNAVAILABLE = 'Envelope verification unavailable';
 
-/** Closed over PortErrorCode: a new port code is a compile error here, not a silent fallthrough. */
+/**
+ * Closed over PortErrorCode: a new port code is a compile error here, not a silent fallthrough. Messages are the legacy
+ * (live verifier) text for the same fault. Used for verifyEnvelope(); the canonicalize() step has its own two data verdicts
+ * (see rejectValue), because there the in-memory value is hostile data, not a caller bug.
+ */
 const MESSAGE: Readonly<Record<PortErrorCode, string>> = Object.freeze({
   PORT_SIGNATURE_INVALID: 'Invalid signature',
+  PORT_NOT_CANONICAL: 'Invalid envelope fields', // wire text unparseable; cannot arise from our own canonical bytes
+  PORT_CANONICALIZATION_FAILED: UNAVAILABLE, // an in-memory value outside the JSON domain; verify() is handed bytes, so this is a defect
+  PORT_ENVELOPE_INVALID: 'Invalid envelope fields',
+  PORT_LIMIT_EXCEEDED: 'Envelope too large', // 262144 B on the port wire (legacy allows 1 MiB, see checkBounds)
   PORT_CID_MISMATCH: 'CID mismatch',
   PORT_UNSUPPORTED_VERSION: 'Unsupported envelope type/version',
   PORT_DID_UNSUPPORTED: 'Unsupported DID',
-  PORT_NOT_CANONICAL: 'Invalid envelope fields',
   PORT_EXT_REJECTED: 'Invalid extensions',
   PORT_INVALID_INPUT: UNAVAILABLE, // caller bug / adapter defect, never wire data
   PORT_INTERNAL: UNAVAILABLE,
@@ -100,11 +109,24 @@ function isPortResult(x: unknown): x is PortResult<unknown> {
   return x['ok'] === false && isRecord(x['error']) && typeof x['error']['code'] === 'string';
 }
 
-function isPortVerified(x: unknown): x is PortVerifiedEnvelope {
-  return isRecord(x) && typeof x['cid'] === 'string' && typeof x['author'] === 'string' && typeof x['signerKey'] === 'string' && typeof x['signerIsAuthor'] === 'boolean';
+interface Verdict {
+  readonly cid: string;
+  readonly author: string;
+  readonly signerKey: string;
+  readonly signerIsAuthor: boolean;
+  readonly envelope: unknown;
 }
 
-const limit = (message: string): never => { throw new EnvelopeVerifyError(message, 'PORT_NOT_CANONICAL'); };
+/** One read of each member of the port's verdict (a getter or proxy cannot answer twice differently), or null when it is not one. */
+function readVerdict(x: unknown): Verdict | null {
+  if (!isRecord(x)) return null;
+  const { cid, author, signerKey, signerIsAuthor, envelope } = x as Record<string, unknown>;
+  if (typeof cid !== 'string' || typeof author !== 'string' || typeof signerKey !== 'string' || typeof signerIsAuthor !== 'boolean' || !isRecord(envelope)) return null;
+  return { cid, author, signerKey, signerIsAuthor, envelope };
+}
+
+/** The same fault carries the same port code whichever layer caught it: size/complexity is LIMIT_EXCEEDED, non-JSON shapes are CANONICALIZATION_FAILED. */
+const limit = (message: string, code: PortErrorCode = 'PORT_LIMIT_EXCEEDED'): never => { throw new EnvelopeVerifyError(message, code); };
 
 /**
  * Bounded pre-walk over the UNTRUSTED input, same limits and messages as legacy `strictCanonicalJson`. Reads data
@@ -120,17 +142,18 @@ function checkBounds(input: unknown): void {
     if (++nodes > MAX_NODES || depth > MAX_DEPTH) limit('JSON complexity exceeded');
     if (typeof v === 'string') return text(v);
     if (typeof v !== 'object' || v === null) return;
-    if (path.has(v)) limit('Cyclic JSON');
+    if (path.has(v)) limit('Cyclic JSON', 'PORT_CANONICALIZATION_FAILED');
     path.add(v);
     if (Array.isArray(v)) {
-      if (v.length > MAX_NODES || Object.getPrototypeOf(v) !== Array.prototype) limit('Sparse or decorated array');
+      if (v.length > MAX_NODES) limit('Sparse or decorated array'); // legacy wording for an over-long array, so also a LIMIT verdict
+      if (Object.getPrototypeOf(v) !== Array.prototype) limit('Sparse or decorated array', 'PORT_CANONICALIZATION_FAILED');
       for (let i = 0; i < v.length; i++) {
         const d = Object.getOwnPropertyDescriptor(v, i);
         if (d && 'value' in d) visit(d.value, depth + 1);
       }
     } else {
       const proto: unknown = Object.getPrototypeOf(v);
-      if (proto !== Object.prototype && proto !== null) limit('Not a JSON object');
+      if (proto !== Object.prototype && proto !== null) limit('Not a JSON object', 'PORT_CANONICALIZATION_FAILED');
       for (const k of Object.getOwnPropertyNames(v)) {
         text(k);
         const d = Object.getOwnPropertyDescriptor(v, k);
@@ -175,11 +198,20 @@ async function call<T>(f: () => Promise<PortResult<T>>): Promise<PortResult<T>> 
   return result;
 }
 
-/** Translate a port error. An unknown code (adapter defect) is PORT_INTERNAL, never a verdict. */
-function reject(error: { readonly code: PortErrorCode; readonly cause?: unknown }, notCanonical?: string): never {
+/** Translate a verifyEnvelope error. An unknown code (adapter defect) is PORT_INTERNAL, never a verdict. */
+function reject(error: { readonly code: PortErrorCode; readonly cause?: unknown }): never {
   const known = Object.hasOwn(MESSAGE, error.code);
-  const message = !known ? UNAVAILABLE : error.code === 'PORT_NOT_CANONICAL' && notCanonical !== undefined ? notCanonical : MESSAGE[error.code];
-  throw new EnvelopeVerifyError(message, known ? error.code : 'PORT_INTERNAL', error.cause);
+  throw new EnvelopeVerifyError(known ? MESSAGE[error.code] : UNAVAILABLE, known ? error.code : 'PORT_INTERNAL', error.cause);
+}
+
+/**
+ * Translate a canonicalize() error. The value being canonicalized is the caller's in-memory input, i.e. hostile DATA here:
+ * "outside the JSON domain" and "too deep" are verdicts about it (legacy messages), anything else is an adapter defect.
+ */
+function rejectValue(error: { readonly code: PortErrorCode; readonly cause?: unknown }): never {
+  if (error.code === 'PORT_CANONICALIZATION_FAILED') throw new EnvelopeVerifyError('Not a JSON value', error.code, error.cause);
+  if (error.code === 'PORT_LIMIT_EXCEEDED') throw new EnvelopeVerifyError('JSON complexity exceeded', error.code, error.cause);
+  return internal(error.cause);
 }
 
 /**
@@ -188,30 +220,39 @@ function reject(error: { readonly code: PortErrorCode; readonly cause?: unknown 
  */
 export function createPortEnvelopeVerifier(port: ProtocolPort): AppEnvelopeVerifier {
   return async (input, options = {}) => {
+    // The clock is read once, so the pre-screen and the authoritative check below judge against the same instant.
+    const policy: AppVerifyOptions = { ...options, now: options.now ?? Date.now() };
+
     // 1. Bounded work first, then the JSON domain gate through the port: out-of-domain values are refused, never serialized
-    //    away (JSON.stringify would drop undefined members and turn NaN into null). The canonical bytes are also what the
-    //    port verifies.
+    //    away (JSON.stringify would drop undefined members and turn NaN into null). These are the bytes the port verifies.
     checkBounds(input);
     const canonical = await call(() => port.canonicalize(input));
-    if (!canonical.ok) return reject(canonical.error, 'Not a JSON value');
+    if (!canonical.ok) return rejectValue(canonical.error);
     const bytes = canonical.value;
     if (!(bytes instanceof Uint8Array)) return internal();
 
-    // 2. PWA policy on the UNVERIFIED fields, in the legacy order. Reject-only: nothing here grants trust.
-    let parsed: unknown;
-    try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch (cause) { return internal(cause); }
-    const envelope = checkStructure(parsed);
-    checkPolicy(envelope, options);
+    // 2. PWA policy PRE-screen on the caller's input, in the legacy order: refuse a wrong type/author/clock before a
+    //    signature is checked. Reject-only (the input is not the verified content), so a mutated input cannot grant trust.
+    checkPolicy(checkStructure(input), policy);
 
     // 3. Protocol verdict. The app understands no critical extension (understoodExt: []).
     const verdict = await call(() => port.verifyEnvelope(bytes, { understoodExt: [] }));
     if (!verdict.ok) return reject(verdict.error);
-    if (!isPortVerified(verdict.value)) return internal();
+    const verified = readVerdict(verdict.value);
+    if (verified === null) return internal(); // includes an adapter that predates `envelope`
 
-    // 4. The verdict must be about THESE bytes, and the author must be proved by its own key. The port resolves no
-    //    device-to-principal delegation, so a different signerKey leaves `author` an unauthenticated claim: refuse.
-    if (verdict.value.cid !== envelope.cid || verdict.value.author !== envelope.author) return internal();
-    if (!verdict.value.signerIsAuthor || verdict.value.signerKey !== envelope.author) return fail('Unauthorized author');
+    // 4. The verified content is the port's `.envelope`. Detach it FIRST and judge the copy, so what is checked is what is
+    //    returned (nothing the adapter still holds can change it afterwards), then re-apply the policy to it: only this
+    //    object is covered by the signature, the pre-screen above was about the caller's input.
+    let copy: unknown;
+    try { copy = structuredClone(verified.envelope); } catch (cause) { return internal(cause); }
+    const envelope = checkStructure(copy);
+    checkPolicy(envelope, policy);
+    if (verified.cid !== envelope.cid || verified.author !== envelope.author) return internal();
+
+    // 5. The author must be proved by its own key. The port resolves no device-to-principal delegation, so a different
+    //    signerKey leaves `author` an unauthenticated claim: refuse.
+    if (!verified.signerIsAuthor || verified.signerKey !== envelope.author) return fail('Unauthorized author');
     return deepFreeze(envelope);
   };
 }

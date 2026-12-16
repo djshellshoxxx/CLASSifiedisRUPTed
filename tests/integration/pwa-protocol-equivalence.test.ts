@@ -18,7 +18,8 @@ import {
 } from '../../packages/security/src/index.ts';
 import { signEnvelope, strictCanonicalJson, verifyEnvelope } from '../../packages/federation/src/index.ts';
 import { createLegacyTsPort, type PortErrorCode, type PortResult } from '../../packages/protocol-port/src/index.ts';
-import { createAppProtocol } from '../../apps/pwa/src/protocol.ts';
+import { appProtocol } from '../../apps/pwa/src/protocol.ts';
+import { createAppProtocol } from '../../apps/pwa/src/protocol-port-wire.ts';
 
 const NOW_ISO = '2026-11-09T12:00:00.000Z';
 const NOW = Date.parse(NOW_ISO);
@@ -68,7 +69,7 @@ async function protocolEnvelope(fields: Fields, sign: Sign): Promise<Record<stri
 }
 
 interface Pair { readonly alpha: unknown; readonly protocol: unknown }
-const bothFormats = async (fields: Fields, sign: Sign): Promise<Pair> => ({ alpha: await alphaEnvelope(fields, sign), protocol: await protocolEnvelope(fields, sign) });
+const bothFormats = async (fields: Fields, sign: Sign): Promise<Pair> => ({ alpha: await alphaEnvelope(structuredClone(fields), sign), protocol: await protocolEnvelope(structuredClone(fields), sign) });
 const mutate = (pair: Pair, f: (e: Record<string, unknown>) => Record<string, unknown>): Pair => ({ alpha: f(pair.alpha as Record<string, unknown>), protocol: f(pair.protocol as Record<string, unknown>) });
 
 type Verdict = { readonly ok: true } | { readonly ok: false; readonly message: string };
@@ -244,6 +245,29 @@ describe('W4-PORT equivalence: direct legacy verify vs ProtocolPort path behind 
       for (const [, f, message] of cases) await sameMessage(mutate(pair, f), message);
     });
 
+    it('rows only the app rule can reject, built re-signed (not by mutating a signed envelope): impossible date, malformed prev, offset timestamp', async () => {
+      const first = await both();
+      const rows: ReadonlyArray<readonly [string, Fields, string]> = [
+        ['impossible calendar date', { ...base, createdAt: '2026-02-30T12:00:00.000Z' }, 'Invalid timestamp'],
+        ['month 13 (Date.parse is NaN)', { ...base, createdAt: '2026-13-01T12:00:00.000Z' }, 'Invalid timestamp'],
+        ['RFC 3339 offset form the port itself would accept', { ...base, createdAt: '2026-11-09T12:00:00.000+00:00' }, 'Invalid timestamp'],
+        ['seq 2 with a malformed prev', { ...base, seq: 2, prev: 'garbage' }, 'Invalid previous CID'],
+        ['seq 2 with an empty prev', { ...base, seq: 2, prev: '' }, 'Invalid previous CID'],
+        ['seq 1 with a non-null prev', { ...base, seq: 1, prev: (first.protocol as { cid: string }).cid }, 'Invalid previous CID'],
+      ];
+      for (const [, fields, message] of rows) {
+        const pair = await bothFormats(fields, signWith(secretKey));
+        // the port alone has no opinion on these shapes: it is the app rule that rejects
+        expect(await portDirect(pair.protocol)).not.toBe('PORT_SIGNATURE_INVALID'); // cid and signature are genuine: only the app rule can reject
+        await sameMessage(pair, message);
+      }
+    });
+
+    it('seq beyond the safe integer range is rejected on both paths', async () => {
+      const pair = mutate(await both(), (e) => ({ ...e, seq: 2 ** 60 }));
+      await sameMessage(pair, 'Invalid sequence');
+    });
+
     it('signature encoding errors are rejected on both paths (the port collapses the finer legacy message)', async () => {
       const pair = await both();
       for (const sig of ['AAAA', `${(pair.protocol as { sig: string }).sig}=`, '']) {
@@ -267,6 +291,118 @@ describe('W4-PORT equivalence: direct legacy verify vs ProtocolPort path behind 
       const protoChain = await protocolEnvelope({ ...base, seq: 2, prev: (first.protocol as { cid: string }).cid }, signWith(secretKey));
       expect(await oldPath(chain.alpha)).toEqual({ ok: true });
       expect(await newPath(protoChain)).toEqual({ ok: true });
+    });
+  });
+
+  describe('bounded work before any adapter call (port wire)', () => {
+    const limited = async (payload: unknown) => {
+      const pair = await bothFormats(base, signWith(secretKey));
+      const calls: string[] = [];
+      const spied: typeof port = { ...port, canonicalize: (v) => { calls.push('canonicalize'); return port.canonicalize(v); }, verifyEnvelope: (r, o) => { calls.push('verifyEnvelope'); return port.verifyEnvelope(r, o); } };
+      const verify = createAppProtocol({ adapter: spied, wire: 'protocol-b64url-cid' }).verifyEnvelope;
+      const started = performance.now();
+      const neu = await run(() => verify({ ...(pair.protocol as object), payload }, { now: NOW }));
+      const elapsed = performance.now() - started;
+      const old = await oldPath({ ...(pair.alpha as object), payload });
+      return { neu, old, calls, elapsed };
+    };
+    const nest = (depth: number): unknown => { let v: unknown = 'leaf'; for (let i = 0; i < depth; i++) v = { n: v }; return v; };
+
+    it.each([
+      ['oversized (1.1 MB string)', () => ({ blob: 'x'.repeat(1_100_000) }), 'Envelope too large'],
+      ['oversized (many keys, each small)', () => Object.fromEntries(Array.from({ length: 40_000 }, (_, i) => [`k${'y'.repeat(30)}${i}`, 'v'.repeat(10)])), 'Envelope too large'],
+      ['deep (40 levels)', () => nest(40), 'JSON complexity exceeded'],
+      ['wide object (60,000 members)', () => Object.fromEntries(Array.from({ length: 60_000 }, (_, i) => [`k${i}`, i])), 'JSON complexity exceeded'],
+    ] as const)('%s: same message as the legacy path, rejected before the adapter is asked anything', async (_name, build, message) => {
+      const { neu, old, calls, elapsed } = await limited(build());
+      expect(old).toEqual({ ok: false, message });
+      expect(neu).toEqual({ ok: false, message });
+      expect(calls).toEqual([]);
+      expect(elapsed).toBeLessThan(1000);
+    });
+
+    it('wide array (60,000 elements) and a hostile sparse array length are rejected with the legacy message, without enumerating', async () => {
+      for (const payload of [Array.from({ length: 60_000 }, (_, i) => i), new Array(2 ** 31)]) {
+        const { neu, old, calls, elapsed } = await limited(payload);
+        expect(old.ok).toBe(false);
+        expect(neu).toEqual(old);
+        expect(calls).toEqual([]);
+        expect(elapsed).toBeLessThan(1000);
+      }
+    });
+
+    it('a typed array or class instance is refused without being enumerated, like the legacy path', async () => {
+      for (const payload of [new Uint8Array(5_000_000), new (class Boxed { x = 1; })(), new Map([['k', 1]])]) {
+        const { neu, old, calls, elapsed } = await limited(payload);
+        expect(old.ok).toBe(false);
+        expect(neu).toEqual(old);
+        expect(calls).toEqual([]);
+        expect(elapsed).toBeLessThan(1000);
+      }
+    });
+
+    it('a cycle is refused with the legacy message', async () => {
+      const cyc: Record<string, unknown> = { a: 1 };
+      cyc['self'] = cyc;
+      const { neu, old } = await limited(cyc);
+      expect(old).toEqual({ ok: false, message: 'Cyclic JSON' });
+      expect(neu).toEqual(old);
+    });
+
+    it('a getter is never invoked by the bounded walk', async () => {
+      let called = false;
+      const payload = { get trap() { called = true; return 1; } };
+      const { neu } = await limited(payload);
+      expect(neu.ok).toBe(false);
+      expect(called).toBe(false);
+    });
+
+    it('limits are not tighter than legacy for ordinary content: 28 nested levels and 10,000 nodes still verify', async () => {
+      const fields = { ...base, payload: { tree: nest(28), list: Array.from({ length: 10_000 }, (_, i) => i) } };
+      const pair = await bothFormats(fields, signWith(secretKey));
+      expect(await oldPath(pair.alpha)).toEqual({ ok: true });
+      expect(await newPath(pair.protocol)).toEqual({ ok: true });
+    });
+
+    it('between the port limit (256 KiB) and the legacy limit (1 MiB) the port wire is stricter: the port will not even hash it, legacy accepts it', async () => {
+      const fields = { ...base, payload: { blob: 'z'.repeat(300_000) } };
+      expect(await oldPath(await alphaEnvelope(fields, signWith(secretKey)))).toEqual({ ok: true });
+      expect((await port.cidOf(fields)).ok).toBe(false);
+      const unsigned = { ...fields, cid: `sha256-${'A'.repeat(43)}`, sig: encodeBase64url(new Uint8Array(64)) };
+      expect((await newPath(unsigned)).ok).toBe(false);
+    });
+  });
+
+  describe('live wire: options pass through appProtocol exactly as through the direct federation verifier', () => {
+    const live = (e: unknown, o?: object) => run(() => appProtocol.verifyEnvelope(e, o));
+    const direct = (e: unknown, o?: object) => run(() => verifyEnvelope(e, o));
+
+    it.each([
+      ['no options', { now: NOW }, { ok: true }],
+      ['matching expectedType and expectedAuthor', { now: NOW, expectedType: base.type, expectedAuthor: did }, { ok: true }],
+      ['expectedType mismatch', { now: NOW, expectedType: 'classrup.other/v1' }, { ok: false, message: 'Wrong statement type' }],
+      ['expectedAuthor mismatch', { now: NOW, expectedAuthor: otherDid }, { ok: false, message: 'Unauthorized author' }],
+      ['createdAt exactly 5 minutes ahead of now', { now: NOW - 300_000 }, { ok: true }],
+      ['createdAt 5 minutes + 1 ms ahead of now', { now: NOW - 300_001 }, { ok: false, message: 'Statement outside validity window' }],
+      ['createdAt 10 minutes ahead of now', { now: NOW - 600_000 }, { ok: false, message: 'Statement outside validity window' }],
+      ['age exactly maxAgeMs', { now: NOW + 1000, maxAgeMs: 1000 }, { ok: true }],
+      ['age maxAgeMs + 1', { now: NOW + 1001, maxAgeMs: 1000 }, { ok: false, message: 'Statement outside validity window' }],
+      ['negative maxAgeMs', { now: NOW, maxAgeMs: -1 }, { ok: false, message: 'Invalid verification clock' }],
+      ['non-finite clock', { now: Number.NaN }, { ok: false, message: 'Invalid verification clock' }],
+    ] as const)('%s', async (_name, options, expected) => {
+      const pair = await bothFormats(base, signWith(secretKey));
+      expect(await direct(pair.alpha, options)).toEqual(expected);
+      expect(await live(pair.alpha, options)).toEqual(expected);
+    });
+
+    it('the accepted value is identical to the direct verifier result', async () => {
+      const pair = await bothFormats(base, signWith(secretKey));
+      expect(await appProtocol.verifyEnvelope(pair.alpha, { now: NOW })).toEqual(await verifyEnvelope(pair.alpha, { now: NOW }));
+    });
+
+    it('a tampered envelope is rejected on the live wire with CID mismatch', async () => {
+      const pair = mutate(await bothFormats(base, signWith(secretKey)), (e) => ({ ...e, payload: { note: 'tampered', n: 1 } }));
+      expect(await live(pair.alpha, { now: NOW })).toEqual({ ok: false, message: 'CID mismatch' });
     });
   });
 });

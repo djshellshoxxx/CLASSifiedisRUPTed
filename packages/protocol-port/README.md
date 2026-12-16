@@ -33,7 +33,7 @@ packages (`bazaar`, `mutiny`, `services`, `auctions`, `rentals`, `blindmatch`) *
 A lower-layer package declares the minimal structural type it needs (for example `Pick<ProtocolPort, 'verifyEnvelope'>`,
 copied or re-declared locally; `port.ts` itself imports no implementation package, so SDK adapters implement it unchanged)
 and receives an instance as a constructor/factory argument from the vault or the PWA, which builds it with
-`createLegacyTsPort()` today and the Rust adapter later. Nothing imports `@classrup/protocol-port` yet.
+`createLegacyTsPort()` today and the Rust adapter later. Today the only consumer is `apps/pwa/src/protocol-port-wire.ts` (the adapter seam), and it is off by default for live data: the PWA still verifies its hex-CID envelopes directly, so `apps/pwa/src/protocol.ts` (the live binding) does not import this package.
 
 ## Interface contract
 

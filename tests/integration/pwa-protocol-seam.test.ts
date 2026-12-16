@@ -1,14 +1,14 @@
-// W4-PORT seam tests: the PWA reaches the protocol through ONE composition point (apps/pwa/src/protocol.ts).
-// Proves: the default adapter is the TEMPORARY legacy-ts (never presented as SDK), the adapter is injectable, an
-// injected adapter changes app behaviour on the port wire, the live (hex CID) wire does NOT consult the port yet, and the
-// three migrated callers import only the composition point. Synthetic data only.
-import { readdirSync, readFileSync } from 'node:fs';
+// W4-PORT seam tests. apps/pwa/src/protocol.ts is the live binding (hex-CID wire, no port); apps/pwa/src/protocol-port-wire.ts
+// is the adapter seam and the port wire. Proves: the default adapter is the TEMPORARY legacy-ts (never presented as SDK), the
+// adapter is injectable, an injected adapter changes behaviour on the port wire and does not on the live wire. Callers and the
+// bundle are covered by pwa-protocol-callers.test.ts and pwa-protocol-bundle.test.ts. Synthetic data only.
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../../packages/kernel/src/index.ts';
 import { didFromPublicKey, ed25519GetPublicKey, ed25519Sign, encodeBase64url } from '../../packages/security/src/index.ts';
 import { strictCanonicalJson, verifyEnvelope } from '../../packages/federation/src/index.ts';
 import { TEMPORARY_ADAPTER, createLegacyTsPort, portErr, portOk, type PortResult, type ProtocolPort } from '../../packages/protocol-port/src/index.ts';
-import { appProtocol, createAppProtocol, createAppProtocolPort } from '../../apps/pwa/src/protocol.ts';
+import { appProtocol } from '../../apps/pwa/src/protocol.ts';
+import { createAppProtocol, createAppProtocolPort } from '../../apps/pwa/src/protocol-port-wire.ts';
 
 const NOW_ISO = '2026-11-09T12:00:00.000Z';
 const NOW = Date.parse(NOW_ISO);
@@ -23,12 +23,12 @@ const unwrap = <T>(r: PortResult<T>): T => {
 };
 async function protocolEnvelope(): Promise<Record<string, unknown>> {
   const cid = unwrap(await real.cidOf(fields));
-  const unsigned = { ...fields, cid };
+  const unsigned = { ...structuredClone(fields), cid };
   return { ...unsigned, sig: encodeBase64url(ed25519Sign(unwrap(await real.canonicalize(unsigned)), secretKey)) };
 }
 async function alphaEnvelope(): Promise<Record<string, unknown>> {
   const cid = `sha256-${await sha256Hex(strictCanonicalJson(fields))}`;
-  const unsigned = { ...fields, cid };
+  const unsigned = { ...structuredClone(fields), cid };
   return { ...unsigned, sig: encodeBase64url(ed25519Sign(new TextEncoder().encode(strictCanonicalJson(unsigned)), secretKey)) };
 }
 const settle = async (p: Promise<unknown>) => p.then(() => 'accepted', (e: unknown) => (e instanceof Error ? e.message : 'non-error'));
@@ -166,7 +166,54 @@ describe('seam changes behaviour: port wire (protocol-b64url-cid)', () => {
     const envelope = await protocolEnvelope();
     await createAppProtocol({ adapter: spy.port, wire: 'protocol-b64url-cid' }).verifyEnvelope(envelope, { now: NOW });
     expect(seen[0]).toBeInstanceOf(Uint8Array);
+    expect(seen[1]).toEqual({ understoodExt: [] }); // the app understands no critical extension
     expect(new TextDecoder().decode(seen[0] as Uint8Array)).toBe(strictCanonicalJson(envelope));
+  });
+});
+
+describe('seam: author proof, detachment and guards (port wire)', () => {
+  const wire = 'protocol-b64url-cid' as const;
+
+  it.each([
+    ['signature by another key but signerIsAuthor claimed true', true, 'other'],
+    ['own key but signerIsAuthor false', false, 'author'],
+    ['another key and signerIsAuthor false', false, 'other'],
+  ] as const)('%s: author is not proved, rejected as Unauthorized author', async (_name, signerIsAuthor, who) => {
+    const envelope = await protocolEnvelope();
+    const mock = scripted({ verifyEnvelope: async () => portOk({ cid: envelope['cid'] as string, author: did, signerKey: who === 'author' ? did : otherAuthor(), signerIsAuthor }) });
+    expect(await settle(createAppProtocol({ adapter: mock.port, wire }).verifyEnvelope(envelope, { now: NOW }))).toBe('Unauthorized author');
+  });
+
+  it('the verified value is a detached copy: not the caller object, and unaffected by a mutation made while the adapter is still verifying', async () => {
+    const envelope = await protocolEnvelope();
+    const gate = (() => { let release!: () => void; const promise = new Promise<void>((r) => { release = r; }); return { promise, release }; })();
+    const slow = scripted({ verifyEnvelope: async (raw, opts) => { await gate.promise; return real.verifyEnvelope(raw, opts); } });
+    const pending = createAppProtocol({ adapter: slow.port, wire }).verifyEnvelope(envelope, { now: NOW });
+    (envelope['payload'] as { note: string }).note = 'mutated while verification was in flight';
+    gate.release();
+    const result = await pending;
+    expect(result).not.toBe(envelope);
+    expect(result.payload).not.toBe(envelope['payload']);
+    expect((result.payload as { note: string }).note).toBe('synthetic');
+  });
+
+  it('live wire: the verified value is a detached copy too', async () => {
+    const envelope = await alphaEnvelope();
+    const pending = appProtocol.verifyEnvelope(envelope, { now: NOW });
+    (envelope['payload'] as { note: string }).note = 'mutated while verification was in flight';
+    const result = await pending;
+    expect(result).not.toBe(envelope);
+    expect((result.payload as { note: string }).note).toBe('synthetic');
+  });
+
+  it('an unknown wire is refused at construction', () => {
+    expect(() => createAppProtocol({ wire: 'bogus' as never })).toThrow('Unknown envelope wire');
+  });
+
+  it('the live binding and the port binding are frozen; the live one has no port at all', () => {
+    expect(Object.isFrozen(appProtocol)).toBe(true);
+    expect('port' in appProtocol).toBe(false);
+    expect(Object.isFrozen(createAppProtocol())).toBe(true);
   });
 });
 
@@ -194,26 +241,5 @@ describe('live wire (alpha-hex-cid) is the default and does NOT go through the p
 
   it('the live wire refuses a port-format (base64url CID) envelope, fail closed', async () => {
     expect(await settle(appProtocol.verifyEnvelope(await protocolEnvelope(), { now: NOW }))).toBe('Invalid envelope identity');
-  });
-});
-
-describe('callers use the composition point only', () => {
-  const read = (name: string) => readFileSync(new URL(`../../apps/pwa/src/${name}.ts`, import.meta.url), 'utf8');
-  it.each(['publication-backup', 'retained-backup', 'blindmatch-candidates'])('%s imports ./protocol.ts and no federation/protocol-port/security internals', (name) => {
-    const source = read(name);
-    expect(source).toMatch(/from '\.\/protocol\.ts'/);
-    expect(source).not.toMatch(/packages\/federation/);
-    expect(source).not.toMatch(/packages\/protocol-port/);
-    expect(source).not.toMatch(/packages\/security/);
-    expect(source).not.toMatch(/\bverifyEnvelope\b\s*[,}]\s*from/);
-  });
-
-  it('only the composition point imports an adapter; the boundary module takes a type-only dependency on the port', () => {
-    const dir = new URL('../../apps/pwa/src/', import.meta.url);
-    const portImporters = readdirSync(dir).filter((f) => f.endsWith('.ts') && /packages\/protocol-port/.test(readFileSync(new URL(f, dir), 'utf8'))).sort();
-    expect(portImporters).toEqual(['protocol-verify.ts', 'protocol.ts']);
-    expect(read('protocol-verify')).not.toMatch(/createLegacyTsPort|legacy-ts|TEMPORARY_ADAPTER/);
-    expect(read('protocol-verify')).toMatch(/import type \{[^}]*\} from '\.\.\/\.\.\/\.\.\/packages\/protocol-port\/src\/index\.ts'/);
-    expect(read('protocol')).toMatch(/createLegacyTsPort/);
   });
 });

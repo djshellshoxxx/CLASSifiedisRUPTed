@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -78,5 +78,18 @@ test('scan also covers require(), dynamic import() and export-from re-exports of
     assert.ok(found.includes('apps/pwa/src/more.ts ../../../packages/kernel/src/internal/req.ts'), found.join('\n'));
     assert.ok(found.includes('apps/pwa/src/more.ts ../../../packages/kernel/src/internal/x.ts'), found.join('\n'));
     assert.ok(found.includes('apps/pwa/src/more.ts @classrup/kernel/secret'), found.join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Review finding: a symlink under apps/ hides a deep import from the ratchet while the bundler still follows it.
+test('a symlink under apps/ is a gate failure, not a silent skip', () => {
+  const root = tmpRoot();
+  try {
+    runAppBoundary(root, { update: true });
+    assert.equal(runAppBoundary(root).ok, true);
+    symlinkSync('../..', join(root, 'apps/pwa/src/sneaky'));
+    const res = runAppBoundary(root);
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.symlinks, ['apps/pwa/src/sneaky']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

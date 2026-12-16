@@ -4,7 +4,7 @@ import { cloneJson, hexToBytes } from './bytes.ts';
 import type { ConformanceCorpus } from './corpus.ts';
 import type { PortErrorCode } from './errors.ts';
 import { didKeyFromMulticodec } from './oracles/did-key.ts';
-import type { EnvelopeDraft, SignedEnvelope, VerifiedEnvelope, VerifyOptions } from './port.ts';
+import type { EnvelopeDraft, PortVerifiedEnvelope, SignedEnvelope, VerifyOptions } from './port.ts';
 
 export type Expect = 'ok' | PortErrorCode;
 export type Json = Record<string, unknown>;
@@ -25,6 +25,13 @@ export function draftOf(env: SignedEnvelope): EnvelopeDraft {
 }
 
 export const asJson = (e: SignedEnvelope): Json => cloneJson(e) as unknown as Json;
+
+/** `o` plus an OWN enumerable `__proto__` data property: what JSON.parse of `{"__proto__":...}` makes (an object literal would set the prototype instead). */
+export const withOwnProto = (o: Json, value: unknown = 1): Json => {
+  const c: Json = { ...o };
+  Object.defineProperty(c, '__proto__', { value, enumerable: true, configurable: true, writable: true });
+  return c;
+};
 
 export const secpDid = (): string => didKeyFromMulticodec(new Uint8Array([0xe7, 0x01, ...new Uint8Array(33).fill(2)]));
 export const shortEdDid = (): string => didKeyFromMulticodec(new Uint8Array([0xed, 0x01, ...new Uint8Array(31).fill(3)]));
@@ -57,5 +64,5 @@ export interface VerifyVector {
   readonly opts?: VerifyOptions;
   readonly expect: Expect;
   /** Fields that must match when the verdict is ok (a subset: vectors signed at run time cannot know their cid up front). */
-  readonly expectValue?: Partial<VerifiedEnvelope>;
+  readonly expectValue?: Partial<Omit<PortVerifiedEnvelope, 'envelope'>>;
 }

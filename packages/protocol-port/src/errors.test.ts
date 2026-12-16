@@ -1,24 +1,39 @@
 import { federationSignatureErrors } from '@classrup/federation';
 import { securitySignatureErrors } from '@classrup/security';
 import { describe, expect, it } from 'vitest';
-import { CODE_DIVERGENCES, LEGACY_CODE_MAP, PORT_ERROR_CODES, mapLegacyCode } from './errors.ts';
+import { CODE_DIVERGENCES, LEGACY_CODE_MAP, PORT_ERROR_CODES, PORT_ERROR_MEANING, mapLegacyCode } from './errors.ts';
 
 describe('PortErrorCode contract', () => {
-  it('declares the eight stable codes, UPPER_SNAKE, PORT_ prefixed, unique (CTR-ERR-001 ERR-1)', () => {
-    expect([...PORT_ERROR_CODES].sort()).toEqual(
-      [
-        'PORT_CID_MISMATCH',
-        'PORT_DID_UNSUPPORTED',
-        'PORT_EXT_REJECTED',
-        'PORT_INTERNAL',
-        'PORT_INVALID_INPUT',
-        'PORT_NOT_CANONICAL',
-        'PORT_SIGNATURE_INVALID',
-        'PORT_UNSUPPORTED_VERSION',
-      ].sort(),
-    );
+  const ELEVEN = [
+    'PORT_CANONICALIZATION_FAILED',
+    'PORT_CID_MISMATCH',
+    'PORT_DID_UNSUPPORTED',
+    'PORT_ENVELOPE_INVALID',
+    'PORT_EXT_REJECTED',
+    'PORT_INTERNAL',
+    'PORT_INVALID_INPUT',
+    'PORT_LIMIT_EXCEEDED',
+    'PORT_NOT_CANONICAL',
+    'PORT_SIGNATURE_INVALID',
+    'PORT_UNSUPPORTED_VERSION',
+  ];
+
+  it('declares the eleven stable codes, UPPER_SNAKE, PORT_ prefixed, unique (CTR-ERR-001 ERR-1)', () => {
+    expect([...PORT_ERROR_CODES].sort()).toEqual(ELEVEN);
     expect(new Set(PORT_ERROR_CODES).size).toBe(PORT_ERROR_CODES.length);
     for (const c of PORT_ERROR_CODES) expect(c).toMatch(/^PORT_[A-Z]+(_[A-Z]+)*$/);
+  });
+
+  it('the old catch-all PORT_NOT_CANONICAL is split: four codes with four distinct meanings, each documented in the table', () => {
+    for (const c of ['PORT_NOT_CANONICAL', 'PORT_CANONICALIZATION_FAILED', 'PORT_ENVELOPE_INVALID', 'PORT_LIMIT_EXCEEDED']) {
+      expect(PORT_ERROR_CODES, c).toContain(c);
+      expect(PORT_ERROR_MEANING[c as keyof typeof PORT_ERROR_MEANING].length, c).toBeGreaterThan(30);
+    }
+    expect(new Set(Object.values(PORT_ERROR_MEANING)).size).toBe(Object.keys(PORT_ERROR_MEANING).length);
+  });
+
+  it('every code has a documented meaning (no code without a row)', () => {
+    expect(Object.keys(PORT_ERROR_MEANING).sort()).toEqual([...PORT_ERROR_CODES].sort());
   });
 });
 
@@ -60,8 +75,30 @@ describe('legacy error-code mapping table', () => {
     expect(mapLegacyCode('FED_SIGNATURE_INVALID')).toBe('PORT_SIGNATURE_INVALID');
     expect(mapLegacyCode('FEDERATION_REQUEST_SIGNATURE_INVALID')).toBe('PORT_SIGNATURE_INVALID');
     expect(mapLegacyCode('FEDERATION_CID_MISMATCH')).toBe('PORT_CID_MISMATCH');
-    expect(mapLegacyCode('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE')).toBe('PORT_NOT_CANONICAL');
+    expect(mapLegacyCode('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE')).toBe('PORT_ENVELOPE_INVALID');
     expect(mapLegacyCode('FEDERATION_DID_UNSUPPORTED')).toBe('PORT_DID_UNSUPPORTED');
+  });
+
+  it('the overloaded legacy FEDERATION_ENVELOPE_NOT_CANONICALIZABLE has a DEFAULT port code and lists exactly the codes the adapter may refine it to', () => {
+    const row = LEGACY_CODE_MAP.find((m) => m.legacy === 'FEDERATION_ENVELOPE_NOT_CANONICALIZABLE');
+    expect(row?.port).toBe('PORT_ENVELOPE_INVALID');
+    expect([...(row?.refinedTo ?? [])].sort()).toEqual(['PORT_CANONICALIZATION_FAILED', 'PORT_LIMIT_EXCEEDED', 'PORT_NOT_CANONICAL']);
+    expect(row?.note).not.toMatch(/no finer split available/);
+    expect(row?.note).toMatch(/refin/i);
+  });
+
+  it('refinedTo targets are valid codes, never repeat the default and only appear on rows that need them', () => {
+    for (const row of LEGACY_CODE_MAP) {
+      for (const t of row.refinedTo ?? []) {
+        expect(PORT_ERROR_CODES, `${row.legacy} -> ${t}`).toContain(t);
+        expect(t, `${row.legacy} refines to its own default`).not.toBe(row.port);
+      }
+    }
+    expect(LEGACY_CODE_MAP.filter((m) => (m.refinedTo ?? []).length > 0).map((m) => m.legacy)).toEqual(['FEDERATION_ENVELOPE_NOT_CANONICALIZABLE']);
+  });
+
+  it('the security-envelope twin (payload not canonical) is a canonicalization failure, not a structure verdict', () => {
+    expect(mapLegacyCode('SECURITY_PAYLOAD_NOT_CANONICAL')).toBe('PORT_CANONICALIZATION_FAILED');
   });
 
   it('fails closed: unknown legacy code becomes PORT_INTERNAL, never a protocol verdict', () => {

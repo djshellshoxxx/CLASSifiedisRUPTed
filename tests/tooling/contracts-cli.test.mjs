@@ -94,7 +94,9 @@ test('--root without a value is a usage error (non-zero exit, message names --ro
   }
 });
 
-test('unknown --root directory is a failure, not a silent pass', () => withRoot((root) => {
+test('unknown --root directory is a usage error (exit 2, named in stderr), not a silent pass', () => withRoot((root) => {
   const res = run('check.mjs', ['--root', join(root, 'does-not-exist')]);
-  assert.equal(res.status, 1, res.stdout + res.stderr);
+  assert.equal(res.status, 2, res.stdout + res.stderr);
+  assert.match(res.stderr, /is not an existing directory/);
+  assert.doesNotMatch(res.stdout, /PASS/);
 }));

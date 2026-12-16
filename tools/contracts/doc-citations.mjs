@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // Doc citation gate: every `path[:line[-end]]` citation in docs/protocol/*.md and docs/compliance/*.md
-// must name an existing file, and a line or range end must not exceed that file's length.
+// must name an existing file inside the repository (no `..` segment), a range must not be reversed, and a line or
+// range end must not exceed that file's length.
 // Globs, templates and placeholders (`*`, `{`, `<`, `...`) are skipped. This gate is ratchet-free:
 // it must be clean, because a stale citation is a doc error, not a known debt.
 // Usage: node tools/contracts/doc-citations.mjs [--root <dir>]
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { walk } from '../lib/walk.mjs';
-import { rootArg, runMain } from './args.mjs';
-import { ROOT } from './matrix.mjs';
+import { walkFiles } from './walk.mjs';
+import { parseArgs, runMain } from './args.mjs';
+import { ROOT, isSafeRel } from './matrix.mjs';
 
 export const DOC_DIRS = ['docs/protocol', 'docs/compliance'];
 // Repo-rooted path, optional :line or :start-end. Lookbehind/lookahead stop matches inside URLs and words.
@@ -21,7 +22,7 @@ export function scanDocCitations(root = ROOT) {
   const citations = [];
   for (const dir of DOC_DIRS) {
     const abs = join(root, dir);
-    for (const file of walk(abs, (p) => p.endsWith('.md')).sort()) {
+    for (const file of walkFiles(abs, (p) => p.endsWith('.md')).sort()) {
       const doc = relative(root, file).split(sep).join('/');
       const lines = readFileSync(file, 'utf8').split('\n');
       lines.forEach((text, i) => {
@@ -58,12 +59,24 @@ export function runDocCitations(root = ROOT) {
   for (const c of citations) {
     const cite = c.lineRef === null ? c.path : `${c.path}:${c.lineRef}${c.endRef === null ? '' : `-${c.endRef}`}`;
     const fail = (reason) => failures.push({ doc: c.doc, line: c.line, citation: cite, reason });
+    if (!isSafeRel(c.path)) {
+      fail('unsafe path (.. or non-normalized segment): a citation must stay inside the repository');
+      continue;
+    }
     const abs = join(root, c.path);
+    if (existsSync(abs) && lstatSync(abs).isSymbolicLink()) {
+      fail('cited path is a symlink: a citation must name a regular file inside the repository');
+      continue;
+    }
     if (!existsSync(abs) || !statSync(abs).isFile()) {
       fail('cited file does not exist');
       continue;
     }
     if (c.lineRef === null) continue;
+    if (c.endRef !== null && c.endRef < c.lineRef) {
+      fail(`reversed range ${c.lineRef}-${c.endRef}`);
+      continue;
+    }
     const length = fileLength(root, c.path);
     const top = c.endRef ?? c.lineRef;
     if (c.lineRef < 1 || top > length) fail(`line ${top} > file length ${length}`);
@@ -72,7 +85,7 @@ export function runDocCitations(root = ROOT) {
 }
 
 function main(argv) {
-  const root = rootArg(argv.slice(2));
+  const { root } = parseArgs(argv.slice(2));
   const res = runDocCitations(root);
   if (res.ok) {
     console.log(`PASS doc-citations: ${res.count} citations resolve`);

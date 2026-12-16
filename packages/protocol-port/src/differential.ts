@@ -16,6 +16,7 @@ import {
   buildRfc8032SignVectors,
   buildSignVectors,
   buildVerifyVectors,
+  invalidArgCaseName,
 } from './vectors.ts';
 
 export interface DiffMismatch {
@@ -64,7 +65,7 @@ function compare(a: Outcome, b: Outcome): string | null {
 export interface DiffOptions {
   /** Compare only these operations (`canonicalize`, `verifyEnvelope`, ...). */
   readonly ops?: readonly string[];
-  /** Compare only inputs whose name starts with one of these prefixes (vector names, `invalid/`, `sha256/`, `cross/`). */
+  /** Compare only inputs whose name starts with one of these prefixes (vector names, `<area>/invalid-input/`, `sha256/`, `cross/`). */
   readonly only?: readonly string[];
 }
 
@@ -100,7 +101,7 @@ export async function diffPortsReport(a: ProtocolPort, b: ProtocolPort, corpus: 
   for (const v of buildCidVectors(corpus)) await both('cidOf', v.name, (p) => p.cidOf(v.input() as Readonly<Record<string, unknown>>));
 
   for (const c of INVALID_ARG_CASES) {
-    await both(c.op, `invalid/${c.name}`, (p) => (p[c.op] as (x: unknown) => Promise<PortResult<unknown>>)(c.arg));
+    await both(c.op, invalidArgCaseName(c), (p) => (p[c.op] as (x: unknown) => Promise<PortResult<unknown>>)(c.arg));
   }
 
   const signs = [...buildSignVectors(corpus)];

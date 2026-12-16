@@ -1,6 +1,7 @@
 name: Protocol compliance gates
-# Structural protocol gates (matrix, report, dup-protocol and app-boundary ratchets, vector manifest,
-# doc citations). They prove the matrix and ratchets are well formed, NOT behavioural compliance.
+# Structural protocol gates (matrix with contract coverage, report, dup-protocol and app-boundary ratchets, vector
+# manifest, doc citations, port barrel). They prove the matrix and ratchets are well formed, NOT behavioural compliance.
+# On pull requests a second check fails if a ratchet baseline gained an entry vs the base branch (prune-only).
 #
 # The gates import only node built-ins, so this workflow needs no pnpm install. Keep it that way: a new
 # dependency here would make this job depend on the lockfile.
@@ -13,6 +14,7 @@ on:
     paths:
       - 'planning/contracts/**'
       - 'planning/compliance/**'
+      - 'planning/adr/**'
       - 'packages/**'
       - 'apps/**'
       - 'docs/compliance/**'
@@ -20,6 +22,8 @@ on:
       - 'tools/contracts/**'
       - 'tools/lib/**'
       - 'tests/fixtures/**'
+      - 'tests/compat/**'
+      - 'tests/browser/**'
       - 'tests/tooling/contracts-*.test.mjs'
       - 'package.json'
       - '.github/workflows/protocol-compliance.yml'
@@ -27,6 +31,7 @@ on:
     paths:
       - 'planning/contracts/**'
       - 'planning/compliance/**'
+      - 'planning/adr/**'
       - 'packages/**'
       - 'apps/**'
       - 'docs/compliance/**'
@@ -34,6 +39,8 @@ on:
       - 'tools/contracts/**'
       - 'tools/lib/**'
       - 'tests/fixtures/**'
+      - 'tests/compat/**'
+      - 'tests/browser/**'
       - 'tests/tooling/contracts-*.test.mjs'
       - 'package.json'
       - '.github/workflows/protocol-compliance.yml'
@@ -54,7 +61,24 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.x
+      - name: Fetch the base branch (pull_request only; plain git, no action)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The token is used only for this fetch. It runs BEFORE any step that executes repository code, so PR-controlled code
+          # cannot rewrite .git/config first, and checkout does not persist the token.
+          auth="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${auth}"
+          git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
       - name: Contract tooling tests (node:test, no dependencies)
         run: node --test tests/tooling/contracts-*.test.mjs
       - name: Structural protocol gates (does not prove behavioural compliance)
         run: node tools/contracts/check.mjs
+      - name: Baseline prune-only (pull_request only; a baseline may shrink, never grow)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: node tools/contracts/baseline-prune.mjs --baseline-base="refs/remotes/origin/${BASE_REF}"

@@ -21,7 +21,7 @@
     },
     "sdk": {
       "type": "object",
-      "description": "The Rust SDK is not in this repository or any reachable remote; pin stays null until it exists.",
+      "description": "The Rust SDK is not in this repository; other remotes of the account were not searched (status says so). pin stays null until an SDK exists.",
       "required": ["name", "version", "pin", "status"],
       "additionalProperties": false,
       "properties": {

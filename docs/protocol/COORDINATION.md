@@ -66,7 +66,7 @@ Notes:
 | D | `docs/protocol/**` (this folder). Docs only. | Updated in wave 2. |
 | E, F | Not defined in the brief | UNASSIGNED in this record. |
 
-`tools/deps/deps.mjs` has `'protocol-port': 3` (L14). Wave 1b work of workers A and B is committed; edits made after that commit are in the working tree and are not described by this record.
+`tools/deps/deps.mjs` has `'protocol-port': 3` (L14). Workers A and B work (waves 1b and 1c) is merged to `main` as `8b470cbd` (PR #208). On 2026-12-16 the user ordered ClassRupted workers to finish their running jobs, push, leave handoff notes and stop; see [HANDOFF_20261216.md](HANDOFF_20261216.md). Application-side work continues only in draft PR #209 (separate session).
 
 ## 7. Required handoffs
 

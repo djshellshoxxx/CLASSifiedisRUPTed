@@ -6,7 +6,7 @@ Status legend used in every file in this folder:
 - **PROPOSED**: decided on paper or in the working tree, not on `HEAD`.
 - **UNVERIFIED**: stated from scout output or memory, not checked in this pass.
 
-Snapshot: 2026-12-16 (wave 2), branch `nodata/compassionate-ride-93tgkd`. `main` is `7cfcb9e`; the strict-Ed25519 change and the protocol port, matrix and gates are committed on the branch (`0758d5c`, `65a6fc2`, `ca5ac47`, `53aef2c`, `c28ddca`); wave 2 edits may sit uncommitted in the working tree. Line numbers cite the commit named in each file; `7cfcb9e` is the pre-fix state.
+Snapshot: 2026-12-16, after PR #208 merged (`main` is `8b470cbd`). The strict-Ed25519 change, the protocol port, the matrix and the gates are on `main`. Line numbers inside the other files cite the commit named in each file; `7cfcb9e` is the pre-fix state. Final state and next steps: [HANDOFF_20261216.md](HANDOFF_20261216.md).
 
 Version labels such as `contracts-2026-11+ADR-0016` are label strings from the compliance matrix, not repo constants.
 
@@ -15,8 +15,9 @@ Version labels such as `contracts-2026-11+ADR-0016` are label strings from the c
 | File | Purpose |
 |---|---|
 | [COORDINATION.md](COORDINATION.md) | Protocol version, SDK status, open PR ownership, worker ownership, handoffs, known incompatibilities. |
-| [INTERFACE_REQUESTS.md](INTERFACE_REQUESTS.md) | Numbered requests (IR-001..IR-018) to the protocol/SDK side. |
+| [INTERFACE_REQUESTS.md](INTERFACE_REQUESTS.md) | Numbered requests (IR-001..IR-019) to the protocol/SDK side. |
 | [SDK_INTEGRATION.md](SDK_INTEGRATION.md) | ADR (PROPOSED, 2026-12-16): how a future SDK is bound into the app. |
+| [HANDOFF_20261216.md](HANDOFF_20261216.md) | Final handoff for wave 1 to 1c: delivered, verified vs not verified, measurements, owner decisions, next tasks. |
 | [TEMP_ADAPTERS.md](TEMP_ADAPTERS.md) | Register of temporary adapters and duplicate implementations, with replacement conditions. |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Mermaid diagrams: layers, module dependencies, verify data flow, trust boundaries, error recovery. |
 

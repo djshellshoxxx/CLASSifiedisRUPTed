@@ -10,7 +10,10 @@ export const statementKeySchema = z.string().regex(/^[a-z][a-z0-9]*(?:\.[a-z0-9]
 function isDecodableDid(value: string): boolean {
   try { publicKeyFromDid(value); return true; } catch { return false; }
 }
-export const didKeySchema = z.string().startsWith('did:key:').max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } });
+// Module-private on purpose: exported through `export *` it would join the comms public API next to governance's weaker,
+// prefix-only didKeySchema. Consumers take it from payloadSchema.shape.signerDid. Every violated rule is reported (format,
+// size, then INVALID_DID_KEY from the decoder); pinned in consent.test.ts.
+const didKeySchema = z.string().startsWith('did:key:').max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } });
 export const payloadSchema = z.strictObject({
   signerDid: didKeySchema, signerKeyId: didKeySchema, subjectType: z.enum(SUBJECT_TYPES), subjectRef: uuidv7(), subjectRevision: z.int().min(1),
   subjectRevisionHash: hashSchema, statementKey: statementKeySchema, statementTextHash: hashSchema,

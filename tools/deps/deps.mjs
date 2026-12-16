@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, dirname, resolve } from 'node:path';
 import { ROOT } from '../specgen/model.mjs';
 import { walk } from '../lib/walk.mjs';
+import { isSubpathDeclared } from '../lib/exports.mjs';
 
 export const LAYERS = {
   kernel: 0,
@@ -15,7 +16,10 @@ export const LAYERS = {
   'protocol-port': 3, // app-side port for the ClassRupted protocol (SDK substitution boundary)
   vault: 4, // composition root for the browser vault runtime (and multi-vault tests)
 };
-const IMPORT = /(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+// Module specifiers: `import|export ... from 'x'`, side-effect `import 'x'`, dynamic `import('x')` and `require('x')`
+// (also TS `import a = require('x')`). Method calls such as `loader.require('x')` are not specifiers; template-literal
+// specifiers cannot be resolved statically and are not scanned.
+const IMPORT = /\b(?:import|export)\b[^'"]*?\bfrom\s*['"]([^'"]+)['"]|(?<![\w$.])(?:import\s*\(\s*|import\s*|require\s*\(\s*)['"]([^'"]+)['"]/g;
 
 /** Returns the module directory (packages/<pkg>/src/<sub>/<mod>) containing file, or null. */
 function moduleDir(file, root) {
@@ -24,27 +28,21 @@ function moduleDir(file, root) {
   return m ? m[1] : null;
 }
 
-/** Export keys declared by packages/<dir>/package.json ('.' and './sub' entries); empty when there is no exports map. */
-function declaredExports(root, dir) {
-  const pj = join(root, 'packages', dir, 'package.json');
-  if (!existsSync(pj)) return [];
-  const exp = JSON.parse(readFileSync(pj, 'utf8')).exports;
-  return typeof exp === 'string' ? ['.'] : Object.keys(exp ?? {});
-}
-
-/** True when './<sub>' matches a declared export key, exactly or through a single-'*' pattern key. */
-function isDeclaredSubpath(keys, sub) {
-  const want = `./${sub}`;
-  return keys.some((k) => {
-    if (k === want) return true;
-    const star = k.indexOf('*');
-    return star !== -1 && want.startsWith(k.slice(0, star)) && want.endsWith(k.slice(star + 1)) && want.length >= k.length - 1;
-  });
+/**
+ * Reads packages/<dir>/package.json. Returns { exports } for a parseable manifest, or { problem } when the manifest
+ * is missing or not valid JSON (the gate then cannot verify the package's subpaths, which is an error, not a skip).
+ */
+function readManifest(root, dir) {
+  const rel = `packages/${dir}/package.json`;
+  const pj = join(root, rel);
+  if (!existsSync(pj)) return { problem: `${rel} is missing` };
+  try { return { exports: JSON.parse(readFileSync(pj, 'utf8')).exports }; }
+  catch (e) { return { problem: `${rel} is not valid JSON (${e.message})` }; }
 }
 
 export function check(root = ROOT) {
   const errors = [];
-  const exportsOf = new Map();
+  const manifests = new Map();
   const files = walk(join(root, 'packages'), (p) => /\.(ts|tsx|mts)$/.test(p));
   for (const f of files) {
     const rel = relative(root, f); const pkg = rel.split('/')[1];
@@ -61,8 +59,10 @@ export function check(root = ROOT) {
         else if (target !== pkg && tl >= layer) errors.push(`${rel}: ${pkg} (layer ${layer}) must not import ${target} (layer ${tl})`);
         if (target === pkg) errors.push(`${rel}: import own package by relative path, not ${spec}`);
         else if (tl !== undefined && sub) {
-          if (!exportsOf.has(target)) exportsOf.set(target, declaredExports(root, target));
-          if (!isDeclaredSubpath(exportsOf.get(target), sub)) errors.push(`${rel}: ${spec} is not a declared export of @classrup/${target} (package.json "exports")`);
+          if (!manifests.has(target)) manifests.set(target, readManifest(root, target));
+          const manifest = manifests.get(target);
+          if (manifest.problem) errors.push(`${rel}: ${spec} cannot be verified: ${manifest.problem}`);
+          else if (!isSubpathDeclared(manifest.exports, sub)) errors.push(`${rel}: ${spec} is not a declared export of @classrup/${target} (package.json "exports")`);
         }
       } else if (spec.startsWith('.')) {
         const abs = resolve(dirname(f), spec); const from = moduleDir(f, root); const to = moduleDir(abs, root);

@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'nod
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { scanAppBoundary, runAppBoundary, BASELINE_PATH } from '../../tools/contracts/app-boundary.mjs';
+import { scanAppBoundary, scanAppBoundaryStats, runAppBoundary, BASELINE_PATH } from '../../tools/contracts/app-boundary.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -96,5 +96,64 @@ test('scan also covers require(), dynamic import() and export-from re-exports of
     assert.ok(found.includes('apps/pwa/src/more.ts ../../../packages/kernel/src/internal/req.ts'), found.join('\n'));
     assert.ok(found.includes('apps/pwa/src/more.ts ../../../packages/kernel/src/internal/x.ts'), found.join('\n'));
     assert.ok(found.includes('apps/pwa/src/more.ts @classrup/kernel/secret'), found.join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// With a zero baseline the committed-baseline test passes vacuously if the scanner stops seeing apps/ at all.
+// These assertions fail loudly in that case (W9-DEPS item 4).
+test('real repository: the scanner visits apps/**/src files and parses package-index imports', () => {
+  const stats = scanAppBoundaryStats(REPO);
+  assert.ok(stats.filesScanned >= 1, `scanner visited no apps/**/src files: ${JSON.stringify(stats)}`);
+  assert.ok(stats.specifiers >= stats.packageIndexImports, JSON.stringify(stats));
+  assert.ok(stats.packageIndexImports >= 1, `scanner parsed no package-index import: ${JSON.stringify(stats)}`);
+});
+
+test('scan stats count apps src files, specifiers and package-index imports in a temp root', () => {
+  const root = tmpRoot();
+  try {
+    // main.ts: 1 package-index relative import, 1 deep import, 1 declared subpath, 1 undeclared subpath.
+    assert.deepEqual(scanAppBoundaryStats(root), { filesScanned: 1, specifiers: 4, packageIndexImports: 1 });
+    put(root, 'apps/pwa/src/second.tsx', "import { k } from '@classrup/kernel';\nimport './local.ts';\nconst x = require('../../../packages/kernel/src/index.ts');\n");
+    put(root, 'apps/pwa/vite.config.ts', "import { k } from '@classrup/kernel';\n");
+    put(root, 'apps/pwa/src/notes.md', "import { k } from '@classrup/kernel';\n");
+    assert.deepEqual(scanAppBoundaryStats(root), { filesScanned: 2, specifiers: 7, packageIndexImports: 3 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('scan stats are zero for a root without apps/ so the real-repo sanity assertion would fail', () => {
+  const root = mkdtempSync(join(tmpdir(), 'contracts-boundary-empty-'));
+  try {
+    put(root, 'packages/kernel/package.json', JSON.stringify({ name: '@classrup/kernel', exports: { '.': './src/index.ts' } }));
+    assert.deepEqual(scanAppBoundaryStats(root), { filesScanned: 0, specifiers: 0, packageIndexImports: 0 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('scanAppBoundary findings are unchanged by stats collection', () => {
+  const root = tmpRoot();
+  try {
+    assert.deepEqual(scanAppBoundary(root).map((f) => f.specifier).sort(), [
+      '../../../packages/kernel/src/internal/x.ts', '@classrup/kernel/secret',
+    ].sort());
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Wildcard export keys (single '*') declare their subpaths in the shared exports helper (tools/lib/exports.mjs).
+test('app-boundary honours wildcard export keys and null-blocked subpaths like the deps gate', () => {
+  const root = tmpRoot();
+  try {
+    put(root, 'packages/kernel/package.json', JSON.stringify({
+      name: '@classrup/kernel',
+      exports: { '.': './src/index.ts', './features/*': './src/features/*.ts', './features/internal/*': null, './hidden': null },
+    }));
+    put(root, 'apps/pwa/src/main.ts', [
+      "import { a } from '@classrup/kernel/features/a';",
+      "import { i } from '@classrup/kernel/features/internal/x';",
+      "import { h } from '@classrup/kernel/hidden';",
+      "import { e } from '@classrup/kernel/features/';",
+      '',
+    ].join('\n'));
+    assert.deepEqual(scanAppBoundary(root).map((f) => f.specifier).sort(), [
+      '@classrup/kernel/features/', '@classrup/kernel/features/internal/x', '@classrup/kernel/hidden',
+    ].sort());
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

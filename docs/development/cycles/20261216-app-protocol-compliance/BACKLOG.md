@@ -51,13 +51,15 @@ Status: `integrated` = merged into this branch after independent review and gate
 | W2 | A | Conformance + differential tests for JCS/CID/base64url/money/did (DIV-03..08, 12): 194 tests, fixed seed | integrated + W2-FIX (236 tests; non-small-order-R forgeries, exact pins, DIV-12 row, re-pinned to wave 1c codes) |
 | W3 | A/B | Deep-import fixes BV-01..04 (app-boundary baseline 6 -> 0), UUIDv7 pins, comms did:key via `publicKeyFromDid` | integrated |
 | W9 | A/E | Scanner hardening from W3 review (side-effect/require/dynamic/export-from, shared `exports.mjs`), real-repo sanity test | integrated |
-| W4 | B | App composition point for `ProtocolPort` (`apps/pwa/src/protocol.ts`), live path unchanged; bundle +126 B raw / +30 B gz; adopts wave 1c `PortVerifiedEnvelope.envelope` | revision 2 in independent re-review |
-| W5 | C | New module F04.S02.M02 anti-sniping soft close (`packages/auctions`) | review: 1 P1 (flaky unseeded property test), 7 P2 (retention leak, dup-cid accept shortcut, push payload, untested vault checks); worker fixing |
-| W6 | D | CLI + message usability, docs onboarding | review: no P0/P1, 5 P2 (pnpm build raw error, archive message, Windows test, no debug escape hatch, unpinned outputs); worker fixing |
-| W7 | A | Async strict verify: engine capability probe (replaces per-verify R check). Measured ~1.0x base, NOT a speedup | review: no P0/P1, 4 P2 (TOCTOU, untrusted engine still decides, identity churn, red envelope test); worker fixing. Hand to #208 owner as patch (primitives.ts is theirs) |
-| W8 | A/E | Gate hardening, 3 strict-minus-one mutants, FED-2 matrix honesty | review: no P0/P1, P2 scanner evasions; **NOT merged into #209** (files owned by #208 owner, wave 1c overlaps): delta ported to a handoff patch against fcfb966 |
+| W4 | B | App composition point for `ProtocolPort` (`apps/pwa/src/protocol.ts`), live path unchanged; bundle +126 B raw / +30 B gz; adopts wave 1c `PortVerifiedEnvelope.envelope` | **integrated** (merge `eee7897f`). Review 2: no P0/P1; 4 P2 in the port wire, which is OFF: must-fix before enabling (`handoffs/W4-REVIEW-R2-OPEN-FINDINGS.md`) |
+| W5 | C | New module F04.S02.M02 anti-sniping soft close (`packages/auctions`) | **NOT integrated**: patch only (`handoffs/W5-anti-sniping-F04.S02.M02.patch`). Review 2: no P0/P1; new wall-clock T12 guard fails under load (8/8 full-suite runs red at load 25-37), host `ext` loosening regression, untested vault checks (`handoffs/W5-REVIEW-R2-OPEN-FINDINGS.md`) |
+| W6 | D | CLI + message usability, docs onboarding | **integrated** (merge `a04c7da2` + lead fix `03f4b374` for 2 new regressions found in review 2: unresolvable home folder crash, root-folder home rewriting text). Open: pin gaps, doc overclaims, pre-existing listing control-char gap (`handoffs/W6-REVIEW-R2-OPEN-FINDINGS.md`) |
+| W7 | A | Async strict verify: engine capability probe. Measured ~1.0x base (hot path +1%), NOT a speedup | **NOT applied**: patch for the #208 owner (`handoffs/W7-async-verify-engine-probe.patch`, `W7-ASYNC-VERIFY-PROBE-HANDOFF.md`). Review 2: no P0/P1; P2 handoff overclaims vs the owner's constraint, 4 surviving mutants incl. one with forgery impact under concurrency, order-dependent dup-protocol baseline step with W8 (`handoffs/W7-REVIEW-R2-OPEN-FINDINGS.md`) |
+| W8 | A/E | Gate hardening, 3 strict-minus-one mutants | **NOT applied**: patch for the #208 owner (`handoffs/W8-gates-and-mutants.patch`, `W8-GATES-AND-MUTANTS-HANDOFF.md`). Review 2: no P0/P1; 11 P2 (cubic/quadratic regexes in new scanner kinds, fail-open comment stripping on lone CR/LS/PS, false positives on W7's tree, unpinned mutants, wall-clock timing guard) (`handoffs/W8-REVIEW-R2-OPEN-FINDINGS.md`) |
 | E1 | E | Adversarial review of #208 | done (no P0/P1; P2 async-R torsion -> W7; matrix self-declaration -> W8) |
-| E2 | E | Independent review of each worker branch (3 lenses + adversarial verifier) | running per branch |
+| E2 | E | Independent review of each worker branch (3 lenses + adversarial verifier), two rounds | done for W1-W9; round 2 findings are in `handoffs/` |
+
+No third fix round was run: workers were wound down at the owner's relayed instruction. Open findings are the next session's starting list.
 
 ## CI findings (2026-12-16)
 
@@ -78,5 +80,8 @@ Status: `integrated` = merged into this branch after independent review and gate
 - Weak-author did:key code (FED-2): `PORT_DID_UNSUPPORTED` vs `PORT_SIGNATURE_INVALID` (blocks IR-010).
 - Rust SDK location/ownership (SDK_INTEGRATION stage 3): no SDK exists in any reachable repo.
 - Callers in PR-owned files (barter.ts, barter-runtime.ts, main.ts): exact edits go to owners as handoffs.
+- W5 owner decisions: `hostKeyId` encoding (did:key assumed; F04.S01.M01 owner), countdown text cadence (UX owner), stale conflicting draft PR #8 (edits `mod_sniping`), events/templates/stream not in the F13/F11 registries, status and trace docs not regenerated (committed status still shows F04.S02.M02 0/33; regenerate from a full-domain results run).
+- Before enabling the W4 port wire: the 4 P2 in `handoffs/W4-REVIEW-R2-OPEN-FINDINGS.md` and the IR-002 CID encoding decision.
+- W7/W8 apply order: regenerate the dup-protocol baseline with `--update-baseline` at the final merge point; see `handoffs/W7-REVIEW-R2-OPEN-FINDINGS.md`.
 - Merge of this stack (PR #209, base `main` since #208 merged as `8b470cbd`): needs owner approval and green hosted CI; not attempted by this mission.
 - Patches for the #208 owner (W7 async verify probe, W8 gate hardening): delivered as files under `handoffs/`, applied by them only after their 7 gates and Node 22+24 tooling tests.

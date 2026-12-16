@@ -262,6 +262,15 @@ pub fn parser_registry(data: &[u8]) {
         && input.len() <= limits.max_input_bytes
         && media.is_none()
     {
-        assert_eq!(result, Err(ParseError::TimeBudgetExceeded));
+        // `run_parser` checks the returned document's bounds (depth, then nodes) before the final
+        // time check, so a limit too small for the sleeper's `{}` wins over the time budget.
+        let expected = if limits.max_depth < 1 {
+            ParseError::DepthExceeded
+        } else if limits.max_nodes < 1 {
+            ParseError::NodeLimitExceeded
+        } else {
+            ParseError::TimeBudgetExceeded
+        };
+        assert_eq!(result, Err(expected));
     }
 }

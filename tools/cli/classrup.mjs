@@ -2,6 +2,7 @@
 import { promises as fs, constants } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createProbe } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
@@ -9,53 +10,168 @@ import { randomUUID, createHash } from 'node:crypto';
 export const DEFAULTS = Object.freeze({ schemaVersion: 1, host: '127.0.0.1', port: 4173, base: '/' });
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '.classrup/local.json';
-const HELP = `ClassRup local PWA tools
-Usage: pnpm run setup [--host HOST] [--port PORT] [--base /path/] [--non-interactive]
-       pnpm run configure [--host HOST] [--port PORT] [--base /path/]
-       pnpm run doctor | pnpm dev | pnpm build | pnpm preview
-       node tools/cli/classrup.mjs --version [--json]
-       node tools/cli/classrup.mjs record verify --file FILE [--json]
-       node tools/cli/classrup.mjs listing list --file FILE [--file FILE ...] [--limit N] [--offset N] [--snapshot HASH] [--include-unavailable] [--json]
+const COMMANDS = ['setup', 'configure', 'doctor', 'dev', 'build', 'preview', 'record', 'listing', 'search'];
+// Help lives in this one file so --help and --version work with nothing else installed.
+const HELP = `ClassRup local tools: set up, check, build and run the ClassRup browser app, and
+inspect signed public listing files. No account, server or relay is needed.
+
+Quick start (run these in the project folder):
+  corepack pnpm install --frozen-lockfile   install the exact packages the project pins
+  corepack pnpm run setup                   save local settings (safe to repeat)
+  corepack pnpm run doctor                  check that everything is ready
+  corepack pnpm dev                         build and start the app, then open the address it prints
+
+Commands:
+  setup       Create .classrup/local.json (host, port, base path). Never overwrites it.
+  configure   Change host, port or base path in the existing settings.
+  doctor      Check Node, pnpm, installed packages, settings and the port.
+  dev         Build, then serve the app on this computer. Stop with Ctrl+C.
+  build       Build the public files into dist/ for HTTPS hosting.
+  preview     Serve an existing dist/ build on this computer. Stop with Ctrl+C.
+  record      Verify one signed listing or withdrawal file.
+  listing     List or show listings found in signed public files.
+  search      Search listings found in signed public files.
+  --version   Show the checkout version.
+Run "node tools/cli/classrup.mjs COMMAND --help" for the options of one command.
+
+Usage:
+  pnpm run setup [--host HOST] [--port PORT] [--base /path/] [--non-interactive]
+  pnpm run configure [--host HOST] [--port PORT] [--base /path/]
+  pnpm run doctor | pnpm dev | pnpm build | pnpm preview
+  node tools/cli/classrup.mjs --version [--json]
+  node tools/cli/classrup.mjs record verify --file FILE [--json]
+  node tools/cli/classrup.mjs listing list --file FILE [--file FILE ...] [--limit N] [--offset N] [--snapshot HASH] [--include-unavailable] [--json]
+  node tools/cli/classrup.mjs listing show --file FILE [--file FILE ...] --owner DID --id UUID [--json]
+  node tools/cli/classrup.mjs search --file FILE [--file FILE ...] [--query TEXT] [--region CELL] [--category UUID] [--kind KIND] [--condition CONDITION]
+       [--currency CODE] [--min-price MINOR_UNITS] [--max-price MINOR_UNITS] [--barter-only] [--include-unavailable] [--limit N] [--offset N] [--snapshot HASH] [--json]
+  node tools/cli/classrup.mjs COMMAND --help
+
+Good to know:
+  Setup preserves existing settings. Defaults: localhost, port 4173, base /.
+  Other devices on your network can connect only if you choose --host 0.0.0.0 or ::.
+  Browsers allow the app's encryption only on localhost or over HTTPS.
+  No relay, server account, secret or browser key is created. Install packages
+  explicitly: corepack pnpm install --frozen-lockfile.
+  Version reports the tracked unreleased checkout version without setup or installed
+  packages. It does not identify a released or standalone executable.
+  Record verification accepts signed listing/withdrawal files up to 1 MiB, without
+  setup, private keys, persistence or network requests. Chain history and revocation
+  are unchecked.
+  Listing/search uses at most 128 explicit public files and 16 MiB total, without
+  private keys, browser storage or persistent writes. Each file must pass current
+  expiry checks. Conflicting selected histories fail; unseen revisions, chain and
+  revocation remain unchecked. Page size: 1-100 (default 20); offset: 0-128.
+  'pnpm setup' and 'pnpm doctor' are pnpm built-ins; use 'pnpm run setup' and 'pnpm run doctor'.
+
+Exit codes:
+  setup, configure, doctor, dev, build, preview: 0 success, 1 a problem (the message says how to fix it).
+  record, listing, search: 0 success (an empty list or search is success), 2 invalid input or rejected
+  file, 3 file unreadable or tools unavailable, 4 listing show found no match.`;
+const FILE_INPUT = `Each --file is one signed public file of at most 1 MiB. Nothing is written, no network is used,
+and no private key is needed. Chain history and revocation are not checked.`;
+const TOPICS = {
+  setup: `Usage: corepack pnpm run setup [--host HOST] [--port PORT] [--base /path/] [--non-interactive]
+
+Create .classrup/local.json with your local settings. Safe to repeat: setup preserves an
+existing file and never overwrites it. No account, relay, secret or browser key is created,
+and browser vault data is untouched.
+  --host HOST        localhost, 127.0.0.1 or ::1 (this computer only; default 127.0.0.1),
+                     or 0.0.0.0 or :: (other devices on your network can connect)
+  --port PORT        whole number from 1 to 65535 (default 4173)
+  --base /path/      where the app is served: / or a path such as /classrup/ (default /)
+  --non-interactive  accepted for scripts; setup never asks questions
+Example: corepack pnpm run setup --port 4180
+To change settings later: corepack pnpm run configure --port 4181`,
+  configure: `Usage: corepack pnpm run configure [--host HOST] [--port PORT] [--base /path/]
+
+Change settings in the existing .classrup/local.json. Run setup first. Only the options you
+give are changed; the file is replaced in one step and the settings hold no secrets.
+Without options, nothing changes and the current settings are shown.
+Example: corepack pnpm run configure --port 4181
+Then run: corepack pnpm run doctor`,
+  doctor: `Usage: corepack pnpm run doctor
+
+Check that this computer is ready: supported Node version, the pinned pnpm, installed
+packages, valid settings, a writable folder, and a free port. It changes nothing.
+The first problem found is shown with the command that fixes it.
+If the port is taken, stop the other program or pick another: corepack pnpm run configure --port 4181`,
+  dev: `Usage: corepack pnpm dev
+
+Build the app once, then serve it on this computer at the address printed (default
+http://127.0.0.1:4173/). Open that address in your browser. Stop with Ctrl+C.
+Restart it after changing source files; it builds only at startup.
+For trying the app locally, not for public hosting. Change the port with: corepack pnpm run configure --port 4181`,
+  build: `Usage: corepack pnpm build
+
+Build the public app files into dist/. They contain no keys or vault data. Publish dist/ to
+a static host that uses HTTPS: browser encryption and offline use need a secure address.
+To try the build locally first: corepack pnpm preview`,
+  preview: `Usage: corepack pnpm preview
+
+Serve the existing dist/ build on this computer. Run corepack pnpm build first. Stop with
+Ctrl+C. For trying the build locally, not for public hosting.`,
+  record: `Usage: node tools/cli/classrup.mjs record verify --file FILE [--json]
+
+Check one signed listing or withdrawal file. ${FILE_INPUT}
+It checks the content hash, signature, author, payload and listing expiry; it does not
+prove who owns the listing now.
+  --json   print one JSON object instead of text
+Exit codes: 0 verified, 2 invalid input or rejected file, 3 file unreadable or tools unavailable.
+Example: node tools/cli/classrup.mjs record verify --file listing.json`,
+  listing: `Usage: node tools/cli/classrup.mjs listing list --file FILE [--file FILE ...] [--limit N] [--offset N] [--snapshot HASH] [--include-unavailable] [--json]
        node tools/cli/classrup.mjs listing show --file FILE [--file FILE ...] --owner DID --id UUID [--json]
-       node tools/cli/classrup.mjs search --file FILE [--file FILE ...] [--query TEXT] [--region CELL] [--category UUID] [--kind KIND] [--condition CONDITION]
-            [--currency CODE] [--min-price MINOR_UNITS] [--max-price MINOR_UNITS] [--barter-only] [--include-unavailable] [--limit N] [--offset N] [--snapshot HASH] [--json]
-       node tools/cli/classrup.mjs COMMAND --help
-Setup preserves existing configuration. Defaults: localhost, port 4173, base /.
-LAN binding requires explicit --host; HTTP on LAN is not a secure browser context.
-No relay, server account, secret or browser key is created. Dependencies must be
-installed explicitly: corepack pnpm install --frozen-lockfile.
-Version reports the tracked unreleased checkout version without setup or installed
-dependencies. It does not identify a released or standalone executable.
-Record verification accepts signed listing/withdrawal files up to 1 MiB, without
-setup, private keys, persistence or network requests. Chain history and revocation
-are unchecked. Domain exits: 0 verified, 2 invalid input, 3 infrastructure failure.
-Listing/search uses at most 128 explicit public files and 16 MiB total, without
-private keys, browser storage or persistent writes. Each file must pass current
-expiry checks. Conflicting selected histories fail; unseen revisions, chain and
-revocation remain unchecked. Page size: 1-100 (default 20); offset: 0-128.
-List/search exits 0 for an empty collection; show exits 4 when no match exists.
-Note: 'pnpm setup' and 'pnpm doctor' are pnpm built-ins; use 'pnpm run setup' and 'pnpm run doctor'.`;
+
+List listings found in the files you name (at most 128 files, 16 MiB total). ${FILE_INPUT}
+  --limit N / --offset N   page size 1-100 (default 20) and start position 0-128
+  --snapshot HASH          continue a previous page; copy source.snapshot from its --json result
+  --owner DID --id UUID    which listing to show; copy both from a --json list result
+Exit codes: 0 success (an empty list is success), 2 invalid input, 3 unreadable or unavailable, 4 show found no match.
+Example: node tools/cli/classrup.mjs listing list --file bicycle.json --file boots.json`,
+  search: `Usage: node tools/cli/classrup.mjs search --file FILE [--file FILE ...] [--query TEXT] [--region CELL] [--category UUID] [--kind KIND] [--condition CONDITION]
+       [--currency CODE] [--min-price MINOR_UNITS] [--max-price MINOR_UNITS] [--barter-only] [--include-unavailable] [--limit N] [--offset N] [--snapshot HASH] [--json]
+
+Search listings found in the files you name (at most 128 files, 16 MiB total). ${FILE_INPUT}
+  --query TEXT      words to find in title, description or tags (up to 120 characters)
+  --kind KIND       sell, wanted or giveaway
+  --condition       new, like_new, good, fair, poor or for_parts
+  --min-price/--max-price  smallest currency unit (for example cents); need --currency
+Exit codes: 0 success (no match is success), 2 invalid input, 3 unreadable or unavailable.
+Example: node tools/cli/classrup.mjs search --file bicycle.json --query winter --json`,
+};
+/** Global help, or the focused help of one command. */
+export function helpText(topic) {
+  return Object.hasOwn(TOPICS, topic ?? '') ? TOPICS[topic] : HELP;
+}
 
 export function assertRuntime(version = process.versions.node) {
   const parts = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   if (!parts || +parts[1] < 22 || (+parts[1] === 22 && +parts[2] < 18)) {
-    throw new Error(`Node ${version} is unsupported. Install Node >=22.18.0.`);
+    throw new Error(`Node ${version} is unsupported. ClassRup needs Node 22.18.0 or newer. Install it from https://nodejs.org, then check with: node --version`);
   }
 }
 export function assertPackageManager(agent = process.env.npm_config_user_agent) {
   if (agent && !/^pnpm\/10\.28\.0(?:\s|$)/.test(agent)) {
-    throw new Error('Use pinned pnpm 10.28.0: corepack pnpm <command>.');
+    // Echo only a recognised tool name and version; the agent string is otherwise untrusted.
+    const found = /^(pnpm|npm|yarn|bun)\/(\d+(?:\.\d+){0,2})(?:\s|$)/.exec(agent);
+    const used = found ? `${found[1]} ${found[2]}` : 'another package manager';
+    throw new Error(`This project needs the pinned pnpm 10.28.0, but it was started with ${used}. Run it through Corepack instead: corepack pnpm run setup (or corepack pnpm run doctor, corepack pnpm dev).`);
   }
 }
+// Mistyped input is quoted with JSON escaping so control characters cannot reach the terminal.
+const quote = value => JSON.stringify(String(value).slice(0, 40));
+const OPTION_EXAMPLES = { '--host': '--host 127.0.0.1', '--port': '--port 4180', '--base': '--base /classrup/' };
 export function parseOptions(args) {
   const options = {};
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === '--non-interactive') continue;
-    if (!['--host', '--port', '--base'].includes(key) || !args[i + 1]) throw new Error(`Unknown or incomplete option: ${key}`);
-    if (Object.hasOwn(options, key.slice(2))) throw new Error(`Duplicate option: ${key}`);
-    const value = args[++i];
-    if (key === '--port' && !/^\d+$/.test(value)) throw new Error('Port must be an integer from 1 to 65535.');
+    if (!key.startsWith('--')) throw new Error(`Unexpected argument ${quote(key)}. Setup and configure take options only, for example --port 4180. See --help.`);
+    if (!Object.hasOwn(OPTION_EXAMPLES, key)) throw new Error(`Unknown option ${quote(key)}. Valid options: --host, --port, --base, --non-interactive.`);
+    const value = args[i + 1];
+    if (!value || value.startsWith('--')) throw new Error(`${key} needs a value, for example ${OPTION_EXAMPLES[key]}.`);
+    if (Object.hasOwn(options, key.slice(2))) throw new Error(`Duplicate option: ${key}. Give each option once.`);
+    i++;
+    if (key === '--port' && !/^\d+$/.test(value)) throw new Error('Port must be a whole number from 1 to 65535, for example --port 4180.');
     options[key.slice(2)] = key === '--port' ? Number(value) : value;
   }
   return options;
@@ -63,9 +179,9 @@ export function parseOptions(args) {
 export function validateConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config) || Object.keys(config).sort().join(',') !== 'base,host,port,schemaVersion') throw new Error('Invalid configuration keys. Expected schemaVersion, host, port, base.');
   if (config.schemaVersion !== 1) throw new Error('Unsupported configuration version.');
-  if (!['localhost', '127.0.0.1', '::1', '0.0.0.0', '::'].includes(config.host)) throw new Error('Host must be localhost, 127.0.0.1, ::1, 0.0.0.0 or ::.');
-  if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) throw new Error('Port must be an integer from 1 to 65535.');
-  if (typeof config.base !== 'string' || !/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(config.base)) throw new Error('Base must be / or slash-delimited path segments, e.g. /classrup/.');
+  if (!['localhost', '127.0.0.1', '::1', '0.0.0.0', '::'].includes(config.host)) throw new Error('Host must be one of localhost, 127.0.0.1 or ::1 (this computer only), or 0.0.0.0 or :: (other devices on your network can connect).');
+  if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) throw new Error('Port must be a whole number from 1 to 65535.');
+  if (typeof config.base !== 'string' || !/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(config.base)) throw new Error('Base path must be / or start and end with / and use only letters, digits, - and _, for example /classrup/.');
   return config;
 }
 export async function readConfig(root = ROOT) {
@@ -82,9 +198,9 @@ export async function readConfig(root = ROOT) {
   }
   let parsed;
   try { parsed = JSON.parse(content); }
-  catch { throw new Error(`Invalid ${CONFIG}: malformed JSON (contents omitted).`); }
+  catch { throw new Error(`Invalid ${CONFIG}: malformed JSON (contents omitted). Fix the file, or delete it and run pnpm run setup to start again.`); }
   try { return validateConfig(parsed); }
-  catch (error) { throw new Error(`Invalid ${CONFIG}: ${error.message}`); }
+  catch (error) { throw new Error(`Invalid ${CONFIG}: ${error.message} Fix the file, or delete it and run pnpm run setup to start again.`); }
 }
 export async function setup(root = ROOT, options = {}) {
   const desired = validateConfig({ ...DEFAULTS, ...options });
@@ -96,7 +212,7 @@ export async function setup(root = ROOT, options = {}) {
     await fs.lstat(target);
     const current = await readConfig(root);
     for (const key of Object.keys(options)) {
-      if (current[key] !== desired[key]) throw new Error(`Existing ${key} differs; setup preserves configuration. Use pnpm run configure with explicit options to change it.`);
+      if (current[key] !== desired[key]) throw new Error(`Existing ${key} is ${current[key]}, but ${desired[key]} was requested. Setup preserves existing settings. To change it, run: corepack pnpm run configure --${key} ${desired[key]}`);
     }
     return { created: false, config: current };
   } catch (error) {
@@ -115,7 +231,11 @@ export async function setup(root = ROOT, options = {}) {
 }
 export async function configure(root = ROOT, options = {}) {
   const directory = path.join(root, '.classrup');
-  if (!(await fs.lstat(directory)).isDirectory()) throw new Error('Configuration directory must not be a symlink.');
+  const entry = await fs.lstat(directory).catch(error => {
+    if (error.code === 'ENOENT') throw new Error('Missing local configuration. Run pnpm run setup.');
+    throw error;
+  });
+  if (!entry.isDirectory()) throw new Error('Configuration directory must not be a symlink.');
   const lock = path.join(directory, '.configure.lock');
   const handle = await fs.open(lock, 'wx', 0o600).catch(error => {
     if (error.code === 'EEXIST') throw new Error('Configuration update is already in progress. If an earlier process was interrupted, remove .classrup/.configure.lock and retry.');
@@ -135,10 +255,20 @@ export async function configure(root = ROOT, options = {}) {
     await fs.rm(lock, { force: true });
   }
 }
+/** Plain-language port guidance. The suggested command always names a different port. */
+export function portProblem({ host, port, code } = {}) {
+  const where = port ? `Port ${port}${host ? ` on ${host}` : ''}` : 'The port ClassRup wants';
+  const other = Number(port) === 4181 ? 4182 : 4181;
+  const choose = `choose another port: corepack pnpm run configure --port ${other}`;
+  if (code === 'EACCES') return `${where} needs permissions this account does not have. Ports below 1024 are usually reserved; ${choose}`;
+  if (code === 'EADDRNOTAVAIL') return `${host ? `This computer has no address ${host}` : 'The configured host is not available on this computer'}. Use 127.0.0.1 (this computer only): corepack pnpm run configure --host 127.0.0.1`;
+  if (code === 'EADDRINUSE' || code === undefined) return `${where} is already in use by another program. Stop the conflicting service (it may be another ClassRup window), or ${choose}`;
+  return `${where} cannot be used (${code}). Try another port: corepack pnpm run configure --port ${other}`;
+}
 export async function checkPort({ host, port }) {
   const server = createProbe();
   await new Promise((resolve, reject) => {
-    server.once('error', error => reject(new Error(`Cannot bind ${host}:${port}: ${error.code}. Stop the conflicting service or explicitly change .classrup/local.json.`)));
+    server.once('error', error => reject(new Error(portProblem({ host, port, code: error.code }))));
     server.listen({ host, port, exclusive: true }, resolve);
   });
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -149,8 +279,8 @@ export async function doctor(root = ROOT) {
   await fs.access(path.join(root, '.classrup'), constants.W_OK);
   await fs.access(root, constants.W_OK);
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
-  if (manifest.packageManager !== 'pnpm@10.28.0') throw new Error('Workspace must pin pnpm@10.28.0.');
-  await fs.access(path.join(root, 'pnpm-lock.yaml')).catch(() => { throw new Error('Missing pnpm-lock.yaml. Restore the reviewed lockfile before installing.'); });
+  if (manifest.packageManager !== 'pnpm@10.28.0') throw new Error('package.json must pin pnpm@10.28.0 in its packageManager field. Restore package.json from Git.');
+  await fs.access(path.join(root, 'pnpm-lock.yaml')).catch(() => { throw new Error('Missing pnpm-lock.yaml. Restore it from Git (git checkout -- pnpm-lock.yaml) before installing.'); });
   const packageRoots = [root];
   for (const folder of ['packages', 'apps']) {
     const entries = await fs.readdir(path.join(root, folder), { withFileTypes: true }).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
@@ -163,11 +293,11 @@ export async function doctor(root = ROOT) {
     for (const [name, expected] of Object.entries({ ...local.dependencies, ...local.devDependencies })) {
       let installed;
       try { installed = JSON.parse(await fs.readFile(path.join(packageRoot, 'node_modules', name, 'package.json'), 'utf8')); }
-      catch { throw new Error(`Missing dependency ${name} for ${local.name}. Run corepack pnpm install --frozen-lockfile.`); }
-      if (/^\d+\.\d+\.\d+$/.test(expected) && installed.version !== expected) throw new Error(`Dependency ${name} has version ${installed.version}; expected ${expected}. Reinstall with the frozen lockfile.`);
+      catch { throw new Error(`Packages are not installed (missing ${name} for ${local.name}). Run: corepack pnpm install --frozen-lockfile`); }
+      if (/^\d+\.\d+\.\d+$/.test(expected) && installed.version !== expected) throw new Error(`Package ${name} is version ${installed.version} but ${expected} is required. Reinstall with: corepack pnpm install --frozen-lockfile`);
     }
   }
-  await fs.access(path.join(root, 'apps/pwa/src/main.ts')).catch(() => { throw new Error('Integrated PWA source is missing: apps/pwa/src/main.ts.'); });
+  await fs.access(path.join(root, 'apps/pwa/src/main.ts')).catch(() => { throw new Error('The app source apps/pwa/src/main.ts is missing. Restore it from Git (git status shows what changed).'); });
   await checkPort(config);
   return config;
 }
@@ -187,7 +317,12 @@ async function assertSafePublicAssets(directory, optional = false) {
 }
 export async function build(root = ROOT) {
   const config = await readConfig(root);
-  const { build: bundle } = await import('esbuild');
+  let bundle;
+  try { ({ build: bundle } = await import('esbuild')); }
+  catch (error) {
+    if (error?.code === 'ERR_MODULE_NOT_FOUND') throw new Error('The build tool (esbuild) is not installed. Run: corepack pnpm install --frozen-lockfile');
+    throw error;
+  }
   const source = path.join(root, 'apps/pwa');
   const output = path.join(root, 'dist');
   const staging = path.join(root, `.classrup/build-${randomUUID()}`);
@@ -230,7 +365,7 @@ export async function build(root = ROOT) {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 export async function serve(root = ROOT) {
   const config = await readConfig(root);
-  const output = await fs.realpath(path.join(root, 'dist')).catch(() => { throw new Error('No production build. Run pnpm build.'); });
+  const output = await fs.realpath(path.join(root, 'dist')).catch(() => { throw new Error('No production build yet. Run: corepack pnpm build'); });
   await fs.access(path.join(output, 'index.html'));
   const server = createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -251,7 +386,10 @@ export async function serve(root = ROOT) {
       res.end(req.method === 'HEAD' ? undefined : data);
     } catch (error) { res.writeHead(error instanceof URIError ? 400 : 404); res.end(); }
   });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen({ host: config.host, port: config.port, exclusive: true }, resolve); });
+  await new Promise((resolve, reject) => {
+    server.once('error', error => reject(new Error(portProblem({ host: config.host, port: config.port, code: error.code }))));
+    server.listen({ host: config.host, port: config.port, exclusive: true }, resolve);
+  });
   return { server, config };
 }
 async function printVersion(args) {
@@ -284,9 +422,56 @@ async function printVersion(args) {
     fail('INFRASTRUCTURE_FAILURE', 3, 'Checkout version is unavailable. Restore the tracked package.json.');
   }
 }
+// [what happened, what to do]. A checkout-relative path, when known, is placed between the two.
+const DENIED = ['Permission denied. ClassRup could not read or write a file it needs.', 'Use a project folder you own (no administrator rights are needed) and make sure it is not read-only.'];
+const NOT_INSTALLED = ['A required package is not installed.', 'Run: corepack pnpm install --frozen-lockfile'];
+const SYSTEM_GUIDANCE = Object.freeze({
+  EACCES: DENIED,
+  EPERM: DENIED,
+  ENOSPC: ['The disk is full.', 'Free some space, then try again.'],
+  EROFS: ['The folder is read-only.', 'Move the project to a writable folder, then try again.'],
+  ENOENT: ['A file or folder that ClassRup needs was not found.', 'Run corepack pnpm run doctor to see what is missing.'],
+  ENOTDIR: ['A path that should be a folder is not a folder.', 'Check that .classrup is a normal folder, not a file.'],
+  ERR_MODULE_NOT_FOUND: NOT_INSTALLED,
+  MODULE_NOT_FOUND: NOT_INSTALLED,
+});
+/** Turn any error into guidance without raw error codes, the checkout location or the home folder. */
+export function explainError(error, { root = ROOT, home = os.homedir() } = {}) {
+  if (!(error instanceof Error)) return 'Something unexpected went wrong. Run corepack pnpm run doctor, then try again.';
+  if (error.code === 'EADDRINUSE' || error.code === 'EADDRNOTAVAIL') return portProblem({ host: error.address, port: error.port, code: error.code });
+  if (Object.hasOwn(SYSTEM_GUIDANCE, error.code)) {
+    const [what, next] = SYSTEM_GUIDANCE[error.code];
+    // A path inside the checkout helps debugging. Anything outside it (the home folder, other drives) stays private.
+    const inside = typeof error.path === 'string' && error.path.startsWith(root + path.sep)
+      ? error.path.slice(root.length + 1).replace(/[\u0000-\u001f\u007f]/g, '?') : undefined;
+    return [what, ...(inside === undefined ? [] : [`Path: ${inside}.`]), next].join(' ');
+  }
+  let message = String(error.message);
+  for (const [prefix, replacement] of [[root + path.sep, ''], [root, '.'], [home + path.sep, '~/'], [home, '~']]) {
+    if (prefix.length > 1) message = message.split(prefix).join(replacement);
+  }
+  return message;
+}
+/** The settings in words a first-time user can act on. They contain no secrets. */
+export function describeSettings(config) {
+  const reach = ['0.0.0.0', '::'].includes(config.host) ? 'other devices on your network can connect' : 'this computer only';
+  return `host ${config.host} (${reach}), port ${config.port}, base path ${config.base}`;
+}
+const NEXT_AFTER_SETTINGS = 'Next: corepack pnpm run doctor (checks your setup), then corepack pnpm dev (starts the app).';
+// Domain commands print fixed, path-free diagnostics. In human mode only, say which cause applies.
+function infrastructureHint() {
+  try { assertRuntime(); } catch { return `Your Node.js is too old (${process.versions.node}). Install Node 22.18.0 or newer, then check with: node --version`; }
+  try { assertPackageManager(); } catch { return 'This was started by a package manager other than the pinned pnpm 10.28.0. Run it directly with node, or through corepack pnpm.'; }
+  return 'Packages are not installed. Run: corepack pnpm install --frozen-lockfile';
+}
+function reportInfrastructureFailure(json, name, message) {
+  if (json) console.log(JSON.stringify({ schemaVersion: 1, command: name, ok: false, error: { code: 'INFRASTRUCTURE_FAILURE', message } }));
+  else console.error(`ClassRup: INFRASTRUCTURE_FAILURE: ${message}\nNext step: ${infrastructureHint()}`);
+  process.exitCode = 3;
+}
 export async function main(args = process.argv.slice(2)) {
   const [command, ...rest] = args;
-  if (rest.includes('--help') || command === '--help') { console.log(HELP); return; }
+  if (rest.includes('--help') || command === '--help') { console.log(helpText(command)); return; }
   if (command === '--version') { await printVersion(rest); return; }
   if (command === 'listing' || command === 'search') {
     const json = rest.includes('--json');
@@ -297,11 +482,8 @@ export async function main(args = process.argv.slice(2)) {
       (json || exitCode === 0 ? console.log : console.error)(formatPublicListingResult(result, json));
       process.exitCode = exitCode;
     } catch {
-      const message = 'Public listing queries are unavailable. Check Node >=22.18.0 and the installed pinned dependencies.';
       const name = command === 'search' ? 'search' : rest[0] === 'list' ? 'listing.list' : rest[0] === 'show' ? 'listing.show' : 'listing';
-      if (json) console.log(JSON.stringify({ schemaVersion: 1, command: name, ok: false, error: { code: 'INFRASTRUCTURE_FAILURE', message } }));
-      else console.error(`ClassRup: INFRASTRUCTURE_FAILURE: ${message}`);
-      process.exitCode = 3;
+      reportInfrastructureFailure(json, name, 'Public listing queries are unavailable. Check Node >=22.18.0 and the installed pinned dependencies.');
     }
     return;
   }
@@ -314,33 +496,47 @@ export async function main(args = process.argv.slice(2)) {
       (json || exitCode === 0 ? console.log : console.error)(formatRecordResult(result, json));
       process.exitCode = exitCode;
     } catch {
-      const message = 'Record verification is unavailable. Check Node >=22.18.0 and the installed pinned dependencies.';
-      if (json) console.log(JSON.stringify({ schemaVersion: 1, command: 'record.verify', ok: false, error: { code: 'INFRASTRUCTURE_FAILURE', message } }));
-      else console.error(`ClassRup: INFRASTRUCTURE_FAILURE: ${message}`);
-      process.exitCode = 3;
+      reportInfrastructureFailure(json, 'record.verify', 'Record verification is unavailable. Check Node >=22.18.0 and the installed pinned dependencies.');
     }
     return;
   }
+  if (!COMMANDS.includes(command)) {
+    const known = `Commands: ${COMMANDS.join(', ')}. Run: node tools/cli/classrup.mjs --help`;
+    throw new Error(command === undefined ? `No command given. New here? Start with: corepack pnpm run setup\n${known}` : `Unknown command ${quote(command)}.\n${known}`);
+  }
   assertRuntime(); assertPackageManager();
   if (command === 'configure') {
-    await configure(ROOT, parseOptions(rest));
-    console.log('Updated non-secret local configuration. Browser vault data is untouched. Run pnpm run doctor.');
+    const options = parseOptions(rest);
+    const config = await configure(ROOT, options);
+    console.log(Object.keys(options).length
+      ? `Updated ${CONFIG}. Browser vault data is untouched.\nSettings: ${describeSettings(config)}\n${NEXT_AFTER_SETTINGS}`
+      : `Nothing was changed because no option was given. Current settings: ${describeSettings(config)}\nTo change one, for example: corepack pnpm run configure --port 4181`);
   } else if (command === 'setup') {
     const result = await setup(ROOT, parseOptions(rest));
-    console.log(`${result.created ? 'Created' : 'Preserved'} ${CONFIG}. Browser vault data is untouched.`);
+    console.log(`${result.created ? 'Created' : 'Preserved'} ${CONFIG} (settings only, no secrets). Browser vault data is untouched.\nSettings: ${describeSettings(result.config)}\n${NEXT_AFTER_SETTINGS}`);
   } else {
-    if (rest.length) throw new Error('Options are supported only by setup and configure. Use --help.');
-    if (command === 'doctor') { await doctor(); console.log('Local prerequisites ready. Relay: optional; no relay required or configured.'); }
-    else if (command === 'build') { await build(); console.log('Built dist/. Publish these public assets over HTTPS.'); }
-    else if (command === 'dev' || command === 'preview') {
-      if (command === 'dev') await build();
+    if (rest.length) throw new Error(`The ${command} command takes no options (found ${quote(rest[0])}). Change the host, port or base path with: corepack pnpm run configure --port 4181`);
+    if (command === 'doctor') {
+      const config = await doctor();
+      console.log(`All checks passed: Node ${process.versions.node} is supported, packages are installed, settings are valid and port ${config.port} is free.\nNo relay or server account is needed.\nNext: corepack pnpm dev`);
+    } else if (command === 'build') {
+      await build();
+      console.log('Built dist/ (public files only; no keys or vault data).\nNext: corepack pnpm preview to try it on this computer, or publish dist/ to a static host that uses HTTPS.');
+    } else {
+      if (command === 'dev') {
+        // Fail on a taken port before spending time on a build.
+        await checkPort(await readConfig());
+        console.log('Building the app...');
+        await build();
+      }
       const { server, config } = await serve();
       const displayHost = config.host.includes(':') ? `[${config.host}]` : config.host;
       console.log(`ClassRup: http://${displayHost}:${config.port}${config.base}`);
-      console.log('Local development/preview server; not hardened production hosting.');
-      if (['0.0.0.0', '::'].includes(config.host)) console.log('Explicit LAN binding enabled. Use HTTPS for browser cryptography outside localhost.');
-      for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { server.close(); server.closeAllConnections(); });
-    } else throw new Error(HELP);
+      console.log('Open this address in your browser. Press Ctrl+C to stop.');
+      console.log('This server is for trying the app on this computer, not for public hosting.');
+      if (['0.0.0.0', '::'].includes(config.host)) console.log('Other devices on your network can connect. Browsers allow the app\'s encryption only on localhost or over HTTPS, so use HTTPS for those devices.');
+      for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { console.log('Server stopped.'); server.close(); server.closeAllConnections(); });
+    }
   }
 }
 // Node resolves entry-module symlinks by default, but argv[1] may retain them
@@ -351,5 +547,5 @@ const isEntry = entryPath && (entryPath === modulePath
   || await Promise.all([fs.realpath(entryPath), fs.realpath(modulePath)])
     .then(([entry, own]) => entry === own, () => false));
 if (isEntry) {
-  main().catch(error => { console.error(`ClassRup: ${error.message}`); process.exitCode = 1; });
+  main().catch(error => { console.error(`ClassRup: ${explainError(error)}`); process.exitCode = 1; });
 }

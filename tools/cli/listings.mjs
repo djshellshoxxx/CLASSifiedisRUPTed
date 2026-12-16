@@ -3,7 +3,7 @@ import { createBus, createMemoryStorage, createRegistry, createUuidV7Generator, 
 import { publicKeyFromDid } from '../../packages/security/src/index.ts';
 import { verifyEnvelope } from '../../packages/federation/src/index.ts';
 import { discoveryDefinitions, validatePublicListingStatement } from '../../packages/discovery/src/index.ts';
-import { readPublicRecordWithSize } from './records.mjs';
+import { formatFailure, readPublicRecordWithSize } from './records.mjs';
 
 export const LISTING_SCHEMA_VERSION = 1;
 export const LISTING_LIMITS = Object.freeze({ files: 128, bytes: 16 * 1024 * 1024, page: 100, defaultPage: 20 });
@@ -181,7 +181,7 @@ const jsonText = value => JSON.stringify(value).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu
   character => character.split('').map(unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
 export function formatPublicListingResult(result, json) {
   if (json) return jsonText(result);
-  if (!result.ok) return `ClassRup: ${result.error.code}: ${result.error.message}`;
+  if (!result.ok) return formatFailure(result);
   const lines = ['Public listing view from selected files only.'];
   for (const item of result.item ? [result.item] : result.items) {
     const p = item.listing;

@@ -97,6 +97,34 @@ The default `main` branch now contains the runnable development alpha. Use `git 
 
 Open the URL printed by `dev` (default `http://127.0.0.1:4173/`). Create/unlock identity in the browser. `dev` rebuilds once at startup; restart it after editing source. Stop with Ctrl+C. If pnpm's pinned executable is already on PATH, the `corepack` prefix is optional.
 
+### What each step prints
+
+Every command that succeeds ends with the next thing to do, and every failure says what went wrong and the command that fixes it. Typical output (your Node version and port may differ):
+
+```text
+$ corepack pnpm run setup --non-interactive
+Created .classrup/local.json (settings only, no secrets). Browser vault data is untouched.
+Settings: host 127.0.0.1 (this computer only), port 4173, base path /
+Next: corepack pnpm run doctor (checks your setup), then corepack pnpm dev (starts the app).
+
+$ corepack pnpm run doctor
+All checks passed: Node 22.18.0 is supported, packages are installed, settings are valid and port 4173 is free.
+No relay or server account is needed.
+Next: corepack pnpm dev
+
+$ corepack pnpm dev
+Building the app...
+ClassRup: http://127.0.0.1:4173/
+Open this address in your browser. Press Ctrl+C to stop.
+This server is for trying the app on this computer, not for public hosting.
+```
+
+The `ClassRup: http://...` line keeps its format. Setup tools print no color or other terminal control sequences, so `NO_COLOR` needs no special handling. Setup, configure, doctor, build, dev and preview exit `0` on success and `1` on any problem; this is unchanged. The domain commands (`record`, `listing`, `search`) keep the `0`, `2`, `3` and `4` exit codes described below.
+
+### Getting help
+
+`node tools/cli/classrup.mjs --help` shows a quick start, the list of commands, every usage line and the exit codes. `node tools/cli/classrup.mjs COMMAND --help` (for example `setup --help`, `search --help`) prints only that command's options with an example. A mistyped command or option is named in the error, for example `Unknown command "stup"`, and the message points back to `--help`. Arguments you mistype are shown in quotes with control characters escaped.
+
 Configuration is `.classrup/local.json`, ignored by Git. Setup writes a complete file atomically and never overwrites existing settings. Repeat setup is safe. No secrets belong in this file. To choose settings at first initialization:
 
 ```text
@@ -150,7 +178,10 @@ the default. `--json` emits one versioned JSON object on stdout for either
 success or failure, with no duplicate error output. In human mode, a failure
 prints its fixed diagnostic on stderr and leaves stdout empty.
 Errors use fixed messages and never print the selected path, input content or
-native parser/cryptography details.
+native parser/cryptography details. In human mode only, a second stderr line
+beginning `Next step:` gives a plain-language hint (for example how to check the
+file path) that never repeats input values; `--json` output has no such line and
+its messages are unchanged.
 
 | JSON field | Contract in schema version 1 |
 | --- | --- |
@@ -278,7 +309,8 @@ argument order, page size and offset. Changed records or query options fail with
 still rechecks the selected files and their expiry against its local clock.
 
 JSON mode writes one schema-version-1 object to stdout on success or failure.
-Human failures use stderr and leave stdout empty. Errors contain fixed messages,
+Human failures use stderr and leave stdout empty; they add a `Next step:` hint
+line, while JSON messages are unchanged. Errors contain fixed messages,
 without selected paths, native error details or input excerpts.
 
 | JSON field | Contract in schema version 1 |
@@ -317,11 +349,12 @@ remain separate future work.
 
 Export browser data using the application's recovery flow before a substantial application update. Update the checkout using your normal reviewed Git workflow, then rerun frozen dependency installation, setup, doctor and build. Setup never clears browser storage. Keep using the same browser profile and exact origin (scheme/host/port): changing from `localhost` to `127.0.0.1`, changing ports, or moving hosts creates a different browser storage origin.
 
-- Unsupported toolchain: use Node >=22.18.0 and `corepack pnpm` (10.28.0).
-- Missing dependencies: run `corepack pnpm install --frozen-lockfile`.
-- Missing config: run `corepack pnpm run setup`.
-- Invalid config: correct the reported non-secret field; setup deliberately preserves the file.
-- Port occupied: stop that process or run `corepack pnpm run configure --port 4181`.
+- Unsupported toolchain (`Node 20.x is unsupported`, or `This project needs the pinned pnpm 10.28.0`): use Node >=22.18.0 (`node --version` shows yours) and run commands as `corepack pnpm ...`. The message names the version it detected.
+- Missing dependencies (`Packages are not installed`, `The build tool (esbuild) is not installed`): run `corepack pnpm install --frozen-lockfile`.
+- Missing config (`Missing local configuration`): run `corepack pnpm run setup`. `configure` also needs setup first.
+- Invalid config: correct the reported non-secret field, or delete `.classrup/local.json` and run setup again; setup deliberately preserves an existing file. Setup that conflicts with saved settings says both the saved and the requested value and the `configure` command to use.
+- Port occupied (`Port 4173 on 127.0.0.1 is already in use`): stop that process (it may be another ClassRup window) or run `corepack pnpm run configure --port 4181`. `dev` checks the port before building.
+- `record`, `listing` or `search` reports `INFRASTRUCTURE_FAILURE`: in human mode the `Next step:` line says whether Node is too old or packages are not installed. The JSON message is unchanged.
 - Interrupted setup: rerunning completes initialization. Unused `.setup-*.tmp` files are not read as configuration.
 - Permission failure: use a writable user-owned checkout. Normal setup does not need root.
 - Missing build: run `corepack pnpm build`; compilation errors are blocking and propagate nonzero.

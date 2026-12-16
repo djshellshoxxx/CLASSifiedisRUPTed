@@ -6,7 +6,7 @@ export const archiveBackupCodec: BackupCodec = {
   ...backupCodec(archiveRecordRepo),
   async restoreData(input, principal) {
     const data = archiveRecordRepo.schema.parse(input);
-    if (data.ownerId !== principal) throw new Error('Backup archive belongs to another principal');
+    if (data.ownerId !== principal) throw new Error('Backup archive belongs to another principal. Nothing was restored or exported; check that you are using the vault that made this backup.');
     return data;
   },
 };

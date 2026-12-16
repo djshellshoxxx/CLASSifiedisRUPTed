@@ -20,17 +20,19 @@ The recorded screenshots predate the latest CDL palette update. Refresh them wit
 
 ## Run from a terminal
 
-Requires Node >=22.18.0 and the pinned pnpm 10.28.0. See the [CLI setup guide](docs/CLI_SETUP.md) for Windows, macOS and Linux prerequisites, configuration, troubleshooting and static hosting.
+You need Git and Node.js 22.18.0 or newer. Corepack, which comes with Node, selects the project's pinned pnpm 10.28.0 for you. See the [CLI setup guide](docs/CLI_SETUP.md) for Windows, macOS and Linux prerequisites, configuration, troubleshooting and static hosting.
 
 ```sh
 git clone https://github.com/djshellshoxxx/CLASSifiedisRUPTed.git
 cd CLASSifiedisRUPTed
-git switch main   # canonical branch; see the execution report for current qualification
-corepack pnpm install --frozen-lockfile
-corepack pnpm run setup --non-interactive
-corepack pnpm run doctor
-corepack pnpm dev
+git switch main                            # the main branch holds the current development alpha
+corepack pnpm install --frozen-lockfile    # install the exact packages the project pins
+corepack pnpm run setup --non-interactive  # save local settings in .classrup/local.json (safe to repeat)
+corepack pnpm run doctor                   # check that everything is ready
+corepack pnpm dev                          # build the app and start it on this computer
 ```
+
+`dev` prints an address (by default `http://127.0.0.1:4173/`). Open it in your browser, create a vault with a passphrase of at least 12 characters (keep it: there is no reset service), and stop the server with Ctrl+C. Each command ends with a "Next" line, and every failure says what went wrong and what to run next; `corepack pnpm run doctor` re-checks your setup at any time. `node tools/cli/classrup.mjs --help` lists every command, and `node tools/cli/classrup.mjs COMMAND --help` explains one. See [troubleshooting](docs/CLI_SETUP.md#updating-and-troubleshooting) for common problems such as a port that is already in use.
 
 Use `pnpm run setup` and `pnpm run doctor`: both bare names collide with pnpm's own built-in commands. Setup preserves settings and browser data. `pnpm run configure --port 4180` explicitly changes non-secret settings. `pnpm build` creates `dist/`; `pnpm preview` serves it locally. Production static hosting requires HTTPS. No mandatory Docker, database server, relay or paid service.
 

@@ -183,7 +183,8 @@ test('malformed JSON, invalid UTF-8, empty input and private input errors are re
   const result = run(['verify', '--file', await file(root, `{"${secret}":broken}`)], root);
   assert.equal(result.status, 2);
   assert.equal(result.stdout, '');
-  assert.equal(result.stderr, 'ClassRup: INVALID_JSON: Input must contain one valid UTF-8 JSON record.\n');
+  assert.equal(result.stderr, 'ClassRup: INVALID_JSON: Input must contain one valid UTF-8 JSON record.\n'
+    + 'Next step: Check that this is the signed file exported from ClassRup and that it was not edited or cut short.\n');
 });
 
 test('input size is bounded and overcomplex signed-domain JSON fails without disclosure', async t => {

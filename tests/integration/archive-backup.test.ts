@@ -37,7 +37,7 @@ describe('production archive backup codec', () => {
     const backup = await session.exportBackup(password);
     const indexedDB = new IDBFactory();
     const destination = await openVault({ name: 'invalid-archive', indexedDB, codecs: [archiveBackupCodec] });
-    await expect(destination.restoreBackup(backup, password)).rejects.toThrow('Backup archive belongs to another principal');
+    await expect(destination.restoreBackup(backup, password)).rejects.toThrow('Backup archive belongs to another principal. Nothing was restored or exported; check that you are using the vault that made this backup.');
     expect(await destination.isInitialized()).toBe(false);
     await destination.close(); await session.lock();
     const reopened = await openVault({ name: 'invalid-archive', indexedDB, codecs: [archiveBackupCodec] });

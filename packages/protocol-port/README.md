@@ -15,9 +15,9 @@ swaps from today's TypeScript (`packages/{federation,security}`) to the Rust SDK
 | `src/port.ts` | `ProtocolPort` interface + `PortResult`/`PortError`. Imports nothing from impl packages. |
 | `src/errors.ts` | `PortErrorCode`, `LEGACY_CODE_MAP`, `mapLegacyCode`, `CODE_DIVERGENCES`. |
 | `src/adapters/legacy-ts.ts` | `createLegacyTsPort()`, `TEMPORARY_ADAPTER` (the only adapter today). |
-| `src/conformance.ts` | `runConformance(port, corpus)`: 269 cases against the committed corpus, returns data, never throws. |
-| `src/differential.ts` | `diffPorts(a, b, corpus)` / `diffPortsReport`: identical inputs, compare outputs (272 comparisons). |
-| `src/mutants.ts` | `PORT_MUTANTS`: 21 deliberately broken ports; prove the suite bites. |
+| `src/conformance.ts` | `runConformance(port, corpus, options?)`: 269 cases against the committed corpus, returns data, never throws. `options.only` = case-name prefixes (mutation tests only; a gate passes no options). |
+| `src/differential.ts` | `diffPorts(a, b, corpus, options?)` / `diffPortsReport`: identical inputs, compare outputs (272 comparisons). `options.ops` / `options.only` narrow the set (harness tests only; a gate passes no options). |
+| `src/mutants.ts` | `PORT_MUTANTS`: 22 deliberately broken ports (7 `visibleToDiff:false`); prove the suite bites. Non-strict-verify mutants use the pure-JS textbook oracle, never the host engine. |
 | `src/vectors.ts`, `vectors-base.ts`, `vectors-forgery.ts`, `vectors-boundary.ts` | One vector source for conformance (asserts) and diff (compares). Forged-signature vectors, ext/size/did-syntax/impersonation pins. |
 | `src/unpinned.ts` | `UNPINNED_LEGACY_BEHAVIOURS`: legacy laxness that is deliberately NOT contract (data, not hidden). |
 | `src/corpus.ts` | `ConformanceCorpus` shape. Caller loads JSON (no fs here: ADR-0016 isomorphic core). |
@@ -104,25 +104,42 @@ SDK passes conformance; apps must emit RFC 3339 / `sha256-<43>` / safe integers.
 
 ## Forged-signature vectors (why the suite cannot false-pass a non-strict verifier)
 
-A verifier that falls back to the engine's non-strict Ed25519 (WebCrypto/OpenSSL: what the alpha envelope used before the P1 fix)
-accepts universal forgeries yet passes every honest-envelope case. `vectors-forgery.ts` adds, all expecting `PORT_SIGNATURE_INVALID`
-(cid correct and did decodable, so only the signature check can reject):
+A verifier that falls back to a non-strict Ed25519 (the engine's WebCrypto/OpenSSL verify is what the alpha envelope used before the P1 fix)
+accepts universal forgeries yet passes every honest-envelope case. **The reference for "non-strict" is the pure-JS textbook verifier in
+`src/oracles/ed25519-textbook.ts`, not the host engine**: engine behaviour differs by Node build (observed: Node 22.23.5 accepts the identity-key
+and small-order-R forgeries, Node 24.22.3 rejects them but still accepts the mixed-order key wire; both report OpenSSL 3.5.9), so no assertion consults it.
+`vectors-forgery.ts` adds, all expecting `PORT_SIGNATURE_INVALID` (cid correct and did decodable, so only the signature check can reject):
 
 | Case prefix | Shape |
 |---|---|
 | `tamper/small-order-key/<8 canonical>` | author = did of each of the 8 canonical small-order encodings, `sig = R(identity) \|\| S(0)`; a nonce is **ground** (deterministic) until `[k]A = identity` so a textbook verifier genuinely accepts |
 | `tamper/small-order-key/noncanonical-*` | identity with sign bit set; `y = p+1` alias |
 | `tamper/small-order-r/own-key-identity-r` | honest golden key, `R` = identity encoding, `S = k*a mod L` |
-| `tamper/mixed-order/{key,r}-pinned-wire` | pinned wires: `A = P + T8` (cofactorless engines accept); `R = rB + T8` (only cofactored verifiers accept) |
+| `tamper/mixed-order/{key,r}-pinned-wire` | pinned wires: `A = P + T8` (any cofactorless verifier accepts); `R = rB + T8` (only cofactored / ZIP-215 verifiers accept) |
 | `tamper/alpha-bound-control/*` | the two alpha-envelope shapes copied from `packages/federation/src/envelope.test.ts`; message-bound negative controls |
 
 The three message-independent alpha shapes (identity-class keys, `SIG_IDENTITY_R_ZERO_S`) are the same keys as the first rows;
-`vectors.test.ts` proves the copied constants equal the derived ones. Each vector is validated in `vectors.test.ts` by the oracles
-(textbook equation holds) **and** by `@classrup/security` strict verify (rejects). The corpus must carry
-`rfc8032.smallOrderPublicKeys` (the 8 keys, set-equal to the pinned list): a corpus without it fails `corpus/shape`, never skips.
-Mutants: `verify-nonstrict-engine` (raw `crypto.subtle` verify; 12 cases fail on Node 22/OpenSSL),
-`verify-accepts-identity-key-forgery` (engine-independent twin). The cofactored-only shape (`r-pinned-wire`) is pinned but no
-mutant accepts it (no cofactored verifier is available without point math).
+`vectors.test.ts` proves the copied constants equal the derived ones. Each vector is validated in `vectors.test.ts` by the textbook oracle
+(it ACCEPTS the forgery: cofactorless for all but `r-pinned-wire`, which only the cofactored equation accepts), by point math (small-order keys
+have exactly the recorded order; the pinned wires carry a torsion component), by `@classrup/security` strict verify (REJECTS) and by the port
+(`PORT_SIGNATURE_INVALID`). The corpus must carry `rfc8032.smallOrderPublicKeys` (the 8 keys, set-equal to the pinned list): a corpus without it
+fails `corpus/shape`, never skips.
+
+### Non-strict reference and mutants (engine-free)
+
+`src/oracles/ed25519-textbook.ts` is a BigInt/SHA-512 verifier of the RFC 8032 group equation with lenient point decoding and no torsion policy
+(S < L is kept: it is RFC-mandated). It is itself validated in `oracles.test.ts` against the RFC 8032 vectors, the strict production verifier
+on honest/tampered signatures, its own curve algebra (`[L]B = identity`, orders of the 8 small-order points) and the closed-form
+`identityForgeryHolds` predicate. Mutants built on it accept the same forgeries on EVERY Node build:
+
+| Mutant | Reference verifier | Accepts (so conformance must fail) |
+|---|---|---|
+| `verify-nonstrict-textbook` | cofactorless `[S]B == R + [k]A` | 10 `small-order-key/*`, `small-order-r/own-key-identity-r`, `mixed-order/key-pinned-wire` (12) |
+| `verify-nonstrict-cofactored` | ZIP-215 `[8][S]B == [8]R + [8][k]A` | the 12 above plus `mixed-order/r-pinned-wire` (13) |
+| `verify-accepts-identity-key-forgery` | none (byte compare, no point math) | only the canonical identity-key vector `small-order-key/01000000..00000000` |
+
+`oracles.test.ts` ends with ONE informational engine probe (`console.info`): which forged vectors this host's WebCrypto accepts, next to the
+textbook / cofactored / strict columns. It documents the Node build the suite ran on (visible with `vitest run --silent=false`); its only assertion is that the probe ran.
 
 ## Error codes and the legacy mapping
 
@@ -181,8 +198,9 @@ defines none: base64url comes from `@classrup/security` (`encodeBase64url`/`deco
 **deliberately independent** (so a bug in production code cannot hide in a shared copy) live in `src/oracles/`, each starting with
 `// independent test oracle: intentionally not shared with production code`: `stable-stringify.ts`, `did-key.ts`
 (`didKeyFromMulticodec`), `jcs-codepoint-order.ts` (the wrong-on-purpose key sort of a mutant), `ed25519.ts` (BigInt/SHA-512 forgery math),
-`engine-verify.ts` (raw `crypto.subtle` verify for the non-strict mutant). `src/layout.test.ts` guards this layout; oracles are
-validated against independent engines in `src/oracles.test.ts`.
+`ed25519-textbook.ts` (pure-JS non-strict verifier: the reference of the non-strict mutants and of the forgery vectors),
+`engine-verify.ts` (raw `crypto.subtle` verify, used ONLY by the informational engine probe, never for a verdict or a mutant).
+`src/layout.test.ts` guards this layout; oracles are validated against independent implementations in `src/oracles.test.ts`.
 
 ## Run conformance + diff
 
@@ -194,6 +212,8 @@ const corpus = { rfc8785: rd('rfc8785'), rfc8032: rd('rfc8032'), envelopeGolden:
 const report = await runConformance(createLegacyTsPort(), corpus);   // {results:[{name,ok,detail}], totals}
 const diffs  = await diffPorts(createLegacyTsPort(), sdkPort, corpus); // [] required
 ```
+`runConformance(port, corpus, { only: ['tamper/'] })` and `diffPorts(a, b, corpus, { ops: ['verifyEnvelope'], only: ['golden/'] })` run a slice; they exist
+so the mutation tests do not re-run the whole corpus per mutant. **A release gate must call them without options.**
 Case names are stable ids (`jcs/…`, `sha256/…`, `did/…`, `cid/…`, `rfc8032/…`, `sign/…`, `verify/…`, `tamper/…`, `golden/…`).
 `diffPorts` compares ok/err, error **code**, exact bytes/strings and the `VerifiedEnvelope` fields. Not `info()`, not messages, not `cause`; a throw is always a mismatch.
 Limit: output-only, so input-mutation and output-aliasing bugs are conformance-only (7 mutants are `visibleToDiff:false`).
@@ -203,8 +223,14 @@ Limit: output-only, so input-mutation and output-aliasing bugs are conformance-o
 1. Implement `ProtocolPort` (e.g. `src/adapters/rust-sdk.ts`) over WASM/bindings. Map SDK errors to `PortErrorCode` in one table; unknown -> `PORT_INTERNAL`. Set `info().sdkVersion` to the SDK semver. Copy the contract pins above, especially: strict verify rejects small-order **and mixed-order** keys/R, `signerIsAuthor`, `PORT_EXT_REJECTED` vs `PORT_INVALID_INPUT`, unknown draft keys refused, no input mutation, no output aliasing.
 2. `runConformance(sdkPort, corpus)` => `totals.failed === 0` (the corpus must include `rfc8032.smallOrderPublicKeys`).
 3. `diffPorts(createLegacyTsPort(), sdkPort, corpus)` => `[]`.
-4. Mutation check: wrap a known-good base with `PORT_MUTANTS[i].mutate(base)` (explicit delegation: class-based adapters work); suite must still fail each (detects a gutted suite).
+4. Mutation check: wrap a known-good base with `PORT_MUTANTS[i].mutate(base)` (explicit delegation: class-based adapters work); suite must still fail each (detects a gutted suite). `{ only: m.detectedBy }` is enough for a quick run: it executes exactly the cases the mutant must fail.
 5. Swap the port at the composition root; keep legacy for one release behind `diffPorts` in CI; then delete it.
+
+## Test cost
+
+`vitest run packages/protocol-port` is kept cheap on purpose (it shares CPU with perf-budget tests in CI): one full-corpus conformance run and one full
+self-diff per worker (module-level memo), mutants run their `detectedBy` prefixes plus a small smoke set (`only`), the textbook verifier memoises its
+pure verdicts, and the side-effect mutants are proven diff-invisible on the whole corpus once (all seven stacked) and per overridden operation.
 
 ## TEMPORARY adapter policy
 

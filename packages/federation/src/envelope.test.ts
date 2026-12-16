@@ -248,3 +248,35 @@ describe('ENGINE-CANARY (safe to delete when engine changes)', () => {
     expect(actual).toEqual(expected);
   });
 });
+
+describe('verified-signature memo cannot change a verdict (perf regression guard: re-verification of stored evidence)', () => {
+  const flipFirst = (sig: string) => `${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
+
+  it('repeat verification of the same envelope keeps succeeding and stays frozen', async () => {
+    for (let i = 0; i < 3; i++) expect(Object.isFrozen(await verifyEnvelope(GOLDEN, { now: NOW }))).toBe(true);
+  });
+
+  it('a memoised envelope does not vouch for a tampered signature with the same author and cid', async () => {
+    await verifyEnvelope(GOLDEN, { now: NOW });
+    await expect(verifyEnvelope({ ...GOLDEN, sig: flipFirst(GOLDEN.sig) }, { now: NOW })).rejects.toEqual(INVALID_SIGNATURE);
+  });
+
+  it('a memoised envelope does not vouch for changed content under the same cid and sig', async () => {
+    await verifyEnvelope(GOLDEN, { now: NOW });
+    await expect(verifyEnvelope({ ...GOLDEN, payload: { note: 'changed' } }, { now: NOW })).rejects.toEqual(new Error('CID mismatch'));
+  });
+
+  it('per-call policy still applies on a memo hit (type, author, validity window)', async () => {
+    await verifyEnvelope(GOLDEN, { now: NOW });
+    await expect(verifyEnvelope(GOLDEN, { now: NOW, expectedType: 'classrup.other/v1' })).rejects.toEqual(new Error('Wrong statement type'));
+    await expect(verifyEnvelope(GOLDEN, { now: NOW, expectedAuthor: didFromPublicKey(ed25519GetPublicKey(Uint8Array.from({ length: 32 }, (_, i) => 99 - i))) })).rejects.toEqual(new Error('Unauthorized author'));
+    await expect(verifyEnvelope(GOLDEN, { now: NOW + 10_000, maxAgeMs: 1 })).rejects.toEqual(new Error('Statement outside validity window'));
+  });
+
+  it('every pinned forgery is still rejected after the honest envelope for the same author is memoised', async () => {
+    await verifyEnvelope(GOLDEN, { now: NOW });
+    for (const [name, env] of Object.entries({ ...FORGERIES, mixed: MIXED_ORDER_R })) {
+      await expect(verifyEnvelope(env, { now: NOW }), name).rejects.toEqual(INVALID_SIGNATURE);
+    }
+  });
+});

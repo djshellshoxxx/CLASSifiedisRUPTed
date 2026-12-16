@@ -70,7 +70,7 @@ Licence and copyright holder (OD-01, blocks publication; crates are `publish = f
 ## 7. Next steps (for whoever continues)
 
 * N1 stricter `did:key` decode (small-order, torsion) in `classrupted-crypto`, with vectors and spec text (IR-010).
-* N2 decision and implementation for reserved top-level member names (`__proto__`).
+* N2 decision (OD-34) and implementation for reserved top-level member names (`__proto__`).
 * Triage the Phase 5 audit reports; rerun i686, s390x, wasi on the final tree; coverage, nextest, miri, quiet benchmarks.
 * First real CI run; consider the supply-chain and fuzz-smoke jobs (schedule/dispatch only).
 * A `wasm-bindgen`/napi binding crate (IR-007, IR-009) once OD-02/OD-06 are settled.

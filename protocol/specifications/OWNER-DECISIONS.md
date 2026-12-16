@@ -41,6 +41,7 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 | OD-31 | Signer-side strictness (Signature-Input bound, method token, ID-7 `createdAt`) | Bound at signing in SDK and TS together; today parity with TS | CRP-SIG-074/075, CRP-ENV-005, KD-58/61 |
 | OD-32 | TypeScript app fixes surfaced by the differential work (`__proto__` member, nonce eviction, float/depth quirks) | App team fixes in a separate change; spec and SDK already strict | KD-52/53/55/56/59, app security posture |
 | OD-33 | Rust-only SDK hardening choices (limit clamp, zero-seed refusal, parser executor isolation) | Keep as implemented; require host isolation for untrusted parsers | CRP-CYC-022, CRP-IP-004/005, 0.x API |
+| OD-34 | Reserved top-level member names (`__proto__`): ordinary signed member (spec/SDK) or rejected (app port) | Reserve the name: reject in spec, SDK and TS alike | CRP-ENV-010, CRP-SER-006, KD-56, IR-014 |
 
 ## OD-01 Licence, copyright holder, patent grant, brand
 
@@ -315,3 +316,11 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Recommended default.** Keep (a)-(d); document (e) (done) and add the typed adapter before any parser is integrated (OD-04).
 - **Blocks.** First publication of the matching and parser-api crates.
 - **Affects.** CRP-CYC-022, CRP-IP-004/005/006, OD-04.
+
+## OD-34 Reserved top-level member names
+
+- **Question.** A top-level envelope member named `__proto__` is an ordinary member in the specification and the SDK (CRP-SER-006, CRP-ENV-010: part of the cid and the signed bytes; an appended one gives `FEDERATION_CID_MISMATCH`). The TypeScript verifier drops it silently (KD-56), so it is unsigned and unrejected there. The application port (`docs/protocol/INTERFACE_REQUESTS.md` IR-014) pins `PORT_ENVELOPE_INVALID` for any own `__proto__`. Is the name ordinary or reserved?
+- **Options.** (A) Ordinary everywhere: fix TS to cover it (needs an own-property copy). (B) Reserved: reject at the top level in spec, SDK and TS (a signer-side and verifier-side rule; `payload` and `ext` members stay ordinary). (C) Keep the divergence: SDK ordinary, port rejecting.
+- **Recommended default.** B. Reserving the name removes a prototype-pollution-shaped trap for every language binding and matches the port; it costs one reserved member name and a spec change (Proposed) that touches CRP-ENV-010, CRP-SER-006 and the `proto-top-level-*` vectors.
+- **Blocks.** Closing KD-56 and IR-014; any interoperable claim for envelopes carrying unknown top-level members.
+- **Affects.** CR-PROTO-0003 CRP-ENV-010, CR-PROTO-0002 CRP-SER-006, `protocol/test-vectors/federation` (`proto-top-level-*`), HANDOFF next step N2.

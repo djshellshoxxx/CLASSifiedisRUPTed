@@ -1,13 +1,17 @@
 // Minor-unit money grammar conformance + differential tests (DIV-07, CTR-MNY-001:MNY-1, IR-003, T-06 in docs/protocol).
 // Four grammars for one wire field `amount`: kernel money() (78 digits), commerce parseMinor/money() (10^38-1), the PWA listing editor
-// (unbounded non-negative), discovery price filter (<= 1e12). Pins CURRENT behaviour; each row goes red when one side moves.
-// Evidence only; synthetic data.
+// (unbounded non-negative), discovery price filter (<= 1e12). Sibling copies of the same field are pinned in the last describe block:
+// mutiny proposal legs and the PWA matching worker (30 digits, non-negative) and governance cashLimit (a JS number, not a string).
+// Pins CURRENT behaviour; each row goes red when one side moves. Evidence only; synthetic data.
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { listingEditInput, type EditableListing } from '../../apps/pwa/src/listing-editor.ts';
+import { parseMatchingResponse } from '../../apps/pwa/src/matching-worker-protocol.ts';
 import { listingSchema } from '../../packages/bazaar/src/index.ts';
 import { money as kernelMoney, ok } from '../../packages/kernel/src/index.ts';
 import { money as commerceMoney, parseMinor, toWire } from '../../packages/commerce/src/index.ts';
+import { jurisdictions } from '../../packages/governance/src/index.ts';
+import { coordinationSchema } from '../../packages/mutiny/src/index.ts';
 import { MAX_PRICE_MINOR, validateFilter, type FilterPorts } from '../../packages/discovery/src/search/filter/index.ts';
 import { parseMoneyInput } from '../../packages/i18n/src/internationalization/currencies/index.ts';
 import { fuzz } from './support/protocol-impls.ts';
@@ -103,14 +107,24 @@ describe('DIV-07-money-grammar boundary table: one amount string through kernel,
     });
   }
 
-  it('DIV-07-money-grammar divergence index: amounts one grammar accepts and a stricter one rejects (kernel-valid but commerce overflow, editor-valid but kernel-invalid)', () => {
+  it('DIV-07-money-grammar divergence index (live): amounts one grammar accepts and a stricter one rejects (kernel-valid but commerce overflow, editor-valid but kernel-invalid)', () => {
+    // Recomputed by running every grammar on every row amount NOW, not filtered from the table cells: a silent fix on any side changes
+    // these lists even if nobody edits ROWS. The per-row tests above separately pin every cell.
+    const live = ROWS.map((r) => ({
+      amount: r.amount,
+      kernelAny: kernelAccepts(r.amount, 'any'),
+      kernelNonNeg: kernelAccepts(r.amount, 'nonNegative'),
+      commerce: commerceCode(r.amount),
+      editor: editor(r.amount),
+      discovery: discoveryMax(r.amount),
+    }));
     const shape = (amount: string): string => (amount.startsWith('-') ? `-${amount.length - 1}d` : `${amount.length}d`);
     // kernel accepts (<= 78 digits) but commerce overflows (> 38 digits): 10^38, 39x9, 77x9, 78x9, 10^77, then the negatives.
-    expect(ROWS.filter((r) => r.kernelAny && r.commerce === OVF).map((r) => shape(r.amount))).toEqual(['39d', '39d', '77d', '78d', '78d', '-39d', '-78d']);
+    expect(live.filter((r) => r.kernelAny && r.commerce === OVF).map((r) => shape(r.amount))).toEqual(['39d', '39d', '77d', '78d', '78d', '-39d', '-78d']);
     // editor accepts (non-negative, unbounded) but kernel nonNegative rejects (> 78 digits).
-    expect(ROWS.filter((r) => r.editor === 'ok' && !r.kernelNonNeg).map((r) => shape(r.amount))).toEqual(['79d', '100d']);
+    expect(live.filter((r) => r.editor === 'ok' && !r.kernelNonNeg).map((r) => shape(r.amount))).toEqual(['79d', '100d']);
     // discovery is the narrowest grammar: nothing it accepts is rejected by commerce.
-    expect(ROWS.filter((r) => r.discovery === 'ok' && r.commerce !== 'ok')).toEqual([]);
+    expect(live.filter((r) => r.discovery === 'ok' && r.commerce !== 'ok')).toEqual([]);
   });
 
   it('DIV-07-money-grammar maximum all-nines digit length accepted per grammar: discovery 12, commerce 38, kernel 78, editor unbounded (>= 100)', () => {
@@ -210,6 +224,25 @@ describe('CTR-MNY-001:MNY-1 Money = {amount: decimal-integer string of minor uni
   });
 });
 
+describe('CTR-MNY-001:MNY-1 commerce money() with a bigint input enforces the same symmetric 10^38-1 bound as the string path', () => {
+  const code = (amount: bigint | string): string => {
+    const r = commerceMoney(amount, 'USD');
+    return r.ok ? 'ok' : r.error.code;
+  };
+
+  it('CTR-MNY-001:MNY-1 bigint boundary: +/-(10^38 - 1) is ok, +/-10^38 is COMMERCE_MONEY_OVERFLOW (both signs, bigint and string agree)', () => {
+    expect(code(-(10n ** 38n))).toBe(OVF);
+    expect(code(-(10n ** 38n - 1n))).toBe('ok');
+    expect(code(10n ** 38n)).toBe(OVF);
+    expect(code(10n ** 38n - 1n)).toBe('ok');
+    expect(code(0n)).toBe('ok');
+    // The bigint path and the string path agree at every boundary value.
+    for (const v of [-(10n ** 38n), -(10n ** 38n - 1n), 10n ** 38n - 1n, 10n ** 38n, 0n]) expect(code(v), String(v)).toBe(code(v.toString()));
+    const kept = commerceMoney(-(10n ** 38n - 1n), 'USD');
+    expect(kept.ok && kept.value.amount).toBe(-(10n ** 38n - 1n));
+  });
+});
+
 describe('DIV-07-money-grammar properties (seed 20261216): the four grammars form a strictness chain on canonical non-negative decimals', () => {
   const canonicalNonNegative = fc.integer({ min: 1, max: 100 }).chain((len) =>
     fc.tuple(fc.integer({ min: 1, max: 9 }), fc.string({ unit: fc.constantFrom(...'0123456789'.split('')), minLength: len - 1, maxLength: len - 1 })).map(([d, rest]) => `${d}${rest}`),
@@ -266,5 +299,102 @@ describe('DIV-07-money-grammar properties (seed 20261216): the four grammars for
       }),
       fuzz(400),
     );
+  });
+});
+
+describe('DIV-07-money-grammar sibling copies of the minor-unit amount (T-06): mutiny proposal legs and the PWA matching worker (30 digits), governance cashLimit (a JS number)', () => {
+  // mutiny keeps a module-private `edge` leg schema inside the exported coordinationSchema (packages/mutiny trade_proposals/repository.ts);
+  // the PWA matching worker (apps/pwa matching-worker-protocol.ts) keeps its own copy inside the exported parseMatchingResponse. Both write
+  // valueMinor as /^(0|[1-9][0-9]{0,29})$/: non-negative decimal string of at most 30 digits, i.e. NARROWER than commerce (38 digits,
+  // signed) and kernel (78), and the same cap as i18n parseMoneyInput. governance cashLimit.amountMinor is not a string at all.
+  const leg = (valueMinor: unknown): Record<string, unknown> => ({
+    giverId: 'giver', receiverId: 'receiver', inventoryItemId: 'item', listingCid: 'listing', wantCid: 'want', valueMinor, currency: 'USD', distanceBucket: 0, wantCreatedAt: 0,
+  });
+  const mutinyLeg = coordinationSchema.shape.proposal.shape.snapshot.shape.legs.element;
+  const mutinyAccepts = (valueMinor: unknown): boolean => mutinyLeg.safeParse(leg(valueMinor)).success;
+  const pwaWorkerAccepts = (valueMinor: unknown): boolean => {
+    const digest = 'A'.repeat(43);
+    try {
+      parseMatchingResponse({
+        v: 1,
+        kind: 'result',
+        id: 1,
+        outcome: {
+          result: {
+            suggestions: [{ cycleKey: digest, legs: [leg(valueMinor), leg('1')], score: { participants: 2, imbalancePermille: 0, maxDistanceBucket: 0, oldestWantAgeDays: 0 } }],
+            inputHash: digest,
+            stats: { nodes: 2, edges: 2, expansions: 1, durationMs: 0, cyclesFound: 1, truncated: 'none' },
+          },
+          rejected: 0,
+          oldestProjectionAt: null,
+          trust: 'known-owners-only',
+        },
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const governanceAccepts = (amountMinor: unknown): boolean => jurisdictions.cashLimitSchema.safeParse({ amountMinor, currency: 'USD' }).success;
+
+  const GRAMMAR_30: readonly { readonly amount: string; readonly accepted: boolean; readonly why: string }[] = [
+    { amount: '0', accepted: true, why: 'zero' },
+    { amount: '1', accepted: true, why: 'one' },
+    { amount: nines(30), accepted: true, why: '30 nines = the cap' },
+    { amount: oneThenZeros(29), accepted: true, why: '10^29 (30 digits)' },
+    { amount: oneThenZeros(30), accepted: false, why: '10^30 (31 digits)' },
+    { amount: nines(31), accepted: false, why: '31 nines' },
+    { amount: nines(38), accepted: false, why: '38 nines: commerce accepts this amount, these two refuse it' },
+    { amount: '-1', accepted: false, why: 'negative: non-negative only (commerce and kernel any-sign accept -1)' },
+    { amount: '-0', accepted: false, why: 'negative zero' },
+    { amount: '00', accepted: false, why: 'leading zeros' },
+    { amount: '01', accepted: false, why: 'leading zero' },
+    { amount: '+1', accepted: false, why: 'plus sign' },
+    { amount: '1.0', accepted: false, why: 'decimal point' },
+    { amount: ' 1', accepted: false, why: 'leading space' },
+    { amount: '', accepted: false, why: 'empty string' },
+  ];
+
+  for (const row of GRAMMAR_30) {
+    it(`DIV-07-money-grammar mutiny leg and PWA worker valueMinor ${JSON.stringify(row.amount.length > 20 ? `<${row.amount.length} chars>` : row.amount)}: ${row.why} -> ${row.accepted ? 'accepted' : 'rejected'} by both (30-digit grammar)`, () => {
+      expect(mutinyAccepts(row.amount), 'mutiny coordination leg').toBe(row.accepted);
+      expect(pwaWorkerAccepts(row.amount), 'PWA matching worker outcome').toBe(row.accepted);
+    });
+  }
+
+  it('DIV-07-money-grammar mutiny leg and PWA worker reject every non-string valueMinor (number, bigint, null): strings only, like MNY-1', () => {
+    for (const bad of [1, 0, 1.5, 10n, null, undefined, ['1']]) {
+      expect(mutinyAccepts(bad), `mutiny ${String(bad)}`).toBe(false);
+      expect(pwaWorkerAccepts(bad), `pwa ${String(bad)}`).toBe(false);
+    }
+  });
+
+  it('DIV-07-money-grammar the two 30-digit copies sit between discovery (12 digits) and commerce (38): maximum all-nines length 30 each; commerce-valid 31..38 digit amounts are refused by both (i18n parseMoneyInput has the same 30 cap)', () => {
+    const maxLen = (accepts: (s: string) => boolean): number => {
+      let best = 0;
+      for (let n = 1; n <= 80; n++) if (accepts(nines(n))) best = n;
+      return best;
+    };
+    expect(maxLen(mutinyAccepts)).toBe(30);
+    expect(maxLen(pwaWorkerAccepts)).toBe(30);
+    expect(maxLen((x) => commerceCode(x) === 'ok')).toBe(38);
+    for (let n = 31; n <= 38; n++) {
+      expect(commerceCode(nines(n)), `commerce ${n} nines`).toBe('ok');
+      expect(mutinyAccepts(nines(n)) || pwaWorkerAccepts(nines(n)), `30-digit copies refuse ${n} nines`).toBe(false);
+    }
+  });
+
+  it('DIV-07-money-grammar governance cashLimit.amountMinor is a positive JS safe integer NUMBER (max 9007199254740991, 16 digits), not the MNY-1 decimal string: strings, bigint, zero, negatives and floats are refused', () => {
+    expect(governanceAccepts(1)).toBe(true);
+    expect(governanceAccepts(100)).toBe(true);
+    expect(governanceAccepts(Number.MAX_SAFE_INTEGER)).toBe(true);
+    expect(governanceAccepts(Number.MAX_SAFE_INTEGER + 1)).toBe(false);
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '100', '1', 100n, null, undefined]) {
+      expect(governanceAccepts(bad), `governance ${String(bad)}`).toBe(false);
+    }
+    // The wire-grammar values commerce, kernel and the 30-digit copies carry do not fit it: a >16 digit amount cannot even be expressed.
+    expect(governanceAccepts(Number(nines(17)))).toBe(false);
+    expect(jurisdictions.cashLimitSchema.safeParse({ amountMinor: 1, currency: 'usd' }).success).toBe(false);
+    expect(jurisdictions.cashLimitSchema.safeParse({ amountMinor: 1, currency: 'USD', extra: 1 }).success).toBe(false);
   });
 });

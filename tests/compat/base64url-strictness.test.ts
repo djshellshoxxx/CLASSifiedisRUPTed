@@ -3,20 +3,25 @@
 // vs the protocol-port verify path (sig field). Pins CURRENT behaviour; a row goes red when someone fixes one side.
 // Evidence only; synthetic data.
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { base64urlToBytes, bytesToBase64url, decodeText, encodeText } from '../../packages/kernel/src/storage/base64url.ts';
 import { decodeBase64url, didFromPublicKey, ed25519GetPublicKey, ed25519Sign, encodeBase64url } from '../../packages/security/src/index.ts';
-import { verifyEnvelope, verifyProtocolEnvelope, parseStrict } from '../../packages/federation/src/index.ts';
+import { parseStrict, signEnvelope, verifyEnvelope, verifyProtocolEnvelope } from '../../packages/federation/src/index.ts';
 import { unwrap } from '../../packages/kernel/src/index.ts';
-import { signEnvelope } from '../../packages/federation/src/index.ts';
 import { B64URL_ALPHABET, bytesToHex, describeThrown, fuzz, port } from './support/protocol-impls.ts';
 
 const hex = (b: Uint8Array | undefined): string => (b === undefined ? 'undefined' : bytesToHex(b));
+// The raw atob failure is a DOMException whose MESSAGE is engine wording ("The string to be decoded is not correctly encoded." on
+// V8/Node). Only its class and `name` are pinned: the outcome string below is `DOMException:InvalidCharacterError`, so a change of class
+// (e.g. a plain Error carrying the old text) or of name still turns a row red, while a reworded engine message does not.
+function describeOutcome(e: unknown): string {
+  return e instanceof DOMException ? `DOMException:${e.name}` : describeThrown(e);
+}
 function securityDecode(text: string, maxBytes?: number): string {
   try {
     return `bytes:${bytesToHex(maxBytes === undefined ? decodeBase64url(text) : decodeBase64url(text, maxBytes))}`;
   } catch (e) {
-    return `throw:${describeThrown(e)}`;
+    return `throw:${describeOutcome(e)}`;
   }
 }
 function kernelDecode(text: string): string {
@@ -31,7 +36,7 @@ interface Row {
   readonly note: string;
 }
 const BAD = 'throw:Error:Invalid base64url';
-const DOM = 'throw:DOMException:The string to be decoded is not correctly encoded.';
+const DOM = 'throw:DOMException:InvalidCharacterError';
 const ROWS: readonly Row[] = [
   { input: '', kernel: 'bytes:', security: 'bytes:', note: 'empty' },
   { input: 'AA', kernel: 'bytes:00', security: 'bytes:00', note: 'canonical 1 byte' },
@@ -64,19 +69,32 @@ describe('DIV-08-base64url-strictness: kernel base64urlToBytes vs security decod
     });
   }
 
-  it('DIV-08-base64url-strictness divergence index: rows where kernel accepts and security rejects (non-canonical aliases) are exactly the NON-CANONICAL rows', () => {
-    const names = ROWS.filter((r) => r.kernel.startsWith('bytes:') && r.security.startsWith('throw:')).map((r) => r.input);
+  it('DIV-08-base64url-strictness divergence index (live): inputs where kernel accepts and security rejects with the wrapper error (non-canonical aliases) are exactly the NON-CANONICAL rows', () => {
+    // Recomputed by running both decoders on every row input NOW, not filtered from the table cells: a silent fix on either side changes this list.
+    const names = ROWS.filter((r) => kernelDecode(r.input).startsWith('bytes:') && securityDecode(r.input) === BAD).map((r) => r.input);
     expect(names).toEqual(['AB', 'QR', '_x', 'AAB', '-_', 'A-']);
+    // ...and each of them is a table row that says so by name.
+    for (const r of ROWS.filter((x) => names.includes(x.input))) expect(r.note, r.input).toMatch(/^NON-CANONICAL/);
   });
 
-  it('DIV-08-base64url-strictness security maxBytes is enforced before allocation; kernel has no bound (unbounded decode of 1 MiB text)', () => {
+  it('DIV-08-base64url-strictness security maxBytes is enforced, and an over-long text is refused by the length gate before atob ever runs (atob spy); kernel has no bound (unbounded decode of 1 MiB text)', () => {
     expect(securityDecode('AAAA', 2)).toBe(BAD);
     expect(securityDecode('AAAA', 3)).toBe('bytes:000000');
-    // Length gate: ceil(maxBytes*4/3) characters, so a long string is refused without decoding it.
     expect(securityDecode('A'.repeat(1000), 10)).toBe(BAD);
     const long = 'A'.repeat(1024 * 1024);
     expect(base64urlToBytes(long)?.length).toBe(786_432);
     expect(securityDecode(long, 1024)).toBe(BAD);
+    // Length gate: more than ceil(maxBytes*4/3) characters is refused without decoding. Observable only through the decoder primitive.
+    const spy = vi.spyOn(globalThis, 'atob');
+    try {
+      expect(securityDecode('A'.repeat(1000), 10)).toBe(BAD);
+      expect(securityDecode(long, 1024)).toBe(BAD);
+      expect(spy, 'oversized text never reaches atob').not.toHaveBeenCalled();
+      expect(securityDecode('AAAA', 3)).toBe('bytes:000000'); // control: an in-bounds text does decode through the spy
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('DIV-08-base64url-strictness kernel decodeText accepts a non-canonical alias of a valid UTF-8 text token that security refuses', () => {
@@ -175,8 +193,10 @@ describe('DIV-08-base64url-strictness the signature field: protocol and port tre
       () => undefined,
       (e: unknown) => e,
     );
-    expect(describeThrown(thrown)).toBe(DOM.replace('throw:', ''));
+    // Class and name only: the message text is the engine's wording.
+    expect(thrown).toBeInstanceOf(DOMException);
     expect((thrown as DOMException).name).toBe('InvalidCharacterError');
+    expect(describeOutcome(thrown)).toBe(DOM.replace('throw:', ''));
     // A 64-byte decode of a wrong-length (still canonical) sig gets the legacy wrapper message instead.
     await expect(verifyEnvelope({ ...legacy, sig: encodeBase64url(new Uint8Array(63)) }, { now: Date.parse(input.createdAt) })).rejects.toThrowError(new Error('Invalid signature encoding'));
   });

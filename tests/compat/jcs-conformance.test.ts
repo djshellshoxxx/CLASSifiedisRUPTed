@@ -97,6 +97,11 @@ const strictRejects = (kernel: string, security: string, federation: string): Om
   port: NOT_CANONICAL,
 });
 const NOT_JSON = 'throw:Error:Not a JSON value';
+// V8 words a native stack overflow "Maximum call stack size exceeded"; other engines (and future V8 releases) word it differently.
+// Only the CLASS is pinned: any RangeError counts as the stack overflow, while a plain Error (a coded-style rejection) or a
+// differently classed throw still differs from the cell. Applied to every implementation's outcome, not just kernel's.
+const STACK_OVERFLOW = 'throw:RangeError:<engine-worded stack overflow>';
+const engineNeutral = (outcome: string): string => (outcome.startsWith('throw:RangeError:') ? STACK_OVERFLOW : outcome);
 const DEL = String.fromCharCode(0x7f);
 const U_E000 = String.fromCharCode(0xe000);
 const U_FFFF = String.fromCharCode(0xffff);
@@ -235,7 +240,7 @@ const EDGE_ROWS: readonly EdgeRow[] = [
   {
     name: 'NEW: cycle: kernel overflows the stack (RangeError), strict three give a coded-style rejection',
     value: () => cyclic,
-    ...strictRejects('throw:RangeError:Maximum call stack size exceeded', 'throw:Error:Cyclic JSON', 'throw:Error:Cyclic JSON'),
+    ...strictRejects(STACK_OVERFLOW, 'throw:Error:Cyclic JSON', 'throw:Error:Cyclic JSON'),
   },
   {
     name: OFF_BY_ONE_ARRAYS,
@@ -259,9 +264,9 @@ describe('DIV-04-canonical-json IR-005 edge table: exact outcome of kernel, secu
   for (const row of EDGE_ROWS) {
     it(`DIV-04-canonical-json edge: ${row.name}`, async () => {
       const got = canonicalOutcomes(row.value());
-      expect(got.kernel, 'kernel canonicalJson').toBe(row.kernel);
-      expect(got.security, 'security canonicalizeBytes').toBe(row.security);
-      expect(got.federation, 'federation strictCanonicalJson').toBe(row.federation);
+      expect(engineNeutral(got.kernel), 'kernel canonicalJson').toBe(row.kernel);
+      expect(engineNeutral(got.security), 'security canonicalizeBytes').toBe(row.security);
+      expect(engineNeutral(got.federation), 'federation strictCanonicalJson').toBe(row.federation);
       expect(await portCanonical(row.value()), 'protocol-port canonicalize').toBe(row.port);
     });
   }
@@ -269,16 +274,26 @@ describe('DIV-04-canonical-json IR-005 edge table: exact outcome of kernel, secu
   it('DIV-04-canonical-json 200000 levels of arrays: kernel overflows the stack, security/federation/port reject by depth limit (coded)', async () => {
     const deep = nestArrays(200_000);
     const got = canonicalOutcomes(deep);
-    expect(got.kernel).toBe('throw:RangeError:Maximum call stack size exceeded');
-    expect(got.security).toBe('throw:Error:JSON depth exceeded');
-    expect(got.federation).toBe('throw:Error:JSON complexity exceeded');
+    expect(engineNeutral(got.kernel)).toBe(STACK_OVERFLOW);
+    expect(engineNeutral(got.security)).toBe('throw:Error:JSON depth exceeded');
+    expect(engineNeutral(got.federation)).toBe('throw:Error:JSON complexity exceeded');
     expect(await portCanonical(deep)).toBe(NOT_CANONICAL);
   });
 
-  // The divergence index. Derived from the table, listed by name so a silent fix (or a new break) shows up as a diff.
+  // The divergence index. Recomputed from LIVE outcomes (every implementation is run on every row's value again here), NOT filtered from
+  // the table cells above: a silent fix or a new break changes these name lists even if nobody edits EDGE_ROWS. The per-row tests
+  // above separately pin every cell, so the lists below are what the implementations do right now.
   const accepted = (o: string): boolean => o.startsWith('value:');
-  it('DIV-04-canonical-json divergence index: rows where kernel accepts and security rejects (kernel domain is wider than IR-005 domain)', () => {
-    const names = EDGE_ROWS.filter((r) => accepted(r.kernel) && !accepted(r.security)).map((r) => r.name);
+  const liveRows = async (): Promise<{ name: string; kernel: string; security: string; federation: string; port: string }[]> =>
+    Promise.all(
+      EDGE_ROWS.map(async (r) => {
+        const o = canonicalOutcomes(r.value());
+        return { name: r.name, kernel: o.kernel, security: o.security, federation: o.federation, port: await portCanonical(r.value()) };
+      }),
+    );
+
+  it('DIV-04-canonical-json divergence index (live): rows where kernel accepts and security rejects (kernel domain is wider than IR-005 domain)', async () => {
+    const names = (await liveRows()).filter((r) => accepted(r.kernel) && !accepted(r.security)).map((r) => r.name);
     expect(names).toEqual([
       'undefined object member: kernel drops it',
       'undefined array element: kernel prints null',
@@ -301,19 +316,19 @@ describe('DIV-04-canonical-json IR-005 edge table: exact outcome of kernel, secu
     ]);
   });
 
-  it('DIV-04-canonical-json divergence index: rows where federation and security disagree on accept/reject (only the depth off-by-one)', () => {
-    const names = EDGE_ROWS.filter((r) => accepted(r.federation) !== accepted(r.security)).map((r) => r.name);
+  it('DIV-04-canonical-json divergence index (live): rows where federation and security disagree on accept/reject (only the depth off-by-one)', async () => {
+    const names = (await liveRows()).filter((r) => accepted(r.federation) !== accepted(r.security)).map((r) => r.name);
     expect(names).toEqual([OFF_BY_ONE_ARRAYS, OFF_BY_ONE_OBJECTS]);
   });
 
-  it('DIV-04-canonical-json divergence index: the port never disagrees with security on accept/reject (it wraps security canonicalizeBytes)', () => {
-    const names = EDGE_ROWS.filter((r) => accepted(r.port) !== accepted(r.security)).map((r) => r.name);
-    expect(names).toEqual([]);
-    for (const r of EDGE_ROWS) if (!accepted(r.port)) expect(r.port).toBe(NOT_CANONICAL);
+  it('DIV-04-canonical-json divergence index (live): the port never disagrees with security on accept/reject (it wraps security canonicalizeBytes)', async () => {
+    const rows = await liveRows();
+    expect(rows.filter((r) => accepted(r.port) !== accepted(r.security)).map((r) => r.name)).toEqual([]);
+    for (const r of rows) if (!accepted(r.port)) expect(r.port, r.name).toBe(NOT_CANONICAL);
   });
 
-  it('DIV-04-canonical-json divergence index: where kernel and security both accept, the bytes are identical', () => {
-    for (const r of EDGE_ROWS) {
+  it('DIV-04-canonical-json divergence index (live): where kernel and security both accept, the bytes are identical', async () => {
+    for (const r of await liveRows()) {
       if (accepted(r.kernel) && accepted(r.security)) expect(r.kernel, r.name).toBe(r.security);
     }
   });
@@ -441,13 +456,47 @@ describe('DIV-04-canonical-json properties (seed 20261216): plain finite JSON ca
 });
 
 describe('DIV-04-canonical-json federation strictCanonicalJson adds size limits the others lack (named divergence)', () => {
-  it('DIV-04-canonical-json 50001-element array: federation rejects (maxNodes 50000), kernel and security accept the same bytes', async () => {
+  it('DIV-04-canonical-json 50001-element array: federation rejects, kernel and security accept the same bytes; federation words the size-limit hit as "Sparse or decorated array" (a MISLEADING message: the array is dense, the cause is the length > maxNodes pre-check)', async () => {
     const wide = Array.from({ length: 50_001 }, () => 1);
+    expect(Object.keys(wide)).toHaveLength(50_001); // dense: nothing sparse or decorated about it
     const o = canonicalOutcomes(wide);
-    expect(o.federation).toMatch(/^throw:Error:(Sparse or decorated array|JSON complexity exceeded)$/);
+    // Exact pin (was a loose either/or). If federation ever reports this as 'JSON complexity exceeded' (the honest wording) this row
+    // goes red on purpose: update the pin and tell the federation owner the misleading message is fixed.
+    expect(o.federation).toBe('throw:Error:Sparse or decorated array');
     expect(o.kernel.startsWith('value:[1,1,')).toBe(true);
     expect(o.security).toBe(o.kernel);
     expect(await portCanonical(wide)).toBe(o.security);
+  });
+
+  it('DIV-04-canonical-json 50001-key object: federation rejects with "JSON complexity exceeded" (the node counter, correctly worded this time), kernel and security accept the same bytes', async () => {
+    const wide: Record<string, number> = {};
+    for (let i = 0; i < 50_001; i++) wide[`k${i}`] = 1;
+    const o = canonicalOutcomes(wide);
+    expect(o.federation).toBe('throw:Error:JSON complexity exceeded');
+    expect(o.kernel.startsWith('value:{"k0":1,"k1":1,')).toBe(true);
+    expect(o.security).toBe(o.kernel);
+    expect(await portCanonical(wide)).toBe(o.security);
+  });
+
+  it('DIV-04-canonical-json federation node budget boundary: the container itself is a node, so 49999 members pass and 50000 members are "JSON complexity exceeded" (array and object)', () => {
+    const outcomeOf = (v: unknown): string => {
+      try {
+        strictCanonicalJson(v);
+        return 'accepted';
+      } catch (e) {
+        return `${(e as Error).constructor.name}:${(e as Error).message}`;
+      }
+    };
+    const arrayOf = (n: number): number[] => Array.from({ length: n }, () => 1);
+    const objectOf = (n: number): Record<string, number> => {
+      const o: Record<string, number> = {};
+      for (let i = 0; i < n; i++) o[`k${i}`] = 1;
+      return o;
+    };
+    expect(outcomeOf(arrayOf(49_999))).toBe('accepted');
+    expect(outcomeOf(arrayOf(50_000))).toBe('Error:JSON complexity exceeded');
+    expect(outcomeOf(objectOf(49_999))).toBe('accepted');
+    expect(outcomeOf(objectOf(50_000))).toBe('Error:JSON complexity exceeded');
   });
 
   it('DIV-04-canonical-json string of 1 MiB + 1 code units: federation rejects (Envelope too large), kernel, security and the port accept', async () => {

@@ -39,14 +39,6 @@ export function describeThrown(e: unknown): string {
   return `non-error:${typeof e}`;
 }
 
-export async function asyncOutcome(fn: () => Promise<string>): Promise<string> {
-  try {
-    return `value:${await fn()}`;
-  } catch (e) {
-    return `throw:${describeThrown(e)}`;
-  }
-}
-
 /** The four canonicalizers under comparison. Each returns the canonical text or throws. */
 export const canonicalizers = {
   kernel: (v: unknown): string => canonicalJson(v),

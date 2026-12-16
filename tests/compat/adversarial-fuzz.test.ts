@@ -1,8 +1,15 @@
 // Adversarial / fuzz property tests (seed 20261216) over the protocol primitives: strict JSON parse, base64url decode, did:key decode,
-// Ed25519 verify, envelope verify (legacy, protocol, port) and security verify. Contracts under test (CTR-ERR-001 ERR-3, IR-007):
+// Ed25519 verify, envelope verify (legacy, protocol, port) and security verify.
+// CHARACTERIZATION, non-normative: this file pins what the code does TODAY under hostile input. It is NOT a statement of the target
+// contract. CTR-ERR-001 ERR-3 / IR-007 want protocol failures returned as Result values and throws kept for programmer errors; the
+// legacy envelope path (T-02), the security primitives and the strict JSON parser still THROW plain Errors with free-text messages,
+// so the closed-set allowlists below bless throwing as a snapshot of reality, not as the end state. When IR-004 / IR-007 land the
+// allowlisted throws are meant to be replaced by coded-value assertions. What IS asserted, for every path:
 //   1. hostile input never produces an uncontrolled failure: only the closed set of known rejections (plain Error with a known message,
 //      or a coded value on the port/protocol path), never RangeError, TypeError, non-Error throws, PORT_INTERNAL;
 //   2. hostile input is never accepted: whatever is accepted must be exactly what an honest parser would accept.
+// Tests that exercise a path which already returns plain booleans / coded values (Ed25519 verify, protocol, port, security verify)
+// cite CTR-FED-001:FED-2; tests whose allowlist blesses throws cite T-02 / T-12 / DIV-xx instead and say so in the title.
 // A closed-set allowlist going stale is a deliberate failure: it forces the owner to look at the new message.
 // Evidence only; synthetic data; no network, no clock (fixed `now`).
 import fc from 'fast-check';
@@ -174,19 +181,66 @@ describe('DIV-12-strict-json-parse fuzz: security parseStrictJson never fails un
     expect(({} as Record<string, unknown>)['x']).toBeUndefined();
   });
 
-  it('DIV-12-strict-json-parse nesting bound: 32 levels parse, 33 and 200000 levels are a coded depth rejection (never a stack overflow)', () => {
-    expect(strictParse(`${'['.repeat(32)}${']'.repeat(32)}`).ok).toBe(true);
-    for (const depth of [33, 200_000]) {
-      const r = strictParse(`${'['.repeat(depth)}${']'.repeat(depth)}`);
-      expect(r.ok).toBe(false);
-      if (!r.ok) {
-        expect(r.error).toBeInstanceOf(Error);
-        expect((r.error as Error).message).toBe('JSON depth exceeded');
-        expect((r.error as Error).constructor).toBe(Error);
+  it('DIV-12-strict-json-parse nesting bound: 32 levels parse, 33 and 200000 levels are exactly Error("JSON depth exceeded") (a plain Error, never a RangeError stack overflow), for arrays AND for objects', () => {
+    const shapes = {
+      arrays: (levels: number): string => `${'['.repeat(levels)}${']'.repeat(levels)}`,
+      objects: (levels: number): string => `${'{"a":'.repeat(levels)}1${'}'.repeat(levels)}`,
+    };
+    for (const [shape, text] of Object.entries(shapes)) {
+      const ok = strictParse(text(32));
+      expect(ok.ok, `${shape} 32 levels parse`).toBe(true);
+      if (ok.ok) expect(JSON.stringify(ok.value), `${shape} 32 levels: same value as JSON.parse`).toBe(JSON.stringify(JSON.parse(text(32))));
+      for (const depth of [33, 200_000]) {
+        const r = strictParse(text(depth));
+        expect(r.ok, `${shape} ${depth} levels rejected`).toBe(false);
+        if (!r.ok) {
+          expect(r.error, `${shape} ${depth}`).toBeInstanceOf(Error);
+          expect((r.error as Error).message, `${shape} ${depth}`).toBe('JSON depth exceeded');
+          expect((r.error as Error).constructor, `${shape} ${depth}: plain Error, not RangeError`).toBe(Error);
+        }
       }
     }
-    const objects = strictParse(`${'{"a":'.repeat(200_000)}1${'}'.repeat(200_000)}`);
-    expect(objects.ok).toBe(false);
+  });
+
+  // T-12 / DIV-12 on the RAW-TEXT entry. The legacy envelope path has no text entry: verifyEnvelope(input: unknown) takes whatever the
+  // caller's JSON.parse produced, and JSON.parse keeps the LAST of a duplicated member. The protocol/port path parses text strictly.
+  // So the same bytes are a verified envelope on one path and a rejection on the other.
+  it('DIV-12-strict-json-parse duplicate-key envelope TEXT: the legacy path (JSON.parse then legacy verifyEnvelope) ACCEPTS the last-wins document; the port (strict parse) rejects the same shape with PORT_NOT_CANONICAL (T-12 divergence, pinned as-is)', async () => {
+    const legacyDraft = { type: 'classrup.test.fuzz/v1', createdAt: NOW_ISO, seq: 1, prev: null, payload: { n: 1 } };
+    const legacy = await signEnvelope(signer, legacyDraft);
+    const legacyText = JSON.stringify(legacy);
+    const protocolText = goodProtocolText;
+    // Each variant puts a decoy FIRST and the honest value LAST, so a last-wins parser sees the honest envelope.
+    const variants: { readonly name: string; readonly dup: (text: string) => string }[] = [
+      { name: 'top-level member', dup: (t) => t.replace('{', '{"seq":999,') },
+      { name: 'top-level member spelled with an escape ("s\\u0065q")', dup: (t) => t.replace('{', '{"s\\u0065q":999,') },
+      { name: 'nested payload member', dup: (t) => t.replace('"payload":{', '"payload":{"n":5,') },
+    ];
+    // Controls: the un-duplicated texts are honest on their own path (so a rejection below is caused by the duplicate, not by the format).
+    expect((await verifyEnvelope(JSON.parse(legacyText), { now: NOW })).cid).toBe(legacy.cid);
+    expect((await port.verifyEnvelope(protocolText)).ok).toBe(true);
+    for (const v of variants) {
+      const legacyDup = v.dup(legacyText);
+      expect(legacyDup, v.name).not.toBe(legacyText); // the variant really changed the text
+      expect(jsonParse(legacyDup).ok, `${v.name}: JSON.parse accepts the legacy text`).toBe(true);
+      const accepted = await verifyEnvelope(JSON.parse(legacyDup) as unknown, { now: NOW }).then(
+        (e) => e,
+        (e: unknown) => e,
+      );
+      expect(accepted instanceof Error ? describeThrown(accepted) : 'accepted', `legacy path, ${v.name}`).toBe('accepted');
+      expect((accepted as { cid: string }).cid, `legacy path, ${v.name}: the last-wins document is the honest one`).toBe(legacy.cid);
+
+      const protocolDup = v.dup(protocolText);
+      expect(protocolDup, v.name).not.toBe(protocolText);
+      expect(parseStrict(protocolDup).ok, `${v.name}: strict parse rejects the duplicate`).toBe(false);
+      const viaPort = await port.verifyEnvelope(protocolDup);
+      expect(viaPort.ok, `port, ${v.name}`).toBe(false);
+      if (!viaPort.ok) expect(viaPort.error.code, `port, ${v.name}`).toBe('PORT_NOT_CANONICAL');
+      // The port rejects the duplicate-key LEGACY text too (cid/format aside, the strict parse fails first): same code.
+      const legacyViaPort = await port.verifyEnvelope(legacyDup);
+      expect(legacyViaPort.ok, `port on legacy text, ${v.name}`).toBe(false);
+      if (!legacyViaPort.ok) expect(legacyViaPort.error.code, `port on legacy text, ${v.name}`).toBe('PORT_NOT_CANONICAL');
+    }
   });
 });
 
@@ -210,7 +264,9 @@ describe('DIV-08-base64url-strictness fuzz: decoders never crash and never accep
         } catch (e) {
           expect(e instanceof Error, describeThrown(e)).toBe(true);
           const msg = (e as Error).message;
-          expect(msg === 'Invalid base64url' || (e as Error).constructor.name === 'DOMException', `${describeThrown(e)} for ${JSON.stringify(text)}`).toBe(true);
+          // The wrapper message, or the raw engine DOMException by CLASS and name (its message text is engine wording, not pinned here).
+          const rawEngineError = e instanceof DOMException && e.name === 'InvalidCharacterError';
+          expect(msg === 'Invalid base64url' || rawEngineError, `${describeThrown(e)} for ${JSON.stringify(text)}`).toBe(true);
           return;
         }
         expect(encodeBase64url(decoded)).toBe(text); // accepted => canonical
@@ -242,8 +298,14 @@ describe('DIV-08-base64url-strictness fuzz: decoders never crash and never accep
 describe('DIV-06-did-key-decode fuzz: publicKeyFromDid and the port decoder never crash and never accept a non-canonical DID', () => {
   const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
   const KNOWN = /^(?:Unsupported DID|Unsupported DID codec|Noncanonical DID)$/;
+  // Non-canonical base58: leading '1' digits (each is a leading zero byte) in front of a VALID body decode to the same key bytes, so only the
+  // decoder's re-encode check can reject them. Two arms: random valid keys, and the fixed `did` with '1' inserted right after 'z'.
+  const leadingOnes = fc.tuple(fc.uint8Array({ minLength: 32, maxLength: 32 }), fc.integer({ min: 1, max: 3 })).map(([key, k]) => `did:key:z${'1'.repeat(k)}${didFromPublicKey(key).slice(9)}`);
+  const insertedOnes = fc.integer({ min: 1, max: 3 }).map((k) => `${did.slice(0, 9)}${'1'.repeat(k)}${did.slice(9)}`);
   const didArb = fc.oneof(
     fc.string({ unit: fc.constantFrom(...B58.split('')), minLength: 40, maxLength: 52 }).map((s) => `did:key:z${s}`),
+    leadingOnes,
+    insertedOnes,
     fc.string({ unit: 'binary', maxLength: 12 }).map((s) => `did:key:z${s}`),
     fc.string({ unit: 'binary', maxLength: 30 }),
     fc.tuple(fc.nat(), fc.constantFrom(...B58.split('')), fc.constantFrom('replace', 'insert', 'delete')).map(([at, ch, op]) => {
@@ -273,6 +335,24 @@ describe('DIV-06-did-key-decode fuzz: publicKeyFromDid and the port decoder neve
       }),
       fuzz(1500),
     );
+  });
+
+  it('DIV-06-did-key-decode property: leading-1 padding in front of a valid body is never accepted: "Noncanonical DID" while the padded text still fits the 48-char body limit, "Unsupported DID" beyond it; the port rejects both as PORT_DID_UNSUPPORTED', async () => {
+    let noncanonical = 0;
+    await fc.assert(
+      fc.asyncProperty(fc.uint8Array({ minLength: 32, maxLength: 32 }), fc.integer({ min: 1, max: 3 }), async (key, k) => {
+        const body = didFromPublicKey(key).slice(9);
+        const padded = `did:key:z${'1'.repeat(k)}${body}`;
+        const expected = body.length + k <= 48 ? 'Noncanonical DID' : 'Unsupported DID';
+        if (expected === 'Noncanonical DID') noncanonical++;
+        expect(() => publicKeyFromDid(padded), padded).toThrow(new Error(expected));
+        const viaPort = await port.didKeyDecode(padded);
+        expect(viaPort.ok, padded).toBe(false);
+        if (!viaPort.ok) expect(viaPort.error.code).toBe('PORT_DID_UNSUPPORTED');
+      }),
+      fuzz(150),
+    );
+    expect(noncanonical, 'the Noncanonical DID branch was actually exercised').toBeGreaterThan(0);
   });
 
   it('DIV-06-did-key-decode non-string input to the decoders is a controlled failure: security throws Unsupported DID, port returns PORT_DID_UNSUPPORTED or PORT_INVALID_INPUT', async () => {
@@ -481,16 +561,20 @@ const LEGACY_MESSAGES = new RegExp(
   ].join('|')})$`,
 );
 
-describe('CTR-FED-001:FED-2 legacy envelope verify fuzz: always rejects hostile input with a known Error message (one documented DOMException leak)', () => {
-  it('CTR-FED-001:FED-2 property: legacy verifyEnvelope on tampered / confused documents rejects with an allowlisted Error; the only non-Error-class leak is DOMException for sig length = 1 mod 4', async () => {
+describe('T-02 legacy envelope verify fuzz (characterization, non-normative: ERR-3 / IR-007 want coded values, the legacy path still THROWS): always rejects hostile input with a known Error message (one documented DOMException leak)', () => {
+  it('T-02 characterization (non-normative) property: legacy verifyEnvelope on tampered / confused documents throws an allowlisted Error; the only non-Error-class leak is a DOMException InvalidCharacterError for sig length = 1 mod 4', async () => {
     const legacy = await signEnvelope(signer, { type: 'classrup.test.fuzz/v1', createdAt: NOW_ISO, seq: 1, prev: null, payload: { n: 1 } });
-    const legacyArb = fc.tuple(fc.constantFrom(...FIELDS), confusedValue, fc.constantFrom('replace', 'delete', 'add-unknown')).map(([field, value, op]) => {
+    const confusedArb = fc.tuple(fc.constantFrom(...FIELDS), confusedValue, fc.constantFrom('replace', 'delete', 'add-unknown')).map(([field, value, op]) => {
       const obj: Record<string, unknown> = { ...legacy };
       if (op === 'replace') obj[field] = value;
       else if (op === 'delete') delete obj[field];
       else obj[`zz${field}`] = value;
       return obj;
     });
+    // Bias toward a signature that is canonical base64url AND 64 bytes: those reach the actual Ed25519 check, whereas a confused `sig`
+    // value is almost always refused by the encoding / length gates before any verification happens.
+    const validLengthSigArb = fc.uint8Array({ minLength: 64, maxLength: 64 }).map((raw) => ({ ...legacy, sig: encodeBase64url(raw) }) as Record<string, unknown>);
+    const legacyArb = fc.oneof(confusedArb, validLengthSigArb);
     const control = await verifyEnvelope(legacy, { now: NOW });
     expect(control.cid).toBe(legacy.cid);
     await fc.assert(
@@ -506,14 +590,31 @@ describe('CTR-FED-001:FED-2 legacy envelope verify fuzz: always rejects hostile 
         }
         expect(outcome instanceof Error, describeThrown(outcome)).toBe(true);
         const e = outcome as Error;
-        const documented = e.constructor.name === 'DOMException' && e.message === 'The string to be decoded is not correctly encoded.';
+        // Engine-worded message text is deliberately NOT pinned: the leak is identified by class and name only.
+        const documented = e instanceof DOMException && e.name === 'InvalidCharacterError';
         expect(documented || (isPlainError(e) && LEGACY_MESSAGES.test(e.message)), `${describeThrown(e)}`).toBe(true);
       }),
       fuzz(500),
     );
   });
 
-  it('CTR-FED-001:FED-2 legacy verifyEnvelope on non-object input (strings, numbers, null, arrays, cyclic, bigint) always rejects with an Error', async () => {
+  it('T-02 characterization (non-normative): legacy verifyEnvelope on an honest envelope with exactly ONE flipped signature bit (still canonical base64url, still 64 bytes) throws exactly "Invalid signature"', async () => {
+    const legacy = await signEnvelope(signer, { type: 'classrup.test.fuzz/v1', createdAt: NOW_ISO, seq: 1, prev: null, payload: { n: 1 } });
+    expect((await verifyEnvelope(legacy, { now: NOW })).cid).toBe(legacy.cid); // control: the unflipped envelope verifies
+    const raw = decodeBase64url(legacy.sig, 64);
+    expect(raw).toHaveLength(64);
+    // One bit per byte (a different bit index each time, covering R, the low bytes of S and the S >= L top byte) = 64 positions.
+    for (let byte = 0; byte < 64; byte++) {
+      const flipped = raw.slice();
+      flipped[byte] = (flipped[byte] ?? 0) ^ (1 << ((byte * 3) % 8));
+      const sig = encodeBase64url(flipped);
+      expect(sig, `byte ${byte}: still 86 chars of canonical base64url`).toMatch(/^[A-Za-z0-9_-]{86}$/);
+      expect(decodeBase64url(sig, 64), `byte ${byte}: still decodes to 64 bytes`).toHaveLength(64);
+      await expect(verifyEnvelope({ ...legacy, sig }, { now: NOW }), `byte ${byte}`).rejects.toThrowError(new Error('Invalid signature'));
+    }
+  });
+
+  it('T-02 characterization (non-normative): legacy verifyEnvelope on non-object input (strings, numbers, null, arrays, cyclic, bigint) always rejects with an Error (throws; ERR-3 wants a value)', async () => {
     const cyclic: Record<string, unknown> = {};
     cyclic['self'] = cyclic;
     for (const bad of ['', 'x', 5, null, undefined, [], [1], cyclic, { a: 1n }, nestArrays(40), new Map(), Symbol('x')]) {

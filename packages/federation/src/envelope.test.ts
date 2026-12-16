@@ -2,7 +2,7 @@
 // Bug: verifyEnvelope used crypto.subtle.verify('Ed25519') => engine-dependent. Strict noble verifier
 // (@classrup/security ed25519VerifyStrict) is the protocol-path policy. Vectors below are synthetic,
 // pinned, generated offline (noble Point math) against the pre-fix signEnvelope/strictCanonicalJson.
-// Node 22 / OpenSSL 3.5 WebCrypto ACCEPTS every forged vector (see "engine canary" test).
+// Node 22 / OpenSSL 3.5 WebCrypto ACCEPTS every forged vector (see the ENGINE-CANARY block; the ONLY place engine behaviour is pinned).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ED25519_ORDER,
@@ -18,6 +18,8 @@ import {
 import { signEnvelope, strictCanonicalJson, verifyEnvelope } from './envelope.ts';
 
 const NOW = Date.parse('2026-11-09T12:00:00.000Z');
+// Exact pin: substring 'Invalid signature' would also match 'Invalid signature encoding' (malformed sig, rejected before the signature check).
+const INVALID_SIGNATURE = new Error('Invalid signature');
 const enc = new TextEncoder();
 
 const secretKey = Uint8Array.from({ length: 32 }, (_, i) => i);
@@ -126,7 +128,7 @@ describe('legacy envelope: honest behaviour preserved (wire format, cid, errors)
 
   it('error messages unchanged: Invalid signature / CID mismatch / Invalid envelope fields', async () => {
     const badSig = { ...GOLDEN, sig: encodeBase64url(Uint8Array.from({ length: 64 }, (_, i) => (i === 0 ? 1 : 0))) };
-    await expect(verifyEnvelope(badSig, { now: NOW })).rejects.toThrow('Invalid signature');
+    await expect(verifyEnvelope(badSig, { now: NOW })).rejects.toThrowError(INVALID_SIGNATURE);
     const badCid = { ...GOLDEN, payload: { note: 'tampered' } };
     await expect(verifyEnvelope(badCid, { now: NOW })).rejects.toThrow('CID mismatch');
     await expect(verifyEnvelope({ ...GOLDEN, extra: 1 }, { now: NOW })).rejects.toThrow('Invalid envelope fields');
@@ -136,7 +138,7 @@ describe('legacy envelope: honest behaviour preserved (wire format, cid, errors)
   it('flipped bit in honest sig rejected with Invalid signature', async () => {
     const raw = decodeBase64url(GOLDEN.sig, 64).slice();
     raw[40] = (raw[40] ?? 0) ^ 1;
-    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toThrow('Invalid signature');
+    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toThrowError(INVALID_SIGNATURE);
   });
 
   it('malleable S+L rejected (already rejected by engine and strict)', async () => {
@@ -145,7 +147,7 @@ describe('legacy envelope: honest behaviour preserved (wire format, cid, errors)
     for (let i = 31; i >= 0; i--) s = (s << 8n) | BigInt(raw[32 + i] ?? 0);
     let t = s + ED25519_ORDER;
     for (let i = 0; i < 32; i++) { raw[32 + i] = Number(t & 0xffn); t >>= 8n; }
-    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toThrow('Invalid signature');
+    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toThrowError(INVALID_SIGNATURE);
   });
 });
 
@@ -154,14 +156,9 @@ describe('legacy envelope: strict Ed25519 policy (P1, cross-engine)', () => {
     for (const [name, env] of Object.entries(FORGERIES)) expect(strictAccepts(env), name).toBe(false);
   });
 
-  it('engine canary (Node 22 / OpenSSL 3.5): WebCrypto Ed25519 ACCEPTS every forgery', async () => {
-    // Documents the divergence. If a future engine/OpenSSL turns strict this fails: then delete canary, keep rest.
-    for (const [name, env] of Object.entries(FORGERIES)) expect(await engineAccepts(env), name).toBe(true);
-  });
-
   for (const [name, env] of Object.entries(FORGERIES)) {
     it(`rejects forgery: ${name}`, async () => {
-      await expect(verifyEnvelope(env, { now: NOW })).rejects.toThrow('Invalid signature');
+      await expect(verifyEnvelope(env, { now: NOW })).rejects.toThrowError(INVALID_SIGNATURE);
     });
   }
 
@@ -169,23 +166,22 @@ describe('legacy envelope: strict Ed25519 policy (P1, cross-engine)', () => {
     vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
     const raw = decodeBase64url(GOLDEN.sig, 64).slice();
     raw[3] = (raw[3] ?? 0) ^ 0x55;
-    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toThrow('Invalid signature');
+    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toThrowError(INVALID_SIGNATURE);
   });
 
-  it('mixed-order R: real engine (cofactorless) rejects, strict rejects', async () => {
+  it('mixed-order R: strict rejects, verifyEnvelope rejects (engine independent)', async () => {
     expect(strictAccepts(MIXED_ORDER_R)).toBe(false);
-    expect(await engineAccepts(MIXED_ORDER_R)).toBe(false);
-    await expect(verifyEnvelope(MIXED_ORDER_R, { now: NOW })).rejects.toThrow('Invalid signature');
+    await expect(verifyEnvelope(MIXED_ORDER_R, { now: NOW })).rejects.toThrowError(INVALID_SIGNATURE);
   });
 
   it('engine independent: mixed-order R rejected even when a cofactored engine would accept (verify forced true)', async () => {
     vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
-    await expect(verifyEnvelope(MIXED_ORDER_R, { now: NOW })).rejects.toThrow('Invalid signature');
+    await expect(verifyEnvelope(MIXED_ORDER_R, { now: NOW })).rejects.toThrowError(INVALID_SIGNATURE);
   });
 
   it('engine independent: every forgery rejected even when engine verify forced true', async () => {
     vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
-    for (const [name, env] of Object.entries(FORGERIES)) await expect(verifyEnvelope(env, { now: NOW }), name).rejects.toThrow('Invalid signature');
+    for (const [name, env] of Object.entries(FORGERIES)) await expect(verifyEnvelope(env, { now: NOW }), name).rejects.toThrowError(INVALID_SIGNATURE);
   });
 
   it('honest verify still yields at the async engine signature check (callers race cancel/revoke there)', async () => {
@@ -195,11 +191,33 @@ describe('legacy envelope: strict Ed25519 policy (P1, cross-engine)', () => {
   });
 
   it('engine independent: engine without Ed25519 importKey (old WebKit) still verifies honest sig', async () => {
+    // Fresh key, never verified in this file. ed25519VerifyStrictAsync caches imported keys per subtle, and signEnvelope
+    // self-verifies, so the spy must be installed BEFORE signing: a cached key skips importKey and the test would pass
+    // without ever touching the fallback it names.
+    const freshSecret = Uint8Array.from({ length: 32 }, (_, i) => 200 + i);
+    const freshSigner: StatementSigner = { principal: didFromPublicKey(ed25519GetPublicKey(freshSecret)), sign: async (bytes) => ed25519Sign(bytes, freshSecret), lock() {} };
     const real = crypto.subtle.importKey.bind(crypto.subtle) as (...a: unknown[]) => Promise<CryptoKey>;
-    vi.spyOn(crypto.subtle, 'importKey').mockImplementation(((fmt: unknown, ...rest: unknown[]) => {
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey').mockImplementation(((fmt: unknown, ...rest: unknown[]) => {
       if (rest[1] === 'Ed25519' || (rest[1] as { name?: string } | undefined)?.name === 'Ed25519') return Promise.reject(new DOMException('unsupported', 'NotSupportedError'));
       return real(fmt, ...rest);
     }) as typeof crypto.subtle.importKey);
-    await expect(verifyEnvelope(GOLDEN, { now: NOW })).resolves.toBeTruthy();
+    const honest = await signEnvelope(freshSigner, input);
+    importSpy.mockClear();
+    await expect(verifyEnvelope(honest, { now: NOW, expectedAuthor: freshSigner.principal })).resolves.toBeTruthy();
+    expect(importSpy).toHaveBeenCalled();
+  });
+});
+
+// Engine behaviour is pinned HERE and nowhere else (tests/compat/protocol-divergence.test.ts no longer asserts it).
+// These do not test our code: they document that the platform WebCrypto is non-strict, which is why verifyEnvelope
+// must not trust it. A Node/OpenSSL/engine upgrade can turn them red with no regression in our code: then delete or
+// flip this block. Every rejection test above is engine independent and must stay.
+describe('ENGINE-CANARY (safe to delete when engine changes)', () => {
+  it('platform WebCrypto Ed25519 ACCEPTS every forgery vector (Node 22 / OpenSSL 3.5)', async () => {
+    for (const [name, env] of Object.entries(FORGERIES)) expect(await engineAccepts(env), name).toBe(true);
+  });
+
+  it('platform WebCrypto Ed25519 (cofactorless) rejects mixed-order R', async () => {
+    expect(await engineAccepts(MIXED_ORDER_R)).toBe(false);
   });
 });

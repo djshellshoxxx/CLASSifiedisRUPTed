@@ -458,10 +458,16 @@ const SYSTEM_GUIDANCE = Object.freeze({
 const UNKNOWN_SYSTEM_ERROR = 'A file or system operation failed. Run corepack pnpm run doctor to check your setup. For technical details, run the command again with CLASSRUP_DEBUG=1.';
 const SAFE_TOKEN = /^[A-Za-z0-9_]{1,40}$/;
 const PORT_CODES = ['EADDRINUSE', 'EADDRNOTAVAIL', 'EAFNOSUPPORT'];
+/** os.homedir() throws when HOME is unset and the account has no passwd entry (some containers); guidance must still print. */
+function homeFolder() {
+  try { return os.homedir(); } catch { return ''; }
+}
 function redact(text, root, home) {
   let result = String(text);
+  // A home folder that is empty or the file system root ('/', 'C:\\') would rewrite unrelated text, so it is never shortened.
+  const homePlaces = home && path.dirname(home) !== home ? [[home + path.sep, '~/'], [home, '~']] : [];
   // Node reports module failures as file:// URLs, which percent-encode unusual characters in the location.
-  const places = [...(root.length > 1 ? [[pathToFileURL(root + path.sep).href, '']] : []), [root + path.sep, ''], [root, '.'], [home + path.sep, '~/'], [home, '~']];
+  const places = [...(root.length > 1 ? [[pathToFileURL(root + path.sep).href, '']] : []), [root + path.sep, ''], [root, '.'], ...homePlaces];
   for (const [prefix, replacement] of places) if (prefix.length > 1) result = result.split(prefix).join(replacement);
   return plainText(result);
 }
@@ -485,7 +491,7 @@ function technicalDetails(error, plain, root, home) {
  * Turn any error into guidance without raw error codes, the checkout location or the home folder.
  * CLASSRUP_DEBUG=1 appends a sanitised technical line for every error; it is off by default.
  */
-export function explainError(error, { root = ROOT, home = os.homedir(), command, debug = process.env.CLASSRUP_DEBUG === '1' } = {}) {
+export function explainError(error, { root = ROOT, home = homeFolder(), command, debug = process.env.CLASSRUP_DEBUG === '1' } = {}) {
   const plain = explainWithoutDetails(error, { root, home, command });
   return debug && error instanceof Error ? plain + technicalDetails(error, plain, root, home) : plain;
 }
@@ -522,7 +528,7 @@ function infrastructureHint(error) {
 function reportInfrastructureFailure(json, name, message, error) {
   if (json) console.log(JSON.stringify({ schemaVersion: 1, command: name, ok: false, error: { code: 'INFRASTRUCTURE_FAILURE', message } }));
   else {
-    const details = process.env.CLASSRUP_DEBUG === '1' && error instanceof Error ? technicalDetails(error, '', ROOT, os.homedir()) : '';
+    const details = process.env.CLASSRUP_DEBUG === '1' && error instanceof Error ? technicalDetails(error, '', ROOT, homeFolder()) : '';
     console.error(`ClassRup: INFRASTRUCTURE_FAILURE: ${message}\nNext step: ${infrastructureHint(error)}${details}`);
   }
   process.exitCode = 3;

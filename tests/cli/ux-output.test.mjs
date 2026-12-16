@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import * as cli from '../../tools/cli/classrup.mjs';
 import { ROOT, checkout, env, freePort, installedCheckout, noLeak, occupied, run, runAsync, start } from './ux-support.mjs';
 
@@ -174,4 +175,31 @@ test('CLASSRUP_DEBUG=1 adds sanitised technical details to every kind of error, 
   assert.match(verbose.stderr, /Technical details \(CLASSRUP_DEBUG=1\): .*code=EEXIST.*syscall=mkdir/);
   assert.ok(!verbose.stderr.includes(selected.directory), verbose.stderr);
   assert.ok(!verbose.stderr.includes(os.homedir()) || os.homedir() === '/', verbose.stderr);
+});
+
+// Regression from the second review (W6r2-B1/B2): guidance must survive an account whose home folder cannot be resolved.
+test('an unresolvable home folder still gives one line of guidance, not a raw stack', async t => {
+  const selected = await checkout(t);
+  const preload = path.join(selected.directory, 'no-home.mjs');
+  await fs.writeFile(preload, "import os from 'node:os'; os.homedir = () => { throw new Error('uv_os_homedir returned ENOENT'); };\n");
+  for (const debug of [false, true]) {
+    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, selected.script, 'bogus-command'], {
+      cwd: selected.directory, env: { ...env, ...(debug ? { CLASSRUP_DEBUG: '1' } : {}) }, encoding: 'utf8', timeout: 60000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /^ClassRup: /, result.stderr);
+    assert.doesNotMatch(result.stderr, /uv_os_homedir|ERR_SYSTEM_ERROR|\n\s+at /, result.stderr);
+    noLeak(result.stderr, selected);
+  }
+});
+
+test('a home folder that is the file system root is never used to rewrite text', () => {
+  const root = path.join(os.tmpdir(), 'my checkout');
+  const error = Object.assign(new Error('could not reach http://127.0.0.1:4173//x from /var/lib/other'), { code: 'EACCES', syscall: 'open' });
+  for (const home of ['/', '']) {
+    const detailed = explainError(error, { root, home, debug: true });
+    assert.match(detailed, /http:\/\/127\.0\.0\.1:4173\/\/x from \/var\/lib\/other/, `home=${JSON.stringify(home)}: ${detailed}`);
+    assert.doesNotMatch(detailed, /~/, `home=${JSON.stringify(home)}: ${detailed}`);
+  }
 });

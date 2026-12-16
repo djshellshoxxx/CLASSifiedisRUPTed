@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { ED25519_ORDER, decodeBase64url, didFromPublicKey, ed25519GetPublicKey, ed25519Sign, ed25519VerifyStrict, encodeBase64url, publicKeyFromDid } from '@classrup/security';
 import { describe, expect, it } from 'vitest';
 import { hexToBytes } from './bytes.ts';
-import { createLegacyTsPort, type ConformanceCorpus } from './index.ts';
+import { createLegacyTsPort } from './index.ts';
+import type { ConformanceCorpus } from './testing.ts';
 import { didKeyFromMulticodec, ed25519DidFromKeyBytes } from './oracles/did-key.ts';
 import {
   ED25519_GROUP_ORDER,

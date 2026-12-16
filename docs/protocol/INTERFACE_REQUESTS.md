@@ -1,6 +1,6 @@
 # Interface requests to the protocol / SDK team
 
-Each request asks the protocol side for a decision or a change. Repo references were checked on 2026-12-16 (wave 1b). Labels: IMPLEMENTED (read or grepped here), PROPOSED (a resolution offered, not decided), UNVERIFIED (not checked here), OPEN (known gap, not fixed in this tree).
+Each request asks the protocol side for a decision or a change. Repo references were checked on 2026-12-16 (wave 1b); IR-012..IR-018 were added in wave 2 from the wave 2 reviews and carry their own labels. Labels: IMPLEMENTED (read or grepped here), PROPOSED (a resolution offered, not decided), UNVERIFIED (not checked here), OPEN (known gap, not fixed in this tree).
 
 Line references are tagged with the commit they were read at: `7cfcb9e` is the pre-fix `main` commit; `ca5ac47` is the current branch HEAD (it contains the strict-verify WIP commits `0758d5c`, `65a6fc2`, `ca5ac47`). Where only one commit is named, the line was read at that commit and matches the working tree.
 
@@ -20,7 +20,7 @@ Priorities: **P1** blocks SDK or protocol work or is security-relevant; **P2** c
 - **Affected app behaviour.** Any PWA path that calls `verifyEnvelope` (`apps/pwa/src/barter.ts`, `publication-backup.ts`, `barter-runtime.ts`, `blindmatch-candidates.ts`, `main.ts`, `retained-backup.ts`; grep, IMPLEMENTED) can accept a signature another path rejects, depending on the browser engine (pre-fix). Protocol-port pins strict behaviour: malleable `S+L` is `PORT_SIGNATURE_INVALID` (IMPLEMENTED: `packages/protocol-port/README.md` L80-83).
 - **Proposed resolution (PROPOSED).** Normative: RFC 8032 verify with malleability rejection (canonical `S < L`, reject small-order and mixed-order keys and `R`, reject non-canonical point encodings). The SDK and all TS paths use one pure implementation. WebCrypto is not used for verification. Add the RFC 8032 vector file (`tests/fixtures/federation/rfc8032.json`, IMPLEMENTED) plus malleability and small-order negatives to the vector corpus (IR-006).
 - **Open detail (UNVERIFIED).** The exact cofactor algorithm of `ed25519VerifyStrict` was not read. The doc comment at `primitives.ts:572-577` states the intended behaviour (cofactorless equation, rejects `S >= L`, small-order and mixed-order `A` and `R`); the body was not checked against it.
-- **Contract refs.** CTR-FED-001 FED-2; ADR-0016 §4 (signed statements). Compliance DIV-01 (matrix text still cites `envelope.ts:131` and is stale; see COORDINATION section 8).
+- **Contract refs.** CTR-FED-001 FED-2; ADR-0016 §4 (signed statements). Compliance DIV-01 (the matrix row cites `envelope.ts:136` and describes the fix; see COORDINATION section 8).
 - **Priority.** P1 (security-relevant).
 
 ## IR-002: One normative CID encoding (hex vs base64url) and a migration for existing records
@@ -65,7 +65,7 @@ Priorities: **P1** blocks SDK or protocol work or is security-relevant; **P2** c
   - IMPLEMENTED: `packages/security/src/cryptography/primitives.ts` `canonicalizeBytes` (L208) calls `jcs(value, options)` and can enforce `maxBytes`. Its domain checks (rejecting non-JSON, lone surrogates, accessors) are per the scout, UNVERIFIED line by line.
   - IMPLEMENTED: `packages/federation/src/envelope.ts` `strictCanonicalJson` (`:42`) rejects lone surrogates, non-finite numbers, symbol keys, accessors, cycles and depth above 32, then calls kernel `canonicalJson`.
 - **Affected app behaviour.** Bytes that differ between canonicalizers break CID and signature checks. Byte-identical output is only guaranteed for plain JSON with finite numbers.
-- **Proposed resolution (PROPOSED).** Define the normative JSON domain: no `undefined` members, no `bigint`, no `toJSON` hook (values are plain JSON), no lone surrogates, finite numbers only, no duplicate keys. Number serialization per RFC 8785 section 3.2.2.3. Every adapter must reject out-of-domain input with the same code (`PORT_NOT_CANONICAL`). Add the edge cases as corpus cases (IR-006).
+- **Proposed resolution (PROPOSED).** Define the normative JSON domain: no `undefined` members, no `bigint`, no `toJSON` hook (values are plain JSON), no lone surrogates, finite numbers only, no duplicate keys. Number serialization per RFC 8785 section 3.2.2.3. Every adapter must reject out-of-domain input with the same code: `PORT_CANONICALIZATION_FAILED` for an in-memory value outside the JSON domain, `PORT_NOT_CANONICAL` for wire text that is not strict JSON (the port splits the two; see `PORT_ERROR_MEANING` in `errors.ts`). Add the edge cases as corpus cases (IR-006).
 - **Contract refs.** CTR-FED-001 (JCS); ID-3 / FED-7. Compliance DIV-04.
 - **Priority.** P2.
 
@@ -85,7 +85,7 @@ Priorities: **P1** blocks SDK or protocol work or is security-relevant; **P2** c
 ## IR-007: SDK binding surface: async, Result-style, typed errors, no throws for protocol failures
 
 - **Need.** Stable function shapes for every binding.
-- **Current state.** IMPLEMENTED in `packages/protocol-port/src/port.ts`: every method is `async`; protocol failures are values (`PortResult<T> = {ok:true,value} | {ok:false,error:{code,message,cause?}}`); a rejected promise means an adapter defect. `PortErrorCode` is a closed union defined in `packages/protocol-port/src/errors.ts:5-14` (`PORT_ERROR_CODES`): `PORT_SIGNATURE_INVALID`, `PORT_NOT_CANONICAL`, `PORT_CID_MISMATCH`, `PORT_UNSUPPORTED_VERSION`, `PORT_DID_UNSUPPORTED`, `PORT_EXT_REJECTED`, `PORT_INVALID_INPUT`, `PORT_INTERNAL`. (`PORT_EXT_REJECTED` was missing from earlier drafts of this list.)
+- **Current state.** IMPLEMENTED in `packages/protocol-port/src/port.ts`: every method is `async`; protocol failures are values (`PortResult<T> = {ok:true,value} | {ok:false,error:{code,message,cause?}}`); a rejected promise means an adapter defect. `PortErrorCode` is a closed union defined in `packages/protocol-port/src/errors.ts` (`PORT_ERROR_CODES`, 11 codes, each with a one-line meaning in `PORT_ERROR_MEANING`): `PORT_SIGNATURE_INVALID`, `PORT_NOT_CANONICAL`, `PORT_CANONICALIZATION_FAILED`, `PORT_ENVELOPE_INVALID`, `PORT_LIMIT_EXCEEDED`, `PORT_CID_MISMATCH`, `PORT_UNSUPPORTED_VERSION`, `PORT_DID_UNSUPPORTED`, `PORT_EXT_REJECTED`, `PORT_INVALID_INPUT`, `PORT_INTERNAL`. The list changes with the code: `errors.test.ts` pins that every code has a meaning row, so read the file, not this paragraph, for the current set.
 - **Why values, not throws.** The canonicalizer in `packages/security` throws on non-JSON input. A Rust/WASM binding that traps becomes an exception with no recoverable code. A value channel keeps the error code recoverable.
 - **Proposed resolution (PROPOSED).** The SDK exposes: async functions; `Result`-style return for every protocol failure; a closed error-code enum generated from one source; no panics or traps reachable from valid or invalid input (fuzz gate). The binding layer must not require callers to `free()` objects for ordinary calls (wasm-bindgen structs need manual `free`, see SDK_INTEGRATION.md).
 - **Contract refs.** CTR-ERR-001 ERR-3 (domain functions return `Result`; throw is for programmer errors). CTR-SCH-001 (schema).
@@ -129,4 +129,70 @@ These come from the scout's `contracts.rules`, status `not_implemented`. Grep fo
 - **Affected app behaviour.** Any code in the same process that assigns a member (a test, a mock, or a bug) changes what `verifyProtocolEnvelope` does for every caller. A stub that returns `true` would make the protocol path accept forgeries, and the conformance suite would not catch it unless it runs in a separate process. No per-call injection exists, so a test hook and production code share the same object.
 - **Proposed resolution (PROPOSED).** (1) `Object.freeze` the object in production. (2) Give tests an explicit options parameter (per-call or per-instance) instead of mutating the global. (3) Add a test asserting the members are non-writable and that verify uses the strict functions. Priority P2, raised to P1 if any non-test code path can assign to the object.
 - **Contract refs.** None checked against CTR text in this pass (UNVERIFIED for any CTR clause). Related: IR-001, IR-010.
+- **Priority.** P2.
+
+## IR-012: `ed25519VerifyStrictAsync` alone is not engine independent for a mixed-order R
+
+- **Need.** The async strict verifier must give the same verdict on every JS engine, as the sync one does.
+  - IMPLEMENTED (read): `packages/security/src/cryptography/primitives.ts:616` `ed25519VerifyStrictAsync` rejects a non-canonical S (`:628`), a non-canonical or small-order R (`:630`) and a non-canonical, small-order or non-torsion-free key through `getValidatedPublicKeyEntry` (`:633`, defined `:528-551`). It then hands the verdict to WebCrypto (`importKey` `:646`, `verify` `:653`). A mixed-order R (R with a torsion component that is not small order) passes every precheck, so an engine that checks the cofactored equation can accept what the sync strict verifier (`:599` and the cofactorless equation) rejects.
+  - UNVERIFIED by G1 (reviewer scratch run): with an honest prime-order key and R = rB + T8, Node 22 returned false; with `crypto.subtle.verify` forced true to simulate a cofactored engine, `ed25519VerifyStrict` returned false and `ed25519VerifyStrictAsync` returned true.
+  - Callers that use the async verifier alone: `packages/federation/src/protocol/signatures/envelope.ts:644`, `packages/federation/src/protocol/signatures/http-sig.ts:542`, `packages/security/src/cryptography/signatures/envelope.ts:804`. The legacy `packages/federation/src/envelope.ts:136` also requires the sync result, for this reason.
+- **Affected app behaviour.** Signature uniqueness and malleability across engines. Impact is low: forging needs the signer's own secret, because k depends on R.
+- **Proposed resolution (PROPOSED).** In `ed25519VerifyStrictAsync`, return false unless `ed25519VerifyStrict(sig, msg, pub)` is true, then consult the engine (this also removes the double validation of the key). Add a mixed-order-R vector to the corpus (IR-006). Owner: security team (PR #203 area: do not edit `packages/security/**` while #203 is open). Related: IR-001, IR-010; matrix DIV-01. Cost note (measured in this repo): running the pure-JS strict leg on every call roughly doubled `verifyEnvelope` re-verification time (`tests/integration/mutiny-persistence.test.ts` 26 s -> 57-60 s, over its 60 s timeout) and the protocol-path T12 budget (p50 <= 2 ms) is already tight, so the owner should pair this change with a verified-signature memo (federation's `verifyEnvelope` keeps one keyed by author, cid and signature) or a cheaper torsion test for R.
+- **Contract refs.** CTR-FED-001 FED-2.
+- **Priority.** P2.
+
+## IR-013: Commerce currency snapshot verifies with raw WebCrypto
+
+- **Need.** `packages/commerce/src/valuation/currency/snapshot.ts:67-69` calls `crypto.subtle.importKey('raw', publicKeyFromDid(trustedSignerDid), 'Ed25519', ...)` and `crypto.subtle.verify('Ed25519', ...)` directly (IMPLEMENTED, read). This is the only production raw-WebCrypto Ed25519 verify left (reviewer grep; the other hits are tests and the intentional oracle `packages/protocol-port/src/oracles/engine-verify.ts`). Its verdict depends on the engine for small-order, non-canonical and malleable inputs.
+- **Affected app behaviour.** The trusted signer is the pinned `trustedSignerDid` from release config, so exposure is limited to a bad release key or signature malleability. On an engine without raw Ed25519 import it fails closed (`PRECONDITION_FAILED`).
+- **Proposed resolution (PROPOSED).** Replace the two calls with the sync `ed25519VerifyStrict(decodeBase64url(envelope.signature, 64), bytes, publicKeyFromDid(trustedSignerDid))` from `@classrup/security`, and remove the `packages/commerce/src/valuation/currency/snapshot.ts` entry from `planning/compliance/baselines/dup-protocol.json` in the same change (the gate fails on a vanished entry). Owner: the PR #205 owner (`packages/commerce/**`; do not edit while #205 is open). Related: IR-001, IR-012; matrix DIV-01.
+- **Contract refs.** CTR-FED-001 FED-2 (policy), compliance DIV-01.
+- **Priority.** P2.
+
+## IR-014: `prepareProtocolVerification` accepts an unsigned top-level `__proto__` member
+
+- **Need.** `packages/federation/src/protocol/signatures/envelope.ts:533` copies members with `unsignedBody[k] = envObj[k]`. For the key `__proto__` that hits the prototype setter, so the member is not an own property of `unsignedBody` and is left out of the canonical bytes that are hashed and verified (IMPLEMENTED, read). `cidOf` builds its body with `defineProperty` and disagrees with verify on the same object.
+  - UNVERIFIED by G1 (reviewer scratch run): the golden `rootSigned` wire with `,"__proto__":<v>` appended verified `ok` with the same cid and signature for `v` in `"x"`, `1`, `null`, `true`; object and array values gave `PORT_NOT_CANONICAL`. The conformance corpus now has `__proto__` vectors (`tamper/proto-member-unsigned/*`, `sign/reject/proto-member`, `cid/reject/proto-member`). The legacy adapter rejects an own `__proto__` member before calling federation (own-property check on the snapshot), so it passes them; the federation-side defect below is still open.
+- **Affected app behaviour.** A member the signer never signed is accepted next to a valid signature. This breaks CTR-FED-001 FED-7 (the cid covers the whole envelope) and the port README pin that unknown members are accepted only when the cid and signature cover them. A Rust verifier would reject it, so `diffPorts` would diverge against an SDK without the adapter's pre-check.
+- **Proposed resolution (PROPOSED).** Build `unsignedBody` with `Object.defineProperty(unsignedBody, k, { value, enumerable: true, writable: true, configurable: true })` as `cidOf` does, or with `Object.create(null)`. The port pins the verdict for an own `__proto__` member as `PORT_ENVELOPE_INVALID` (a reserved, unknown envelope member is a structure error, decided once here and in the port README; an SDK must return the same code or conformance fails). Federation should reject it with its own envelope-shape error so the adapter pre-check becomes redundant; the vectors `tamper/proto-member-unsigned/*` already exist in the port corpus. Owner: federation, PR #200 area (`packages/federation/src/protocol/**`: do not edit while #200 is open).
+- **Contract refs.** CTR-FED-001 FED-2, FED-7.
+- **Priority.** P1 (a verify path accepts unsigned content).
+
+## IR-015: Protocol contract types and error codes must live in a package at layer 1 or below
+
+- **Need.** `packages/protocol-port/src/port.ts` and `errors.ts` are the pure contract (no implementation imports). They sit in `packages/protocol-port`, which depends on `@classrup/federation` and is layer 3 (`tools/deps/deps.mjs:14`). A package may import only strictly lower layers, so the layer-3 domain packages (mutiny, bazaar, services, auctions, rentals, blindmatch) cannot import the contract type. The package README tells them to copy `Pick<ProtocolPort, ...>`, which drifts when the contract changes at SDK arrival (reviewer finding; the layer table was read at `tools/deps/deps.mjs:9-16`).
+- **Affected app behaviour.** Domain code that needs a protocol operation cannot depend on the port type and either copies it or reaches into federation.
+- **Proposed resolution (PROPOSED, design decision).** Move `port.ts` and `errors.ts` to a contract package at layer 1 or below (or into kernel), keep adapters, conformance and mutants in `protocol-port`, and re-export the contract from `protocol-port` for app code. Needs a decision on the package name and layer, and a `tools/deps/deps.mjs` change. Owner: architecture (decision); G2 and the protocol-port owner implement after the decision.
+- **Contract refs.** SDK_INTEGRATION.md; ADR-0016 layering.
+- **Priority.** P2.
+
+## IR-016: `IdentityCryptoStage` still lists the unreachable `import-public-key`
+
+- **Need.** `packages/identity/src/identity.ts:11` keeps `'import-public-key'` in the exported union `IdentityCryptoStage` (IMPLEMENTED, read). Verification moved to the pure-JS strict verifier, so no code path raises that stage; the union is exported from `packages/identity/src/index.ts`.
+  - Reviewer finding (UNVERIFIED by G1): no consumer of the stage name exists in `apps/pwa`, `tools/cli`, `packages` or tests apart from `packages/vault/src/vault.ts:835` (`instanceof IdentityCryptoError`) and `tests/browser/identity-keygen.spec.ts:115` (`'generate-key'`). `'verify'` now wraps pure JS and no longer signals a browser primitive failure; a principal the engine cannot import used to raise `IdentityCryptoError` (no backoff) and now yields `Identity key mismatch`, which counts toward backoff. Reachable only for a corrupted stored principal.
+- **Proposed resolution (PROPOSED).** Drop `'import-public-key'` from the union and, optionally, call `ed25519VerifyStrict` directly without the `cryptoOperation('verify')` wrapper. Owner: identity.
+- **Contract refs.** None.
+- **Priority.** P3.
+
+## IR-017: Name the rule id in a test title for each `compliant` matrix row
+
+- **Need.** The matrix gate now requires a `compliant` row to cite a test file with a test or describe title that contains the rule id as a whole token (`FED-1` does not match `FED-10`). Two rows predate this and are listed in `LEGACY_UNTITLED` in `tools/contracts/matrix.mjs` with a reason: `CTR-FED-001:FED-2` (`packages/federation/src/protocol/signatures/signatures.test.ts`: titles carry `TEST-PS-085-09.Tnn` ids and no `FED-2`; `FED-10` appears only in one title and one comment) and `CTR-FLG-001:FLG-2` (`packages/platform/src/configuration/flags/flags.test.ts`: `FLG-2` appears only in comments, at `:453`, `:1275`, `:1838`).
+- **Proposed resolution (PROPOSED).** Federation and platform owners add the rule id to the title of the test that proves it (for example `it('FED-2 TEST-PS-085-09.T03 ...')`). The gate then reports the exemption as stale and the entry is removed from `LEGACY_UNTITLED` (the list only shrinks). Until then those two rows are accepted on a rule-id or cited-symbol match anywhere in the file, which is weaker than the title rule.
+- **Contract refs.** CTR-FED-001 FED-2; CTR-FLG-001 FLG-2.
+- **Priority.** P3.
+
+## IR-018: Required reviewers (CODEOWNERS) for the ratchet baselines and the gates
+
+- **Need.** `planning/compliance/baselines/*.json` and `tools/contracts/**` decide what the structural gates accept. There is no CODEOWNERS file in the repository (IMPLEMENTED: `find -iname CODEOWNERS` returns nothing). The PR-only prune-only step (`.github/workflows/protocol-compliance.yml`, `node tools/contracts/baseline-prune.mjs --baseline-base=...`) fails when a baseline gains an entry versus the base branch, but the checker ships in the same PR, so a PR can change both.
+- **Proposed resolution (OWNER DECISION).** Whether to add a CODEOWNERS entry for `planning/compliance/baselines/**`, `tools/contracts/**` and `.github/workflows/protocol-compliance.yml`, and who the owners are, is a repository owner decision. No owner is named here. If the workflow becomes a required check, remove its `paths:` filters (see its header comment).
+- **Contract refs.** None.
+- **Priority.** P2.
+
+## IR-019: Wire-level encodings the legacy adapter accepts and a strict SDK may reject
+
+- **Need.** Two inputs verify `ok` in the legacy adapter although they are alternative encodings of the same signed content, so one signed envelope has several accepted wire forms (found by the wave-1b/1c independent review; neither is pinned in the conformance corpus yet): (a) a byte array that starts with a UTF-8 BOM verifies `ok`, while the same text as a string is rejected with `PORT_NOT_CANONICAL`; (b) number lexemes `1.0` and `1e0` parse to the same value as `1` and verify `ok` with the same cid.
+- **Affected app behaviour.** A Rust SDK that rejects either form would diverge from the TS path without conformance noticing, and a relay could re-encode a signed envelope without invalidating it (non-malleability of the wire is not guaranteed).
+- **Proposed resolution (PROPOSED, needs a normative decision from the protocol team).** Either (1) reject BOM-prefixed bytes (decode with `ignoreBOM: true` semantics) and reject non-canonical number lexemes at parse, or (2) state that the wire form is not unique and that the cid/signature cover the canonical form only. Whichever is chosen, add both cases to the corpus (IR-006) so every adapter returns the same verdict. Do not pin either behaviour in the corpus before the decision.
+- **Contract refs.** CTR-FED-001 (JCS, cid), CTR-SCH-001. Compliance DIV-04.
 - **Priority.** P2.

@@ -57,22 +57,25 @@ export function buildBoundarySignVectors(corpus: ConformanceCorpus): SignVector[
   // createdAt / seq / prev strictness (see header)
   add('sign/accept/createdAt-offset', (d) => ({ ...d, createdAt: '2026-11-04T10:00:00+01:00' }), 'ok');
   add('sign/accept/createdAt-no-millis', (d) => ({ ...d, createdAt: '2026-11-04T10:00:00Z' }), 'ok');
-  add('sign/reject/createdAt-empty', (d) => ({ ...d, createdAt: '' }), 'PORT_NOT_CANONICAL');
-  add('sign/reject/createdAt-number', (d) => ({ ...d, createdAt: 1730714400000 }), 'PORT_NOT_CANONICAL');
+  add('sign/reject/createdAt-empty', (d) => ({ ...d, createdAt: '' }), 'PORT_ENVELOPE_INVALID');
+  add('sign/reject/createdAt-number', (d) => ({ ...d, createdAt: 1730714400000 }), 'PORT_ENVELOPE_INVALID');
   add('sign/accept/seq-max-safe', (d) => ({ ...d, seq: Number.MAX_SAFE_INTEGER }), 'ok');
-  add('sign/reject/seq-negative', (d) => ({ ...d, seq: -1 }), 'PORT_NOT_CANONICAL');
-  add('sign/reject/seq-string', (d) => ({ ...d, seq: '1' }), 'PORT_NOT_CANONICAL');
+  add('sign/reject/seq-negative', (d) => ({ ...d, seq: -1 }), 'PORT_ENVELOPE_INVALID');
+  add('sign/reject/seq-string', (d) => ({ ...d, seq: '1' }), 'PORT_ENVELOPE_INVALID');
   add('sign/accept/prev-cid', (d) => ({ ...d, seq: 2, prev: `sha256-${'B'.repeat(43)}` }), 'ok');
-  add('sign/reject/prev-object', (d) => ({ ...d, prev: {} }), 'PORT_NOT_CANONICAL');
-  add('sign/reject/prev-boolean', (d) => ({ ...d, prev: false }), 'PORT_NOT_CANONICAL');
+  // members are signed exactly as given (no trim, no normalisation); `cid`/`sig` are only special at the TOP level
+  add('sign/accept/type-with-spaces', (d) => ({ ...d, type: ' t ' }), 'ok');
+  add('sign/accept/payload-with-cid-sig-keys', (d) => ({ ...d, payload: { cid: 'x', sig: 'y', n: { cid: 1 } } }), 'ok');
+  add('sign/reject/prev-object', (d) => ({ ...d, prev: {} }), 'PORT_ENVELOPE_INVALID');
+  add('sign/reject/prev-boolean', (d) => ({ ...d, prev: false }), 'PORT_ENVELOPE_INVALID');
 
   // unknown top-level members: refused, never silently dropped from the signed bytes
-  add('sign/reject/unknown-top-level-key', (d) => ({ ...d, extra: 1 }), 'PORT_NOT_CANONICAL');
-  add('sign/reject/unknown-top-level-key-undefined', (d) => ({ ...d, note: undefined }), 'PORT_NOT_CANONICAL');
+  add('sign/reject/unknown-top-level-key', (d) => ({ ...d, extra: 1 }), 'PORT_ENVELOPE_INVALID');
+  add('sign/reject/unknown-top-level-key-undefined', (d) => ({ ...d, note: undefined }), 'PORT_ENVELOPE_INVALID');
 
   // size: signed envelope is capped at 262144 bytes INCLUDING the ,"sig":"<86>" overhead (+95 B)
   add('sign/accept/max-size-exact', (d) => ({ ...d, payload: { pad: 'a'.repeat(pad) } }), 'ok');
-  add('sign/reject/max-size-plus-1', (d) => ({ ...d, payload: { pad: 'a'.repeat(pad + 1) } }), 'PORT_NOT_CANONICAL');
+  add('sign/reject/max-size-plus-1', (d) => ({ ...d, payload: { pad: 'a'.repeat(pad + 1) } }), 'PORT_LIMIT_EXCEEDED');
 
   // ext rules on a DRAFT are a caller bug (PORT_INVALID_INPUT); the same rules on the wire are PORT_EXT_REJECTED
   add('sign/accept/ext-boundary-4096', (d) => ({ ...d, ext: extOfSize(MAX_EXT_CANONICAL_BYTES) }), 'ok');
@@ -98,6 +101,13 @@ export function buildBoundaryDidDecodeVectors(corpus: ConformanceCorpus): DidDec
     ['trailing-newline', `${did}\n`],
     ['uppercase-prefix', `DID:KEY:${z}`],
     ['leading-space', ` ${did}`],
+    // only multibase 'z' (base58btc) is supported; method and suffix are exact
+    ['multibase-base64url', `did:key:u${z.slice(1)}`],
+    ['multibase-base16', `did:key:f${z.slice(1)}`],
+    ['multibase-base58flickr', `did:key:Z${z.slice(1)}`],
+    ['mixed-case-method', `did:KEY:${z}`],
+    ['trailing-slash', `${did}/`],
+    ['query', `${did}?a=1`],
   ];
   return reject.map(([n, d]) => ({ name: `did/reject/decode-${n}`, did: d, expect: 'PORT_DID_UNSUPPORTED' as const }));
 }
@@ -144,13 +154,13 @@ export function buildBoundaryVerifyVectors(corpus: ConformanceCorpus, helper: Pr
   add('verify/ext-crit-16-members', signedBy(draftWith((d) => ({ ...d, ext: critExt(critMembers(16)) }))), 'ok', { opts: { understoodExt: critMembers(16) } });
 
   // createdAt / seq / prev: structure verdicts are NOT_CANONICAL; RFC 3339 forms are accepted (see header for what is unpinned)
-  stale('tamper/createdAt-number', (c) => { c['createdAt'] = 1730714400000; }, 'PORT_NOT_CANONICAL');
-  stale('tamper/createdAt-empty', (c) => { c['createdAt'] = ''; }, 'PORT_NOT_CANONICAL');
-  stale('tamper/seq-string', (c) => { c['seq'] = '1'; }, 'PORT_NOT_CANONICAL');
-  stale('tamper/seq-negative', (c) => { c['seq'] = -1; }, 'PORT_NOT_CANONICAL');
-  stale('tamper/seq-fraction', (c) => { c['seq'] = 1.5; }, 'PORT_NOT_CANONICAL');
-  stale('tamper/prev-object', (c) => { c['prev'] = {}; }, 'PORT_NOT_CANONICAL');
-  stale('tamper/prev-boolean', (c) => { c['prev'] = false; }, 'PORT_NOT_CANONICAL');
+  stale('tamper/createdAt-number', (c) => { c['createdAt'] = 1730714400000; }, 'PORT_ENVELOPE_INVALID');
+  stale('tamper/createdAt-empty', (c) => { c['createdAt'] = ''; }, 'PORT_ENVELOPE_INVALID');
+  stale('tamper/seq-string', (c) => { c['seq'] = '1'; }, 'PORT_ENVELOPE_INVALID');
+  stale('tamper/seq-negative', (c) => { c['seq'] = -1; }, 'PORT_ENVELOPE_INVALID');
+  stale('tamper/seq-fraction', (c) => { c['seq'] = 1.5; }, 'PORT_ENVELOPE_INVALID');
+  stale('tamper/prev-object', (c) => { c['prev'] = {}; }, 'PORT_ENVELOPE_INVALID');
+  stale('tamper/prev-boolean', (c) => { c['prev'] = false; }, 'PORT_ENVELOPE_INVALID');
   add('verify/createdAt/rfc3339-offset', signedBy(draftWith((d) => ({ ...d, createdAt: '2026-11-04T10:00:00+01:00' }))), 'ok');
   add('verify/createdAt/rfc3339-no-millis', signedBy(draftWith((d) => ({ ...d, createdAt: '2026-11-04T10:00:00Z' }))), 'ok');
   add('verify/seq/max-safe-integer', signedBy(draftWith((d) => ({ ...d, seq: Number.MAX_SAFE_INTEGER }))), 'ok');
@@ -178,7 +188,7 @@ export function buildBoundaryVerifyVectors(corpus: ConformanceCorpus, helper: Pr
     const wire = JSON.stringify(c);
     if (utf8(wire).length !== MAX_ENVELOPE_WIRE_BYTES + 1) throw new Error('oversize-plus-1 derivation off');
     return wire;
-  }, 'PORT_NOT_CANONICAL');
+  }, 'PORT_LIMIT_EXCEEDED');
 
   // unknown top-level member covered by cid and signature: accepted (JCS covers the whole envelope). Signed here
   // WITHOUT the port (port.signEnvelope refuses such drafts): cid via helper.cidOf, signature via security Ed25519.
@@ -191,6 +201,14 @@ export function buildBoundaryVerifyVectors(corpus: ConformanceCorpus, helper: Pr
     if (!m.ok) throw new Error(`helper canonicalize failed: ${m.error.code}`);
     return JSON.stringify({ ...body, sig: encodeBase64url(ed25519Sign(m.value, rootSeed())) });
   }, 'ok', { expectValue: { author: R.author, signerKey: R.author, signerIsAuthor: true } });
+
+  // signerKey that names the author itself: signerKey is reported as given and the author IS authenticated
+  add(
+    'verify/signer-key-equals-author',
+    signedBy(draftWith((d) => ({ ...d, ext: { stream: 'pub', signerKey: R.author } }))),
+    'ok',
+    { expectValue: { author: R.author, signerKey: R.author, signerIsAuthor: true } },
+  );
 
   // AUTHOR IS A CLAIM: another key signs with author = the root did and ext.signerKey = its own did. Verification is ok,
   // `author` is the victim, and signerIsAuthor tells the app the author was NOT authenticated by this signature.

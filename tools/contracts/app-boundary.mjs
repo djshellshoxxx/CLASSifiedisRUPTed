@@ -7,8 +7,8 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { rootArg, runMain } from './args.mjs';
-import { walk } from '../lib/walk.mjs';
+import { parseArgs, runMain } from './args.mjs';
+import { walkFiles, findSymlinks } from './walk.mjs';
 import { isSubpathDeclared } from '../lib/exports.mjs';
 import { ROOT } from './matrix.mjs';
 import { readBaseline, writeBaseline, ratchet } from './baseline.mjs';
@@ -36,7 +36,7 @@ function packageIndex(root) {
 /** Walks the src dirs under apps/ and returns { findings, stats } (internal; see scanAppBoundary / scanAppBoundaryStats). */
 function scan(root) {
   const pkgs = packageIndex(root);
-  const files = walk(join(root, 'apps'), (p) => /\.(ts|tsx|mts)$/.test(p) && /\/src\//.test(p))
+  const files = walkFiles(join(root, 'apps'), (p) => /\.(ts|tsx|mts)$/.test(p) && /\/src\//.test(p))
     .map((abs) => relative(root, abs).split(sep).join('/'))
     .sort();
   const out = new Map();
@@ -83,19 +83,19 @@ export function scanAppBoundaryStats(root = ROOT) {
 /** Runs the ratchet. update=true rewrites the baseline from the current scan. */
 export function runAppBoundary(root = ROOT, { update = false } = {}) {
   const findings = scanAppBoundary(root);
+  const symlinks = findSymlinks(join(root, 'apps'), root);
   const path = join(root, BASELINE_PATH);
   if (update) {
     writeBaseline(path, 'app-boundary', findings);
-    return { ok: true, count: findings.length, added: [], vanished: [], updated: true };
+    return { ok: symlinks.length === 0, count: findings.length, added: [], vanished: [], symlinks, updated: true };
   }
   const { added, vanished } = ratchet(findings, readBaseline(path), keyOf);
-  return { ok: added.length === 0 && vanished.length === 0, count: findings.length, added, vanished, updated: false };
+  return { ok: added.length === 0 && vanished.length === 0 && symlinks.length === 0, count: findings.length, added, vanished, symlinks, updated: false };
 }
 
 function main(argv) {
-  const args = argv.slice(2);
-  const root = rootArg(args);
-  const res = runAppBoundary(root, { update: args.includes('--update-baseline') });
+  const { root, flags } = parseArgs(argv.slice(2), { flags: ['update-baseline'] });
+  const res = runAppBoundary(root, { update: flags.has('update-baseline') });
   if (res.updated) {
     console.log(`PASS app-boundary: baseline updated with ${res.count} deep imports`);
     return 0;
@@ -105,6 +105,7 @@ function main(argv) {
     return 0;
   }
   console.log(`FAIL app-boundary: ${res.count} deep imports`);
+  for (const l of res.symlinks) console.log(`  symlink under apps/ (hides imports from the scan): ${l}`);
   for (const f of res.added) console.log(`  new deep import: ${f.file} ${f.specifier} -> ${f.target}`);
   for (const f of res.vanished) console.log(`  baseline entry no longer found (regenerate via --update-baseline): ${f.file} ${f.specifier}`);
   return 1;

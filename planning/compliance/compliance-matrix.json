@@ -13,7 +13,7 @@
     "name": "classrup-rust-sdk",
     "version": null,
     "pin": null,
-    "status": "not-available-in-repo-or-accessible-remotes"
+    "status": "not-in-this-repository-remotes-unchecked"
   },
   "entries": [
     {
@@ -39,9 +39,9 @@
       "compliance_status": "compliant",
       "severity": "none",
       "evidence": "packages/federation/src/protocol/signatures/envelope.ts:601",
-      "current_behavior": "packages/federation/src/protocol/signatures/envelope.ts (verifyProtocolEnvelope ~L601, FED_SIGNATURE_INVALID ~L38)",
+      "current_behavior": "Protocol path only: packages/federation/src/protocol/signatures/envelope.ts (verifyProtocolEnvelope ~L601, FED_SIGNATURE_INVALID ~L38) holds the rule and signatures.test.ts passes (signature mutation rejected with FED_SIGNATURE_INVALID, RFC 8032 and RFC 8785 vectors, golden envelopes). No application consumes it: apps/pwa/src signs and verifies with the legacy envelope (packages/federation/src/envelope.ts via apps/pwa/src/barter.ts:2,124,132 and main.ts:21,185,288), which uses a hex CID, different signed bytes, a plain Error('Invalid signature') and no FED_SIGNATURE_INVALID (DIV-02, DIV-03, DIV-09). `compliant` here means the protocol implementation, not the app path.",
       "expected_behavior": "Ed25519 over JCS of envelope minus sig; author is did:key; invalid sig rejects FED_SIGNATURE_INVALID.",
-      "remediation": "none",
+      "remediation": "none for the protocol path. The app path closes when the PWA calls ProtocolPort (T-02, T-03 in docs/protocol/TEMP_ADAPTERS.md). Federation owner: name FED-2 in a test title (IR-017).",
       "owner": "federation",
       "verification": "packages/federation/src/protocol/signatures/signatures.test.ts",
       "evidence_basis": "test-run"
@@ -323,8 +323,8 @@
       "sdk_interface": "none-yet",
       "compliance_status": "unverified",
       "severity": "P2",
-      "evidence": "packages/kernel/src/validation/schemas.ts:67",
-      "current_behavior": "packages/kernel/src/validation/schemas.ts (ID-4 ref, revision schema); packages/kernel/src/bus/bus.ts (expectedRevision L67); packages/kernel/src/storage/tx.ts",
+      "evidence": "packages/kernel/src/validation/schemas.ts:72",
+      "current_behavior": "packages/kernel/src/validation/schemas.ts:72-73 revision() is z.int().min(1) (ID-4 ref); packages/kernel/src/bus/bus.ts (expectedRevision L67); packages/kernel/src/storage/tx.ts",
       "expected_behavior": "revision integer starting at 1, incremented by exactly 1 per accepted state change; expectedRevision for optimistic concurrency.",
       "remediation": "Verify by execution: write or run a test that exercises the statement and cites ID-4. Scout status was a grep guess.",
       "owner": "kernel",
@@ -353,13 +353,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P2",
-      "evidence": "packages/kernel/src/bus/bus.ts:57",
-      "current_behavior": "packages/kernel/src/bus/bus.ts (tenantId in call ctx L57, L134); records use vaultId (packages/commerce/src/valuation/currency/index.ts L25) not tenantId",
+      "evidence": "packages/kernel/src/storage/tx.ts:12",
+      "current_behavior": "packages/kernel/src/storage/tx.ts:12 StoredRecord carries tenantId (row.tenant mapped to tenantId at :100), and the bus call context carries tenantId (packages/kernel/src/bus/bus.ts:57, :134). Commerce presents the same value as vaultId in its domain view (packages/commerce/src/valuation/currency/index.ts:30 `vaultId: r.tenantId`), so the name differs in that view but the stored record has tenantId. Not verified: that every tenantId is a UUIDv7 and that single-tenant uses a fixed bootstrap tenant.",
       "expected_behavior": "Every record carries tenantId (UUIDv7); single-tenant uses fixed bootstrap tenant.",
-      "remediation": "Close the missing part named in current_behavior; extend the verification test to cite ID-6.",
+      "remediation": "Verify by execution: a test that stores a record and reads back a UUIDv7 tenantId, and the single-tenant bootstrap value; cite ID-6 in its title.",
       "owner": "kernel",
       "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "evidence_basis": "static-read"
     },
     {
       "requirement_id": "CTR-ID-001:ID-7",
@@ -518,13 +518,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P2",
-      "evidence": "packages/kernel/src/sync/sender.ts:73",
-      "current_behavior": "packages/kernel/src/sync/sender.ts (transport_ack transition L73, states L80); peer_accepted state not located",
+      "evidence": "packages/kernel/src/storage/machines.ts:21",
+      "current_behavior": "packages/kernel/src/storage/machines.ts:21-31 syncMachine declares prepared -> transport_acknowledged -> peer_accepted (plus failed and retry), labelled IDM-7; the machine is pinned to the PS-119 spec transition table by packages/kernel/src/kernel.meta.test.ts (T16, L70-80). packages/kernel/src/sync/sender.ts drives it (transport_ack transition L73, resulting states L80) and packages/kernel/src/storage/scope.ts:98 holds the peer-ack primitive. Not verified here: that a vault commits locally before the outbox entry is created, and that the UI never overstates certainty (apps/pwa).",
       "expected_behavior": "Vault commits locally first; per-destination sync outbox states prepared -> transport_acknowledged -> peer_accepted; UI never overstates certainty.",
-      "remediation": "Close the missing part named in current_behavior; extend the verification test to cite IDM-7.",
+      "remediation": "Verify the two unchecked halves: local-commit-first ordering and UI wording that never shows peer_accepted before the peer ack. Extend packages/kernel/src/sync/sender.test.ts or an app test to cite IDM-7 for them.",
       "owner": "kernel",
       "verification": "packages/kernel/src/sync/sender.test.ts",
-      "evidence_basis": "scout-grep-unverified"
+      "evidence_basis": "static-read"
     },
     {
       "requirement_id": "CTR-IDM-001:IDM-8",
@@ -1674,9 +1674,9 @@
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/envelope.ts:136",
-      "current_behavior": "Legacy federation path is fixed: packages/federation/src/envelope.ts verifyEnvelope (L118) now runs the noble strict check (ed25519VerifyStrict, L136) and the async strict leg (L136), with no raw crypto.subtle.verify. Verified by tests: packages/federation/src/envelope.test.ts and tests/compat/protocol-divergence.test.ts test id \"DIV-01-ed25519-strictness identity-key forgery is rejected by legacy verifyEnvelope and by protocol verify\". Still open: packages/commerce/src/valuation/currency/snapshot.ts:67-69 uses raw crypto.subtle.verify for the trusted currency snapshot (commerce is frozen, PR #205). packages/security/src/cryptography/primitives.ts:642-649 is the engine leg inside the async strict path; its safety depends on the publicKeyFromDid key checks (root cause to confirm). comms consent statement.ts and identity identity.ts now use ed25519VerifyStrict.",
+      "current_behavior": "Legacy federation path is fixed: packages/federation/src/envelope.ts verifyEnvelope (L118) now runs the strict check (ed25519VerifyStrict, then ed25519VerifyStrictAsync, L136), with no raw crypto.subtle.verify. Verified by tests: packages/federation/src/envelope.test.ts and tests/compat/protocol-divergence.test.ts test id \"DIV-01-ed25519-strictness identity-key forgery is rejected by legacy verifyEnvelope and by protocol verify\". Engine leg: packages/security/src/cryptography/primitives.ts ed25519VerifyStrictAsync (L616) rejects a non-canonical S (L628), a non-canonical or small-order R (L630) and a non-canonical, small-order or non-torsion-free A through getValidatedPublicKeyEntry (L633, defined L528-551) before it reaches WebCrypto (importKey L646, verify L653). So the engine leg's safety rests on those S/R prechecks and getValidatedPublicKeyEntry, not on publicKeyFromDid (L87-109), which does no point check and is not a guard on this path. Gap in the prechecks: a mixed-order R is not rejected there, so ed25519VerifyStrictAsync alone is not engine independent (IR-012). Still open: packages/commerce/src/valuation/currency/snapshot.ts:67-69 uses raw crypto.subtle.importKey and verify for the trusted currency snapshot (PR #205 area, IR-013). comms consent statement.ts and identity identity.ts now use ed25519VerifyStrict.",
       "expected_behavior": "Every Ed25519 verification of a protocol signature uses one strict policy (no small-order or mixed-order acceptance), independent of the JS engine.",
-      "remediation": "Route commerce snapshot.ts through ed25519VerifyStrictAsync (or the protocol port) when the freeze lifts; confirm the security engine leg is only reached after the key checks; keep one strict policy.",
+      "remediation": "Route commerce snapshot.ts through the sync ed25519VerifyStrict (IR-013). Decide whether ed25519VerifyStrictAsync rejects mixed-order R itself or defers to the sync verifier (IR-012). Keep one strict policy.",
       "owner": "protocol-team",
       "verification": "tests/compat/protocol-divergence.test.ts",
       "evidence_basis": "test-run"
@@ -1704,12 +1704,12 @@
       "compliance_status": "noncompliant",
       "severity": "P1",
       "evidence": "packages/federation/src/envelope.ts:6",
-      "current_behavior": "CID format: same 'sha256-' prefix, two encodings. Locations: packages/federation/src/envelope.ts:6 CID regex hex 64; cid built with kernel sha256Hex (hex) at :127, :146; packages/comms/src/negotiation/consent/statement.ts:7 cidSchema hex; cid = sha256-hex at :25 (statement.ts, not re-checked this pass); packages/federation/src/protocol/signatures/envelope.ts:262 cidOf -> sha256Base64url (43 chars); packages/security/src/cryptography/signatures/envelope.ts:19 CID_RE base64url 43; :284 payloadHashOf base64url. Relation: divergent. Strings with identical prefix are not interchangeable. A hex CID will fail the base64url CID regex and vice versa. Any cross-package reference (for example a consent statement pointing at a federation envelope cid) would fail validation.",
+      "current_behavior": "CID format: same 'sha256-' prefix, two encodings. Locations: packages/federation/src/envelope.ts:6 CID regex hex 64; cid built with kernel sha256Hex (hex) at :127, :146; packages/comms/src/negotiation/consent/statement.ts:7 cidSchema hex; cid = sha256-hex built at :27 (signConsentStatement); packages/federation/src/protocol/signatures/envelope.ts:262 cidOf -> sha256Base64url (43 chars); packages/security/src/cryptography/signatures/envelope.ts:32 CID_RE base64url 43 (used at :652); :284 payloadHashOf base64url. Relation: divergent. Strings with identical prefix are not interchangeable. A hex CID will fail the base64url CID regex and vice versa. Pinned by the characterisation tests DIV-03-cid-encoding in tests/compat/protocol-divergence.test.ts (legacy-signed envelope is rejected by protocol verify with FEDERATION_CID_MISMATCH and the reverse).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "Normative: one CID encoding. Decide in ADR; add a cross-format vector test.",
       "owner": "protocol-team",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/protocol-divergence.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-04",
@@ -1719,12 +1719,12 @@
       "compliance_status": "noncompliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/hash/canonical.ts:36",
-      "current_behavior": "Canonical JSON (JCS) implemented twice, plus wrappers. Locations: packages/kernel/src/hash/canonical.ts:36 canonicalJson (own recursive impl, no npm dep); packages/security/src/cryptography/primitives.ts:3 imports npm 'canonicalize' 5.1.0; :192 jcs; :208 canonicalizeBytes (adds domain validation: validateJsonDomain, optional rejectFloats, lone-surrogate and accessor checks); packages/federation/src/envelope.ts:42 strictCanonicalJson: own validation then calls kernel canonicalJson (wrap + extra checks); packages/federation/src/protocol/signatures/envelope.ts:189 canonicalize -> security canonicalizeBytes (wrap); Wrappers of kernel canonicalJson: comms/src/negotiation/consent/statement.ts:20, mutiny/src/cycle_matching/index.ts:61 ringKeyInput, apps/pwa/src/barter-runtime.ts:63,72, apps/pwa/src/blindmatch-candidates.ts:73. Relation: divergent. Kernel (layer 0) cannot import security (layer 1), so the duplication is structural. Edge behavior differs: kernel silently drops undefined object members, honours toJSON, and throws on bigint; security rejects non-JSON domain and lone surrogates. Byte-identical only for plain JSON with finite numbers. Not fuzzed; this is a reading-based judgment.",
+      "current_behavior": "Canonical JSON (JCS) implemented twice, plus wrappers. Locations: packages/kernel/src/hash/canonical.ts:36 canonicalJson (own recursive impl, no npm dep); packages/security/src/cryptography/primitives.ts:3 imports npm 'canonicalize' 5.1.0; :192 jcs; :208 canonicalizeBytes (adds domain validation: validateJsonDomain, optional rejectFloats, lone-surrogate and accessor checks); packages/federation/src/envelope.ts:42 strictCanonicalJson: own validation then calls kernel canonicalJson (wrap + extra checks); packages/federation/src/protocol/signatures/envelope.ts:189 canonicalize -> security canonicalizeBytes (wrap); Wrappers of kernel canonicalJson: comms/src/negotiation/consent/statement.ts:20, mutiny/src/cycle_matching/index.ts:61 ringKeyInput, apps/pwa/src/barter-runtime.ts:63,72, apps/pwa/src/blindmatch-candidates.ts:73. Relation: divergent. Kernel (layer 0) cannot import security (layer 1), so the duplication is structural. Edge behavior differs: kernel silently drops undefined object members, honours toJSON, and throws on bigint; security rejects non-JSON domain and lone surrogates. Byte-identical only for plain JSON with finite numbers. Not fuzzed; this is a reading-based judgment. Pinned by the characterisation tests DIV-04-canonical-json in tests/compat/protocol-divergence.test.ts (they pass at HEAD).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "Single JCS implementation; wrappers delegate to it. Ratchet via tools/contracts/dup-protocol.mjs.",
       "owner": "protocol-team",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/protocol-divergence.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-05",
@@ -1734,7 +1734,7 @@
       "compliance_status": "noncompliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/hash/canonical.ts:42",
-      "current_behavior": "SHA-256 implemented in kernel (WebCrypto, hex) and security (noble, bytes); inline digest copies. Locations: packages/kernel/src/hash/canonical.ts:42 sha256Hex (async WebCrypto); packages/security/src/cryptography/primitives.ts:441 sha256, :446 sha256Base64url (noble); packages/federation/src/protocol/signatures/envelope.ts:48-50 federationCryptoOps wraps security (wrap); packages/moderation/src/policy/spam/heuristics.ts:85 sha256HexSync wraps security sha256 (wrap); :90 hmacSha256Hex own RFC2104 impl; packages/mutiny/src/cycle_matching/index.ts:83-86 digest() inline WebCrypto + btoa base64url (copy of security sha256Base64url); packages/kernel/src/storage/sqlite.ts:248 node:crypto createHash (allowed kernel node adapter). Relation: divergent. mutiny cycleKey digest is a re-implementation of federation/security sha256Base64url that is not imported from a package export. Kernel cannot wrap security (layering).",
+      "current_behavior": "SHA-256 implemented in kernel (WebCrypto, hex) and security (noble, bytes); inline digest copies. Locations: packages/kernel/src/hash/canonical.ts:42 sha256Hex (async WebCrypto); packages/security/src/cryptography/primitives.ts:441 sha256, :446 sha256Base64url (noble); packages/federation/src/protocol/signatures/envelope.ts:48-50 federationCryptoOps wraps security (wrap); packages/moderation/src/policy/spam/heuristics.ts:85 sha256HexSync wraps security sha256 (wrap); :90 hmacSha256Hex own RFC2104 impl; packages/mutiny/src/cycle_matching/index.ts:78-81 digest() inline WebCrypto + btoa base64url (copy of security sha256Base64url); packages/kernel/src/storage/sqlite.ts:248 node:crypto createHash (allowed kernel node adapter). Relation: divergent. mutiny cycleKey digest is a re-implementation of federation/security sha256Base64url that is not imported from a package export. Kernel cannot wrap security (layering).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "One sha256 helper with one output encoding per call site; delete inline digest copies.",
       "owner": "protocol-team",
@@ -1764,12 +1764,12 @@
       "compliance_status": "noncompliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/validation/schemas.ts:51",
-      "current_behavior": "Minor-unit money grammar defined in 4 places with different bounds. Locations: packages/kernel/src/validation/schemas.ts:51 AMOUNT_RE /^-?(0|[1-9][0-9]{0,77})$/ and :61 money() schema (allows -0 handling via signOk); packages/commerce/src/valuation/precision/index.ts:27 parseMinor /^(?:0|-?[1-9][0-9]*)$/ with MAX=10^38-1 (rejects -0); packages/i18n/src/internationalization/currencies/index.ts:228 parseMoneyInput (locale text -> minor string, own bounds); :154 formatMoney; apps/pwa/src/listing-editor.ts:12 re-implements /^(0|[1-9][0-9]*)$/ (non-negative only) instead of using kernel money() or commerce money(); packages/discovery/src/search/filter/index.ts:15 MAX_PRICE_MINOR = 1e12 (separate cap). Relation: divergent. Kernel accepts up to 78 digits; commerce caps at 38 digits, so a value valid for the kernel schema can fail commerce money(). apps/pwa/src/listing-editor.ts is a re-implementation of a package export.",
+      "current_behavior": "Minor-unit money grammar is defined in at least 11 distinct places with different digit bounds and sign rules (grep of non-test sources at HEAD; inline regexes are the dup-protocol gate's known blind spot). 78 digits: packages/kernel/src/validation/schemas.ts:51 AMOUNT_RE (optional '-'), packages/i18n/src/internationalization/currencies/index.ts:36 AMOUNT_RE (optional '-' on nonzero), packages/discovery/src/search/local-options.ts:6 and packages/blindmatch/src/intents/local/index.ts:5 (non-negative; also the apps/pwa/src/blindmatch.ts:115 HTML pattern). 30 digits ({0,29}): packages/mutiny/src/cycle_matching/index.ts:56, packages/mutiny/src/trade_proposals/index.ts:66, packages/mutiny/src/trade_proposals/repository.ts:9 and apps/pwa/src/matching-worker-protocol.ts:38. Unbounded regex with a separate cap: packages/commerce/src/valuation/precision/index.ts:30 parseMinor (length <= 39, MAX = 10^38-1, rejects -0) and apps/pwa/src/listing-editor.ts:12 (non-negative, no bound). Narrower: packages/governance/src/policy/jurisdictions/validate.ts:228 (positive, {0,14}) and packages/discovery/src/search/filter/index.ts:77 (13 digits, plus MAX_PRICE_MINOR = 1e12). Relation: divergent. A kernel-valid 78-digit amount is rejected by commerce (COMMERCE_MONEY_OVERFLOW, pinned by the DIV-07-money-bound tests in tests/compat/protocol-divergence.test.ts) and by mutiny edge admission (30 digits).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
-      "remediation": "Single minor-unit grammar with one bound set; other definitions import it.",
+      "remediation": "Single minor-unit grammar with one bound set; other definitions import it. Add a vector-based test that feeds one amount list (0, -0, 10^29, 10^38-1, 10^38, 78 digits) to every grammar and records which accept it.",
       "owner": "protocol-team",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/protocol-divergence.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-08",
@@ -1779,7 +1779,7 @@
       "compliance_status": "noncompliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/storage/base64url.ts:5",
-      "current_behavior": "base64url implemented in kernel and security with different strictness. Locations: packages/kernel/src/storage/base64url.ts:5 bytesToBase64url, :11 base64urlToBytes (atob, no round-trip check); packages/security/src/cryptography/primitives.ts:54 encodeBase64url, :60 decodeBase64url (round-trip check, maxBytes); packages/mutiny/src/cycle_matching/index.ts:85 inline btoa base64url. Relation: divergent. kernel base64urlToBytes accepts non-canonical encodings that security decodeBase64url rejects. Kernel cannot import security (layering).",
+      "current_behavior": "base64url implemented in kernel and security with different strictness. Locations: packages/kernel/src/storage/base64url.ts:5 bytesToBase64url, :11 base64urlToBytes (atob, no round-trip check); packages/security/src/cryptography/primitives.ts:54 encodeBase64url, :60 decodeBase64url (round-trip check, maxBytes); packages/mutiny/src/cycle_matching/index.ts:80 inline btoa base64url. Relation: divergent. kernel base64urlToBytes accepts non-canonical encodings that security decodeBase64url rejects. Kernel cannot import security (layering).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "One base64url codec with one strictness policy; security and kernel delegate to it.",
       "owner": "protocol-team",
@@ -1794,37 +1794,37 @@
       "compliance_status": "noncompliant",
       "severity": "P2",
       "evidence": "packages/security/src/cryptography/signatures/envelope.ts:36",
-      "current_behavior": "Error-code tables: one factory (kernel), many namespaces, and mixed signature-failure codes. Locations: packages/kernel/src/errors/app-error.ts defineErrors (single factory); packages/security/src/cryptography/signatures/envelope.ts:36 securitySignatureErrors (SECURITY_SIGNATURE_INVALID, SECURITY_PAYLOAD_NOT_CANONICAL, ...); packages/federation/src/protocol/signatures/envelope.ts:37 federationSignatureErrors (FED_SIGNATURE_INVALID, FEDERATION_DID_UNSUPPORTED, FEDERATION_ENVELOPE_NOT_CANONICALIZABLE); packages/federation/src/envelope.ts: throws plain Error strings ('Invalid signature', 'CID mismatch', 'Invalid envelope fields') with no code; packages/commerce/src/valuation/precision/index.ts:11 moneyErrors; packages/i18n/src/internationalization/currencies/index.ts:7 currencyErrors; packages/moderation/src/antifraud/signals/index.ts:11 signalErrors; packages/governance/src/policy/jurisdictions/model.ts (jurisdictionErrors). Relation: divergent. The factory is shared (wrapped), but the codes are not. Two different codes for the same failure (FED_SIGNATURE_INVALID vs SECURITY_SIGNATURE_INVALID). federation/envelope.ts errors are unmapped strings, so the pwa cannot map them to user-facing codes.",
+      "current_behavior": "Error-code tables: one factory (kernel), many namespaces, and mixed signature-failure codes. Locations: packages/kernel/src/errors/app-error.ts defineErrors (single factory); packages/security/src/cryptography/signatures/envelope.ts:36 securitySignatureErrors (SECURITY_SIGNATURE_INVALID, SECURITY_PAYLOAD_NOT_CANONICAL, ...); packages/federation/src/protocol/signatures/envelope.ts:37 federationSignatureErrors (FED_SIGNATURE_INVALID, FEDERATION_DID_UNSUPPORTED, FEDERATION_ENVELOPE_NOT_CANONICALIZABLE); packages/federation/src/envelope.ts: throws plain Error strings ('Invalid signature', 'CID mismatch', 'Invalid envelope fields') with no code; packages/commerce/src/valuation/precision/index.ts:11 moneyErrors; packages/i18n/src/internationalization/currencies/index.ts:7 currencyErrors; packages/moderation/src/antifraud/signals/index.ts:11 signalErrors; packages/governance/src/policy/jurisdictions/model.ts (jurisdictionErrors). Relation: divergent. The factory is shared (wrapped), but the codes are not. Two different codes for the same failure (FED_SIGNATURE_INVALID vs SECURITY_SIGNATURE_INVALID). federation/envelope.ts errors are unmapped strings, so the pwa cannot map them to user-facing codes. Pinned by the characterisation tests DIV-09-signature-error-codes in tests/compat/protocol-divergence.test.ts (they pass at HEAD).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "Normative: one error-code table per CTR-ERR-001; separate signature-failure codes by decision.",
       "owner": "protocol-team",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/protocol-divergence.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-10",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "kernel",
       "sdk_interface": "ProtocolPort.uuidv7",
-      "compliance_status": "noncompliant",
+      "compliance_status": "partially_compliant",
       "severity": "P3",
       "evidence": "packages/kernel/src/ids/uuidv7.ts:25",
-      "current_behavior": "UUIDv7 id generation and the uuidv7 schema redefined per module. Locations: packages/kernel/src/ids/uuidv7.ts:25 isUuidV7, :90 createUuidV7Generator (authoritative); packages/kernel/src/validation/schemas.ts:10-13 uuidv7() schema; apps/pwa/src/barter.ts:28 and apps/pwa/src/main.ts:29 createUuidV7Generator (wrap); packages/governance/src/policy/jurisdictions/model.ts:67 uuid, packages/governance/src/policy/goods/model.ts:28 uuidv7, packages/governance/src/policy/prohibited/index.ts:21 and prohibited/model.ts:32 uuid (copies of z.string().refine(isUuidV7, INVALID_UUIDV7)); packages/platform/src/configuration/flags/schema.ts:13 uuidV7String (copy); packages/kernel/src/bus/bus.ts:105 inline isUuidV7 check. Relation: wrapped. Behavior is identical because all copies call the same isUuidV7. Governance and platform could import kernel uuidv7(). apps/pwa/src/location-preferences.ts:42 already uses the kernel export (good).",
+      "current_behavior": "UUIDv7 id generation and the uuidv7 schema redefined per module. Locations: packages/kernel/src/ids/uuidv7.ts:25 isUuidV7, :90 createUuidV7Generator (authoritative); packages/kernel/src/validation/schemas.ts:10-13 uuidv7() schema; apps/pwa/src/barter.ts:28 and apps/pwa/src/main.ts:29 createUuidV7Generator (wrap); packages/governance/src/policy/jurisdictions/model.ts:67 uuid, packages/governance/src/policy/goods/model.ts:28 uuidv7, packages/governance/src/policy/prohibited/index.ts:21 and prohibited/model.ts:32 uuid (copies of z.string().refine(isUuidV7, INVALID_UUIDV7)); packages/platform/src/configuration/flags/schema.ts:13 uuidV7String (copy); packages/kernel/src/bus/bus.ts:105 inline isUuidV7 check. Relation: wrapped. Behavior is identical: every cited copy calls the single kernel isUuidV7 (read at HEAD: governance model.ts:67, goods/model.ts:28, prohibited/index.ts:21 and prohibited/model.ts:32, platform flags/schema.ts:13, kernel bus.ts:105). The primitive is authoritative and delegated to; what remains is schema redefinition per module, which is duplication, not a behavioural divergence. Governance and platform could import kernel uuidv7(). apps/pwa/src/location-preferences.ts:42 already uses the kernel export (good).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "Re-export the kernel UUIDv7 schema instead of redefining it per module.",
       "owner": "protocol-team",
       "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "evidence_basis": "static-read"
     },
     {
       "requirement_id": "DIV-11",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "mutiny",
       "sdk_interface": "ProtocolPort.matchingGraph",
-      "compliance_status": "noncompliant",
+      "compliance_status": "unverified",
       "severity": "P2",
       "evidence": "packages/mutiny/src/cycle_matching/index.ts:4",
-      "current_behavior": "Matching: cycle barter graph (mutiny) vs pairwise local matcher (blindmatch) and pwa-side edge schema and feasibility check. Locations: packages/mutiny/src/cycle_matching/index.ts:4 MatchEdge, :63 canonicalRing, :83 cycleKey, :99 discoverCycles; packages/mutiny/src/cycle_matching/admission.ts:44 admitSignedGraph (re-exported by mutiny/src/index.ts:4); packages/blindmatch/src/local_matching/matcher/index.ts:69 matchLocalCandidates; local_matching/session/index.ts:41 createLocalMatchSession (distinct domain, not a duplicate); apps/pwa/src/matching-worker-protocol.ts:124-125 wraps admitSignedGraph/discoverCycles (wrap); apps/pwa/src/matching-worker-protocol.ts:36 edgeSchema re-declares MatchEdge shape (zod copy); apps/pwa/src/barter-runtime.ts:63,72 re-implements proposal-leg membership against graph edges via canonicalJson string equality (not in a package export; unverified whether mutiny/src/trade_proposals already provides an equivalent). Relation: divergent. barter-runtime.ts feasibility check is pwa-owned protocol logic that a package export may duplicate. Worth checking trade_proposals before accepting it.",
+      "current_behavior": "Matching: cycle barter graph (mutiny) vs pairwise local matcher (blindmatch) and pwa-side edge schema and feasibility check. Locations: packages/mutiny/src/cycle_matching/index.ts:4 MatchEdge, :63 canonicalRing, :83 cycleKey, :99 discoverCycles; packages/mutiny/src/cycle_matching/admission.ts:44 admitSignedGraph (re-exported by mutiny/src/index.ts:4); packages/blindmatch/src/local_matching/matcher/index.ts:69 matchLocalCandidates; local_matching/session/index.ts:41 createLocalMatchSession (distinct domain, not a duplicate); apps/pwa/src/matching-worker-protocol.ts:124-125 wraps admitSignedGraph/discoverCycles (wrap); apps/pwa/src/matching-worker-protocol.ts:36 edgeSchema re-declares MatchEdge shape (zod copy); apps/pwa/src/barter-runtime.ts:63,72 re-implements proposal-leg membership against graph edges via canonicalJson string equality (not in a package export; unverified whether mutiny/src/trade_proposals already provides an equivalent). Relation: divergent. barter-runtime.ts feasibility check is pwa-owned protocol logic that a package export may duplicate. Worth checking trade_proposals before accepting it. Status unverified: no evidence in this pass that the PWA feasibility check diverges from a package export (mutiny trade_proposals not compared), and the cycle and pairwise matchers are distinct domains, not duplicates.",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "Normative decision: which matcher is protocol-level; pwa edge schema imports the shared one.",
       "owner": "protocol-team",
@@ -1836,15 +1836,15 @@
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "security",
       "sdk_interface": "ProtocolPort.parseStrictJson",
-      "compliance_status": "noncompliant",
+      "compliance_status": "partially_compliant",
       "severity": "P3",
-      "evidence": "packages/security/src/cryptography/primitives.ts:223",
-      "current_behavior": "Strict JSON parsing: security parseStrictJson is the only strict parser, but federation/envelope.ts uses its own parse path. Locations: packages/security/src/cryptography/primitives.ts:223 parseStrictJson (duplicate keys, lone surrogates, depth, bytes); packages/federation/src/protocol/signatures/envelope.ts parseStrictRaw uses parseStrictJson (wrap); packages/federation/src/envelope.ts: parse() (not read in full; uses strictCanonicalJson validation, not parseStrictJson). Relation: divergent. federation/envelope.ts parse() was not fully read, so duplicate-key rejection on the legacy envelope path is unconfirmed.",
+      "evidence": "apps/pwa/src/main.ts:135",
+      "current_behavior": "Strict JSON parsing: security parseStrictJson (packages/security/src/cryptography/primitives.ts:223) rejects duplicate keys, lone surrogates, depth and bytes, and the protocol path uses it (packages/federation/src/protocol/signatures/envelope.ts:229, parseStrictRaw). The legacy path does not see raw text: packages/federation/src/envelope.ts parse(input: unknown) runs strictCanonicalJson on an already parsed value, and the PWA import paths parse the file text with plain JSON.parse before calling verifyEnvelope (apps/pwa/src/barter.ts:162, apps/pwa/src/main.ts:135), so duplicate member names collapse (last wins) before any check. Confirmed by reading; no test pins it.",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
-      "remediation": "Route federation envelope parsing through the strict parser used by security.",
+      "remediation": "Pass raw text to the port (the strict parser) from the PWA import paths, or reject duplicate keys before JSON.parse. Add a test with a duplicate-member envelope file.",
       "owner": "protocol-team",
       "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "evidence_basis": "static-read"
     }
   ]
 }

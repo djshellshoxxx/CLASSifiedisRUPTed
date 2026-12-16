@@ -1,6 +1,6 @@
 # App protocol-compliance execution backlog (2026-12-16)
 
-Owner: application mission (stacked on PR #208 head `53aef2c`). Scope: application,
+Owner: application mission (PR #209; was stacked on PR #208, which merged to `main` as `8b470cbd`). Scope: application,
 protocol-compliance of the app, SDK integration seam, UX, QA. This file does **not**
 define protocol behavior; `planning/contracts` and `planning/adr` stay authoritative.
 Labels: VERIFIED = command run in this session with result recorded below;
@@ -61,12 +61,16 @@ Status: `integrated` = merged into this branch after independent review and gate
 
 ## CI findings (2026-12-16)
 
-- `domain` / `[webkit] tests/browser/blindmatch-device.spec.ts:11` fails on #208 head and on every head of this branch (206/207).
-  Reproduced locally on `main` `7cfcb9e`, `53aef2c` and `295e58a` (last CI-green head) with pinned Playwright 1.64.1 WebKit (rev 2370):
-  **pre-existing / host-or-race, not from #208 or #209**. Not skipped, not edited. Owner: BlindMatch mission (`codex/blindmatch-*`).
-  Hidden until now because earlier #208 heads failed at tooling/vitest before the browser stage.
+- **RESOLVED.** `domain` / `[webkit] tests/browser/blindmatch-device.spec.ts:11` failed on #208 head and on every head of this branch.
+  I reproduced it locally on `main` `7cfcb9e`, `53aef2c` and `295e58a` with Playwright 1.64.1 WebKit (rev 2370) and did not skip or edit it.
+  Root cause (found and fixed by the #208 owner in `bfcccd8d`, one test file, no assertion changed): WebKit holds DOM wrappers weakly,
+  so the spec's patched `indexedDB.open` could be garbage-collected and the page then called the native one. The earlier "cold Playwright
+  cache" correlation and my "pre-existing / host-or-race" reading were incomplete; the fix keeps the cycle reachable from `window`.
+  #208 merged to `main` as `8b470cbd`. This branch merged `main` (`2ae920b8`); hosted CI on `2ae920b8` is green including `domain`.
 
-- `domain` vitest on `7e55f55`: single failure, federation T12 (PS-085) p50 2.48 ms > 2 ms: load-sensitive perf budget (cold-key strict verify 1.6-3.2 ms), fails on the #208 base too; owner: #208 session (strict verify cost). Not loosened.
+- `domain` vitest on `7e55f55`: single failure, federation T12 (PS-085) p50 2.48 ms > 2 ms. Wall-clock p50 that fails only when the runner CPU is
+  oversubscribed (0.47 ms isolated, 2.5-7.9 ms with 4-6 busy loops per the #208 owner; my own cold-key strict verify measurement 1.6-3.2 ms per
+  new key). Passed on rerun. Budget not loosened or edited.
 
 ## Blocked / owner decisions
 
@@ -74,5 +78,5 @@ Status: `integrated` = merged into this branch after independent review and gate
 - Weak-author did:key code (FED-2): `PORT_DID_UNSUPPORTED` vs `PORT_SIGNATURE_INVALID` (blocks IR-010).
 - Rust SDK location/ownership (SDK_INTEGRATION stage 3): no SDK exists in any reachable repo.
 - Callers in PR-owned files (barter.ts, barter-runtime.ts, main.ts): exact edits go to owners as handoffs.
-- Merge of #208 and of this stack: needs owner approval and green hosted CI; not attempted.
-- BlindMatch WebKit spec (above).
+- Merge of this stack (PR #209, base `main` since #208 merged as `8b470cbd`): needs owner approval and green hosted CI; not attempted by this mission.
+- Patches for the #208 owner (W7 async verify probe, W8 gate hardening): delivered as files under `handoffs/`, applied by them only after their 7 gates and Node 22+24 tooling tests.

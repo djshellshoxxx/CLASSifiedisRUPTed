@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, unlinkSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -142,4 +142,70 @@ test('scanText: named const minor-unit money regex is a definition; inline regex
   assert.ok(kinds(named).includes('minor-unit-money-regex:MINOR_UNIT_RE'), JSON.stringify(named));
   const inline = scanText('packages/a/src/zod.ts', 'export const money = z.string().regex(/^(0|[1-9][0-9]*)$/);\n');
   assert.equal(inline.length, 0, 'inline regex is not detected (see header known gap)');
+});
+
+// --- Hardening: symlinks and linear-time scanning (gates-matrix review). ---
+test('the scan never follows symlinks: a link to a file or directory outside the repo is not read', () => {
+  const root = mkdtempSync(join(tmpdir(), 'contracts-dup-link-'));
+  const outside = mkdtempSync(join(tmpdir(), 'contracts-dup-outside-'));
+  try {
+    put(outside, 'evil.ts', 'export function canonicalJson(v: unknown) { return ""; }\n');
+    put(outside, 'dir/evil2.ts', 'export function sha256Hex(v: unknown) { return ""; }\n');
+    put(root, 'packages/a/src/ok.ts', 'export const fine = 1;\n');
+    symlinkSync(join(outside, 'evil.ts'), join(root, 'packages/a/src/linkfile.ts'));
+    symlinkSync(join(outside, 'dir'), join(root, 'packages/a/src/linkdir'));
+    symlinkSync(outside, join(root, 'apps-link'));
+    const f = scanDuplicates(root);
+    assert.deepEqual(f, [], JSON.stringify(f));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('a symlink loop and a dangling symlink do not crash the scan', () => {
+  const root = mkdtempSync(join(tmpdir(), 'contracts-dup-loop-'));
+  try {
+    put(root, 'packages/a/src/ok.ts', 'export function canonicalJson(v: unknown) { return ""; }\n');
+    symlinkSync('..', join(root, 'packages/a/src/loop'));
+    symlinkSync('/nonexistent/zzz/missing.ts', join(root, 'packages/a/src/dangling.ts'));
+    const f = scanDuplicates(root);
+    assert.deepEqual(f.map((x) => `${x.file}:${x.symbol}`), ['packages/a/src/ok.ts:canonicalJson']);
+    // Not following a link is not the same as not seeing it: the gate reports it (see the next test).
+    const res = runDupProtocol(root, { update: true });
+    assert.deepEqual(res.symlinks, ['packages/a/src/dangling.ts', 'packages/a/src/loop']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Review finding: a symlink under a scanned tree hides code from the ratchet while TypeScript still compiles it.
+test('a symlink under a scanned tree is a gate failure, not a silent skip (dup-protocol)', () => {
+  const root = tmpRoot();
+  try {
+    runDupProtocol(root, { update: true });
+    assert.equal(runDupProtocol(root).ok, true);
+    symlinkSync('crypto.ts', join(root, 'packages/a/src/alias.ts'));
+    const res = runDupProtocol(root);
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.symlinks, ['packages/a/src/alias.ts']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('scanText runs in linear time on hostile input: 200k chars of unterminated `export {` (one line and 25k lines)', () => {
+  const oneLine = `export { ${'a, '.repeat(66000)}`;
+  const manyLines = 'export {\n'.repeat(25000);
+  const braces = `export {${' export {'.repeat(25000)}`;
+  const spaces = `\n${' '.repeat(200000)}export {`;
+  for (const [name, text] of [['one line', oneLine], ['many lines', manyLines], ['nested braces', braces], ['spaces', spaces]]) {
+    assert.ok(text.length >= 190000, name);
+    const t0 = performance.now();
+    const f = scanText('packages/a/src/hostile.ts', text);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 1500, `${name}: scan took ${ms.toFixed(0)} ms (budget 1500)`);
+    assert.deepEqual(f, [], name);
+  }
+});
+
+test('EXPORT_LIST still finds multi-line export lists and ignores re-exports', () => {
+  const f = scanText('packages/a/src/e.ts', 'function impl() {}\nexport {\n  impl as sha256Hex,\n  other,\n};\nexport { x as canonicalJson } from "./y.ts";\n');
+  assert.deepEqual(f.map((x) => `${x.kind}:${x.symbol}`), ['sha256-helper:sha256Hex']);
 });

@@ -2,7 +2,7 @@
 // and a line number must not exceed the file length. Synthetic roots only, plus one real-repo check.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -83,3 +83,62 @@ test('real repository: doc citations are reported (no ratchet); result matches t
   const cli = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' });
   assert.equal(cli.status === 0, res.ok, cli.stdout);
 });
+
+// --- Hardening: path escape, reversed ranges, linear time. ---
+test('a citation with a .. segment is rejected even when the target exists (no escape from the repo root)', () => withRoot((root) => {
+  put(root, 'README.md', 'a\nb\n');
+  put(root, 'docs/protocol/escape.md', 'see packages/../README.md:2 and packages/a/../a/src/x.ts:1\n');
+  const res = runDocCitations(root);
+  assert.equal(res.ok, false);
+  assert.equal(res.failures.length, 2, JSON.stringify(res.failures));
+  for (const f of res.failures) assert.match(f.reason, /unsafe path/);
+}));
+
+test('a citation that climbs out of the root and reaches a real file outside it is rejected', () => withRoot((root) => {
+  const outside = mkdtempSync(join(tmpdir(), 'contracts-doccit-outside-'));
+  try {
+    writeFileSync(join(outside, 'secret.txt'), 'x\n');
+    const rel = `packages/${'../'.repeat(12)}${outside.replace(/^\//, '')}/secret.txt`;
+    put(root, 'docs/protocol/outside.md', `see ${rel}:1\n`);
+    const res = runDocCitations(root);
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.match(res.failures[0].reason, /unsafe path/);
+  } finally { rmSync(outside, { recursive: true, force: true }); }
+}));
+
+test('a reversed line range is a failure, a single-line range and an ascending range pass', () => withRoot((root) => {
+  put(root, 'docs/protocol/rev.md', 'packages/a/src/x.ts:3-2\n');
+  const rev = runDocCitations(root);
+  assert.equal(rev.ok, false);
+  assert.match(rev.failures[0].reason, /reversed range 3-2/);
+  put(root, 'docs/protocol/rev.md', 'packages/a/src/x.ts:2-2 and packages/a/src/x.ts:1-3\n');
+  assert.equal(runDocCitations(root).ok, true);
+}));
+
+test('line 0 and a zero-start range are failures', () => withRoot((root) => {
+  put(root, 'docs/protocol/zero.md', 'packages/a/src/x.ts:0 and packages/a/src/x.ts:0-2\n');
+  const res = runDocCitations(root);
+  assert.equal(res.failures.length, 2, JSON.stringify(res.failures));
+}));
+
+test('a hostile 200k-character line is scanned in linear time', () => withRoot((root) => {
+  const hostile = `packages/${'a.'.repeat(100000)}\n${'packages/'.repeat(25000)}\n${'x '.repeat(100000)}\n`;
+  put(root, 'docs/protocol/hostile.md', hostile);
+  const t0 = performance.now();
+  scanDocCitations(root);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 2000, `scan took ${ms.toFixed(0)} ms`);
+}));
+
+// Review finding: a cited path that is a symlink (here to a file outside the repo) must not resolve.
+test('a citation whose target is a symlink is a failure, even when the link points at a real file', () => withRoot((root) => {
+  const outside = mkdtempSync(join(tmpdir(), 'contracts-doccit-outside-'));
+  try {
+    put(outside, 'secret.txt', 'a\nb\nc\nd\ne\n');
+    symlinkSync(join(outside, 'secret.txt'), join(root, 'packages/a/src/link.ts'));
+    put(root, 'docs/protocol/link.md', 'see packages/a/src/link.ts:2\n');
+    const res = runDocCitations(root);
+    assert.equal(res.ok, false);
+    assert.match(res.failures[0].reason, /symlink/);
+  } finally { rmSync(outside, { recursive: true, force: true }); }
+}));

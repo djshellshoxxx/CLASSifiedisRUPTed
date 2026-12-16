@@ -5,7 +5,8 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { renderReport, writeReport, checkReport, REPORT_PATH } from '../../tools/contracts/report.mjs';
+import { renderReport, writeReport, checkReport, renderCountsBlock, REPORT_PATH, COUNTS_DOC, COUNTS_BEGIN, COUNTS_END } from '../../tools/contracts/report.mjs';
+import { loadMatrix } from '../../tools/contracts/matrix.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -118,4 +119,72 @@ test('renderReport states that severity is a heuristic and that protocol.version
   const out = renderReport(m);
   assert.match(out, /Severity is a heuristic/);
   assert.match(out, /version `contracts-2026-11\+ADR-0016` is a label/);
+});
+
+// --- Counts in docs/protocol/COORDINATION.md are generated from the matrix, never hand-typed. ---
+
+const coordination = (body) => `# Coordination\n\nintro\n\n${COUNTS_BEGIN}\n${body}\n${COUNTS_END}\n\noutro\n`;
+
+test('renderCountsBlock derives every number from the matrix: totals, CTR and DIV status counts, DIV status table', () => {
+  const block = renderCountsBlock(matrix(ENTRIES));
+  assert.match(block, /Entries: 4 \(contract rules: 3, divergences: 1\)/);
+  assert.match(block, /CTR rows \(3\): 1 `compliant`, 1 `partially_compliant`, 1 `noncompliant` \(sums to 3\)/);
+  assert.match(block, /DIV rows \(1\): 1 `noncompliant` \(sums to 1\)/);
+  assert.match(block, /\| DIV-01 \| P1 \| noncompliant \|/);
+  // changing one status changes the block
+  const flipped = renderCountsBlock(matrix(ENTRIES.map((e) => (e.requirement_id === 'DIV-01' ? { ...e, compliance_status: 'unverified' } : e))));
+  assert.notEqual(flipped, block);
+  assert.match(flipped, /\| DIV-01 \| P1 \| unverified \|/);
+  assert.equal(renderCountsBlock(matrix([...ENTRIES].reverse())), block, 'order independent');
+});
+
+test('write fills the COORDINATION.md counts block and check fails when the block is hand-edited or stale', () => {
+  const root = tmpRoot();
+  try {
+    writeFileSync(join(root, 'planning/compliance/compliance-matrix.json'), JSON.stringify(matrix(ENTRIES), null, 2));
+    mkdirSync(join(root, 'docs/protocol'), { recursive: true });
+    writeFileSync(join(root, COUNTS_DOC), coordination('PLACEHOLDER'));
+    writeReport(root);
+    const filled = readFileSync(join(root, COUNTS_DOC), 'utf8');
+    assert.ok(filled.includes(renderCountsBlock(matrix(ENTRIES))));
+    assert.ok(filled.startsWith('# Coordination\n\nintro\n') && filled.endsWith('\noutro\n'), 'text outside the markers is untouched');
+    assert.equal(checkReport(root).ok, true);
+    // hand-typed number
+    writeFileSync(join(root, COUNTS_DOC), filled.replace('1 `compliant`', '5 `compliant`'));
+    const hand = checkReport(root);
+    assert.equal(hand.ok, false);
+    assert.match(hand.message, /docs\/protocol\/COORDINATION\.md counts block is stale/);
+    writeReport(root);
+    assert.equal(checkReport(root).ok, true);
+    // matrix changes, doc not regenerated
+    writeFileSync(join(root, 'planning/compliance/compliance-matrix.json'), JSON.stringify(matrix([...ENTRIES, row('CTR-Z-001:Z-9', 'not_implemented', 'P2')]), null, 2));
+    writeFileSync(join(root, REPORT_PATH), renderReport(matrix([...ENTRIES, row('CTR-Z-001:Z-9', 'not_implemented', 'P2')])));
+    assert.match(checkReport(root).message, /counts block is stale/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a COORDINATION.md without the counts markers fails check and write (no silent skip), a missing file is allowed', () => {
+  const root = tmpRoot();
+  try {
+    writeFileSync(join(root, 'planning/compliance/compliance-matrix.json'), JSON.stringify(matrix(ENTRIES), null, 2));
+    writeReport(root);
+    assert.equal(checkReport(root).ok, true, 'no COORDINATION.md: nothing to check');
+    mkdirSync(join(root, 'docs/protocol'), { recursive: true });
+    writeFileSync(join(root, COUNTS_DOC), '# Coordination\n\nno markers here\n');
+    const res = checkReport(root);
+    assert.equal(res.ok, false);
+    assert.match(res.message, /has no matrix-counts block/);
+    assert.throws(() => writeReport(root), /has no matrix-counts block/);
+    writeFileSync(join(root, COUNTS_DOC), `${COUNTS_BEGIN}\nx\n${COUNTS_BEGIN}\ny\n${COUNTS_END}\n`);
+    assert.match(checkReport(root).message, /has no matrix-counts block|exactly one/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('committed COORDINATION.md counts equal the committed matrix (derived, not hand-typed)', () => {
+  const m = loadMatrix(REPO);
+  const doc = readFileSync(join(REPO, COUNTS_DOC), 'utf8');
+  assert.ok(doc.includes(renderCountsBlock(m)), 'run node tools/contracts/report.mjs --write');
+  const ctr = m.entries.filter((e) => e.requirement_id.startsWith('CTR-'));
+  const compliant = ctr.filter((e) => e.compliance_status === 'compliant').length;
+  assert.ok(doc.includes(`CTR rows (${ctr.length}): ${compliant} \`compliant\``));
 });

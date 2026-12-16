@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -81,4 +81,31 @@ test('fixture whose basename is never referenced by a test, spec or py file is d
 
 test('committed MANIFEST.json covers every vector file and validates', () => {
   assert.deepEqual(checkVectors(REPO), [], `manifest at ${MANIFEST_PATH}`);
+});
+
+test('manifest keys with .. segments or absolute paths are rejected (no path escape out of the vector dirs)', () => {
+  const root = tmpRoot();
+  try {
+    writeManifest(root);
+    const path = join(root, MANIFEST_PATH);
+    const m = JSON.parse(readFileSync(path, 'utf8'));
+    m.files['tests/fixtures/federation/../../../etc/passwd'] = { sha256: 'x' };
+    m.files['/etc/hosts'] = { sha256: 'x' };
+    writeFileSync(path, JSON.stringify(m));
+    const errors = checkVectors(root);
+    assert.ok(errors.some((e) => /unsafe manifest key.*\.\.\/|unsafe manifest key.*passwd/.test(e)), errors.join('\n'));
+    assert.ok(errors.some((e) => /unsafe manifest key.*\/etc\/hosts/.test(e)), errors.join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a vector referenced only by a contracts tooling test does not count as referenced (self-reference)', () => {
+  const root = tmpRoot();
+  try {
+    put(root, 'tests/tooling/contracts-vectors-self.test.mjs', "readFileSync('a.json')\n");
+    writeManifest(root);
+    // Remove the legitimate reference, leaving only the tooling test that mentions the basename.
+    unlinkSync(join(root, 'tests/federation.test.ts'));
+    const errors = checkVectors(root);
+    assert.ok(errors.some((e) => /tests\/fixtures\/federation\/a\.json is not referenced/.test(e)), errors.join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

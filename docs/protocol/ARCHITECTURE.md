@@ -2,7 +2,7 @@
 
 Every diagram says which parts are IMPLEMENTED and which are PROPOSED. Repo paths were checked on 2026-12-16. Where a step was not read in this pass, the diagram says UNVERIFIED.
 
-Sources read for these diagrams: `apps/pwa/src/barter.ts`, `apps/pwa/src/publication-backup.ts`, `packages/federation/src/envelope.ts` (working tree), `packages/federation/src/protocol/signatures/envelope.ts` (by grep and the protocol-port README), `packages/protocol-port/README.md`, `tools/deps/deps.mjs`.
+Sources read for these diagrams: `apps/pwa/src/barter.ts`, `apps/pwa/src/publication-backup.ts`, `packages/federation/src/envelope.ts` (HEAD `ca5ac47`, same as the working tree for this file), `packages/federation/src/protocol/signatures/envelope.ts` (by grep and the protocol-port README), `packages/protocol-port/README.md`, `tools/deps/deps.mjs`.
 
 ## (a) Layered architecture: IMPLEMENTED vs PROPOSED
 
@@ -21,7 +21,7 @@ flowchart TB
     L3P["bazaar, mutiny, services, auctions, rentals, blindmatch"]
   end
   subgraph ADAPT["Integration adapters"]
-    PORT["protocol-port: ProtocolPort (untracked in tree, IMPLEMENTED)"]
+    PORT["protocol-port: ProtocolPort (WIP in HEAD, uncommitted edits, IMPLEMENTED)"]
     LEGACY["legacy-ts adapter (IMPLEMENTED, temporary)"]
     WASMAD["wasm-ts adapter (PROPOSED)"]
   end
@@ -49,10 +49,10 @@ flowchart TB
   PORT -. "future" .-> WASMAD -.-> WASM -.-> RSDK
   RELAY -. "future" .-> L2P
   SPECT -. "specifies" .-> L2P
-  classDef prop stroke-dasharray: 5 5,fill:#fff,color:#555
+  classDef prop stroke-dasharray:5 5,fill:#fff,color:#555
 ```
 
-Note: `protocol-port` is layer 3 in `tools/deps/deps.mjs` (uncommitted). It may import federation, security and kernel only, per its README. The `PWA --> PORT` edge is app code importing the port.
+Note: `protocol-port` is layer 3 in `tools/deps/deps.mjs` (line 14, at HEAD). It may import federation, security and kernel only, per its README. Mermaid was not rendered in this pass (no Mermaid CLI in the repo; UNVERIFIED that the `classDef` line renders). The `PWA --> PORT` edge is app code importing the port.
 
 ## (b) Module dependency: the actual LAYERS
 
@@ -90,7 +90,7 @@ flowchart LR
   LP1 --> LP2["shape: exact keys, v=1, type regex, cid hex, did author, createdAt, seq, prev, sig 64 B"]
   LP2 --> LP3["expectedType / expectedAuthor / window (5 min future skew, maxAgeMs)"]
   LP3 --> LP4["recompute cid: sha256Hex(JCS minus cid,sig) (hex)"]
-  LP4 --> LP5["Ed25519: WebCrypto at HEAD; strict in working tree"]
+  LP4 --> LP5["Ed25519: strict sync + async at HEAD ca5ac47 (WebCrypto at 7cfcb9e, pre-fix)"]
   LP5 --> LOUT["VerifiedEnvelope (frozen) or Error text"]
 
   CALL -->|"B: protocol envelope (candidate)"| PRO["federation verifyProtocolEnvelope (protocol/signatures/envelope.ts)"]
@@ -112,7 +112,7 @@ flowchart LR
 Notes:
 - The legacy path (A) is what `apps/pwa/src/barter.ts`, `publication-backup.ts`, `barter-runtime.ts`, `blindmatch-candidates.ts`, `main.ts` and `retained-backup.ts` call today (IMPLEMENTED: imports and `validatePublicationRecord(input, verifyEnvelope)` in publication-backup).
 - Path B is exported from the federation index (`signProtocolEnvelope`, `verifyProtocolEnvelope`, `cidOf`) but no PWA file calls it (IMPLEMENTED: grep).
-- Path C is untracked (IMPLEMENTED in tree) and only `legacy-ts` is registered.
+- Path C is WIP in HEAD with uncommitted edits (IMPLEMENTED) and only `legacy-ts` is registered.
 - Store keying: publication backups key records by the legacy hex CID (IR-002).
 
 ## (d) Trust boundaries

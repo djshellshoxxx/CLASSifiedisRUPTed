@@ -21,7 +21,7 @@ describe('diffPorts(legacy, legacy)', () => {
   it('has 0 mismatches over a non-trivial comparison set', async () => {
     const report = await diffPortsReport(legacy, createLegacyTsPort(), loadCorpus());
     expect(report.mismatches).toEqual([]);
-    expect(report.compared).toBeGreaterThanOrEqual(80);
+    expect(report.compared).toBeGreaterThanOrEqual(200);
     expect(await diffPorts(legacy, legacy, loadCorpus())).toEqual([]);
   });
 
@@ -51,8 +51,18 @@ describe('diffPorts detects divergence', () => {
 
   it('limitation, stated: diffPorts compares outputs only, so input-mutation mutants are conformance-only', async () => {
     const sideEffect = PORT_MUTANTS.filter((m) => !m.visibleToDiff);
-    expect(sideEffect.map((m) => m.id)).toEqual(['sign-freezes-caller-input']);
-    for (const m of sideEffect) expect(await diffPorts(legacy, m.mutate(legacy), loadCorpus())).toEqual([]);
+    expect(sideEffect.map((m) => m.id).sort()).toEqual(
+      [
+        'canonicalize-returns-shared-buffer',
+        'did-decode-returns-shared-buffer',
+        'did-encode-mutates-public-key',
+        'sign-aliases-draft-payload',
+        'sign-freezes-caller-input',
+        'sign-mutates-secret-key',
+        'verify-mutates-input-bytes',
+      ].sort(),
+    );
+    for (const m of sideEffect) expect(await diffPorts(legacy, m.mutate(legacy), loadCorpus()), m.id).toEqual([]);
   });
 
   it('compares error CODE, not message: different message => 0 diffs; different code => diff', async () => {

@@ -2,56 +2,44 @@
 // Everything derives from the caller-supplied corpus + a few hard-coded edge cases. No fs, no port internals.
 // Expected codes below are PINNED FROM LEGACY BEHAVIOUR and ratified as the port contract; change them only by an
 // explicit contract decision (README "Contract pins"), never to make an adapter pass.
-import {
-  b64urlDecode,
-  b64urlEncode,
-  bytesToHex,
-  cloneJson,
-  didKeyFromMulticodec,
-  hexToBytes,
-  reverseKeys,
-  utf8,
-} from './bytes.ts';
+import { decodeBase64url, encodeBase64url } from '@classrup/security';
+import { bytesToHex, hexToBytes, reverseKeys, utf8 } from './bytes.ts';
 import type { ConformanceCorpus } from './corpus.ts';
-import type { PortErrorCode } from './errors.ts';
-import type { EnvelopeDraft, ProtocolPort, SignedEnvelope, VerifiedEnvelope, VerifyOptions } from './port.ts';
+import { malleableSig } from './oracles/ed25519.ts';
+import type { EnvelopeDraft, ProtocolPort, SignedEnvelope, VerifiedEnvelope } from './port.ts';
+import {
+  asJson,
+  draftOf,
+  goldenEnvelope,
+  goldenKey,
+  goldenNames,
+  goldenSeed,
+  keyNameOf,
+  secpDid,
+  shortEdDid,
+  signerKeyOf,
+  type CanonVector,
+  type CidVector,
+  type DidDecodeVector,
+  type DidEncodeVector,
+  type Expect,
+  type Json,
+  type SignVector,
+  type VerifyVector,
+} from './vectors-base.ts';
 
-export type Expect = 'ok' | PortErrorCode;
-type Json = Record<string, unknown>;
+import { buildBoundaryDidDecodeVectors, buildBoundarySignVectors, buildBoundaryVerifyVectors } from './vectors-boundary.ts';
+import { buildForgeryVerifyVectors } from './vectors-forgery.ts';
+
+export { draftOf, goldenEnvelope, goldenKey, goldenNames, goldenSeed };
+export type { CanonVector, CidVector, DidDecodeVector, DidEncodeVector, Expect, SignVector, VerifyVector };
 
 export const SHA256_VECTORS = [
   { name: 'empty', bytes: new Uint8Array(0), expect: '47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU' },
   { name: 'abc', bytes: utf8('abc'), expect: 'ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0' },
 ] as const;
 
-const GOLDEN_NAMES = ['rootSigned', 'deviceSigned', 'relaySigned'] as const;
-const KEY_OF = { rootSigned: 'root', deviceSigned: 'device', relaySigned: 'relay' } as const;
-type GoldenName = (typeof GOLDEN_NAMES)[number];
-
-export const goldenNames = GOLDEN_NAMES;
-export const goldenEnvelope = (c: ConformanceCorpus, n: GoldenName): SignedEnvelope => c.envelopeGolden.federationEnvelopes[n];
-export const goldenSeed = (c: ConformanceCorpus, n: GoldenName): Uint8Array => hexToBytes(c.envelopeGolden.keys[KEY_OF[n]].seedHex);
-export const goldenKey = (c: ConformanceCorpus, n: GoldenName) => c.envelopeGolden.keys[KEY_OF[n]];
-
-export function draftOf(env: SignedEnvelope): EnvelopeDraft {
-  const { cid: _cid, sig: _sig, ...rest } = cloneJson(env) as SignedEnvelope;
-  return rest;
-}
-
-const asJson = (e: SignedEnvelope): Json => cloneJson(e) as unknown as Json;
-
-const secpDid = (): string => didKeyFromMulticodec(new Uint8Array([0xe7, 0x01, ...new Uint8Array(33).fill(2)]));
-const shortEdDid = (): string => didKeyFromMulticodec(new Uint8Array([0xed, 0x01, ...new Uint8Array(31).fill(3)]));
-const signerKeyOf = (e: SignedEnvelope): string => (typeof e.ext?.['signerKey'] === 'string' ? e.ext['signerKey'] : e.author);
-
 /* ---------------------------------------------------------------- canonicalize */
-export interface CanonVector {
-  readonly name: string;
-  readonly value: () => unknown;
-  readonly expect: Expect;
-  readonly expectBytes?: Uint8Array;
-  readonly expectHex?: string;
-}
 
 const deepArray = (n: number): unknown => {
   let v: unknown = 1;
@@ -109,14 +97,12 @@ export function buildCanonVectors(corpus: ConformanceCorpus): CanonVector[] {
 }
 
 /* ---------------------------------------------------------------- did:key */
-export interface DidEncodeVector { readonly name: string; readonly bytes: () => Uint8Array; readonly expect: Expect; readonly expectDid?: string }
-export interface DidDecodeVector { readonly name: string; readonly did: string; readonly expect: Expect; readonly expectBytes?: Uint8Array }
 
 export function buildDidEncodeVectors(corpus: ConformanceCorpus): DidEncodeVector[] {
   const out: DidEncodeVector[] = [];
-  for (const n of GOLDEN_NAMES) {
+  for (const n of goldenNames) {
     const k = goldenKey(corpus, n);
-    out.push({ name: `did/encode/${KEY_OF[n]}`, bytes: () => b64urlDecode(k.publicKeyBase64url), expect: 'ok', expectDid: k.did });
+    out.push({ name: `did/encode/${keyNameOf[n]}`, bytes: () => decodeBase64url(k.publicKeyBase64url, 32), expect: 'ok', expectDid: k.did });
   }
   for (const v of corpus.rfc8032.vectors) out.push({ name: `did/encode/rfc8032/${v.name}`, bytes: () => hexToBytes(v.publicKey), expect: 'ok' });
   for (const [n, len] of [['key-31-bytes', 31], ['key-33-bytes', 33], ['key-empty', 0]] as const) {
@@ -127,9 +113,9 @@ export function buildDidEncodeVectors(corpus: ConformanceCorpus): DidEncodeVecto
 
 export function buildDidDecodeVectors(corpus: ConformanceCorpus): DidDecodeVector[] {
   const out: DidDecodeVector[] = [];
-  for (const n of GOLDEN_NAMES) {
+  for (const n of goldenNames) {
     const k = goldenKey(corpus, n);
-    out.push({ name: `did/decode/${KEY_OF[n]}`, did: k.did, expect: 'ok', expectBytes: b64urlDecode(k.publicKeyBase64url) });
+    out.push({ name: `did/decode/${keyNameOf[n]}`, did: k.did, expect: 'ok', expectBytes: decodeBase64url(k.publicKeyBase64url, 32) });
   }
   const reject: [string, string][] = [
     ['secp256k1', secpDid()],
@@ -141,15 +127,15 @@ export function buildDidDecodeVectors(corpus: ConformanceCorpus): DidDecodeVecto
     ['bad-charset', 'did:key:z0OIl'],
   ];
   for (const [n, did] of reject) out.push({ name: `did/reject/decode-${n}`, did, expect: 'PORT_DID_UNSUPPORTED' });
+  out.push(...buildBoundaryDidDecodeVectors(corpus));
   return out;
 }
 
 /* ---------------------------------------------------------------- cidOf */
-export interface CidVector { readonly name: string; readonly input: () => unknown; readonly expect: Expect; readonly expectCid?: string }
 
 export function buildCidVectors(corpus: ConformanceCorpus): CidVector[] {
   const out: CidVector[] = [];
-  for (const n of GOLDEN_NAMES) {
+  for (const n of goldenNames) {
     const g = goldenEnvelope(corpus, n);
     const bare = (): Json => { const { cid: _c, sig: _s, ...r } = asJson(g); return r; };
     const noSig = (): Json => { const { sig: _s, ...r } = asJson(g); return r; };
@@ -169,17 +155,10 @@ export function buildCidVectors(corpus: ConformanceCorpus): CidVector[] {
 }
 
 /* ---------------------------------------------------------------- signEnvelope */
-export interface SignVector {
-  readonly name: string;
-  readonly draft: () => EnvelopeDraft;
-  readonly secretKey: () => Uint8Array;
-  readonly expect: Expect;
-  readonly expectEnvelope?: SignedEnvelope;
-}
 
 export function buildSignVectors(corpus: ConformanceCorpus): SignVector[] {
   const out: SignVector[] = [];
-  for (const n of GOLDEN_NAMES) {
+  for (const n of goldenNames) {
     const g = goldenEnvelope(corpus, n);
     out.push({ name: `golden/resign/${n}`, draft: () => draftOf(g), secretKey: () => goldenSeed(corpus, n), expect: 'ok', expectEnvelope: g });
   }
@@ -207,6 +186,7 @@ export function buildSignVectors(corpus: ConformanceCorpus): SignVector[] {
   withDraft('secret-31-bytes', (d) => d, 'PORT_INVALID_INPUT', () => new Uint8Array(31));
   withDraft('secret-33-bytes', (d) => d, 'PORT_INVALID_INPUT', () => new Uint8Array(33));
   withDraft('secret-not-bytes', (d) => d, 'PORT_INVALID_INPUT', () => 'k' as unknown as Uint8Array);
+  out.push(...buildBoundarySignVectors(corpus));
   return out;
 }
 
@@ -229,13 +209,6 @@ export async function buildRfc8032SignVectors(corpus: ConformanceCorpus, port: P
 }
 
 /* ---------------------------------------------------------------- verifyEnvelope */
-export interface VerifyVector {
-  readonly name: string;
-  readonly wire: () => Promise<string | Uint8Array>;
-  readonly opts?: VerifyOptions;
-  readonly expect: Expect;
-  readonly expectValue?: VerifiedEnvelope;
-}
 
 function flipFirstPayloadString(env: SignedEnvelope): string {
   const c = asJson(env);
@@ -245,20 +218,6 @@ function flipFirstPayloadString(env: SignedEnvelope): string {
   const s = payload[field] as string;
   payload[field] = String.fromCharCode(s.charCodeAt(0) ^ 1) + s.slice(1);
   return JSON.stringify(c);
-}
-
-const L = 2n ** 252n + 27742317777372353535851937790883648493n;
-
-function malleableSig(sig: string): string {
-  const bytes = b64urlDecode(sig).slice();
-  let s = 0n;
-  for (let i = 31; i >= 0; i--) s = (s << 8n) | BigInt(bytes[32 + i] ?? 0);
-  let t = s + L < 1n << 256n ? s + L : L;
-  for (let i = 0; i < 32; i++) {
-    bytes[32 + i] = Number(t & 0xffn);
-    t >>= 8n;
-  }
-  return b64urlEncode(bytes);
 }
 
 /** `helper` derives inputs that need cid/sign (resigned envelopes); it never decides pass/fail. */
@@ -271,9 +230,9 @@ export function buildVerifyVectors(corpus: ConformanceCorpus, helper: ProtocolPo
   const add = (name: string, wire: () => Promise<string | Uint8Array>, expect: Expect, extra: Partial<VerifyVector> = {}): void => {
     out.push({ name, wire, expect, ...extra });
   };
-  const value = (e: SignedEnvelope): VerifiedEnvelope => ({ cid: e.cid, author: e.author, signerKey: signerKeyOf(e) });
+  const value = (e: SignedEnvelope): VerifiedEnvelope => ({ cid: e.cid, author: e.author, signerKey: signerKeyOf(e), signerIsAuthor: signerKeyOf(e) === e.author });
 
-  for (const n of GOLDEN_NAMES) {
+  for (const n of goldenNames) {
     const g = goldenEnvelope(corpus, n);
     add(`golden/verify/${n}`, text(JSON.stringify(g)), 'ok', { expectValue: value(g) });
     add(`golden/verify-bytes/${n}`, async () => utf8(JSON.stringify(g)), 'ok', { expectValue: value(g) });
@@ -286,13 +245,13 @@ export function buildVerifyVectors(corpus: ConformanceCorpus, helper: ProtocolPo
   add('tamper/unknown-top-level-field', edit(R, (c) => { c['extra'] = 1; }), 'PORT_CID_MISMATCH');
   add('tamper/cid-bitflip', edit(R, (c) => { const s = R.cid; c['cid'] = `${s.slice(0, 10)}${s[10] === 'A' ? 'B' : 'A'}${s.slice(11)}`; }), 'PORT_CID_MISMATCH');
   add('tamper/cid-malformed', edit(R, (c) => { c['cid'] = 'sha256-short'; }), 'PORT_CID_MISMATCH');
-  add('tamper/cid-hex-format', edit(R, (c) => { c['cid'] = `sha256-${bytesToHex(b64urlDecode(R.cid.slice('sha256-'.length)))}`; }), 'PORT_CID_MISMATCH');
+  add('tamper/cid-hex-format', edit(R, (c) => { c['cid'] = `sha256-${bytesToHex(decodeBase64url(R.cid.slice('sha256-'.length), 32))}`; }), 'PORT_CID_MISMATCH');
   add('tamper/cid-missing', edit(R, (c) => { delete c['cid']; }), 'PORT_CID_MISMATCH');
 
   add('tamper/sig-swapped-from-other-envelope', edit(R, (c) => { c['sig'] = D.sig; }), 'PORT_SIGNATURE_INVALID');
-  add('tamper/sig-bitflip', edit(R, (c) => { const b = b64urlDecode(R.sig).slice(); b[10] = (b[10] ?? 0) ^ 8; c['sig'] = b64urlEncode(b); }), 'PORT_SIGNATURE_INVALID');
-  add('tamper/sig-63-bytes', edit(R, (c) => { c['sig'] = b64urlEncode(new Uint8Array(63)); }), 'PORT_SIGNATURE_INVALID');
-  add('tamper/sig-65-bytes', edit(R, (c) => { c['sig'] = b64urlEncode(new Uint8Array(65)); }), 'PORT_SIGNATURE_INVALID');
+  add('tamper/sig-bitflip', edit(R, (c) => { const b = decodeBase64url(R.sig, 64).slice(); b[10] = (b[10] ?? 0) ^ 8; c['sig'] = encodeBase64url(b); }), 'PORT_SIGNATURE_INVALID');
+  add('tamper/sig-63-bytes', edit(R, (c) => { c['sig'] = encodeBase64url(new Uint8Array(63)); }), 'PORT_SIGNATURE_INVALID');
+  add('tamper/sig-65-bytes', edit(R, (c) => { c['sig'] = encodeBase64url(new Uint8Array(65)); }), 'PORT_SIGNATURE_INVALID');
   add('tamper/sig-padded-base64', edit(R, (c) => { c['sig'] = `${R.sig}==`; }), 'PORT_SIGNATURE_INVALID');
   add('tamper/sig-missing', edit(R, (c) => { delete c['sig']; }), 'PORT_SIGNATURE_INVALID');
   add('tamper/sig-malleable-S-plus-L', edit(R, (c) => { c['sig'] = malleableSig(R.sig); }), 'PORT_SIGNATURE_INVALID');
@@ -361,8 +320,11 @@ export function buildVerifyVectors(corpus: ConformanceCorpus, helper: ProtocolPo
     if (!s.ok) throw new Error(`helper signEnvelope failed: ${s.error.code}`);
     return JSON.stringify(s.value);
   };
-  add('verify/ext-crit-unknown', critWire, 'PORT_INVALID_INPUT');
+  add('verify/ext-crit-unknown', critWire, 'PORT_EXT_REJECTED');
   add('verify/ext-crit-understood', critWire, 'ok', { opts: { understoodExt: ['x-feature'] } });
+
+  out.push(...buildBoundaryVerifyVectors(corpus, helper));
+  out.push(...buildForgeryVerifyVectors(corpus, helper));
   return out;
 }
 

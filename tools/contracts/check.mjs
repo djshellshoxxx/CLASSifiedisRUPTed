@@ -2,11 +2,13 @@
 // Runs every protocol structural gate and prints PASS/FAIL per gate. Exit 1 on any failure.
 // Usage: node tools/contracts/check.mjs [--json] [--root <dir>]
 import { pathToFileURL } from 'node:url';
+import { rootArg, runMain } from './args.mjs';
 import { ROOT, loadMatrix, validateMatrix } from './matrix.mjs';
 import { checkReport } from './report.mjs';
 import { runDupProtocol } from './dup-protocol.mjs';
 import { runAppBoundary } from './app-boundary.mjs';
 import { checkVectors, listVectorFiles } from './vectors.mjs';
+import { runDocCitations } from './doc-citations.mjs';
 
 export const BANNER = 'PROTOCOL STRUCTURAL GATES -- passing does NOT prove behavioural protocol compliance; see planning/compliance/compliance-matrix.json';
 
@@ -18,7 +20,7 @@ function gate(name, fn) {
   }
 }
 
-/** Runs all five gates against root and returns their results. */
+/** Runs all six gates against root and returns their results. */
 export function runAllGates(root = ROOT) {
   return [
     gate('matrix', () => {
@@ -50,13 +52,17 @@ export function runAllGates(root = ROOT) {
       const errors = checkVectors(root);
       return { ok: errors.length === 0, count: listVectorFiles(root).length, errors };
     }),
+    gate('doc-citations', () => {
+      const res = runDocCitations(root);
+      const errors = res.failures.map((f) => `${f.doc}:${f.line} ${f.citation} -> ${f.reason}`);
+      return { ok: res.ok, count: res.count, errors };
+    }),
   ];
 }
 
 function main(argv) {
   const args = argv.slice(2);
-  const rootIdx = args.indexOf('--root');
-  const root = rootIdx >= 0 ? args[rootIdx + 1] : ROOT;
+  const root = rootArg(args);
   const gates = runAllGates(root);
   const ok = gates.every((g) => g.ok);
   if (args.includes('--json')) {
@@ -73,5 +79,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main(process.argv);
+  process.exitCode = runMain(main, process.argv);
 }

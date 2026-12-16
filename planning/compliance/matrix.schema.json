@@ -10,11 +10,12 @@
     "schema_version": { "const": 1 },
     "protocol": {
       "type": "object",
-      "required": ["name", "version", "spec_paths"],
+      "required": ["name", "version", "version_is_label", "spec_paths"],
       "additionalProperties": false,
       "properties": {
         "name": { "const": "classrup-protocol" },
-        "version": { "type": "string" },
+        "version": { "type": "string", "description": "A label that names the contract set. It is not a constant read from the repository." },
+        "version_is_label": { "const": true },
         "spec_paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
       }
     },
@@ -64,7 +65,7 @@
         "current_behavior": { "type": "string" },
         "expected_behavior": { "type": "string" },
         "remediation": { "type": "string" },
-        "owner": { "enum": ["A", "B", "C", "D", "E", "F", "protocol-team"] },
+        "owner": { "enum": ["kernel", "security", "federation", "commerce", "privacy", "platform", "comms", "identity", "protocol-team", "app-pwa", "unassigned"] },
         "verification": { "type": "string", "description": "A test path that must exist, or none. compliant rows must not be none." },
         "evidence_basis": {
           "enum": ["test-run", "static-read", "scout-grep-unverified"],

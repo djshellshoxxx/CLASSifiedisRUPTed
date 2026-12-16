@@ -28,7 +28,3 @@ export function ratchet(found, baseline, keyOf) {
   return { added, vanished };
 }
 
-/** Repo-relative POSIX path. */
-export function rel(root, abs) {
-  return abs.slice(root.length + 1).split('\\').join('/');
-}

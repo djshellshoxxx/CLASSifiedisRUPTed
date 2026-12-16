@@ -16,7 +16,7 @@
 - No SDK exists (IMPLEMENTED: no Rust/Cargo in the repo; compliance matrix `sdk.status = not-available-in-repo-or-accessible-remotes`). The protocol is TypeScript today: `packages/federation` (envelope and protocol signatures) and `packages/security` (JCS, Ed25519, did:key).
 - The app is a browser PWA (`apps/pwa`) that must run offline (ADR-0016). The relay side is optional.
 - 12 known divergences (compliance DIV-01..12, IMPLEMENTED) mean there is no single verifier today.
-- `packages/protocol-port` (untracked, IMPLEMENTED) defines `ProtocolPort`: async methods, `PortResult` values, and a `legacy-ts` adapter marked `notSdkCompliance = true`. Conformance and differential harnesses exist there.
+- `packages/protocol-port` (WIP in HEAD, uncommitted edits, IMPLEMENTED) defines `ProtocolPort`: async methods, `PortResult` values, and a `legacy-ts` adapter marked `notSdkCompliance = true`. Conformance and differential harnesses exist there.
 
 ## Options compared
 
@@ -59,7 +59,7 @@ Each stage has an exit condition. Rollback is a port-level switch back to `legac
 2. **Decide and export the corpus.** Decide IR-001..IR-005 (owner). Export a versioned corpus with a manifest (IR-006). Exit: decisions recorded here and in the matching ADR; corpus checked by a gate. Rollback: revert the decision record.
 3. **Rust core.** A Rust implementation passes the same corpus with `cargo test`, outside the app build. Requires a repo or crate decision (owner). Exit: 100% corpus parity natively. Rollback: remove the crate; no app change. (No Rust exists today.)
 4. **WASM adapter.** `wasm-pack` builds; `wasm-ts` implements `ProtocolPort`; `runConformance(wasm-ts)` passes; `diffPorts(legacy-ts, wasm-ts)` reports zero differences. Exit: both pass in CI for the nodejs target first, then web. Rollback: do not register the adapter.
-5. **Browser packaging and CSP.** IR-009 change in `apps/pwa/index.html` and `tools/pages/package.mjs`, plus the packaging test. Measure bundle size (UNVERIFIED target; the repo has a money bundle budget gate, which may not cover WASM). Exit: the packaged PWA loads the WASM adapter in each supported browser (UNVERIFIED matrix). Rollback: remove the adapter and the CSP token.
+5. **Browser packaging and CSP.** IR-009 change in `apps/pwa/index.html` and `tools/pages/package.mjs`, plus the packaging test. Measure bundle size (UNVERIFIED target). The repo does have a money bundle budget gate: `packages/commerce/test/check_money_bundle.mjs` (IMPLEMENTED, imports `measureMoneyBundle` and `MONEY_GZIP_BUDGET_BYTES` from `packages/commerce/test/money_bundle.mjs`), run in CI by `.github/workflows/alpha-checks.yml:56`. Its scope is the money bundle only; whether it could gate a WASM adapter was not read (UNVERIFIED). Exit: the packaged PWA loads the WASM adapter in each supported browser (UNVERIFIED matrix). Rollback: remove the adapter and the CSP token.
 6. **Shadow mode behind a flag.** The app keeps `legacy-ts` authoritative. It also runs `wasm-ts` on verify and logs only counts and codes on mismatch, never payloads or keys. Exit: zero mismatches across one release window. Rollback: disable the flag.
 7. **Cutover and removal.** Default switches to `wasm-ts`. `legacy-ts` stays for one release as the rollback. Then remove the temporary adapters and paths listed in TEMP_ADAPTERS.md. Exit: no code path in `packages/federation/src/envelope.ts` or the duplicate canonicalizers is reachable from the app. Rollback: flip the default back to `legacy-ts` until the removal release.
 

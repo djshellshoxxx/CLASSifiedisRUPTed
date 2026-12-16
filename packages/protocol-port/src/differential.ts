@@ -2,8 +2,9 @@
 // Compared: ok vs err, error CODE (never message), result value (bytes/strings exactly). NOT compared: info(),
 // error.message, error.cause. A throw is always a mismatch (ports must return failures as values).
 // Use: diffPorts(legacy, rustSdkAdapter, corpus) must be [] before the legacy adapter may be removed.
-import { hexToBytes, stableStringify, utf8 } from './bytes.ts';
+import { hexToBytes, utf8 } from './bytes.ts';
 import type { ConformanceCorpus } from './corpus.ts';
+import { stableStringify } from './oracles/stable-stringify.ts';
 import type { PortResult, ProtocolPort } from './port.ts';
 import {
   INVALID_ARG_CASES,

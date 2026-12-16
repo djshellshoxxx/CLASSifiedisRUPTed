@@ -4,14 +4,16 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { loadMatrix, validateMatrix } from '../../tools/contracts/matrix.mjs';
+import { loadMatrix, validateMatrix, validateCoverage, OWNERS } from '../../tools/contracts/matrix.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 
 function tmpRoot() {
   const root = mkdtempSync(join(tmpdir(), 'contracts-matrix-'));
   put(root, 'src/a.ts', 'export const a = 1;\n');
-  put(root, 'tests/a.test.ts', 'import "../src/a.ts";\n');
+  put(root, 'tests/a.test.ts', '// covers X-1\nimport "../src/a.ts";\n');
+  mkdirSync(join(root, 'planning/contracts'), { recursive: true });
+  mkdirSync(join(root, 'planning/adr'), { recursive: true });
   return root;
 }
 function put(root, rel, text) {
@@ -30,7 +32,7 @@ function entry(over = {}) {
     current_behavior: 'exports a',
     expected_behavior: 'exports a',
     remediation: 'none',
-    owner: 'B',
+    owner: 'kernel',
     verification: 'tests/a.test.ts',
     evidence_basis: 'test-run',
     ...over,
@@ -39,7 +41,7 @@ function entry(over = {}) {
 function matrix(entries) {
   return {
     schema_version: 1,
-    protocol: { name: 'classrup-protocol', version: 'contracts-2026-11+ADR-0016', spec_paths: ['planning/contracts', 'planning/adr'] },
+    protocol: { name: 'classrup-protocol', version: 'contracts-2026-11+ADR-0016', version_is_label: true, spec_paths: ['planning/contracts', 'planning/adr'] },
     sdk: { name: 'classrup-rust-sdk', version: null, pin: null, status: 'not-available-in-repo-or-accessible-remotes' },
     entries,
   };
@@ -127,4 +129,110 @@ test('committed matrix loads and validates with 110 contract rules plus 12 DIV e
   assert.equal(m.entries.filter((e) => e.requirement_id.startsWith('DIV-')).length, 12);
   assert.equal(m.entries.filter((e) => e.requirement_id.startsWith('CTR-')).length, 110);
   assert.deepEqual(validateMatrix(m, { root: REPO }), []);
+});
+
+// --- Wave 1 review items 2-4: line ranges, safe paths, compliant proof, owners, label, coverage. ---
+function putLines(root, rel, n) {
+  put(root, rel, Array.from({ length: n }, (_, i) => `// line ${i + 1} verifyThing`).join('\n') + '\n');
+}
+
+test('evidence line must be within the file line count (1 <= line <= length)', () => {
+  const root = tmpRoot();
+  try {
+    const over = validateMatrix(matrix([entry({ evidence: 'src/a.ts:2' })]), { root });
+    assert.ok(over.some((e) => /src\/a\.ts:2/.test(e) && /line/.test(e)), over.join('\n'));
+    const zero = validateMatrix(matrix([entry({ evidence: 'src/a.ts:0' })]), { root });
+    assert.ok(zero.some((e) => /line/.test(e)), zero.join('\n'));
+    assert.deepEqual(validateMatrix(matrix([entry({ evidence: 'src/a.ts:1' })]), { root }), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('evidence and verification paths with .. segments or absolute paths are rejected', () => {
+  const root = tmpRoot();
+  try {
+    const errs = validateMatrix(matrix([entry({ evidence: '../secret.ts:1', verification: '/etc/x.test.ts' })]), { root });
+    assert.ok(errs.some((e) => /unsafe/.test(e) && /\.\.\/secret/.test(e)), errs.join('\n'));
+    assert.ok(errs.some((e) => /unsafe/.test(e) && /\/etc\/x\.test\.ts/.test(e)), errs.join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('compliant verification must be a test or spec file (not a plain source file)', () => {
+  const root = tmpRoot();
+  try {
+    const errs = validateMatrix(matrix([entry({ verification: 'src/a.ts' })]), { root });
+    assert.ok(errs.some((e) => /verification/.test(e) && /test|spec/.test(e)), errs.join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('compliant verification must mention the rule id or a cited symbol from current_behavior', () => {
+  const root = tmpRoot();
+  try {
+    // tests/a.test.ts mentions X-1 only. A row for Q-1 citing handleWidget must not pass on it.
+    const q = { requirement_id: 'CTR-Q-001:Q-1' };
+    const errs = validateMatrix(matrix([entry({ ...q, current_behavior: 'exports handleWidget' })]), { root });
+    assert.ok(errs.some((e) => /does not reference/.test(e)), errs.join('\n'));
+    put(root, 'tests/a.test.ts', 'import { handleWidget } from "../src/a.ts";\n');
+    assert.deepEqual(validateMatrix(matrix([entry({ ...q, current_behavior: 'exports handleWidget' })]), { root }), []);
+    put(root, 'tests/b.test.ts', '// covers Q-1\n');
+    assert.deepEqual(validateMatrix(matrix([entry({ ...q, verification: 'tests/b.test.ts', current_behavior: 'exports nothing' })]), { root }), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('spec_paths must exist and protocol.version must be declared as a label', () => {
+  const root = tmpRoot();
+  try {
+    const m = matrix([entry()]);
+    m.protocol.spec_paths = ['planning/contracts', 'planning/nope'];
+    const errs = validateMatrix(m, { root });
+    assert.ok(errs.some((e) => /spec_paths/.test(e) && /planning\/nope/.test(e)), errs.join('\n'));
+    const m2 = matrix([entry()]);
+    m2.protocol.spec_paths = [];
+    delete m2.protocol.version_is_label;
+    const errs2 = validateMatrix(m2, { root });
+    assert.ok(errs2.some((e) => /version_is_label/.test(e)), errs2.join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('owners are durable names; session labels A-F and unknown names are rejected', () => {
+  assert.deepEqual([...OWNERS].sort(), ['app-pwa', 'comms', 'commerce', 'federation', 'identity', 'kernel', 'platform', 'privacy', 'protocol-team', 'security', 'unassigned'].sort());
+  const root = tmpRoot();
+  try {
+    for (const bad of ['A', 'B', 'F', 'session-7']) {
+      const errs = validateMatrix(matrix([entry({ owner: bad })]), { root });
+      assert.ok(errs.some((e) => /owner invalid/.test(e)), `${bad}: ${errs.join('\n')}`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('coverage: every contract bullet has a row and every CTR row has a bullet (alias bullets resolve explicitly)', () => {
+  const root = tmpRoot();
+  try {
+    put(root, 'planning/contracts/CTR-X-001.md', [
+      '# X', '- **X-1** first rule.', '- **X-2** second rule.', '- **X-3 (X-1)** amendment of X-1.', '',
+    ].join('\n'));
+    const m = matrix([
+      entry({ requirement_id: 'CTR-X-001:X-1' }),
+      entry({ requirement_id: 'CTR-X-001:X-3' }),
+    ]);
+    const cov = validateCoverage(m, { root });
+    assert.equal(cov.missingRows.length, 1, JSON.stringify(cov));
+    assert.match(cov.missingRows[0], /CTR-X-001:X-2/);
+    assert.equal(cov.missingBullets.length, 0, JSON.stringify(cov));
+    assert.deepEqual(cov.aliases, [{ bullet: 'CTR-X-001:X-3', alias: 'X-1' }]);
+    assert.equal(cov.errors.length, 1);
+    // A row with no bullet is also a mismatch.
+    const cov2 = validateCoverage(matrix([entry({ requirement_id: 'CTR-X-001:X-9' })]), { root });
+    assert.ok(cov2.missingBullets.some((x) => /CTR-X-001:X-9/.test(x)), JSON.stringify(cov2));
+    // An alias that names no bullet in its own file is an error, not a silent loosening.
+    put(root, 'planning/contracts/CTR-Y-001.md', '- **Y-1 (Z-9)** dangling alias.\n');
+    const cov3 = validateCoverage(matrix([entry({ requirement_id: 'CTR-Y-001:Y-1' })]), { root });
+    assert.ok(cov3.errors.some((e) => /alias Z-9/.test(e)), JSON.stringify(cov3));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('committed matrix: coverage is complete (0 missing rows, 0 missing bullets) and the 5 FED aliases resolve', () => {
+  const cov = validateCoverage(loadMatrix(REPO), { root: REPO });
+  assert.deepEqual(cov.errors, []);
+  assert.equal(cov.aliases.length, 5);
+  assert.ok(cov.aliases.every((a) => /^CTR-FED-001:FED-(7|8|9|10|11)$/.test(a.bullet)), JSON.stringify(cov.aliases));
 });

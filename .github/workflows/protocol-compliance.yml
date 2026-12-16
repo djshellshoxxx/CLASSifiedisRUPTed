@@ -1,4 +1,12 @@
 name: Protocol compliance gates
+# Structural protocol gates (matrix, report, dup-protocol and app-boundary ratchets, vector manifest,
+# doc citations). They prove the matrix and ratchets are well formed, NOT behavioural compliance.
+#
+# The gates import only node built-ins, so this workflow needs no pnpm install. Keep it that way: a new
+# dependency here would make this job depend on the lockfile.
+#
+# If this workflow is made a required check, remove the paths filters below. A required check whose
+# workflow is skipped by a path filter never reports on non-matching PRs, so the branch protection waits forever.
 on:
   push:
     branches: [main]
@@ -7,8 +15,13 @@ on:
       - 'planning/compliance/**'
       - 'packages/**'
       - 'apps/**'
+      - 'docs/compliance/**'
+      - 'docs/protocol/**'
       - 'tools/contracts/**'
+      - 'tools/lib/**'
       - 'tests/fixtures/**'
+      - 'tests/tooling/contracts-*.test.mjs'
+      - 'package.json'
       - '.github/workflows/protocol-compliance.yml'
   pull_request:
     paths:
@@ -16,8 +29,13 @@ on:
       - 'planning/compliance/**'
       - 'packages/**'
       - 'apps/**'
+      - 'docs/compliance/**'
+      - 'docs/protocol/**'
       - 'tools/contracts/**'
+      - 'tools/lib/**'
       - 'tests/fixtures/**'
+      - 'tests/tooling/contracts-*.test.mjs'
+      - 'package.json'
       - '.github/workflows/protocol-compliance.yml'
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
@@ -36,6 +54,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.x
-      - run: corepack pnpm install --frozen-lockfile
+      - name: Contract tooling tests (node:test, no dependencies)
+        run: node --test tests/tooling/contracts-*.test.mjs
       - name: Structural protocol gates (does not prove behavioural compliance)
         run: node tools/contracts/check.mjs

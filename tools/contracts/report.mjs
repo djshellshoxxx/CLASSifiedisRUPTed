@@ -4,7 +4,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { COMPLIANCE_STATUSES, loadMatrix, ROOT } from './matrix.mjs';
+import { rootArg, runMain } from './args.mjs';
+import { COMPLIANCE_STATUSES, EVIDENCE_BASES, loadMatrix, ROOT } from './matrix.mjs';
 
 export const REPORT_PATH = 'docs/compliance/COMPLIANCE_REPORT.md';
 const ATTENTION = ['noncompliant', 'partially_compliant', 'not_implemented'];
@@ -24,7 +25,7 @@ export function renderReport(m) {
   lines.push('>');
   lines.push('> Caveat: scout-derived rows are unverified. Rows with `evidence_basis` `scout-grep-unverified` come from a grep-based pass and have not been executed.');
   lines.push('');
-  lines.push(`- Protocol: \`${m.protocol.name}\`, version \`${m.protocol.version}\``);
+  lines.push(`- Protocol: \`${m.protocol.name}\`; version \`${m.protocol.version}\` is a label (not a repository constant)`);
   lines.push(`- SDK: \`${m.sdk.name}\`, status \`${m.sdk.status}\`, version ${m.sdk.version === null ? 'none' : `\`${m.sdk.version}\``}, pin ${m.sdk.pin === null ? 'none' : `\`${m.sdk.pin}\``}`);
   lines.push(`- Entries: ${entries.length} (contract rules: ${count((e) => e.requirement_id.startsWith('CTR-'))}, divergences: ${count((e) => e.requirement_id.startsWith('DIV-'))})`);
   lines.push(`- Scout-derived (unverified) rows: ${count((e) => e.evidence_basis === 'scout-grep-unverified')}`, '');
@@ -33,7 +34,14 @@ export function renderReport(m) {
   for (const s of COMPLIANCE_STATUSES) lines.push(`| ${s} | ${count((e) => e.compliance_status === s)} |`);
   lines.push('');
 
-  lines.push('## Counts by severity', '', '| severity | count |', '| --- | ---: |');
+  lines.push('## Status by evidence basis', '', `| status | ${EVIDENCE_BASES.join(' | ')} | total |`, `| --- | ${EVIDENCE_BASES.map(() => '---:').join(' | ')} | ---: |`);
+  for (const s of COMPLIANCE_STATUSES) {
+    const cells = EVIDENCE_BASES.map((b) => count((e) => e.compliance_status === s && e.evidence_basis === b));
+    lines.push(`| ${s} | ${cells.join(' | ')} | ${count((e) => e.compliance_status === s)} |`);
+  }
+  lines.push('', 'Only `test-run` rows were executed. `static-read` rows were read but not run. `scout-grep-unverified` rows come from a grep pass.', '');
+
+  lines.push('## Counts by severity', '', 'Severity is a heuristic: it is assigned from family tables, not measured, and is not a risk score.', '', '| severity | count |', '| --- | ---: |');
   for (const s of ['P0', 'P1', 'P2', 'P3', 'none']) lines.push(`| ${s} | ${count((e) => e.severity === s)} |`);
   lines.push('');
 
@@ -73,8 +81,7 @@ export function checkReport(root = ROOT) {
 
 function main(argv) {
   const args = argv.slice(2);
-  const rootIdx = args.indexOf('--root');
-  const root = rootIdx >= 0 ? args[rootIdx + 1] : ROOT;
+  const root = rootArg(args);
   if (args.includes('--write')) {
     console.log(`wrote ${writeReport(root)}`);
     return 0;
@@ -89,5 +96,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main(process.argv);
+  process.exitCode = runMain(main, process.argv);
 }

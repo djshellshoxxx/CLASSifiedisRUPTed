@@ -1,7 +1,8 @@
 import { ed25519GetPublicKey, encodeBase64url } from '@classrup/federation';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { TEMPORARY_ADAPTER, createLegacyTsPort, type EnvelopeDraft, type ProtocolPort } from '../index.ts';
+import { TEMPORARY_ADAPTER, UNPINNED_LEGACY_BEHAVIOURS, createLegacyTsPort, type EnvelopeDraft, type ProtocolPort } from '../index.ts';
+import { classifyThrow } from './legacy-ts.ts';
 
 const port: ProtocolPort = createLegacyTsPort();
 const SEED = Uint8Array.from({ length: 32 }, (_, i) => i);
@@ -61,7 +62,7 @@ describe('legacy-ts adapter: happy paths', () => {
     const wire = JSON.stringify(s1.value);
     const viaString = await port.verifyEnvelope(wire);
     const viaBytes = await port.verifyEnvelope(new TextEncoder().encode(wire));
-    expect(viaString).toEqual({ ok: true, value: { cid: s1.value.cid, author: d.author, signerKey: d.author } });
+    expect(viaString).toEqual({ ok: true, value: { cid: s1.value.cid, author: d.author, signerKey: d.author, signerIsAuthor: true } });
     expect(viaBytes).toEqual(viaString);
     const cid = await port.cidOf(s1.value);
     expect(cid).toEqual({ ok: true, value: s1.value.cid });
@@ -84,9 +85,162 @@ describe('legacy-ts adapter: happy paths', () => {
     const wire = JSON.stringify(s.value);
     const bad = await port.verifyEnvelope(wire);
     expect(bad.ok).toBe(false);
-    if (!bad.ok) expect(bad.error.code).toBe('PORT_INVALID_INPUT');
+    if (!bad.ok) expect(bad.error.code).toBe('PORT_EXT_REJECTED');
     const good = await port.verifyEnvelope(wire, { understoodExt: ['x-feature'] });
     expect(good.ok).toBe(true);
+  });
+
+  it('ext rule violations: the SAME legacy verdict is a caller bug on sign and a wire verdict on verify', async () => {
+    const bad = await draft({ ext: { stream: 'pub', crit: [] } });
+    const s = await port.signEnvelope(bad, SEED);
+    expect(s.ok === false && s.error.code).toBe('PORT_INVALID_INPUT'); // caller built it: caller bug
+    const good = await port.signEnvelope(await draft(), SEED);
+    if (!good.ok) throw new Error('sign failed');
+    const wire = JSON.parse(JSON.stringify(good.value)) as Record<string, unknown>;
+    wire['ext'] = { stream: 'pub', crit: [] }; // remote peer built it: a verdict about hostile input
+    const v = await port.verifyEnvelope(JSON.stringify(wire));
+    expect(v.ok === false && v.error.code).toBe('PORT_EXT_REJECTED');
+  });
+});
+
+describe('author is a CLAIM: signerIsAuthor', () => {
+  const ATTACKER = Uint8Array.from({ length: 32 }, (_, i) => 0x40 + i);
+
+  it('author signs itself => signerIsAuthor true', async () => {
+    const s = await port.signEnvelope(await draft(), SEED);
+    if (!s.ok) throw new Error('sign failed');
+    const v = await port.verifyEnvelope(JSON.stringify(s.value));
+    expect(v.ok && v.value.signerIsAuthor).toBe(true);
+  });
+
+  it('attacker key signs with author=<victim did> and ext.signerKey=<attacker did>: verify is ok, author is NOT authenticated', async () => {
+    const victim = await authorOf(SEED);
+    const attacker = await authorOf(ATTACKER);
+    const forged = await port.signEnvelope(await draft({ author: victim, ext: { stream: 'pub', signerKey: attacker } }), ATTACKER);
+    expect(forged.ok).toBe(true);
+    if (!forged.ok) return;
+    const v = await port.verifyEnvelope(JSON.stringify(forged.value));
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    expect(v.value.author).toBe(victim);
+    expect(v.value.signerKey).toBe(attacker);
+    expect(v.value.signerIsAuthor).toBe(false);
+  });
+
+  it('signerKey explicitly equal to author still counts as signerIsAuthor', async () => {
+    const author = await authorOf(SEED);
+    const s = await port.signEnvelope(await draft({ ext: { stream: 'pub', signerKey: author } }), SEED);
+    if (!s.ok) throw new Error('sign failed');
+    const v = await port.verifyEnvelope(JSON.stringify(s.value));
+    expect(v.ok && v.value.signerIsAuthor).toBe(true);
+  });
+});
+
+describe('detach shield: caller objects are never mutated, never passed through', () => {
+  const snapshot = (d: unknown): string => JSON.stringify(d, (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? String(v) : v));
+
+  it('unknown top-level keys are REJECTED with PORT_NOT_CANONICAL (contract pin: never silently dropped)', async () => {
+    for (const extra of [{ note: 'x' }, { note: undefined }, { meta: new Date(0) }, { cb: () => 1 }, { n: Number.NaN }]) {
+      const d = { ...(await draft({ payload: { a: { b: 1 } }, ext: { stream: 'pub', k: { z: 1 } } })), ...extra } as EnvelopeDraft;
+      const r = await port.signEnvelope(d, SEED);
+      expect(r.ok, JSON.stringify(Object.keys(extra))).toBe(false);
+      if (!r.ok) expect(r.error.code).toBe('PORT_NOT_CANONICAL');
+      const payload = d.payload as { a: object };
+      expect(Object.isFrozen(d.payload)).toBe(false);
+      expect(Object.isFrozen(payload.a)).toBe(false);
+      expect(Object.isFrozen((d.ext as { k: object }).k)).toBe(false);
+    }
+  });
+
+  it('a non-JSON value inside a KNOWN key is NOT_CANONICAL and the caller payload is untouched', async () => {
+    const payload = { a: { b: 1 }, when: new Date(0) };
+    const d = await draft({ payload });
+    const r = await port.signEnvelope(d, SEED);
+    expect(r.ok === false && r.error.code).toBe('PORT_NOT_CANONICAL');
+    expect(Object.isFrozen(payload)).toBe(false);
+    expect(Object.isFrozen(payload.a)).toBe(false);
+  });
+
+  it('accessor properties are rejected without ever running the getter', async () => {
+    let calls = 0;
+    const base = await draft();
+    const withGetterAuthor = Object.defineProperty({ ...base }, 'author', { enumerable: true, get: () => { calls++; return base.author; } });
+    const withGetterPayload = { ...base, payload: Object.defineProperty({}, 'x', { enumerable: true, get: () => { calls++; return 1; } }) };
+    for (const d of [withGetterAuthor, withGetterPayload]) {
+      const r = await port.signEnvelope(d as EnvelopeDraft, SEED);
+      expect(r.ok === false && r.error.code).toBe('PORT_NOT_CANONICAL');
+    }
+    expect(calls).toBe(0);
+  });
+
+  it('non-plain drafts (class instance, array, null, string) are NOT_CANONICAL', async () => {
+    class Draftish { v = 1; }
+    for (const d of [new Draftish(), [], null, 'x', 5]) {
+      const r = await port.signEnvelope(d as unknown as EnvelopeDraft, SEED);
+      expect(r.ok === false && r.error.code).toBe('PORT_NOT_CANONICAL');
+    }
+  });
+
+  it('signing leaves the draft deep-equal to its snapshot and a frozen draft signs fine', async () => {
+    const d = await draft({ payload: { nested: { a: 1 }, list: [1, { z: 2 }] }, ext: { stream: 'pub', k: [1] } });
+    const before = snapshot(d);
+    expect((await port.signEnvelope(d, SEED)).ok).toBe(true);
+    expect(snapshot(d)).toBe(before);
+    const frozen = Object.freeze({ ...d, payload: Object.freeze({ a: 1 }) });
+    expect((await port.signEnvelope(frozen, SEED)).ok).toBe(true);
+  });
+
+  it('the signed envelope does not alias the draft: editing the draft payload afterwards changes nothing', async () => {
+    const d = await draft({ payload: { nested: { a: 1 } } });
+    const r = await port.signEnvelope(d, SEED);
+    if (!r.ok) throw new Error('sign failed');
+    (d.payload as { nested: { a: number } }).nested.a = 999;
+    expect((r.value.payload as { nested: { a: number } }).nested.a).toBe(1);
+  });
+
+  it('`ext: undefined` behaves like an absent ext (optional key)', async () => {
+    const a = await port.signEnvelope({ ...(await draft()), ext: undefined } as EnvelopeDraft, SEED);
+    const { ext: _ext, ...noExt } = await draft();
+    const b = await port.signEnvelope(noExt as EnvelopeDraft, SEED);
+    expect(a.ok && b.ok).toBe(true);
+    if (a.ok && b.ok) expect(a.value).toEqual(b.value);
+  });
+});
+
+describe('adapter catch blocks are narrowed: only known JCS rejections are protocol verdicts', () => {
+  it('known legacy rejection texts => PORT_NOT_CANONICAL', () => {
+    for (const m of [
+      'Not a JSON value',
+      'Non-finite number is not allowed',
+      'Lone surrogate is not allowed',
+      'Lone surrogate key is not allowed',
+      'JSON depth exceeded',
+      'Cyclic JSON',
+      'Symbols are not allowed',
+      'Sparse or decorated array is not allowed',
+      'Invalid array element',
+      'Not a plain JSON object',
+      'toJSON is not allowed',
+      'Accessor or non-enumerable property is not allowed',
+      'Canonical JSON exceeds maxBytes',
+    ]) {
+      expect(classifyThrow(new Error(m)), m).toBe('PORT_NOT_CANONICAL');
+    }
+  });
+
+  it('anything else (unknown message, RangeError, TypeError, non-Error) => PORT_INTERNAL, never a protocol verdict', () => {
+    expect(classifyThrow(new Error('something new upstream'))).toBe('PORT_INTERNAL');
+    expect(classifyThrow(new RangeError('Invalid maxDepth'))).toBe('PORT_INTERNAL');
+    expect(classifyThrow(new TypeError('Not a JSON value'))).toBe('PORT_INTERNAL');
+    expect(classifyThrow('Not a JSON value')).toBe('PORT_INTERNAL');
+    expect(classifyThrow(undefined)).toBe('PORT_INTERNAL');
+  });
+
+  it('canonicalize on real non-JSON input still maps to NOT_CANONICAL through the narrowed path', async () => {
+    for (const v of [undefined, Number.NaN, () => 1, 1n, Symbol('s'), new Date(0), { a: undefined }, '\ud800']) {
+      const r = await port.canonicalize(v);
+      expect(r.ok === false && r.error.code, String(v)).toBe('PORT_NOT_CANONICAL');
+    }
   });
 });
 
@@ -241,12 +395,31 @@ describe('property: sha256Base64url and sign/verify', () => {
           if (!s.ok) return;
           const wire = JSON.stringify(s.value);
           const v = await port.verifyEnvelope(wire);
-          expect(v).toEqual({ ok: true, value: { cid: s.value.cid, author, signerKey: author } });
+          expect(v).toEqual({ ok: true, value: { cid: s.value.cid, author, signerKey: author, signerIsAuthor: true } });
           const bad = await port.verifyEnvelope(JSON.stringify({ ...s.value, payload: { title: `${title}!` } }));
           expect(bad.ok === false && bad.error.code).toBe('PORT_CID_MISMATCH');
         },
       ),
       { numRuns: 25, seed: 20261219 },
     );
+  });
+});
+
+describe('characterization (NOT contract): legacy laxness the port deliberately leaves unpinned', () => {
+  it('lists createdAt/prev/seq values legacy accepts today, each documented with a reason', () => {
+    expect(UNPINNED_LEGACY_BEHAVIOURS.length).toBeGreaterThanOrEqual(6);
+    expect(new Set(UNPINNED_LEGACY_BEHAVIOURS.map((u) => u.id)).size).toBe(UNPINNED_LEGACY_BEHAVIOURS.length);
+    for (const u of UNPINNED_LEGACY_BEHAVIOURS) expect(u.why.length, u.id).toBeGreaterThan(20);
+  });
+
+  it('legacy-ts accepts every listed value on sign and on verify (if this fails, legacy got stricter: re-decide the pin)', async () => {
+    for (const u of UNPINNED_LEGACY_BEHAVIOURS) {
+      const d = { ...(await draft()), seq: 2, [u.field]: u.value } as EnvelopeDraft;
+      const s = await port.signEnvelope(d, SEED);
+      expect(s.ok, `sign ${u.id}`).toBe(true);
+      if (!s.ok) continue;
+      const v = await port.verifyEnvelope(JSON.stringify(s.value));
+      expect(v.ok, `verify ${u.id}`).toBe(true);
+    }
   });
 });

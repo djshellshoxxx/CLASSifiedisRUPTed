@@ -64,3 +64,19 @@ test('committed app-boundary baseline matches the repository (ratchet passes)', 
   assert.equal(res.ok, true, JSON.stringify({ added: res.added, vanished: res.vanished }));
   assert.ok(scanAppBoundary(REPO).length >= 4, 'recon lists known deep imports in apps/pwa');
 });
+
+test('scan also covers require(), dynamic import() and export-from re-exports of deep paths', () => {
+  const root = tmpRoot();
+  try {
+    put(root, 'apps/pwa/src/more.ts', [
+      "const a = require('../../../packages/kernel/src/internal/req.ts');",
+      "const b = await import('../../../packages/kernel/src/internal/x.ts');",
+      "export * from '@classrup/kernel/secret';",
+      '',
+    ].join('\n'));
+    const found = scanAppBoundary(root).map((f) => `${f.file} ${f.specifier}`);
+    assert.ok(found.includes('apps/pwa/src/more.ts ../../../packages/kernel/src/internal/req.ts'), found.join('\n'));
+    assert.ok(found.includes('apps/pwa/src/more.ts ../../../packages/kernel/src/internal/x.ts'), found.join('\n'));
+    assert.ok(found.includes('apps/pwa/src/more.ts @classrup/kernel/secret'), found.join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

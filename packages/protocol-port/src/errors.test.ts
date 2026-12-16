@@ -4,11 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { CODE_DIVERGENCES, LEGACY_CODE_MAP, PORT_ERROR_CODES, mapLegacyCode } from './errors.ts';
 
 describe('PortErrorCode contract', () => {
-  it('declares the seven stable codes, UPPER_SNAKE, PORT_ prefixed, unique (CTR-ERR-001 ERR-1)', () => {
+  it('declares the eight stable codes, UPPER_SNAKE, PORT_ prefixed, unique (CTR-ERR-001 ERR-1)', () => {
     expect([...PORT_ERROR_CODES].sort()).toEqual(
       [
         'PORT_CID_MISMATCH',
         'PORT_DID_UNSUPPORTED',
+        'PORT_EXT_REJECTED',
         'PORT_INTERNAL',
         'PORT_INVALID_INPUT',
         'PORT_NOT_CANONICAL',
@@ -33,8 +34,18 @@ describe('legacy error-code mapping table', () => {
   });
 
   it('maps the common codes legacy protocol verify/sign can emit', () => {
-    expect(mapLegacyCode('VALIDATION_FAILED')).toBe('PORT_INVALID_INPUT');
     expect(mapLegacyCode('UNSUPPORTED_SCHEMA_VERSION')).toBe('PORT_UNSUPPORTED_VERSION');
+  });
+
+  it('VALIDATION_FAILED is a wire-side ext verdict (PORT_EXT_REJECTED), never the caller-bug code', () => {
+    expect(mapLegacyCode('VALIDATION_FAILED')).toBe('PORT_EXT_REJECTED');
+    const row = LEGACY_CODE_MAP.find((m) => m.legacy === 'VALIDATION_FAILED');
+    expect(row?.port).toBe('PORT_EXT_REJECTED');
+    expect(row?.note).toMatch(/sign/i); // the sign-side override is documented in the table row
+  });
+
+  it('PORT_INVALID_INPUT is reserved for caller bugs: no legacy code maps to it any more', () => {
+    expect(LEGACY_CODE_MAP.filter((m) => m.port === 'PORT_INVALID_INPUT')).toEqual([]);
   });
 
   it('has unique legacy keys, valid targets, and a non-empty note per row', () => {

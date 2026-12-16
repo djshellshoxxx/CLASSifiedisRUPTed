@@ -209,8 +209,10 @@ describe('Explicit signed consent core', () => {
 });
 
 // P1: raw crypto.subtle.verify('Ed25519') is engine dependent. Small-order / non-canonical did:key public keys
-// make R=identity,S=0 verify for ANY message on cofactorless engines (Node 22 / OpenSSL 3.5 accepts it), so anyone
-// could mint consent "signed" by that DID. Verification must use the strict verifier from @classrup/security.
+// make R=identity,S=0 verify for ANY message on cofactorless engines (Node 22.23 accepts it, Node 24.22 rejects it, both
+// on OpenSSL 3.5.9), so anyone could mint consent "signed" by that DID. A mixed-order key (A = P + T8) is accepted by both.
+// Verification must use the strict verifier from @classrup/security. Engine verdicts are pinned only in
+// packages/federation/src/envelope.test.ts (ENGINE-CANARY); nothing here asserts engine behaviour.
 describe('Consent verification is strict Ed25519, independent of the WebCrypto engine', () => {
   const identityKey = Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? 1 : 0));
   // 0x01 00..00 with the sign bit set: non-canonical encoding of the identity point.
@@ -248,6 +250,21 @@ describe('Consent verification is strict Ed25519, independent of the WebCrypto e
       expect(val<{ items: unknown[] }>(await e.ask('comms.consent.list_for_subject', { subjectType: 'bazaar_offer', subjectRef: e.ref })).items).toEqual([]);
     });
   }
+
+  // Synthetic vector, generated offline with noble Point math (scratch generator, not in repo): A = [a]B + T8 (order-8 point),
+  // R = [r]B + [m]T8 with (m + k) % 8 == 0, S = r + k*a mod L, over consentSigningBytes(payload) below. Cofactorless engines
+  // accept it (observed: Node 22.23.5 and Node 24.22.3, OpenSSL 3.5.9); the strict verifier rejects it (mixed-order A).
+  it('verifyConsentStatement rejects mixed-order key forgery (accepted by platform WebCrypto on Node 22 and 24)', async () => {
+    const signerDid = 'did:key:z6Mks3a315Y8KayfKoAfzjFeTDWh4QfbcRegCsqWhYL2W8pF';
+    const signature = 'rEkzDEb9TqSKfASx27Py5ti3GW-4YaphtGxozNZGur500HBIcO4dH3XSVpvN0WIcO2oVQ2l5S_0cEgBMlkShAw';
+    const payload: ConsentPayload = {
+      signerDid, signerKeyId: signerDid, subjectType: 'bazaar_offer', subjectRef: '0192f430-0000-7000-8000-000000000001' as ConsentPayload['subjectRef'], subjectRevision: 1,
+      subjectRevisionHash: 'a'.repeat(64), statementKey: 'consent.bazaar.offer.v1', statementTextHash: 'b'.repeat(64),
+      signedAtClaim: '2026-11-09T12:00:00.000Z', kind: 'consent',
+    };
+    const statement: ConsentStatement = { payload, signature, cid: `sha256-${await sha256Hex(canonicalJson({ payload, signature }))}` };
+    await expect(verifyConsentStatement(statement)).rejects.toThrowError(invalid);
+  });
 
   it('engine independent: engine verify forced true, tampered signature still rejected', async () => {
     const e = await setup();

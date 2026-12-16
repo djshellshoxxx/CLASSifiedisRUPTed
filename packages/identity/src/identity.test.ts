@@ -165,8 +165,9 @@ describe('local identity key protection', () => {
 });
 
 // P1: the unlock self-check ("sealed private key matches the principal did:key") used raw crypto.subtle.importKey/verify.
-// That outcome is engine dependent (small-order/non-canonical keys; Node 22 / OpenSSL accepts R=identity,S=0 for them) and
-// wrongly fails closed on engines without raw Ed25519 import. The strict noble verifier from @classrup/security is the policy.
+// That outcome is engine dependent (small-order/non-canonical/mixed-order keys; verdicts differ per Node major, pinned only in
+// packages/federation/src/envelope.test.ts ENGINE-CANARY) and wrongly fails closed on engines without raw Ed25519 import.
+// The strict noble verifier from @classrup/security is the policy.
 describe('unlockIdentity key self-check is strict Ed25519, independent of the WebCrypto engine', () => {
   let protectedIdentity: Awaited<ReturnType<typeof createIdentity>>['protectedIdentity'];
   beforeAll(async () => { protectedIdentity = (await createIdentity(passphrase)).protectedIdentity; });

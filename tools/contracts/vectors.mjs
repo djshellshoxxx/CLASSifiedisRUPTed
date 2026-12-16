@@ -5,8 +5,9 @@
 // Usage: node tools/contracts/vectors.mjs [--write] [--root <dir>]
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, posix, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { rootArg, runMain } from './args.mjs';
 import { walk } from '../lib/walk.mjs';
 import { ROOT } from './matrix.mjs';
 
@@ -14,6 +15,8 @@ export const MANIFEST_PATH = 'tests/fixtures/MANIFEST.json';
 export const VECTOR_DIRS = ['tests/fixtures/federation', 'packages/commerce/test/vectors'];
 const REFERENCE_SCOPE = ['tests', 'packages', 'apps', 'tools'];
 const REFERENCER = /\.(test|spec)\.[cm]?[jt]sx?$|\.py$/;
+// The contract tooling tests name the vectors in their own fixtures; they must not count as a reference.
+const SELF_REFERENCE = /^tests\/tooling\/contracts-/;
 
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
@@ -46,12 +49,24 @@ export function writeManifest(root = ROOT) {
   writeFileSync(join(root, MANIFEST_PATH), `${JSON.stringify(buildManifest(root), null, 2)}\n`);
 }
 
+/** True when a manifest key is a normalized relative path inside one of the vector directories. */
+export function isSafeManifestKey(rel) {
+  if (typeof rel !== 'string' || rel.startsWith('/') || rel.includes('\\')) return false;
+  if (rel.split('/').some((seg) => seg === '..' || seg === '.' || seg === '')) return false;
+  if (posix.normalize(rel) !== rel) return false;
+  return VECTOR_DIRS.some((dir) => rel.startsWith(`${dir}/`));
+}
+
 function referencedBasenames(root) {
   const corpus = [];
   for (const dir of REFERENCE_SCOPE) {
     const abs = join(root, dir);
     if (!existsSync(abs)) continue;
-    for (const p of walk(abs, (f) => REFERENCER.test(f))) corpus.push(readFileSync(p, 'utf8'));
+    for (const p of walk(abs, (f) => REFERENCER.test(f))) {
+      const rel = relative(root, p).split(sep).join('/');
+      if (SELF_REFERENCE.test(rel)) continue;
+      corpus.push(readFileSync(p, 'utf8'));
+    }
   }
   return corpus;
 }
@@ -68,6 +83,10 @@ export function checkVectors(root = ROOT) {
   }
   const corpus = referencedBasenames(root);
   for (const [rel, pin] of Object.entries(pinned)) {
+    if (!isSafeManifestKey(rel)) {
+      errors.push(`unsafe manifest key (must be a normalized path inside a vector dir): ${rel}`);
+      continue;
+    }
     const abs = join(root, rel);
     if (!existsSync(abs) || !statSync(abs).isFile()) {
       errors.push(`manifest entry missing on disk: ${rel}`);
@@ -85,8 +104,7 @@ export function checkVectors(root = ROOT) {
 
 function main(argv) {
   const args = argv.slice(2);
-  const rootIdx = args.indexOf('--root');
-  const root = rootIdx >= 0 ? args[rootIdx + 1] : ROOT;
+  const root = rootArg(args);
   if (args.includes('--write')) {
     writeManifest(root);
     console.log(`wrote ${MANIFEST_PATH} with ${listVectorFiles(root).length} files`);
@@ -103,5 +121,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main(process.argv);
+  process.exitCode = runMain(main, process.argv);
 }

@@ -6,80 +6,97 @@
 >
 > Caveat: scout-derived rows are unverified. Rows with `evidence_basis` `scout-grep-unverified` come from a grep-based pass and have not been executed.
 
-- Protocol: `classrup-protocol`, version `contracts-2026-11+ADR-0016`
+- Protocol: `classrup-protocol`; version `contracts-2026-11+ADR-0016` is a label (not a repository constant)
 - SDK: `classrup-rust-sdk`, status `not-available-in-repo-or-accessible-remotes`, version none, pin none
 - Entries: 122 (contract rules: 110, divergences: 12)
-- Scout-derived (unverified) rows: 117
+- Scout-derived (unverified) rows: 116
 
 ## Counts by compliance status
 
 | status | count |
 | --- | ---: |
-| compliant | 5 |
-| partially_compliant | 47 |
-| noncompliant | 12 |
+| compliant | 2 |
+| partially_compliant | 51 |
+| noncompliant | 11 |
 | not_implemented | 15 |
 | blocked_by_sdk | 0 |
 | blocked_by_specification | 0 |
 | not_applicable | 1 |
 | unverified | 42 |
 
+## Status by evidence basis
+
+| status | test-run | static-read | scout-grep-unverified | total |
+| --- | ---: | ---: | ---: | ---: |
+| compliant | 2 | 0 | 0 | 2 |
+| partially_compliant | 4 | 0 | 47 | 51 |
+| noncompliant | 0 | 0 | 11 | 11 |
+| not_implemented | 0 | 0 | 15 | 15 |
+| blocked_by_sdk | 0 | 0 | 0 | 0 |
+| blocked_by_specification | 0 | 0 | 0 | 0 |
+| not_applicable | 0 | 0 | 1 | 1 |
+| unverified | 0 | 0 | 42 | 42 |
+
+Only `test-run` rows were executed. `static-read` rows were read but not run. `scout-grep-unverified` rows come from a grep pass.
+
 ## Counts by severity
+
+Severity is a heuristic: it is assigned from family tables, not measured, and is not a risk score.
 
 | severity | count |
 | --- | ---: |
 | P0 | 0 |
 | P1 | 34 |
-| P2 | 71 |
+| P2 | 74 |
 | P3 | 11 |
-| none | 6 |
+| none | 3 |
 
 ## P0/P1 entries needing work (noncompliant, partially compliant, not implemented)
 
 | requirement_id | status | severity | owner | evidence | evidence_basis |
 | --- | --- | --- | --- | --- | --- |
-| CTR-CAP-001:CAP-1 | partially_compliant | P1 | D | packages/kernel/src/bus/bus.ts:142 | scout-grep-unverified |
-| CTR-CAP-001:CAP-10 | partially_compliant | P1 | D | packages/kernel/src/bus/access.ts:135 | scout-grep-unverified |
-| CTR-CAP-001:CAP-2 | partially_compliant | P1 | D | packages/kernel/src/bus/bus.ts:142 | scout-grep-unverified |
-| CTR-CAP-001:CAP-5 | not_implemented | P1 | D | packages/moderation/src/antifraud/signals/index.ts:368 | scout-grep-unverified |
-| CTR-CAP-001:CAP-6 | partially_compliant | P1 | D | packages/kernel/src/bus/access.ts:166 | scout-grep-unverified |
-| CTR-CAP-001:CAP-7 | partially_compliant | P1 | D | packages/kernel/src/bus/bus.ts | scout-grep-unverified |
-| CTR-CAP-001:CAP-8 | partially_compliant | P1 | D | packages/mutiny/src/trade_proposals/index.ts | scout-grep-unverified |
-| CTR-COM-001:COM-1 | not_implemented | P1 | C | planning/contracts/CTR-COM-001.md:5 | scout-grep-unverified |
-| CTR-COM-001:COM-2 | not_implemented | P1 | C | planning/contracts/CTR-COM-001.md:6 | scout-grep-unverified |
-| CTR-COM-001:COM-3 | not_implemented | P1 | C | planning/contracts/CTR-COM-001.md:7 | scout-grep-unverified |
-| CTR-COM-001:COM-4 | not_implemented | P1 | C | planning/contracts/CTR-COM-001.md:8 | scout-grep-unverified |
-| CTR-COM-001:COM-5 | not_implemented | P1 | C | planning/contracts/CTR-COM-001.md:9 | scout-grep-unverified |
-| CTR-COM-001:COM-7 | not_implemented | P1 | C | planning/contracts/CTR-COM-001.md:13 | scout-grep-unverified |
-| CTR-COM-001:COM-8 | not_implemented | P1 | C | planning/contracts/CTR-COM-001.md:14 | scout-grep-unverified |
-| CTR-FED-001:FED-1 | partially_compliant | P1 | B | packages/privacy/src/security_boundaries/model/classes.ts | scout-grep-unverified |
-| CTR-FED-001:FED-10 | partially_compliant | P1 | B | packages/federation/src/protocol/signatures/http-sig.ts:144 | scout-grep-unverified |
-| CTR-FED-001:FED-11 | partially_compliant | P1 | B | packages/federation/src/envelope.ts:37 | scout-grep-unverified |
-| CTR-FED-001:FED-3 | partially_compliant | P1 | B | packages/federation/src/protocol/signatures/envelope.ts:307 | scout-grep-unverified |
-| CTR-FED-001:FED-4 | partially_compliant | P1 | B | packages/bazaar/src/listings/lifecycle.ts | scout-grep-unverified |
-| CTR-FED-001:FED-5 | partially_compliant | P1 | B | packages/federation/src/protocol/signatures/http-sig.ts | scout-grep-unverified |
-| CTR-FED-001:FED-8 | not_implemented | P1 | B | planning/contracts/CTR-FED-001.md:20 | scout-grep-unverified |
-| CTR-FED-001:FED-9 | not_implemented | P1 | B | planning/contracts/CTR-FED-001.md:21 | scout-grep-unverified |
-| CTR-MNY-001:MNY-2 | partially_compliant | P1 | C | packages/commerce/src/valuation/currency/index.ts:61 | scout-grep-unverified |
-| CTR-MNY-001:MNY-4 | partially_compliant | P1 | C | packages/commerce/src/valuation/precision/index.ts:7 | scout-grep-unverified |
-| CTR-MNY-001:MNY-5 | not_implemented | P1 | C | planning/contracts/CTR-MNY-001.md:9 | scout-grep-unverified |
-| CTR-MNY-001:MNY-6 | partially_compliant | P1 | C | packages/commerce/src/valuation/precision/index.ts:85 | scout-grep-unverified |
-| CTR-PRV-001:PRV-3 | partially_compliant | P1 | D | packages/privacy/src/security_boundaries/model/classes.ts:37 | scout-grep-unverified |
-| CTR-PRV-001:PRV-5 | partially_compliant | P1 | D | packages/privacy/src/security_boundaries/model/classes.ts | scout-grep-unverified |
-| CTR-PRV-001:PRV-6 | partially_compliant | P1 | D | packages/bazaar/src/listings/lifecycle.ts | scout-grep-unverified |
-| CTR-PRV-001:PRV-7 | partially_compliant | P1 | D | packages/privacy/src/security_boundaries/metadata/image.ts:87 | scout-grep-unverified |
-| CTR-PRV-001:PRV-8 | not_implemented | P1 | D | planning/contracts/CTR-PRV-001.md:48 | scout-grep-unverified |
-| DIV-01 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts:131 | scout-grep-unverified |
+| CTR-CAP-001:CAP-1 | partially_compliant | P1 | kernel | packages/kernel/src/bus/bus.ts:142 | scout-grep-unverified |
+| CTR-CAP-001:CAP-10 | partially_compliant | P1 | kernel | packages/kernel/src/bus/access.ts:135 | scout-grep-unverified |
+| CTR-CAP-001:CAP-2 | partially_compliant | P1 | kernel | packages/kernel/src/bus/bus.ts:142 | scout-grep-unverified |
+| CTR-CAP-001:CAP-5 | not_implemented | P1 | kernel | packages/moderation/src/antifraud/signals/index.ts:368 | scout-grep-unverified |
+| CTR-CAP-001:CAP-6 | partially_compliant | P1 | kernel | packages/kernel/src/bus/access.ts:166 | scout-grep-unverified |
+| CTR-CAP-001:CAP-7 | partially_compliant | P1 | kernel | packages/kernel/src/bus/bus.ts | scout-grep-unverified |
+| CTR-CAP-001:CAP-8 | partially_compliant | P1 | kernel | packages/mutiny/src/trade_proposals/index.ts | scout-grep-unverified |
+| CTR-COM-001:COM-1 | not_implemented | P1 | commerce | planning/contracts/CTR-COM-001.md:5 | scout-grep-unverified |
+| CTR-COM-001:COM-2 | not_implemented | P1 | commerce | planning/contracts/CTR-COM-001.md:6 | scout-grep-unverified |
+| CTR-COM-001:COM-3 | not_implemented | P1 | commerce | planning/contracts/CTR-COM-001.md:7 | scout-grep-unverified |
+| CTR-COM-001:COM-4 | not_implemented | P1 | commerce | planning/contracts/CTR-COM-001.md:8 | scout-grep-unverified |
+| CTR-COM-001:COM-5 | not_implemented | P1 | commerce | planning/contracts/CTR-COM-001.md:9 | scout-grep-unverified |
+| CTR-COM-001:COM-7 | not_implemented | P1 | commerce | planning/contracts/CTR-COM-001.md:13 | scout-grep-unverified |
+| CTR-COM-001:COM-8 | not_implemented | P1 | commerce | planning/contracts/CTR-COM-001.md:14 | scout-grep-unverified |
+| CTR-FED-001:FED-1 | partially_compliant | P1 | federation | packages/privacy/src/security_boundaries/model/classes.ts | scout-grep-unverified |
+| CTR-FED-001:FED-10 | partially_compliant | P1 | federation | packages/federation/src/protocol/signatures/http-sig.ts:144 | scout-grep-unverified |
+| CTR-FED-001:FED-11 | partially_compliant | P1 | federation | packages/federation/src/envelope.ts:37 | scout-grep-unverified |
+| CTR-FED-001:FED-3 | partially_compliant | P1 | federation | packages/federation/src/protocol/signatures/envelope.ts:307 | scout-grep-unverified |
+| CTR-FED-001:FED-4 | partially_compliant | P1 | federation | packages/bazaar/src/listings/lifecycle.ts | scout-grep-unverified |
+| CTR-FED-001:FED-5 | partially_compliant | P1 | federation | packages/federation/src/protocol/signatures/http-sig.ts | scout-grep-unverified |
+| CTR-FED-001:FED-8 | not_implemented | P1 | federation | planning/contracts/CTR-FED-001.md:20 | scout-grep-unverified |
+| CTR-FED-001:FED-9 | not_implemented | P1 | federation | planning/contracts/CTR-FED-001.md:21 | scout-grep-unverified |
+| CTR-MNY-001:MNY-2 | partially_compliant | P1 | commerce | packages/commerce/src/valuation/currency/index.ts:61 | scout-grep-unverified |
+| CTR-MNY-001:MNY-4 | partially_compliant | P1 | commerce | packages/commerce/src/valuation/precision/index.ts:7 | scout-grep-unverified |
+| CTR-MNY-001:MNY-5 | not_implemented | P1 | commerce | planning/contracts/CTR-MNY-001.md:9 | scout-grep-unverified |
+| CTR-MNY-001:MNY-6 | partially_compliant | P1 | commerce | packages/commerce/src/valuation/precision/index.ts:85 | scout-grep-unverified |
+| CTR-PRV-001:PRV-3 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/model/classes.ts:37 | scout-grep-unverified |
+| CTR-PRV-001:PRV-5 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/model/classes.ts | scout-grep-unverified |
+| CTR-PRV-001:PRV-6 | partially_compliant | P1 | privacy | packages/bazaar/src/listings/lifecycle.ts | scout-grep-unverified |
+| CTR-PRV-001:PRV-7 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/metadata/image.ts:87 | scout-grep-unverified |
+| CTR-PRV-001:PRV-8 | not_implemented | P1 | privacy | planning/contracts/CTR-PRV-001.md:48 | scout-grep-unverified |
+| DIV-01 | partially_compliant | P1 | protocol-team | packages/federation/src/envelope.ts:136 | test-run |
 | DIV-02 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts | scout-grep-unverified |
-| DIV-03 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts:4 | scout-grep-unverified |
+| DIV-03 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts:6 | scout-grep-unverified |
 
 ## Divergences (DIV)
 
 | id | severity | owner | summary |
 | --- | --- | --- | --- |
-| DIV-01 | P1 | protocol-team | Ed25519 signature verification strictness differs between envelope paths (security-relevant). Locations: packages/federation/src/envelope.ts:131 verifyEnvelope uses crypto.subtle.verify('Ed25519') (WebCrypto, not strict); packages/federation/src/protocol/signatures/envelope.ts:618,644 verifyProtocolEnvelope/Async use federationCryptoOps.ed25519VerifyStrict(Async) -> security primitives.ts:578/612 (noble, torsion/malleability checks); packages/security/src/cryptography/signatures/envelope.ts:804 verify path uses ed25519VerifyStrictAsync; packages/federation/src/protocol/signatures/http-sig.ts:542 uses strict async. Relation: divergent. Same primitive, two verification policies. apps/pwa consumers of verifyEnvelope (barter.ts, blindmatch-candidates.ts, publication-backup.ts, retained-backup.ts, main.ts) get the WebCrypto variant. Not verified by running; based on reading the code only. |
-| DIV-02 | P1 | protocol-team | Three competing signed-envelope formats in packages, plus a fourth signing scheme. Locations: packages/federation/src/envelope.ts: signEnvelope:135, verifyEnvelope:118, strictCanonicalJson:42 (type classrup.*/v1, cid hex, sig over JCS minus sig); packages/federation/src/protocol/signatures/envelope.ts: signProtocolEnvelope:288, verifyProtocolEnvelope:601, cidOf:262 (different field set and CID encoding); packages/security/src/cryptography/signatures/envelope.ts: sign:299, verify:494, ENVELOPE_FORMAT 'classrup.security.envelope/v1' (payloadHash + header/payload split); packages/comms/src/negotiation/consent/statement.ts:20 consentSigningBytes ('classrup.consent.v1\0' + kernel canonicalJson). Relation: divergent. Four different signing-bytes constructions. federation/envelope.ts is consumed by apps/pwa (barter.ts:2, main.ts:21). The protocol envelope lives in federation but is not exported from federation/src/index.ts as signEnvelope. Verify that the pwa path never accepts a protocol-envelope cid as a federation cid. |
-| DIV-03 | P1 | protocol-team | CID format: same 'sha256-' prefix, two encodings. Locations: packages/federation/src/envelope.ts:4-5 CID regex hex 64; cid built with kernel sha256Hex (hex) at :93, :120; packages/comms/src/negotiation/consent/statement.ts:7 cidSchema hex; cid = sha256-hex at :25; packages/federation/src/protocol/signatures/envelope.ts:262 cidOf -> sha256Base64url (43 chars); packages/security/src/cryptography/signatures/envelope.ts:19 CID_RE base64url 43; :284 payloadHashOf base64url. Relation: divergent. Strings with identical prefix are not interchangeable. A hex CID will fail the base64url CID regex and vice versa. Any cross-package reference (for example a consent statement pointing at a federation envelope cid) would fail validation. |
+| DIV-01 | P1 | protocol-team | Legacy federation path is fixed: packages/federation/src/envelope.ts verifyEnvelope (L118) now runs the noble strict check (ed25519VerifyStrict, L136) and the async strict leg (L136), with no raw crypto.subtle.verify. Verified by tests: packages/federation/src/envelope.test.ts and tests/compat/protocol-divergence.test.ts test id "DIV-01-ed25519-strictness identity-key forgery is rejected by legacy verifyEnvelope and by protocol verify". Still open: packages/commerce/src/valuation/currency/snapshot.ts:67-69 uses raw crypto.subtle.verify for the trusted currency snapshot (commerce is frozen, PR #205). packages/security/src/cryptography/primitives.ts:642-649 is the engine leg inside the async strict path; its safety depends on the publicKeyFromDid key checks (root cause to confirm). comms consent statement.ts and identity identity.ts now use ed25519VerifyStrict. |
+| DIV-02 | P1 | protocol-team | Three competing signed-envelope formats in packages, plus a fourth signing scheme. Locations: packages/federation/src/envelope.ts: signEnvelope:140, verifyEnvelope:118, strictCanonicalJson:42 (type classrup.*/v1, cid hex, sig over JCS minus sig); packages/federation/src/protocol/signatures/envelope.ts: signProtocolEnvelope:288, verifyProtocolEnvelope:601, cidOf:262 (different field set and CID encoding); packages/security/src/cryptography/signatures/envelope.ts: sign:299, verify:494, ENVELOPE_FORMAT 'classrup.security.envelope/v1' (payloadHash + header/payload split); packages/comms/src/negotiation/consent/statement.ts:20 consentSigningBytes ('classrup.consent.v1\0' + kernel canonicalJson). Relation: divergent. Four different signing-bytes constructions. federation/envelope.ts is consumed by apps/pwa (barter.ts:2, main.ts:21). The protocol envelope lives in federation but is not exported from federation/src/index.ts as signEnvelope. Verify that the pwa path never accepts a protocol-envelope cid as a federation cid. |
+| DIV-03 | P1 | protocol-team | CID format: same 'sha256-' prefix, two encodings. Locations: packages/federation/src/envelope.ts:6 CID regex hex 64; cid built with kernel sha256Hex (hex) at :127, :146; packages/comms/src/negotiation/consent/statement.ts:7 cidSchema hex; cid = sha256-hex at :25 (statement.ts, not re-checked this pass); packages/federation/src/protocol/signatures/envelope.ts:262 cidOf -> sha256Base64url (43 chars); packages/security/src/cryptography/signatures/envelope.ts:19 CID_RE base64url 43; :284 payloadHashOf base64url. Relation: divergent. Strings with identical prefix are not interchangeable. A hex CID will fail the base64url CID regex and vice versa. Any cross-package reference (for example a consent statement pointing at a federation envelope cid) would fail validation. |
 | DIV-04 | P2 | protocol-team | Canonical JSON (JCS) implemented twice, plus wrappers. Locations: packages/kernel/src/hash/canonical.ts:36 canonicalJson (own recursive impl, no npm dep); packages/security/src/cryptography/primitives.ts:3 imports npm 'canonicalize' 5.1.0; :192 jcs; :208 canonicalizeBytes (adds domain validation: validateJsonDomain, optional rejectFloats, lone-surrogate and accessor checks); packages/federation/src/envelope.ts:42 strictCanonicalJson: own validation then calls kernel canonicalJson (wrap + extra checks); packages/federation/src/protocol/signatures/envelope.ts:189 canonicalize -> security canonicalizeBytes (wrap); Wrappers of kernel canonicalJson: comms/src/negotiation/consent/statement.ts:20, mutiny/src/cycle_matching/index.ts:61 ringKeyInput, apps/pwa/src/barter-runtime.ts:63,72, apps/pwa/src/blindmatch-candidates.ts:73. Relation: divergent. Kernel (layer 0) cannot import security (layer 1), so the duplication is structural. Edge behavior differs: kernel silently drops undefined object members, honours toJSON, and throws on bigint; security rejects non-JSON domain and lone surrogates. Byte-identical only for plain JSON with finite numbers. Not fuzzed; this is a reading-based judgment. |
 | DIV-05 | P2 | protocol-team | SHA-256 implemented in kernel (WebCrypto, hex) and security (noble, bytes); inline digest copies. Locations: packages/kernel/src/hash/canonical.ts:42 sha256Hex (async WebCrypto); packages/security/src/cryptography/primitives.ts:441 sha256, :446 sha256Base64url (noble); packages/federation/src/protocol/signatures/envelope.ts:48-50 federationCryptoOps wraps security (wrap); packages/moderation/src/policy/spam/heuristics.ts:85 sha256HexSync wraps security sha256 (wrap); :90 hmacSha256Hex own RFC2104 impl; packages/mutiny/src/cycle_matching/index.ts:83-86 digest() inline WebCrypto + btoa base64url (copy of security sha256Base64url); packages/kernel/src/storage/sqlite.ts:248 node:crypto createHash (allowed kernel node adapter). Relation: divergent. mutiny cycleKey digest is a re-implementation of federation/security sha256Base64url that is not imported from a package export. Kernel cannot wrap security (layering). |
 | DIV-06 | P2 | protocol-team | did:key encode/decode: one authoritative implementation, with weaker re-validation elsewhere. Locations: packages/security/src/cryptography/primitives.ts:72 didFromPublicKey, :87 publicKeyFromDid (authoritative, canonical-form check, cache); packages/federation/src/protocol/signatures/envelope.ts:173,181 didKeyEncode/didKeyDecode wrap security (wrap); packages/identity/src/identity.ts:1-2 re-exports (wrap); packages/governance/src/policy/jurisdictions/model.ts:68 didKeySchema = startsWith('did:key:') + length only (format-only, no decode); packages/comms/src/negotiation/consent/statement.ts:9 did schema startsWith only. Relation: divergent. Encoding is wrapped; schema-level checks accept strings that publicKeyFromDid would reject. Callers must still decode before trust. |

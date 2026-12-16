@@ -37,7 +37,7 @@ function matrix(entries) {
 const ENTRIES = [
   row('CTR-B-001:B-2', 'partially_compliant', 'P1'),
   row('CTR-A-001:A-1', 'noncompliant', 'P0', 'D'),
-  row('CTR-C-001:C-1', 'compliant', 'none'),
+  { ...row('CTR-C-001:C-1', 'compliant', 'none'), evidence_basis: 'test-run' },
   row('DIV-01', 'noncompliant', 'P1', 'protocol-team'),
 ];
 function tmpRoot() {
@@ -100,4 +100,22 @@ test('CLI --check exits 1 on stale report and 0 on the committed report', () => 
 test('committed docs/compliance/COMPLIANCE_REPORT.md is not stale', () => {
   const res = checkReport(REPO);
   assert.equal(res.ok, true, res.message);
+});
+
+// --- Wave 1 review item 9: status x evidence_basis table, severity heuristic note, version label. ---
+test('renderReport has a status x evidence_basis table with a cell per combination', () => {
+  const out = renderReport(matrix(ENTRIES));
+  assert.match(out, /## Status by evidence basis/);
+  assert.match(out, /\| status \| test-run \| static-read \| scout-grep-unverified \| total \|/);
+  // compliant has one test-run row; partially_compliant has one scout row.
+  assert.match(out, /\| compliant \| 1 \| 0 \| 0 \| 1 \|/);
+  assert.match(out, /\| partially_compliant \| 0 \| 0 \| 1 \| 1 \|/);
+});
+
+test('renderReport states that severity is a heuristic and that protocol.version is a label', () => {
+  const m = matrix(ENTRIES);
+  m.protocol.version_is_label = true;
+  const out = renderReport(m);
+  assert.match(out, /Severity is a heuristic/);
+  assert.match(out, /version `contracts-2026-11\+ADR-0016` is a label/);
 });

@@ -2,7 +2,7 @@
 // Bug: verifyEnvelope used crypto.subtle.verify('Ed25519') => engine-dependent. Strict noble verifier
 // (@classrup/security ed25519VerifyStrict) is the protocol-path policy. Vectors below are synthetic,
 // pinned, generated offline (noble Point math) against the pre-fix signEnvelope/strictCanonicalJson.
-// Node 22 / OpenSSL 3.5 WebCrypto ACCEPTS every forged vector (see the ENGINE-CANARY block; the ONLY place engine behaviour is pinned).
+// Platform WebCrypto verdicts on these vectors differ per Node major (see the ENGINE-CANARY block, the ONLY place engine behaviour is pinned).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ED25519_ORDER,
@@ -208,16 +208,43 @@ describe('legacy envelope: strict Ed25519 policy (P1, cross-engine)', () => {
   });
 });
 
-// Engine behaviour is pinned HERE and nowhere else (tests/compat/protocol-divergence.test.ts no longer asserts it).
-// These do not test our code: they document that the platform WebCrypto is non-strict, which is why verifyEnvelope
-// must not trust it. A Node/OpenSSL/engine upgrade can turn them red with no regression in our code: then delete or
-// flip this block. Every rejection test above is engine independent and must stay.
+// Engine behaviour is pinned HERE and nowhere else (comms consent tests and tests/compat/protocol-divergence.test.ts do not assert it).
+// These do not test our code: they document that the platform WebCrypto Ed25519 verify is non-strict and engine dependent,
+// which is why verifyEnvelope must not trust it. Observed 2026-12-16, both on OpenSSL 3.5.9 (true = engine ACCEPTS the forgery):
+//   Node 22.23.5: accepts every small-order / non-canonical / mixed-order-key forgery.
+//   Node 24.22.3 (CI): rejects small-order and non-canonical keys and small-order R, but STILL accepts mixed-order key A=P+T8.
+// A Node/OpenSSL upgrade can turn this block red with no regression in our code: then update the table or delete the block.
+// Every rejection test above is engine independent and must stay.
+const ENGINE_ACCEPTS: Readonly<Record<string, Readonly<Record<string, boolean>>>> = {
+  '22': {
+    'small-order key A=identity, R=identity, S=0': true,
+    'non-canonical key A=identity with sign bit': true,
+    'non-canonical key A=identity with y=p+1': true,
+    'mixed-order key A=P+T8, torsion-cancelling R': true,
+    'small-order R=identity with prime-order key': true,
+    'mixed-order R=rB+T8 with prime-order key': false,
+  },
+  '24': {
+    'small-order key A=identity, R=identity, S=0': false,
+    'non-canonical key A=identity with sign bit': false,
+    'non-canonical key A=identity with y=p+1': false,
+    'mixed-order key A=P+T8, torsion-cancelling R': true,
+    'small-order R=identity with prime-order key': false,
+    'mixed-order R=rB+T8 with prime-order key': false,
+  },
+};
+const nodeMajor = process.versions.node.split('.')[0] ?? '';
 describe('ENGINE-CANARY (safe to delete when engine changes)', () => {
-  it('platform WebCrypto Ed25519 ACCEPTS every forgery vector (Node 22 / OpenSSL 3.5)', async () => {
-    for (const [name, env] of Object.entries(FORGERIES)) expect(await engineAccepts(env), name).toBe(true);
+  it('table covers exactly the vectors of this file', () => {
+    const names = [...Object.keys(FORGERIES), 'mixed-order R=rB+T8 with prime-order key'].sort();
+    for (const [major, table] of Object.entries(ENGINE_ACCEPTS)) expect(Object.keys(table).sort(), `Node ${major}`).toEqual(names);
   });
 
-  it('platform WebCrypto Ed25519 (cofactorless) rejects mixed-order R', async () => {
-    expect(await engineAccepts(MIXED_ORDER_R)).toBe(false);
+  it.skipIf(!(nodeMajor in ENGINE_ACCEPTS))(`platform WebCrypto Ed25519 verdict per vector matches the observed table for Node ${nodeMajor} (only Node ${Object.keys(ENGINE_ACCEPTS).join('/')} are pinned)`, async () => {
+    const expected = ENGINE_ACCEPTS[nodeMajor];
+    const actual: Record<string, boolean> = {};
+    for (const [name, env] of Object.entries(FORGERIES)) actual[name] = await engineAccepts(env);
+    actual['mixed-order R=rB+T8 with prime-order key'] = await engineAccepts(MIXED_ORDER_R);
+    expect(actual).toEqual(expected);
   });
 });

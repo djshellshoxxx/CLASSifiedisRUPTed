@@ -30,7 +30,15 @@ export interface GoldenKey {
 
 export interface ConformanceCorpus {
   readonly rfc8785: { readonly vectors: readonly Rfc8785Vector[]; readonly numberSamples: readonly Rfc8785NumberSample[] };
-  readonly rfc8032: { readonly vectors: readonly Rfc8032Vector[] };
+  readonly rfc8032: {
+    readonly vectors: readonly Rfc8032Vector[];
+    /**
+     * REQUIRED. The 8 canonical small-order Ed25519 public-key encodings (64 lowercase hex chars each). runConformance
+     * fails `corpus/shape` unless this is exactly the pinned set (SMALL_ORDER_KEYS_HEX), so a corpus that drops the list
+     * can never turn the forged-signature vectors into a silent skip.
+     */
+    readonly smallOrderPublicKeys: readonly string[];
+  };
   readonly envelopeGolden: {
     readonly keys: { readonly root: GoldenKey; readonly device: GoldenKey; readonly relay: GoldenKey };
     readonly federationEnvelopes: {

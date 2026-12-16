@@ -1,9 +1,11 @@
 // runConformance(port, corpus): framework-agnostic protocol conformance for ANY ProtocolPort (legacy TS, Rust SDK).
 // Returns data, never throws, never touches fs (corpus is supplied by the caller). Case names are stable ids:
 // '<area>/<...>' with areas info|corpus|jcs|sha256|did|cid|rfc8032|sign|verify|tamper|golden.
-import { b64urlDecode, bytesEqual, bytesToHex, cloneJson, stableStringify, utf8 } from './bytes.ts';
+import { decodeBase64url } from '@classrup/security';
+import { bytesEqual, bytesToHex, cloneJson, utf8 } from './bytes.ts';
 import type { ConformanceCorpus } from './corpus.ts';
-import type { PortResult, ProtocolPort } from './port.ts';
+import { stableStringify } from './oracles/stable-stringify.ts';
+import type { EnvelopeDraft, PortResult, ProtocolPort } from './port.ts';
 import {
   INVALID_ARG_CASES,
   SHA256_VECTORS,
@@ -20,6 +22,7 @@ import {
   goldenSeed,
   type Expect,
 } from './vectors.ts';
+import { SMALL_ORDER_KEYS_HEX } from './vectors-forgery.ts';
 
 export interface ConformanceCaseResult {
   readonly name: string;
@@ -52,6 +55,16 @@ function assertCorpusShape(c: ConformanceCorpus): void {
   must(Array.isArray(c.rfc8785?.vectors) && c.rfc8785.vectors.length > 0, 'rfc8785.vectors missing');
   must(Array.isArray(c.rfc8785.numberSamples), 'rfc8785.numberSamples missing');
   must(Array.isArray(c.rfc8032?.vectors) && c.rfc8032.vectors.length >= 2, 'rfc8032.vectors needs >= 2 entries');
+  // The forged-signature vectors are built from the pinned list; a corpus that omits or edits it must FAIL, never skip.
+  const so: unknown = c.rfc8032.smallOrderPublicKeys;
+  must(Array.isArray(so), 'rfc8032.smallOrderPublicKeys missing: the 8 canonical small-order Ed25519 keys are required');
+  const list = so as unknown[];
+  must(list.every((k) => typeof k === 'string' && /^[0-9a-f]{64}$/.test(k)), 'rfc8032.smallOrderPublicKeys entries must be 64 lowercase hex chars');
+  must(new Set(list).size === list.length, 'rfc8032.smallOrderPublicKeys has duplicates');
+  must(
+    list.length === SMALL_ORDER_KEYS_HEX.length && SMALL_ORDER_KEYS_HEX.every((k) => list.includes(k)),
+    `rfc8032.smallOrderPublicKeys must be exactly the ${SMALL_ORDER_KEYS_HEX.length} canonical small-order encodings`,
+  );
   for (const k of ['root', 'device', 'relay'] as const) must(typeof g?.keys?.[k]?.seedHex === 'string', `golden key ${k} missing`);
   for (const n of goldenNames) must(typeof g?.federationEnvelopes?.[n]?.cid === 'string', `golden envelope ${n} missing`);
 }
@@ -208,17 +221,108 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
     results.push({ name: 'rfc8032/setup', ok: false, detail: `threw: ${errMsg(e)}` });
   }
 
+
+  // Input mutation + output aliasing ------------------------------------------------------------------------------
+  // Output-only comparison (diffPorts) cannot see these, so conformance owns them (mutants: visibleToDiff=false).
+  await run('sign/does-not-mutate-secret-key', async () => {
+    const key = goldenSeed(corpus, 'rootSigned');
+    const before = bytesToHex(key);
+    const ok = await port.signEnvelope(draftOf(goldenEnvelope(corpus, 'rootSigned')), key);
+    must(ok.ok, `sign failed: ${show(ok)}`);
+    must(bytesToHex(key) === before, 'secretKey bytes changed after a successful sign');
+    const bad = await port.signEnvelope({ ...draftOf(goldenEnvelope(corpus, 'rootSigned')), seq: 0 }, key);
+    must(!bad.ok, 'seq 0 must fail');
+    must(bytesToHex(key) === before, 'secretKey bytes changed after a failed sign');
+  });
+  await run('verify/does-not-mutate-input-bytes', async () => {
+    const good = utf8(JSON.stringify(goldenEnvelope(corpus, 'deviceSigned')));
+    const bad = utf8(JSON.stringify({ ...goldenEnvelope(corpus, 'rootSigned'), sig: 'A'.repeat(86) }));
+    for (const [label, bytes] of [['valid', good], ['rejected', bad]] as const) {
+      const before = bytesToHex(bytes);
+      await port.verifyEnvelope(bytes);
+      must(bytesToHex(bytes) === before, `raw wire bytes changed by verify (${label} envelope)`);
+    }
+  });
+  await run('did/does-not-mutate-public-key', async () => {
+    for (const len of [32, 31]) {
+      const pk = Uint8Array.from({ length: len }, (_, i) => i + 1);
+      const before = bytesToHex(pk);
+      await port.didKeyEncode(pk);
+      must(bytesToHex(pk) === before, `publicKey (${len} bytes) changed by didKeyEncode`);
+    }
+  });
+  await run('sha256/does-not-mutate-input-bytes', async () => {
+    const bytes = utf8('abc');
+    const before = bytesToHex(bytes);
+    await port.sha256Base64url(bytes);
+    must(bytesToHex(bytes) === before, 'input bytes changed by sha256Base64url');
+  });
+  await run('jcs/output-not-aliased', async () => {
+    const value = { a: 1, b: [true, null] };
+    const first = await port.canonicalize(value);
+    const second = await port.canonicalize(value);
+    must(first.ok && second.ok, 'canonicalize failed');
+    if (!first.ok || !second.ok) return;
+    must(first.value !== second.value && first.value.buffer !== second.value.buffer, 'two calls returned the same buffer');
+    const expected = bytesToHex(first.value);
+    first.value.fill(0);
+    must(bytesToHex(second.value) === expected, 'zeroing one result corrupted another');
+    const third = await port.canonicalize(value);
+    must(third.ok && bytesToHex(third.value) === expected, 'zeroing a result corrupted later results (shared cache)');
+  });
+  await run('did/decode-output-not-aliased', async () => {
+    const k = corpus.envelopeGolden.keys.root;
+    const want = bytesToHex(decodeBase64url(k.publicKeyBase64url, 32));
+    const first = await port.didKeyDecode(k.did);
+    const second = await port.didKeyDecode(k.did);
+    must(first.ok && second.ok, 'didKeyDecode failed');
+    if (!first.ok || !second.ok) return;
+    must(first.value !== second.value && first.value.buffer !== second.value.buffer, 'two calls returned the same buffer');
+    first.value.fill(0);
+    must(bytesToHex(second.value) === want, 'zeroing one result corrupted another');
+    const third = await port.didKeyDecode(k.did);
+    must(third.ok && bytesToHex(third.value) === want, 'zeroing a result corrupted later results (cache poisoning)');
+  });
+  await run('sign/output-not-aliased', async () => {
+    const d = { ...draftOf(goldenEnvelope(corpus, 'rootSigned')), payload: { nested: { a: 1 }, list: [1] } };
+    const r = await port.signEnvelope(d, goldenSeed(corpus, 'rootSigned'));
+    must(r.ok, `sign failed: ${show(r)}`);
+    if (!r.ok) return;
+    const before = stableStringify(r.value);
+    d.payload.nested.a = 999;
+    d.payload.list.push(2);
+    must(stableStringify(r.value) === before, 'editing the draft after signing changed the signed envelope (shared objects)');
+  });
+  await run('sign/does-not-mutate-input-with-extra-nonjson-key', async () => {
+    // Unknown top-level members make the sign REFUSE (PORT_NOT_CANONICAL). Refusing must not touch the caller's objects.
+    const payload = { nested: { a: 1 }, list: [1, 2] };
+    const ext = { stream: 'pub', k: { z: 1 } };
+    const d = { ...draftOf(goldenEnvelope(corpus, 'rootSigned')), payload, ext, note: undefined, when: new Date(0), cb: () => 1, n: Number.NaN };
+    const r = await port.signEnvelope(d as unknown as EnvelopeDraft, goldenSeed(corpus, 'rootSigned'));
+    expectResult(r, 'PORT_NOT_CANONICAL');
+    must(!Object.isFrozen(payload) && !Object.isFrozen(payload.nested) && !Object.isFrozen(payload.list), 'payload was frozen in place');
+    must(!Object.isFrozen(ext) && !Object.isFrozen(ext.k), 'ext was frozen in place');
+    must(stableStringify(payload) === stableStringify({ nested: { a: 1 }, list: [1, 2] }), 'payload content changed');
+  });
+  await run('cid/unknown-top-level-field-changes-cid', async () => {
+    const { cid: _cid, sig: _sig, ...bare } = cloneJson(goldenEnvelope(corpus, 'rootSigned'));
+    const plain = await port.cidOf(bare);
+    const extra = await port.cidOf({ ...bare, extra: 1 });
+    must(plain.ok && extra.ok, `cidOf failed: ${show(plain)}/${show(extra)}`);
+    if (plain.ok && extra.ok) must(plain.value !== extra.value, 'an unknown top-level member did not change the cid (it must be part of the hashed bytes)');
+  });
+
   // verify (golden, tamper, strict parse, ext.crit) ---------------------------------------------------
   for (const v of buildVerifyVectors(corpus, port)) {
     await run(v.name, async () => {
       const wire = await v.wire();
       const r = await port.verifyEnvelope(wire, v.opts);
       expectResult(r, v.expect);
-      if (r.ok && v.expectValue) {
-        must(
-          r.value.cid === v.expectValue.cid && r.value.author === v.expectValue.author && r.value.signerKey === v.expectValue.signerKey,
-          `verified value differs: ${stableStringify(r.value)}`,
-        );
+      if (r.ok) {
+        must(typeof r.value.signerIsAuthor === 'boolean' && r.value.signerIsAuthor === (r.value.signerKey === r.value.author), `signerIsAuthor must equal (signerKey === author): ${stableStringify(r.value)}`);
+        for (const [field, want] of Object.entries(v.expectValue ?? {})) {
+          must((r.value as unknown as Record<string, unknown>)[field] === want, `verified ${field} differs: ${stableStringify(r.value)}`);
+        }
       }
       return show(r);
     });
@@ -247,7 +351,7 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
   await run('did/golden-pubkey-b64url', async () => {
     const k = corpus.envelopeGolden.keys.root;
     const r = await port.didKeyDecode(k.did);
-    must(r.ok && bytesEqual(r.value, b64urlDecode(k.publicKeyBase64url)), 'did does not decode to publicKeyBase64url');
+    must(r.ok && bytesEqual(r.value, decodeBase64url(k.publicKeyBase64url, 32)), 'did does not decode to publicKeyBase64url');
   });
 
   return finish(results, implementation, sdkVersion);

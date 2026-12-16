@@ -61,8 +61,8 @@ const flipBit = (sigB64: string): string => {
 
 describe('DIV-01-ed25519-strictness: legacy envelope verify is strict since the P1 fix; same outcome as protocol path', () => {
   // Universal forgery: A = identity point (small order), R = identity, S = 0 verifies for every message on cofactorless engines.
-  // That the platform WebCrypto ACCEPTS it is pinned ONLY in packages/federation/src/envelope.test.ts (ENGINE-CANARY block):
-  // engine behaviour changes with Node/OpenSSL, so it is deliberately not asserted here. Everything below is engine independent.
+  // The platform WebCrypto verdict differs per Node major (22 accepts this, 24 rejects it) and is pinned ONLY in
+  // packages/federation/src/envelope.test.ts (ENGINE-CANARY block), deliberately not asserted here. Everything below is engine independent.
   const identityKey = Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? 1 : 0));
   const identityDid = didFromPublicKey(identityKey);
   const sigBytes = Uint8Array.from({ length: 64 }, (_, i) => (i === 0 ? 1 : 0));

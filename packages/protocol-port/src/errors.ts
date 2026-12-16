@@ -8,7 +8,8 @@ export const PORT_ERROR_CODES = [
   'PORT_CID_MISMATCH', // claimed cid malformed or != sha256-b64url(JCS(envelope minus sig,cid))
   'PORT_UNSUPPORTED_VERSION', // envelope v != 1
   'PORT_DID_UNSUPPORTED', // did:key not canonical Ed25519 (multicodec 0xed01, 32-byte key)
-  'PORT_INVALID_INPUT', // caller bug / rule violation: mistyped arg, bad key length, ext rule (crit) violated
+  'PORT_EXT_REJECTED', // WIRE-side ext violation found while verifying: ext not an object, > 4096 B, bad/unknown ext.crit
+  'PORT_INVALID_INPUT', // CALLER bug only: mistyped arg, bad key length, ext rule violated in a DRAFT being signed
   'PORT_INTERNAL', // adapter defect, thrown exception, unmapped legacy code. Never a protocol verdict.
 ] as const;
 
@@ -36,7 +37,7 @@ export const LEGACY_CODE_MAP: readonly LegacyCodeMapping[] = Object.freeze([
   { legacy: 'FEDERATION_ENVELOPE_NOT_CANONICALIZABLE', port: 'PORT_NOT_CANONICAL', family: 'federation-protocol', note: 'Overloaded upstream: bad JSON, duplicate keys, size/depth limits, lone surrogate, missing/ill-typed envelope fields all use it. Port keeps the overload (no finer split available).' },
   { legacy: 'FEDERATION_DID_UNSUPPORTED', port: 'PORT_DID_UNSUPPORTED', family: 'federation-protocol', note: 'author or ext.signerKey not canonical Ed25519 did:key; also didKeyEncode of a non-32-byte key.' },
   { legacy: 'UNSUPPORTED_SCHEMA_VERSION', port: 'PORT_UNSUPPORTED_VERSION', family: 'kernel-common', note: 'CTR-ERR-001 common code; envelope v != 1. Checked before cid/signature (order pinned by port contract).' },
-  { legacy: 'VALIDATION_FAILED', port: 'PORT_INVALID_INPUT', family: 'kernel-common', note: 'CTR-ERR-001 common code; legacy uses it for ext rules (INVALID_TYPE, MAX_BYTES_EXCEEDED, crit violations). Field codes survive in PortError.cause.' },
+  { legacy: 'VALIDATION_FAILED', port: 'PORT_EXT_REJECTED', family: 'kernel-common', note: 'CTR-ERR-001 common code; the protocol envelope module emits it ONLY for ext rules (INVALID_TYPE, NOT_CANONICALIZABLE, MAX_BYTES_EXCEEDED, crit violations). Wire-side verdict on verify; the adapter reports the same violation as PORT_INVALID_INPUT on sign (the caller built that ext). Field codes survive in PortError.cause.' },
   { legacy: 'SECURITY_SIGNATURE_INVALID', port: 'PORT_SIGNATURE_INVALID', family: 'security-envelope', note: `${TWO_CODES}: same Ed25519 failure as FED_SIGNATURE_INVALID, different namespace (security envelope format). Port does not wrap that format.` },
   { legacy: 'SECURITY_PAYLOAD_HASH_MISMATCH', port: 'PORT_CID_MISMATCH', family: 'security-envelope', note: `${TWO_CODES}: security envelope payloadHash vs federation cid.` },
   { legacy: 'SECURITY_PAYLOAD_NOT_CANONICAL', port: 'PORT_NOT_CANONICAL', family: 'security-envelope', note: `${TWO_CODES}: equivalent of FEDERATION_ENVELOPE_NOT_CANONICALIZABLE.` },

@@ -1,16 +1,17 @@
 {
   "schema_version": 1,
   "gate": "dup-protocol",
+  "excluded_paths": [
+    {
+      "path": "packages/protocol-port/src/oracles/",
+      "reason": "Independent test oracles: they re-implement protocol primitives on purpose so the port conformance suite is not circular. Must not be ratcheted as duplicates."
+    }
+  ],
   "findings": [
     {
       "file": "packages/commerce/src/valuation/currency/snapshot.ts",
       "kind": "ed25519-webcrypto-verify",
       "symbol": "verifyCurrencySnapshot"
-    },
-    {
-      "file": "packages/comms/src/negotiation/consent/statement.ts",
-      "kind": "ed25519-webcrypto-verify",
-      "symbol": "verifyConsentStatement"
     },
     {
       "file": "packages/discovery/src/search/filter/index.ts",
@@ -21,11 +22,6 @@
       "file": "packages/federation/src/envelope.ts",
       "kind": "canonical-json",
       "symbol": "strictCanonicalJson"
-    },
-    {
-      "file": "packages/federation/src/envelope.ts",
-      "kind": "ed25519-webcrypto-verify",
-      "symbol": "verifyEnvelope"
     },
     {
       "file": "packages/federation/src/protocol/signatures/envelope.ts",
@@ -41,11 +37,6 @@
       "file": "packages/federation/src/protocol/signatures/envelope.ts",
       "kind": "did-key-codec",
       "symbol": "didKeyEncode"
-    },
-    {
-      "file": "packages/identity/src/identity.ts",
-      "kind": "ed25519-webcrypto-verify",
-      "symbol": "unlockIdentity"
     },
     {
       "file": "packages/kernel/src/hash/canonical.ts",
@@ -111,6 +102,26 @@
       "file": "packages/privacy/src/security_boundaries/metadata/image.ts",
       "kind": "sha256-helper",
       "symbol": "sha256Hex"
+    },
+    {
+      "file": "packages/protocol-port/src/adapters/legacy-ts.ts",
+      "kind": "base64url-codec",
+      "symbol": "sha256Base64url"
+    },
+    {
+      "file": "packages/protocol-port/src/adapters/legacy-ts.ts",
+      "kind": "canonical-json",
+      "symbol": "canonicalize"
+    },
+    {
+      "file": "packages/protocol-port/src/adapters/legacy-ts.ts",
+      "kind": "did-key-codec",
+      "symbol": "didKeyDecode"
+    },
+    {
+      "file": "packages/protocol-port/src/adapters/legacy-ts.ts",
+      "kind": "did-key-codec",
+      "symbol": "didKeyEncode"
     },
     {
       "file": "packages/security/src/cryptography/primitives.ts",

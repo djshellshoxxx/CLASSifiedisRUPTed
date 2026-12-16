@@ -3,18 +3,32 @@
 // base64url codecs, sha256 helpers, did:key codecs, minor-unit money grammar) in non-test sources.
 // Existing findings live in planning/compliance/baselines/dup-protocol.json. New findings fail;
 // baseline entries whose definition vanished also fail, so the baseline only shrinks.
-// Known gap: only named declarations and named const regex literals are seen. Inline regexes (for
-// example zod .regex(/.../) in the money grammar) are not detected, so minor-unit grammar currently
-// yields no findings. Tracked as DIV-07 in planning/compliance/compliance-matrix.json.
+// Detected shapes: function declarations (incl. export default, async, generator), const arrow and
+// generic-arrow functions, pure alias assignments of a protocol name, object/class method shorthand,
+// `export { local as name }`, and subtle.verify calls in files that mention Ed25519 (case-insensitive,
+// tolerant of whitespace and bracket access). Scanned: .ts .tsx .mts .js .mjs under packages/*/src and
+// apps/pwa/src, excluding test and spec files and .d.ts.
+// Excluded: EXCLUDED_PATHS (independent test oracles), recorded in the baseline with a reason.
+// Known gap: inline regex literals are not seen (for example zod .regex(/.../) in the money grammar),
+// so minor-unit grammar only yields findings for a named const regex. Tracked as DIV-07 in
+// planning/compliance/compliance-matrix.json. Name-based heuristic: it cannot prove two definitions
+// are semantically equal and cannot see indirect re-implementations under unrelated names.
 // Usage: node tools/contracts/dup-protocol.mjs [--update-baseline] [--root <dir>]
 import { readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { rootArg, runMain } from './args.mjs';
 import { walk } from '../lib/walk.mjs';
 import { ROOT } from './matrix.mjs';
 import { readBaseline, writeBaseline, ratchet } from './baseline.mjs';
 
 export const BASELINE_PATH = 'planning/compliance/baselines/dup-protocol.json';
+
+/** Source paths the scan deliberately skips. Matched as a path prefix (directory with trailing slash). */
+export const EXCLUDED_PATHS = [{
+  path: 'packages/protocol-port/src/oracles/',
+  reason: 'Independent test oracles: they re-implement protocol primitives on purpose so the port conformance suite is not circular. Must not be ratcheted as duplicates.',
+}];
 
 const NAME_KINDS = [
   ['canonical-json', /^(canonical(Json|JSON)\w*|canonicalize\w*|jcs\w*|strictCanonical\w*|stableStringify\w*)$/i],
@@ -22,15 +36,23 @@ const NAME_KINDS = [
   ['sha256-helper', /sha256/i],
   ['did-key-codec', /did_?key/i],
 ];
-const FUNCTION_DECL = /(?:^|\n)[ \t]*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g;
-const CONST_FN_DECL = /(?:^|\n)[ \t]*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/g;
+const FUNCTION_DECL = /(?:^|\n)[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g;
+const CONST_FN_DECL = /(?:^|\n)[ \t]*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:async\s+)?(?:function\b|<[^>\n]*>\s*\(|\(|[A-Za-z_$][\w$]*\s*=>)/g;
+const METHOD_DECL = /(?:^|\n)[ \t]+(?:async\s+)?(?!(?:if|for|while|switch|catch|return|function|with)\b)([A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\s*\([^)\n]*\)\s*(?::[^{\n]+)?\{/g;
+const ALIAS_DECL = /(?:^|\n)[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*([A-Za-z_$][\w$]*)\s*;/g;
+// Only local renames count: `export { impl as name }` without `from`. Plain re-exports are not definitions.
+const EXPORT_LIST = /(?:^|\n)[ \t]*export\s*\{([^}]*)\}(?!\s*from\b)/g;
 const CONST_REGEX_DECL = /(?:^|\n)[ \t]*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*\/[^\n]+\//g;
-const WEBCRYPTO_ED25519_VERIFY = /subtle\.verify\s*\(/g;
+const WEBCRYPTO_ED25519_VERIFY = /subtle\s*\.\s*verify\s*\(|subtle\s*\[\s*['"]verify['"]\s*\]\s*\(/g;
 
+const SOURCE_EXT = /\.(ts|tsx|mts|js|mjs)$/;
+const isExcluded = (rel) => EXCLUDED_PATHS.some((e) => rel.startsWith(e.path));
 const isInScope = (rel) => (
-  (/^packages\/[^/]+\/src\/.+\.ts$/.test(rel) || /^apps\/pwa\/src\/.+\.ts$/.test(rel))
-  && !/\.(test|spec)\.ts$|\.d\.ts$/.test(rel)
+  (/^packages\/[^/]+\/src\/.+$/.test(rel) || /^apps\/pwa\/src\/.+$/.test(rel))
+  && SOURCE_EXT.test(rel)
+  && !/\.(test|spec)\.(ts|tsx|mts|js|mjs)$|\.d\.ts$/.test(rel)
   && !/(^|\/)(test|__tests__)\//.test(rel)
+  && !isExcluded(rel)
 );
 
 /** Lists non-test .ts sources that the scan covers, as repo-relative POSIX paths. */
@@ -45,20 +67,35 @@ function scopedFiles(root) {
 /** Returns the findings for one file's text: { file, kind, symbol }. */
 export function scanText(file, text) {
   const decls = [];
-  for (const re of [FUNCTION_DECL, CONST_FN_DECL]) {
+  for (const re of [FUNCTION_DECL, CONST_FN_DECL, METHOD_DECL]) {
     for (const m of text.matchAll(re)) decls.push({ index: m.index, name: m[1] });
   }
   decls.sort((a, b) => a.index - b.index);
   const out = new Map();
   const add = (kind, symbol) => out.set(`${file}|${kind}|${symbol}`, { file, kind, symbol });
+  const kindOf = (name) => NAME_KINDS.find(([, re]) => re.test(name))?.[0];
   for (const d of decls) {
-    const hit = NAME_KINDS.find(([, re]) => re.test(d.name));
-    if (hit) add(hit[0], d.name);
+    const kind = kindOf(d.name);
+    if (kind) add(kind, d.name);
+  }
+  // Pure aliases: const local = protocolName;  (the alias itself is the definition)
+  for (const m of text.matchAll(ALIAS_DECL)) {
+    const kind = kindOf(m[2]);
+    if (kind) add(kind, m[1]);
+  }
+  // export { impl as protocolName }: the exported name is the definition
+  for (const m of text.matchAll(EXPORT_LIST)) {
+    for (const part of m[1].split(',')) {
+      const [local, exported] = part.trim().split(/\s+as\s+/);
+      if (!exported || local === exported) continue;
+      const kind = kindOf(exported);
+      if (kind) add(kind, exported);
+    }
   }
   for (const m of text.matchAll(CONST_REGEX_DECL)) {
     if (/minor/i.test(m[1])) add('minor-unit-money-regex', m[1]);
   }
-  if (/Ed25519/.test(text)) {
+  if (/ed25519/i.test(text)) {
     for (const m of text.matchAll(WEBCRYPTO_ED25519_VERIFY)) {
       const enclosing = decls.filter((d) => d.index <= m.index).pop();
       add('ed25519-webcrypto-verify', enclosing ? enclosing.name : '<module>');
@@ -83,7 +120,7 @@ export function runDupProtocol(root = ROOT, { update = false } = {}) {
   const findings = scanDuplicates(root);
   const path = join(root, BASELINE_PATH);
   if (update) {
-    writeBaseline(path, 'dup-protocol', findings);
+    writeBaseline(path, 'dup-protocol', findings, { excluded_paths: EXCLUDED_PATHS });
     return { ok: true, count: findings.length, added: [], vanished: [], updated: true };
   }
   const baseline = readBaseline(path);
@@ -93,8 +130,7 @@ export function runDupProtocol(root = ROOT, { update = false } = {}) {
 
 function main(argv) {
   const args = argv.slice(2);
-  const rootIdx = args.indexOf('--root');
-  const root = rootIdx >= 0 ? args[rootIdx + 1] : ROOT;
+  const root = rootArg(args);
   const res = runDupProtocol(root, { update: args.includes('--update-baseline') });
   if (res.updated) {
     console.log(`PASS dup-protocol: baseline updated with ${res.count} findings`);
@@ -111,5 +147,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main(process.argv);
+  process.exitCode = runMain(main, process.argv);
 }

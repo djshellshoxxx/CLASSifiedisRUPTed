@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { scanDuplicates, runDupProtocol, BASELINE_PATH } from '../../tools/contracts/dup-protocol.mjs';
+import { scanDuplicates, scanText, runDupProtocol, BASELINE_PATH, EXCLUDED_PATHS } from '../../tools/contracts/dup-protocol.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -63,4 +63,83 @@ test('ratchet: a baseline entry whose definition vanished fails the gate (forces
 test('committed dup-protocol baseline matches the repository (ratchet passes)', () => {
   const res = runDupProtocol(REPO);
   assert.equal(res.ok, true, JSON.stringify({ added: res.added, vanished: res.vanished }));
+});
+
+// --- Hardening (wave 1 review item 6). Each case is a synthetic source snippet. ---
+const kinds = (f) => f.map((x) => `${x.kind}:${x.symbol}`);
+
+test('scanText: export default function is a definition', () => {
+  const f = scanText('packages/a/src/d.ts', 'export default function canonicalJson(v: unknown): string { return ""; }\n');
+  assert.ok(kinds(f).includes('canonical-json:canonicalJson'), JSON.stringify(f));
+});
+
+test('scanText: generic arrow function is a definition', () => {
+  const f = scanText('packages/a/src/g.ts', 'export const canonicalJson = <T>(v: T): string => "";\n');
+  assert.ok(kinds(f).includes('canonical-json:canonicalJson'), JSON.stringify(f));
+});
+
+test('scanText: alias assignment of a protocol name is a definition under the alias', () => {
+  const f = scanText('packages/a/src/al.ts', 'import { sha256Hex as h } from "x";\nexport const digest = sha256Hex;\nconst canon = canonicalJson;\n');
+  assert.ok(kinds(f).includes('sha256-helper:digest'), JSON.stringify(f));
+  assert.ok(kinds(f).includes('canonical-json:canon'), JSON.stringify(f));
+});
+
+test('scanText: method shorthand inside an object literal is a definition', () => {
+  const f = scanText('packages/a/src/m.ts', 'export const codec = {\n  encodeBase64url(b: Uint8Array): string { return ""; },\n};\n');
+  assert.ok(kinds(f).includes('base64url-codec:encodeBase64url'), JSON.stringify(f));
+});
+
+test('scanText: export { local as protocolName } is a definition under the exported name', () => {
+  const f = scanText('packages/a/src/e.ts', 'function impl(b: Uint8Array) { return ""; }\nexport { impl as sha256Hex };\n');
+  assert.ok(kinds(f).includes('sha256-helper:sha256Hex'), JSON.stringify(f));
+});
+
+test('scanText: Ed25519 is case-insensitive and subtle.verify tolerates whitespace and bracket access', () => {
+  const a = scanText('packages/a/src/v1.ts', 'const alg = "ed25519";\nexport async function check(k: CryptoKey) { return await subtle . verify(alg, k, s, m); }\n');
+  assert.ok(kinds(a).includes('ed25519-webcrypto-verify:check'), JSON.stringify(a));
+  const b = scanText('packages/a/src/v2.ts', "export async function check2(k: CryptoKey) { return crypto.subtle['verify']('Ed25519', k, s, m); }\nconst name = 'ED25519';\n");
+  assert.ok(kinds(b).includes('ed25519-webcrypto-verify:check2'), JSON.stringify(b));
+});
+
+test('scanDuplicates: .tsx, .mts, .js and .mjs sources are scanned; test files are not', () => {
+  const root = mkdtempSync(join(tmpdir(), 'contracts-dup-ext-'));
+  try {
+    for (const ext of ['tsx', 'mts', 'js', 'mjs']) put(root, `packages/a/src/x.${ext}`, 'export function canonicalJson(v) { return ""; }\n');
+    put(root, 'apps/pwa/src/x.tsx', 'export function sha256Hex(v) { return ""; }\n');
+    put(root, 'packages/a/src/x.test.tsx', 'export function canonicalJson() {}\n');
+    const f = scanDuplicates(root).map((x) => x.file).sort();
+    assert.deepEqual(f, ['apps/pwa/src/x.tsx', 'packages/a/src/x.js', 'packages/a/src/x.mjs', 'packages/a/src/x.mts', 'packages/a/src/x.tsx'].sort());
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('exclusion: packages/protocol-port/src/oracles/ is excluded, but sibling paths and new port definitions are still scanned', () => {
+  const root = mkdtempSync(join(tmpdir(), 'contracts-dup-excl-'));
+  try {
+    put(root, 'packages/protocol-port/src/oracles/independent.ts', 'export function canonicalJson(v: unknown) { return ""; }\n');
+    put(root, 'packages/protocol-port/src/oracles/deep/nested.ts', 'export function sha256Hex(v: unknown) { return ""; }\n');
+    put(root, 'packages/protocol-port/src/oracles-extra/x.ts', 'export function canonicalJson(v: unknown) { return ""; }\n');
+    put(root, 'packages/protocol-port/src/bytes.ts', 'export function encodeBase64url(v: unknown) { return ""; }\n');
+    const f = scanDuplicates(root).map((x) => x.file);
+    assert.ok(!f.some((p) => p.startsWith('packages/protocol-port/src/oracles/')), JSON.stringify(f));
+    assert.ok(f.includes('packages/protocol-port/src/oracles-extra/x.ts'), JSON.stringify(f));
+    assert.ok(f.includes('packages/protocol-port/src/bytes.ts'), JSON.stringify(f));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('baseline records excluded_paths with a reason; the code and the baseline agree', () => {
+  const root = mkdtempSync(join(tmpdir(), 'contracts-dup-base-'));
+  try {
+    runDupProtocol(root, { update: true });
+    const base = JSON.parse(readFileSync(join(root, BASELINE_PATH), 'utf8'));
+    assert.deepEqual(base.excluded_paths, EXCLUDED_PATHS);
+    assert.deepEqual(EXCLUDED_PATHS.map((e) => e.path), ['packages/protocol-port/src/oracles/']);
+    assert.ok(EXCLUDED_PATHS.every((e) => typeof e.reason === 'string' && e.reason.length > 20));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('scanText: named const minor-unit money regex is a definition; inline regex is a documented blind spot', () => {
+  const named = scanText('packages/a/src/money.ts', 'export const MINOR_UNIT_RE = /^(0|[1-9][0-9]*)$/;\n');
+  assert.ok(kinds(named).includes('minor-unit-money-regex:MINOR_UNIT_RE'), JSON.stringify(named));
+  const inline = scanText('packages/a/src/zod.ts', 'export const money = z.string().regex(/^(0|[1-9][0-9]*)$/);\n');
+  assert.equal(inline.length, 0, 'inline regex is not detected (see header known gap)');
 });

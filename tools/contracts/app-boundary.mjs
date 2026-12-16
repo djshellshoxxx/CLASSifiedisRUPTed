@@ -7,12 +7,14 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { rootArg, runMain } from './args.mjs';
 import { walk } from '../lib/walk.mjs';
 import { ROOT } from './matrix.mjs';
 import { readBaseline, writeBaseline, ratchet } from './baseline.mjs';
 
 export const BASELINE_PATH = 'planning/compliance/baselines/app-boundary.json';
-const SPEC = /(?:from\s*|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/g;
+// Module specifiers: static import/export-from, dynamic import() and require(). Template literals are not scanned.
+const SPEC = /(?:from\s*|import\s*\(\s*|import\s+|require\s*\(\s*)['"]([^'"]+)['"]/g;
 
 export const keyOf = (f) => `${f.file} ${f.specifier}`;
 
@@ -72,8 +74,7 @@ export function runAppBoundary(root = ROOT, { update = false } = {}) {
 
 function main(argv) {
   const args = argv.slice(2);
-  const rootIdx = args.indexOf('--root');
-  const root = rootIdx >= 0 ? args[rootIdx + 1] : ROOT;
+  const root = rootArg(args);
   const res = runAppBoundary(root, { update: args.includes('--update-baseline') });
   if (res.updated) {
     console.log(`PASS app-boundary: baseline updated with ${res.count} deep imports`);
@@ -90,5 +91,5 @@ function main(argv) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main(process.argv);
+  process.exitCode = runMain(main, process.argv);
 }

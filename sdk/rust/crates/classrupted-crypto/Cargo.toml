@@ -1,0 +1,21 @@
+[package]
+name = "classrupted-crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Hash/signature/RNG traits, did:key, strict Ed25519 over audited libraries. No protocol logic."
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = []
+ed25519 = ["dep:ed25519-dalek", "dep:sha2"]
+
+[dependencies]
+classrupted-types.workspace = true
+sha2 = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
+zeroize.workspace = true

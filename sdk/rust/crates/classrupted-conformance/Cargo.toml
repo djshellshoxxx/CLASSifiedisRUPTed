@@ -1,0 +1,26 @@
+[package]
+name = "classrupted-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Test-vector loader, conformance runner, differential and property tests. Not shipped to apps."
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+classrupted-types.workspace = true
+classrupted-codec.workspace = true
+classrupted-crypto = { workspace = true, features = ["ed25519"] }
+classrupted-core = { workspace = true, features = ["ed25519"] }
+classrupted-matching.workspace = true
+classrupted-parser-api.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

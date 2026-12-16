@@ -1,0 +1,19 @@
+[package]
+name = "classrupted-matching"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Portable matching: bounded cycle discovery (mutiny) and local filter matcher (blindmatch)."
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+classrupted-types.workspace = true
+classrupted-codec.workspace = true
+classrupted-crypto.workspace = true

@@ -406,6 +406,18 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/protocol-port:
+    dependencies:
+      '@classrup/federation':
+        specifier: workspace:*
+        version: link:../federation
+      '@classrup/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@classrup/security':
+        specifier: workspace:*
+        version: link:../security
+
   packages/rentals:
     dependencies:
       '@classrup/commerce':

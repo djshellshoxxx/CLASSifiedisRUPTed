@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "description": "sha256 pins for shared protocol and money test vectors. Regenerate with node tools/contracts/vectors.mjs --write after a deliberate change.",
+  "files": {
+    "packages/commerce/test/vectors/money.json": {
+      "sha256": "c159927da051191736d25e1bc4e9645aaa88bdf8a831cc642878c8c72b790262"
+    },
+    "tests/fixtures/federation/envelope-golden.json": {
+      "sha256": "fdb92ebe3a0dd7e0e4ae01f4b7dfd822685aa9e41fb7512d2ee331634ed852d4"
+    },
+    "tests/fixtures/federation/rfc8032.json": {
+      "sha256": "0a413182137d704bd26c02d917ac6b86c0cfec5ade56f91f667008b900819192"
+    },
+    "tests/fixtures/federation/rfc8785.json": {
+      "sha256": "2624eef04434fbb42abe3ee8dde65d25569024dc82912a690346a1335e15a58c"
+    },
+    "tests/fixtures/federation/rfc9421.json": {
+      "sha256": "d43ba9bc8a6977cb16192ab4d6ce187dddda31fae72fff41eab058cb436ed73f"
+    }
+  }
+}

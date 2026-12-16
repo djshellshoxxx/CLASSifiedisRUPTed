@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { canonicalJson, defineCommand, sha256Hex, z, type Actor } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
-import { didFromPublicKey, encodeBase64url, publicKeyFromDid, type StatementSigner } from '@classrup/security';
+import { decodeBase64url, didFromPublicKey, encodeBase64url, publicKeyFromDid, type StatementSigner } from '@classrup/security';
 import { consentDefinitions, consentRepo, consentSigningBytes, signConsentStatement, verifyConsentStatement, type ConsentPayload, type ConsentStatement, type ConsentSubject } from './index.ts';
 
 type Res = { ok: boolean; value?: unknown; error?: { code: string } };
@@ -12,7 +12,7 @@ async function signer(): Promise<StatementSigner> {
   const principal = didFromPublicKey(new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey)));
   return { principal, sign: async bytes => new Uint8Array(await crypto.subtle.sign('Ed25519', keys.privateKey, new Uint8Array(bytes))), lock() {} };
 }
-async function setup(withKeyPolicy = false) {
+async function setup(withKeyPolicy = false, extraParticipants: readonly string[] = []) {
   const k = createTestKernel();
   const alice = await signer(); const bob = await signer(); const outsider = await signer();
   const actor: Actor = { kind: 'user', id: alice.principal, roles: ['member'] };
@@ -22,7 +22,7 @@ async function setup(withKeyPolicy = false) {
   let current = 1;
   let committed = false;
   let keyCutoff = Infinity;
-  const participants = [{ did: alice.principal, roles: ['buyer'] }, { did: bob.principal, roles: ['seller'] }];
+  const participants = [{ did: alice.principal, roles: ['buyer'] }, { did: bob.principal, roles: ['seller'] }, ...extraParticipants.map(did => ({ did, roles: ['seller'] }))];
   versions.set(1, { revision: 1, currentRevision: 1, hash, participants, committed: false });
   const defs = consentDefinitions({ localPrincipal: () => alice.principal, signer: alice,
     ...(withKeyPolicy ? { keyFor: async (p: ConsentPayload, at: string) => Date.parse(at) < keyCutoff && p.signerKeyId === p.signerDid ? publicKeyFromDid(p.signerDid) : undefined } : {}),
@@ -205,5 +205,86 @@ describe('Explicit signed consent core', () => {
     const rows = val<{ items: Array<{ data: { status: string; statement: ConsentStatement } }> }>(await e.ask('comms.consent.list_for_subject', { subjectType: 'bazaar_offer', subjectRef: e.ref })).items;
     expect(rows).toHaveLength(20);
     expect(rows.filter(r => r.data.status === 'revoked')).toHaveLength(10);
+  });
+});
+
+// P1: raw crypto.subtle.verify('Ed25519') is engine dependent. Small-order / non-canonical did:key public keys
+// make R=identity,S=0 verify for ANY message on cofactorless engines (Node 22.23 accepts it, Node 24.22 rejects it, both
+// on OpenSSL 3.5.9), so anyone could mint consent "signed" by that DID. A mixed-order key (A = P + T8) is accepted by both.
+// Verification must use the strict verifier from @classrup/security. Engine verdicts are pinned only in
+// packages/federation/src/envelope.test.ts (ENGINE-CANARY); nothing here asserts engine behaviour.
+describe('Consent verification is strict Ed25519, independent of the WebCrypto engine', () => {
+  const identityKey = Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? 1 : 0));
+  // 0x01 00..00 with the sign bit set: non-canonical encoding of the identity point.
+  const identitySignBit = Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? 1 : i === 31 ? 0x80 : 0));
+  // y = p + 1 (p = 2^255 - 19) aliases y = 1 (identity): non-canonical y >= p.
+  const identityYPlusP = Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? 0xee : i === 31 ? 0x7f : 0xff));
+  const SMALL_ORDER_KEYS: ReadonlyArray<readonly [string, Uint8Array]> = [
+    ['small-order key A=identity', identityKey],
+    ['non-canonical key A=identity with sign bit', identitySignBit],
+    ['non-canonical key A=identity with y=p+1', identityYPlusP],
+  ];
+  // R = identity (0x01 00..00), S = 0: satisfies [S]B == R + [k]A for every message when A has small order.
+  const universalSig = encodeBase64url(Uint8Array.from({ length: 64 }, (_, i) => (i === 0 ? 1 : 0)));
+  const forge = async (e: Awaited<ReturnType<typeof setup>>, key: Uint8Array, signature = universalSig): Promise<ConsentStatement> => {
+    const signerDid = didFromPublicKey(key);
+    const payload: ConsentPayload = {
+      signerDid, signerKeyId: signerDid, subjectType: 'bazaar_offer', subjectRef: e.ref, subjectRevision: 1, subjectRevisionHash: e.hash,
+      statementKey: e.input.statementKey, statementTextHash: e.textHash, signedAtClaim: e.k.clock.iso(), kind: 'consent',
+    };
+    return { payload, signature, cid: `sha256-${await sha256Hex(canonicalJson({ payload, signature }))}` };
+  };
+  const invalid = new Error('Consent signature invalid');
+
+  for (const [name, key] of SMALL_ORDER_KEYS) {
+    it(`verifyConsentStatement rejects universal forgery: ${name}`, async () => {
+      const e = await setup();
+      await expect(verifyConsentStatement(await forge(e, key))).rejects.toThrowError(invalid);
+    });
+
+    it(`comms.consent.accept rejects universal forgery by a listed participant: ${name}`, async () => {
+      const e = await setup(false, [didFromPublicKey(key)]);
+      const statement = await forge(e, key);
+      expect(code(await e.cmd('comms.consent.accept', { statement, provenance: { via: ['file'] } }))).toBe('COMMS_CONSENT_SIGNATURE_INVALID');
+      expect(e.k.events).toHaveLength(0);
+      expect(val<{ items: unknown[] }>(await e.ask('comms.consent.list_for_subject', { subjectType: 'bazaar_offer', subjectRef: e.ref })).items).toEqual([]);
+    });
+  }
+
+  // Synthetic vector, generated offline with noble Point math (scratch generator, not in repo): A = [a]B + T8 (order-8 point),
+  // R = [r]B + [m]T8 with (m + k) % 8 == 0, S = r + k*a mod L, over consentSigningBytes(payload) below. Cofactorless engines
+  // accept it (observed: Node 22.23.5 and Node 24.22.3, OpenSSL 3.5.9); the strict verifier rejects it (mixed-order A).
+  it('verifyConsentStatement rejects mixed-order key forgery (accepted by platform WebCrypto on Node 22 and 24)', async () => {
+    const signerDid = 'did:key:z6Mks3a315Y8KayfKoAfzjFeTDWh4QfbcRegCsqWhYL2W8pF';
+    const signature = 'rEkzDEb9TqSKfASx27Py5ti3GW-4YaphtGxozNZGur500HBIcO4dH3XSVpvN0WIcO2oVQ2l5S_0cEgBMlkShAw';
+    const payload: ConsentPayload = {
+      signerDid, signerKeyId: signerDid, subjectType: 'bazaar_offer', subjectRef: '0192f430-0000-7000-8000-000000000001' as ConsentPayload['subjectRef'], subjectRevision: 1,
+      subjectRevisionHash: 'a'.repeat(64), statementKey: 'consent.bazaar.offer.v1', statementTextHash: 'b'.repeat(64),
+      signedAtClaim: '2026-11-09T12:00:00.000Z', kind: 'consent',
+    };
+    const statement: ConsentStatement = { payload, signature, cid: `sha256-${await sha256Hex(canonicalJson({ payload, signature }))}` };
+    await expect(verifyConsentStatement(statement)).rejects.toThrowError(invalid);
+  });
+
+  it('engine independent: engine verify forced true, tampered signature still rejected', async () => {
+    const e = await setup();
+    const honest = await e.make(e.bob);
+    const raw = decodeBase64url(honest.signature, 64).slice();
+    raw[40] = (raw[40] ?? 0) ^ 1;
+    const signature = encodeBase64url(raw);
+    const tampered = { ...honest, signature, cid: `sha256-${await sha256Hex(canonicalJson({ payload: honest.payload, signature }))}` };
+    const spy = vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
+    try {
+      await expect(verifyConsentStatement(tampered)).rejects.toThrowError(invalid);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('engine independent: engine without Ed25519 importKey (old WebKit) still verifies an honest statement', async () => {
+    const e = await setup();
+    const honest = await e.make(e.bob);
+    const spy = vi.spyOn(crypto.subtle, 'importKey').mockRejectedValue(new DOMException('unsupported', 'NotSupportedError'));
+    try {
+      await expect(verifyConsentStatement(honest)).resolves.toEqual(honest);
+    } finally { spy.mockRestore(); }
   });
 });

@@ -264,3 +264,11 @@ it('rejects a regressing preference receipt without rolling back the next expect
     expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', { cells: [{ category: 'cycles', inApp: true, expectedRevision: 2 }] });
   } finally { await f.close(); }
 });
+
+it('says how to recover when the preference list has no cycle setting', async () => {
+  const f = await preferencesFixture();
+  try {
+    f.query.mockImplementation(async (name, input) => name === 'notify.preference.get_matrix' ? { cells: [] } : f.read(name, input));
+    await expect(f.inbox.refresh()).rejects.toThrow('Notification preferences could not be read. Refresh notifications and try again.');
+  } finally { await f.close(); }
+});

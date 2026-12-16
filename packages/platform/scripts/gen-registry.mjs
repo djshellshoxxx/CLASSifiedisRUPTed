@@ -8,9 +8,25 @@
 import { closeSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import YAML from 'yaml';
-import { runGeneration, summaryLine } from '../src/configuration/feature/generate.ts';
-import { isRepositoryPath } from '../src/configuration/feature/rules.ts';
+
+const isEntry = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+// Packages load here, not with static imports, so that running this before `pnpm install` (the first step of
+// `pnpm build`) says what to do instead of printing a raw module error.
+let YAML;
+let runGeneration;
+let summaryLine;
+let isRepositoryPath;
+try {
+  ({ default: YAML } = await import('yaml'));
+  ({ runGeneration, summaryLine } = await import('../src/configuration/feature/generate.ts'));
+  ({ isRepositoryPath } = await import('../src/configuration/feature/rules.ts'));
+} catch (error) {
+  if (isEntry && error?.code === 'ERR_MODULE_NOT_FOUND' && /Cannot find package/.test(String(error.message))) {
+    console.error('ClassRup: Packages are not installed. Run: corepack pnpm install --frozen-lockfile');
+    process.exit(1);
+  }
+  throw error;
+}
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -79,4 +95,4 @@ export async function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = await main();
+if (isEntry) process.exitCode = await main();

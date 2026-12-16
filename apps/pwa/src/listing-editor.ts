@@ -9,11 +9,11 @@ export function listingEditInput(row: EditableListing, data: FormData) {
   const amount = String(data.get('amount') ?? '');
   const removeValue = data.get('remove-value') === 'on';
   if (!removeValue && row.data.value && !amount) throw new Error('Enter the declared value as a whole number in the smallest currency unit (such as cents), or check Remove declared value to delete it.');
-  if (!removeValue && amount && !/^(0|[1-9][0-9]*)$/.test(amount)) throw new Error('Enter the declared value using digits only: no commas, spaces, decimal point or minus sign. Use the smallest currency unit, for example 1250 for 12.50.');
+  if (!removeValue && amount && !/^(0|[1-9][0-9]*)$/.test(amount)) throw new Error('Enter the declared value using digits only: no commas, spaces, decimal point, minus sign or leading zeros. Use the smallest currency unit, for example 1250 for 12.50.');
   const condition = String(data.get('condition') ?? '');
   if (!condition && (row.data.condition || row.data.kind !== 'wanted')) throw new Error('Choose a condition for this listing.');
   const region = String(data.get('region') ?? '');
-  if (!region && row.data.regionCell) throw new Error('Enter the coarse area for this listing: 4 or 5 lowercase letters and digits (a geohash, for example c2b2).');
+  if (!region && row.data.regionCell) throw new Error('Enter the coarse area for this listing: 4 or 5 lowercase letters and digits, except the letters a, i, l and o (a geohash, for example c2b2).');
   return {
     listingId: row.id, expectedRevision: row.revision, title: String(data.get('title') ?? ''), description: String(data.get('description') ?? ''),
     categoryId: row.data.categoryId, tags: [...row.data.tags], locale: row.data.locale,

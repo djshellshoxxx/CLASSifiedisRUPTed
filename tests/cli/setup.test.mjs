@@ -55,7 +55,7 @@ test('concurrent setups and interrupted temporary files never corrupt config', a
 });
 test('invalid existing config is preserved and missing config is actionable', async t => {
   const root = await fixture(t);
-  await assert.rejects(readConfig(root), /Run pnpm run setup/);
+  await assert.rejects(readConfig(root), /Run corepack pnpm run setup/);
   await setup(root);
   const target = path.join(root, '.classrup/local.json');
   await fs.writeFile(target, '{broken');

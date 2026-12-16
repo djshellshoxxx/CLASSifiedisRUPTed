@@ -29,12 +29,12 @@ describe('listing editor messages', () => {
   });
   it.each(['1,000', '12.50', '-5', '1e3', '00', 'abc'])('explains how to write the value %j', amount => {
     const text = messageOf(() => listingEditInput(row, edit({ amount })));
-    expect(text).toBe('Enter the declared value using digits only: no commas, spaces, decimal point or minus sign. Use the smallest currency unit, for example 1250 for 12.50.');
+    expect(text).toBe('Enter the declared value using digits only: no commas, spaces, decimal point, minus sign or leading zeros. Use the smallest currency unit, for example 1250 for 12.50.');
     expect(unexplainedJargon(text)).toBe(false);
   });
   it('shows the expected coarse area format with an example', () => {
     expect(messageOf(() => listingEditInput(row, edit({ region: '' }))))
-      .toBe('Enter the coarse area for this listing: 4 or 5 lowercase letters and digits (a geohash, for example c2b2).');
+      .toBe('Enter the coarse area for this listing: 4 or 5 lowercase letters and digits, except the letters a, i, l and o (a geohash, for example c2b2).');
   });
   it('still asks for a condition by name', () => {
     expect(messageOf(() => listingEditInput(row, edit({ condition: '' })))).toBe('Choose a condition for this listing.');
@@ -67,9 +67,11 @@ describe('search form messages', () => {
   it('lists the radii that exist', () => {
     expect(messageOf(() => parsePeerSearch(form({ centerCell: 'u4pru', distanceKm: '3' })))).toBe('Choose a radius from the list: 5, 10, 25, 50 or 100 km.');
   });
-  it('explains the coarse-area format with an example', () => {
-    const text = messageOf(() => parsePeerSearch(form({ centerCell: 'U4PRU' })));
-    expect(text).toBe('Check the search choices. The coarse area must be 4 or 5 lowercase letters and digits (a geohash, for example c2b2).');
+  // Letters that look right but are outside the geohash alphabet (a, i, l, o) need the rule stated, not just the length.
+  it.each(['U4PRU', 'lima', 'c2b'])('explains the coarse-area format, its alphabet and an example for %j', centerCell => {
+    const text = messageOf(() => parsePeerSearch(form({ centerCell })));
+    expect(text).toBe('Check the search choices. The coarse area must be 4 or 5 lowercase letters and digits, except the letters a, i, l and o (a geohash, for example c2b2).');
+    expect(unexplainedJargon(text)).toBe(false);
   });
   it('tells the user how to shorten long search text and how to recover from tampered fields', () => {
     expect(messageOf(() => parsePeerSearch(form({ query: 'x'.repeat(121) })))).toBe('Search text must be 120 characters or fewer. Shorten it and search again.');

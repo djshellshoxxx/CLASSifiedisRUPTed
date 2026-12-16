@@ -12,6 +12,8 @@ const id = '0195aaaa-0000-7000-8000-000000000001';
 function row(ownerId: string) {
   return { listingId: id, ownerId, status: 'archived', endedAt: archivedAt, archivedAt, restoreUntil, purgeAt: restoreUntil };
 }
+// One message serves both paths (the codec cannot tell a restore from an export), so it names each case.
+const foreignArchive = 'Backup archive belongs to another principal (a different identity). Nothing was restored, exported or changed. If you were restoring, choose a backup made with your own identity. If you were exporting, this vault holds an archive record from a different identity, so no backup was made.';
 describe('production archive backup codec', () => {
   it('round-trips archive dates and owner through encrypted backup with rebuilt indexes', async () => {
     const source = vaultFromStorage(createMemoryStorage(), [archiveBackupCodec]);
@@ -37,7 +39,7 @@ describe('production archive backup codec', () => {
     const backup = await session.exportBackup(password);
     const indexedDB = new IDBFactory();
     const destination = await openVault({ name: 'invalid-archive', indexedDB, codecs: [archiveBackupCodec] });
-    await expect(destination.restoreBackup(backup, password)).rejects.toThrow('Backup archive belongs to another principal. Nothing was restored or exported; check that you are using the vault that made this backup.');
+    await expect(destination.restoreBackup(backup, password)).rejects.toThrow(foreignArchive);
     expect(await destination.isInitialized()).toBe(false);
     await destination.close(); await session.lock();
     const reopened = await openVault({ name: 'invalid-archive', indexedDB, codecs: [archiveBackupCodec] });
@@ -51,7 +53,7 @@ describe('production archive backup codec', () => {
       const data = row('did:key:foreign-owner');
       await session.storage.transaction(tx => tx.records.put({ tenant: session.principal, type: archiveRecordRepo.type, id, data,
         idx: archiveBackupCodec.indexes(data), expectedRevision: 0, now: Date.parse(archivedAt) }));
-      await expect(session.exportBackup(password)).rejects.toThrow('Backup archive belongs to another principal');
+      await expect(session.exportBackup(password)).rejects.toThrow(foreignArchive);
       expect(await session.storage.read(tx => tx.records.get(session.principal, archiveRecordRepo.type, id)?.data)).toEqual(data);
     } finally { await session.lock(); }
   });

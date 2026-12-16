@@ -18,6 +18,6 @@ export function parsePeerSearch(form: Pick<FormData, 'get'>): PeerSearchInput {
   if (radius && !['5', '10', '25', '50', '100'].includes(radius)) throw new Error('Choose a radius from the list: 5, 10, 25, 50 or 100 km.');
   const result = localSearchOptionsSchema.safeParse({ sort, ...(kind ? { kind } : {}), ...(condition ? { condition } : {}),
     ...(centerCell ? { centerCell } : {}), ...(radius ? { distanceKm: Number(radius) } : {}) });
-  if (!result.success) throw new Error('Check the search choices. The coarse area must be 4 or 5 lowercase letters and digits (a geohash, for example c2b2).');
+  if (!result.success) throw new Error('Check the search choices. The coarse area must be 4 or 5 lowercase letters and digits, except the letters a, i, l and o (a geohash, for example c2b2).');
   return { query, options: result.data };
 }

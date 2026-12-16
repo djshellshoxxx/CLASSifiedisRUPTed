@@ -31,7 +31,7 @@ const HUMAN_HINTS = Object.freeze({
   INPUT_LIMIT: 'Choose fewer or smaller files and try again.',
   HISTORY_CONFLICT: 'Two selected files disagree about one listing. Choose only the files you trust.',
   SNAPSHOT_CHANGED: 'Run the first page again without --snapshot, then use the new snapshot value.',
-  NOT_FOUND: `Run listing list with --json first and copy the exact author and listing ID. (${CLI} listing --help)`,
+  NOT_FOUND: `Run listing list with --json first and copy the exact owner (listing.ownerId) and listing ID. (${CLI} listing --help)`,
   QUERY_FAILED: 'Nothing was changed. Try again; if it keeps failing, run corepack pnpm run doctor.',
 });
 /** The plain next step for a failed domain command, or undefined. Never includes input values. */

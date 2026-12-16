@@ -44,7 +44,7 @@ corepack pnpm run build:pages              # build the app and the demo landing 
 corepack pnpm run preview:pages            # serve it on this computer until you press Ctrl+C
 ```
 
-Open `http://127.0.0.1:4187/CLASSifiedisRUPTed/` (the preview prints this address). If the preview reports that the port is already in use, stop the other program, or choose another port before starting it: `CLASSRUP_PAGES_PREVIEW_PORT=4188 corepack pnpm run preview:pages` in a macOS or Linux shell, or `$env:CLASSRUP_PAGES_PREVIEW_PORT = '4188'` first in PowerShell. A step that fails prints what to run next (for example `Packages are not installed` means run the install command again); `corepack pnpm run doctor` re-checks your setup. This preview serves the actual
+Open `http://127.0.0.1:4187/CLASSifiedisRUPTed/` (the preview prints this address). If the preview reports that the port is already in use, stop the other program, or choose another port before starting it: `CLASSRUP_PAGES_PREVIEW_PORT=4188 corepack pnpm run preview:pages` in a macOS or Linux shell, or `$env:CLASSRUP_PAGES_PREVIEW_PORT = '4188'` first in PowerShell. If `build:pages` or `preview:pages` runs before the packages are installed, it prints `Packages are not installed` and the install command to run; a preview with no build yet says to run `corepack pnpm run build:pages`; a taken port is reported with the command above. `corepack pnpm run doctor` re-checks your setup. This preview serves the actual
 project subpath, including the app at `/CLASSifiedisRUPTed/app/`, so missing
 relative assets cannot hide behind a root-only preview. The preview is a local
 development server, not a production hosting service. The preview test harness

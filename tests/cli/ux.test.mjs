@@ -5,67 +5,25 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import * as cli from '../../tools/cli/classrup.mjs';
+import { ROOT, checkout, env, freePort, noLeak, occupied, run, runAsync, script } from './ux-support.mjs';
 
 // Namespace access keeps one missing export from hiding every other result.
-const { ROOT, assertPackageManager, assertRuntime, checkPort, parseOptions, serve, setup, validateConfig } = cli;
+const { assertPackageManager, assertRuntime, checkPort, parseOptions, serve, setup, validateConfig } = cli;
 const describeSettings = (...args) => cli.describeSettings(...args);
 const explainError = (...args) => cli.explainError(...args);
 const helpText = (...args) => cli.helpText(...args);
 
-const script = path.join(ROOT, 'tools/cli/classrup.mjs');
-const env = { ...process.env, npm_config_user_agent: 'pnpm/10.28.0 npm/? node/v22.18.0' };
 const here = path.dirname(fileURLToPath(import.meta.url));
-
-/** A checkout holding only the script and manifest: no installed packages, no settings. */
-async function checkout(t) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'classrup ux with spaces '));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  await fs.mkdir(path.join(directory, 'tools/cli'), { recursive: true });
-  await fs.copyFile(script, path.join(directory, 'tools/cli/classrup.mjs'));
-  await fs.copyFile(path.join(ROOT, 'package.json'), path.join(directory, 'package.json'));
-  return { directory, script: path.join(directory, 'tools/cli/classrup.mjs') };
-}
-function run(selected, args, extraEnv = {}) {
-  return spawnSync(process.execPath, [selected.script, ...args], { cwd: selected.directory, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 20000 });
-}
-function runAsync(selected, args) {
-  return new Promise(resolve => {
-    const child = spawn(process.execPath, [selected.script, ...args], { cwd: selected.directory, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = ''; let stderr = '';
-    child.stdout.on('data', chunk => { stdout += chunk; });
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    child.on('close', status => resolve({ status, stdout, stderr }));
-  });
-}
-async function freePort() {
-  const probe = createServer();
-  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
-  const { port } = probe.address();
-  await new Promise(resolve => probe.close(resolve));
-  return port;
-}
-async function occupied(t) {
-  const probe = createServer();
-  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => probe.close(resolve)));
-  return probe.address().port;
-}
-const noLeak = (text, selected) => {
-  assert.ok(!text.includes(selected.directory), `output leaks the checkout path: ${text}`);
-  assert.ok(!text.includes(os.tmpdir()), `output leaks a temporary path: ${text}`);
-  assert.ok(!/\bE[A-Z]{3,}\b/.test(text), `output shows a raw error code: ${text}`);
-};
 
 test('configure before setup says to run setup, without errno text or paths', async t => {
   const selected = await checkout(t);
   const result = run(selected, ['configure', '--port', '4181']);
   assert.equal(result.status, 1);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /Missing local configuration\. Run (?:corepack )?pnpm run setup\./);
+  assert.match(result.stderr, /Missing local configuration\. Run corepack pnpm run setup\./);
   noLeak(result.stderr, selected);
 });
 
@@ -234,7 +192,12 @@ test('unexpected system errors become plain guidance with no codes or private pa
     ['ENOSPC', /disk is full/i, /free some space/i],
     ['EROFS', /read-only/i, /writable/i],
     ['ENOENT', /was not found/i, /pnpm run doctor/],
-    ['ENOTDIR', /not a folder/i, /\.classrup/],
+    ['ENOTDIR', /not a folder/i, /real folders/],
+    ['EEXIST', /in the way/i, /Move or delete it/],
+    ['EBUSY', /in use by another program/i, /Close the other program/],
+    ['EISDIR', /is a folder/i, /Move or delete the folder/],
+    ['MODULE_NOT_FOUND', /required package is not installed/i, /corepack pnpm install --frozen-lockfile/],
+    ['ERR_MODULE_NOT_FOUND', /required package is not installed/i, /corepack pnpm install --frozen-lockfile/],
   ];
   for (const [code, why, next] of cases) {
     const text = explainError(system(code, 'x'), { root, home });
@@ -260,7 +223,7 @@ test('system errors keep a checkout-relative path for debugging, never an outsid
   const root = path.join(os.tmpdir(), 'my checkout');
   const inside = Object.assign(new Error('ENOENT'), { code: 'ENOENT', path: path.join(root, 'apps/pwa/index.html') });
   const text = explainError(inside, { root, home: '/home/someone' });
-  assert.match(text, /was not found\. Path: apps\/pwa\/index\.html\. Run corepack pnpm run doctor/);
+  assert.match(text, /was not found\. Path: apps[\\/]pwa[\\/]index\.html\. Run corepack pnpm run doctor/);
   assert.ok(!text.includes(root));
   const outside = Object.assign(new Error('EACCES'), { code: 'EACCES', path: '/home/someone/private/file' });
   const hidden = explainError(outside, { root, home: '/home/someone' });
@@ -288,8 +251,9 @@ test('setup, repeat setup and no-op configure print settings and the next step',
   assert.match(repeat.stdout, /port 4180/);
   const noop = run(selected, ['configure']);
   assert.equal(noop.status, 0, noop.stderr);
-  assert.match(noop.stdout, /Nothing was changed/);
+  assert.match(noop.stdout, /^No option given; settings left as they are\. Current settings: host 127\.0\.0\.1 \(this computer only\), port 4180, base path \/\n/);
   assert.match(noop.stdout, /configure --port 4181/);
+  assert.doesNotMatch(noop.stdout, /Nothing was changed/);
   assert.doesNotMatch(noop.stdout, /Updated/);
   const changed = run(selected, ['configure', '--port', '4182']);
   assert.match(changed.stdout, /^Updated/);
@@ -340,13 +304,96 @@ test('infrastructure failures say whether Node or the installed packages are the
   const tooOld = spawnSync(process.execPath, ['--import', old, selected.script, 'search', '--file', 'x.json'], { cwd: selected.directory, env, encoding: 'utf8', timeout: 20000 });
   assert.equal(tooOld.status, 3);
   assert.match(tooOld.stderr, /^ClassRup: INFRASTRUCTURE_FAILURE: Public listing queries are unavailable\. Check Node >=22\.18\.0 and the installed pinned dependencies\.\nNext step: Your Node\.js is too old \(20\.11\.0\)\. Install Node 22\.18\.0 or newer, then check with: node --version\n$/);
-  const noPackages = run(selected, ['record', 'verify', '--file', 'x.json']);
-  assert.equal(noPackages.status, 3);
-  assert.match(noPackages.stderr, /\nNext step: Packages are not installed\. Run: corepack pnpm install --frozen-lockfile\n$/);
   const wrongManager = run(selected, ['record', 'verify', '--file', 'x.json'], { npm_config_user_agent: 'unsupported/PRIVATE_VALUE' });
   assert.match(wrongManager.stderr, /Next step: .*pnpm 10\.28\.0/);
   assert.ok(!wrongManager.stderr.includes('PRIVATE_VALUE'));
   const json = run(selected, ['record', 'verify', '--file', 'x.json', '--json']);
   assert.equal(json.stderr, '');
   assert.equal(json.stdout, '{"schemaVersion":1,"command":"record.verify","ok":false,"error":{"code":"INFRASTRUCTURE_FAILURE","message":"Record verification is unavailable. Check Node >=22.18.0 and the installed pinned dependencies."}}\n');
+});
+
+// Tool files present but packages absent: the stubs stand in for sources whose own imports are not installed.
+async function missingPackagesCheckout(t, body) {
+  const selected = await checkout(t);
+  for (const file of ['records.mjs', 'listings.mjs']) await fs.copyFile(path.join(ROOT, 'tools/cli', file), path.join(selected.directory, 'tools/cli', file));
+  for (const name of ['kernel', 'security', 'federation', 'discovery']) {
+    await fs.mkdir(path.join(selected.directory, 'packages', name, 'src'), { recursive: true });
+    await fs.writeFile(path.join(selected.directory, 'packages', name, 'src/index.ts'), body);
+  }
+  return selected;
+}
+test('a real missing-packages checkout says packages are not installed; any other start-up failure is hedged', async t => {
+  const missing = await missingPackagesCheckout(t, "import 'definitely-not-installed-package';\n");
+  for (const args of [['record', 'verify', '--file', 'x.json'], ['search', '--file', 'x.json']]) {
+    const result = run(missing, args);
+    assert.equal(result.status, 3, args.join(' '));
+    assert.match(result.stderr, /\nNext step: Packages are not installed\. Run: corepack pnpm install --frozen-lockfile\n$/, args.join(' '));
+    noLeak(result.stderr, missing);
+  }
+  const broken = await missingPackagesCheckout(t, 'export const = ;\n');
+  const result = run(broken, ['record', 'verify', '--file', 'x.json']);
+  assert.equal(result.status, 3);
+  assert.doesNotMatch(result.stderr, /Packages are not installed/);
+  assert.match(result.stderr, /\nNext step: The tool could not start\. Run corepack pnpm run doctor to check your setup; for technical details, run the command again with CLASSRUP_DEBUG=1\.\n$/);
+  noLeak(result.stderr, broken);
+  const debug = run(broken, ['record', 'verify', '--file', 'x.json'], { CLASSRUP_DEBUG: '1' });
+  assert.match(debug.stderr, /\nTechnical details \(CLASSRUP_DEBUG=1\): /);
+  assert.ok(!debug.stderr.includes(broken.directory), debug.stderr);
+  const json = run(broken, ['record', 'verify', '--file', 'x.json', '--json'], { CLASSRUP_DEBUG: '1' });
+  assert.equal(json.stderr, '', 'JSON mode never prints diagnostics on stderr');
+});
+
+test('mistyped input is escaped completely: C0, DEL, C1 (CSI), bidirectional and line-separator characters', () => {
+  const hostile = '\u001b[31m\u007f\u009b31m\u202etxt\u2028\u200b\ud83c';
+  for (const attempt of [() => parseOptions([`--${hostile}`]), () => parseOptions([hostile])]) {
+    assert.throws(attempt, error => {
+      assert.ok(!/[\u0000-\u001f\u007f-\u009f\u202e\u2028\u200b]/.test(error.message), JSON.stringify(error.message));
+      assert.match(error.message, /\\u009b/);
+      assert.match(error.message, /\\u202e/);
+      return true;
+    });
+  }
+  const text = explainError(Object.assign(new Error('x'), { code: 'EACCES', path: path.join(ROOT, `a\u009b\u202eb`) }), { root: ROOT, home: '/home/someone' });
+  assert.ok(!/[\u0000-\u001f\u007f-\u009f\u202e]/.test(text), JSON.stringify(text));
+  const passthrough = explainError(new Error('plain\u009b\u202e text\nsecond line'), { root: ROOT, home: '/home/someone' });
+  assert.equal(passthrough, 'plain?? text\nsecond line');
+});
+
+test('port guidance covers each failure with a different, valid suggestion and never shows a raw code', () => {
+  const portProblem = (...args) => cli.portProblem(...args);
+  assert.equal(portProblem({ host: '127.0.0.1', port: 4173, code: 'EADDRINUSE' }),
+    'Port 4173 on 127.0.0.1 is already in use by another program. Stop the conflicting service (it may be another ClassRup window), or choose another port: corepack pnpm run configure --port 4181');
+  assert.match(portProblem({ host: '127.0.0.1', port: 4181, code: 'EADDRINUSE' }), /--port 4182$/);
+  assert.equal(portProblem({ host: '127.0.0.1', port: 80, code: 'EACCES' }),
+    'Port 80 on 127.0.0.1 needs permissions this account does not have. Ports below 1024 are usually reserved; choose another port: corepack pnpm run configure --port 4181');
+  for (const code of ['EADDRNOTAVAIL', 'EAFNOSUPPORT']) {
+    assert.equal(portProblem({ host: '::1', port: 4173, code }), 'This computer has no address ::1. Use 127.0.0.1 (this computer only): corepack pnpm run configure --host 127.0.0.1', code);
+    assert.equal(portProblem({ code }), 'The configured host is not available on this computer. Use 127.0.0.1 (this computer only): corepack pnpm run configure --host 127.0.0.1', code);
+  }
+  assert.equal(portProblem({ host: '127.0.0.1', port: 4173, code: 'ESOMETHING' }), 'Port 4173 on 127.0.0.1 cannot be used. Try another port: corepack pnpm run configure --port 4181');
+  assert.equal(portProblem({}), 'The port ClassRup wants is already in use by another program. Stop the conflicting service (it may be another ClassRup window), or choose another port: corepack pnpm run configure --port 4181');
+  assert.match(describeSettings({ schemaVersion: 1, host: '::', port: 4173, base: '/' }), /\(other devices on your network can connect\)/);
+  assert.match(describeSettings({ schemaVersion: 1, host: 'localhost', port: 4173, base: '/' }), /\(this computer only\)/);
+});
+
+test('guidance is specific to where the failure happened and never points back at itself', () => {
+  const root = path.join(os.tmpdir(), 'my checkout');
+  const home = '/home/someone';
+  const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  assert.match(explainError(enoent, { root, home, command: 'build' }), /Run corepack pnpm run doctor to see what is missing\./);
+  const doctoring = explainError(enoent, { root, home, command: 'doctor' });
+  assert.doesNotMatch(doctoring, /pnpm run doctor/);
+  assert.match(doctoring, /Check that you are in the project folder and that the checkout is complete \(git status shows missing files\)\./);
+  const notFolder = Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR', path: path.join(root, 'dist/app.js') });
+  const derived = explainError(notFolder, { root, home });
+  assert.match(derived, /Path: dist[\\/]app\.js\. Check that every part of this path is a folder, not a file\./);
+  assert.doesNotMatch(derived, /\.classrup/);
+  assert.match(explainError(Object.assign(new Error('x'), { code: 'ENOTDIR' }), { root, home }), /Check that the folders in your project path are real folders, not files\./);
+  // A sibling folder that merely starts with the checkout's name is outside the checkout.
+  const sibling = Object.assign(new Error('x'), { code: 'EACCES', path: `${root}-evil${path.sep}secret` });
+  assert.doesNotMatch(explainError(sibling, { root, home }), /Path:|evil/);
+  // Unknown system codes never print raw; they point at the opt-in details.
+  const odd = explainError(Object.assign(new Error(`EXDEV: cross-device link, rename '${root}/a' -> '/elsewhere/b'`), { code: 'EXDEV' }), { root, home });
+  assert.equal(odd, 'A file or system operation failed. Run corepack pnpm run doctor to check your setup. For technical details, run the command again with CLASSRUP_DEBUG=1.');
+  assert.doesNotMatch(odd, /EXDEV|elsewhere/);
 });

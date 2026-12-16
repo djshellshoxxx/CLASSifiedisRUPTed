@@ -157,6 +157,7 @@ test('help documents version and preserves its precedence without metadata', asy
   assert.equal(focused.status, 0, focused.stderr);
   assert.equal(focused.stderr, '');
   assert.match(focused.stdout, /^Usage: node tools\/cli\/classrup\.mjs record verify --file FILE \[--json\]/);
+  assert.ok(!focused.stdout.includes('private-version-fixture'));
 });
 
 test('version performs no network, child process, key or persistent-write operations', async t => {

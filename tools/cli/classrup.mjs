@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { createServer as createProbe } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 
 export const DEFAULTS = Object.freeze({ schemaVersion: 1, host: '127.0.0.1', port: 4173, base: '/' });
@@ -62,6 +62,8 @@ Good to know:
   expiry checks. Conflicting selected histories fail; unseen revisions, chain and
   revocation remain unchecked. Page size: 1-100 (default 20); offset: 0-128.
   'pnpm setup' and 'pnpm doctor' are pnpm built-ins; use 'pnpm run setup' and 'pnpm run doctor'.
+  Stuck? Run the command again with CLASSRUP_DEBUG=1 to add one line with the technical cause.
+  It never prints secrets, and your checkout and home folders are shortened.
 
 Exit codes:
   setup, configure, doctor, dev, build, preview: 0 success, 1 a problem (the message says how to fix it).
@@ -157,8 +159,17 @@ export function assertPackageManager(agent = process.env.npm_config_user_agent) 
     throw new Error(`This project needs the pinned pnpm 10.28.0, but it was started with ${used}. Run it through Corepack instead: corepack pnpm run setup (or corepack pnpm run doctor, corepack pnpm dev).`);
   }
 }
-// Mistyped input is quoted with JSON escaping so control characters cannot reach the terminal.
-const quote = value => JSON.stringify(String(value).slice(0, 40));
+// Characters a terminal can act on or that hide text: DEL and the C1 controls (U+009B is a one-character CSI),
+// format characters such as the bidirectional overrides, and the line and paragraph separators.
+const UNSAFE = /[\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}]/gu;
+const escapeUnsafe = text => text.replace(UNSAFE, character => {
+  const code = character.codePointAt(0);
+  return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`;
+});
+// Mistyped input is quoted with JSON escaping (which covers the C0 controls) plus the escapes above.
+const quote = value => escapeUnsafe(JSON.stringify(String(value).slice(0, 40)));
+// Text from the file system or the environment: any control or hidden character becomes "?" (newline and tab stay).
+const plainText = text => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}]/gu, '?');
 const OPTION_EXAMPLES = { '--host': '--host 127.0.0.1', '--port': '--port 4180', '--base': '--base /classrup/' };
 export function parseOptions(args) {
   const options = {};
@@ -193,14 +204,14 @@ export async function readConfig(root = ROOT) {
     if (!stat.isFile() || stat.size > 4096) throw new Error('Configuration must be a regular file smaller than 4 KB.');
     content = await fs.readFile(target, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') throw new Error('Missing local configuration. Run pnpm run setup.');
+    if (error.code === 'ENOENT') throw new Error('Missing local configuration. Run corepack pnpm run setup.');
     throw error;
   }
   let parsed;
   try { parsed = JSON.parse(content); }
-  catch { throw new Error(`Invalid ${CONFIG}: malformed JSON (contents omitted). Fix the file, or delete it and run pnpm run setup to start again.`); }
+  catch { throw new Error(`Invalid ${CONFIG}: malformed JSON (contents omitted). Fix the file, or delete it and run corepack pnpm run setup to start again.`); }
   try { return validateConfig(parsed); }
-  catch (error) { throw new Error(`Invalid ${CONFIG}: ${error.message} Fix the file, or delete it and run pnpm run setup to start again.`); }
+  catch (error) { throw new Error(`Invalid ${CONFIG}: ${error.message} Fix the file, or delete it and run corepack pnpm run setup to start again.`); }
 }
 export async function setup(root = ROOT, options = {}) {
   const desired = validateConfig({ ...DEFAULTS, ...options });
@@ -232,7 +243,7 @@ export async function setup(root = ROOT, options = {}) {
 export async function configure(root = ROOT, options = {}) {
   const directory = path.join(root, '.classrup');
   const entry = await fs.lstat(directory).catch(error => {
-    if (error.code === 'ENOENT') throw new Error('Missing local configuration. Run pnpm run setup.');
+    if (error.code === 'ENOENT') throw new Error('Missing local configuration. Run corepack pnpm run setup.');
     throw error;
   });
   if (!entry.isDirectory()) throw new Error('Configuration directory must not be a symlink.');
@@ -261,14 +272,15 @@ export function portProblem({ host, port, code } = {}) {
   const other = Number(port) === 4181 ? 4182 : 4181;
   const choose = `choose another port: corepack pnpm run configure --port ${other}`;
   if (code === 'EACCES') return `${where} needs permissions this account does not have. Ports below 1024 are usually reserved; ${choose}`;
-  if (code === 'EADDRNOTAVAIL') return `${host ? `This computer has no address ${host}` : 'The configured host is not available on this computer'}. Use 127.0.0.1 (this computer only): corepack pnpm run configure --host 127.0.0.1`;
+  // EAFNOSUPPORT: the computer has no support for this kind of address (for example IPv6 turned off).
+  if (code === 'EADDRNOTAVAIL' || code === 'EAFNOSUPPORT') return `${host ? `This computer has no address ${host}` : 'The configured host is not available on this computer'}. Use 127.0.0.1 (this computer only): corepack pnpm run configure --host 127.0.0.1`;
   if (code === 'EADDRINUSE' || code === undefined) return `${where} is already in use by another program. Stop the conflicting service (it may be another ClassRup window), or ${choose}`;
-  return `${where} cannot be used (${code}). Try another port: corepack pnpm run configure --port ${other}`;
+  return `${where} cannot be used. Try another port: corepack pnpm run configure --port ${other}`;
 }
 export async function checkPort({ host, port }) {
   const server = createProbe();
   await new Promise((resolve, reject) => {
-    server.once('error', error => reject(new Error(portProblem({ host, port, code: error.code }))));
+    server.once('error', error => reject(new Error(portProblem({ host, port, code: error.code }), { cause: error })));
     server.listen({ host, port, exclusive: true }, resolve);
   });
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -387,7 +399,7 @@ export async function serve(root = ROOT) {
     } catch (error) { res.writeHead(error instanceof URIError ? 400 : 404); res.end(); }
   });
   await new Promise((resolve, reject) => {
-    server.once('error', error => reject(new Error(portProblem({ host: config.host, port: config.port, code: error.code }))));
+    server.once('error', error => reject(new Error(portProblem({ host: config.host, port: config.port, code: error.code }), { cause: error })));
     server.listen({ host: config.host, port: config.port, exclusive: true }, resolve);
   });
   return { server, config };
@@ -423,6 +435,7 @@ async function printVersion(args) {
   }
 }
 // [what happened, what to do]. A checkout-relative path, when known, is placed between the two.
+// The second item may be a function of the path and the failing command, for guidance that depends on them.
 const DENIED = ['Permission denied. ClassRup could not read or write a file it needs.', 'Use a project folder you own (no administrator rights are needed) and make sure it is not read-only.'];
 const NOT_INSTALLED = ['A required package is not installed.', 'Run: corepack pnpm install --frozen-lockfile'];
 const SYSTEM_GUIDANCE = Object.freeze({
@@ -430,27 +443,67 @@ const SYSTEM_GUIDANCE = Object.freeze({
   EPERM: DENIED,
   ENOSPC: ['The disk is full.', 'Free some space, then try again.'],
   EROFS: ['The folder is read-only.', 'Move the project to a writable folder, then try again.'],
-  ENOENT: ['A file or folder that ClassRup needs was not found.', 'Run corepack pnpm run doctor to see what is missing.'],
-  ENOTDIR: ['A path that should be a folder is not a folder.', 'Check that .classrup is a normal folder, not a file.'],
+  ENOENT: ['A file or folder that ClassRup needs was not found.', ({ command }) => command === 'doctor'
+    ? 'Check that you are in the project folder and that the checkout is complete (git status shows missing files).'
+    : 'Run corepack pnpm run doctor to see what is missing.'],
+  ENOTDIR: ['A path that should be a folder is not a folder.', ({ inside }) => inside === undefined
+    ? 'Check that the folders in your project path are real folders, not files.'
+    : 'Check that every part of this path is a folder, not a file.'],
+  EEXIST: ['A file is in the way of a folder or file that ClassRup needs to create.', 'Move or delete it, or check that .classrup is a normal folder, then try again.'],
+  EBUSY: ['A file is in use by another program.', 'Close the other program, then try again.'],
+  EISDIR: ['A path that should be a file is a folder.', 'Move or delete the folder, then try again.'],
   ERR_MODULE_NOT_FOUND: NOT_INSTALLED,
   MODULE_NOT_FOUND: NOT_INSTALLED,
 });
-/** Turn any error into guidance without raw error codes, the checkout location or the home folder. */
-export function explainError(error, { root = ROOT, home = os.homedir() } = {}) {
+const UNKNOWN_SYSTEM_ERROR = 'A file or system operation failed. Run corepack pnpm run doctor to check your setup. For technical details, run the command again with CLASSRUP_DEBUG=1.';
+const SAFE_TOKEN = /^[A-Za-z0-9_]{1,40}$/;
+const PORT_CODES = ['EADDRINUSE', 'EADDRNOTAVAIL', 'EAFNOSUPPORT'];
+function redact(text, root, home) {
+  let result = String(text);
+  // Node reports module failures as file:// URLs, which percent-encode unusual characters in the location.
+  const places = [...(root.length > 1 ? [[pathToFileURL(root + path.sep).href, '']] : []), [root + path.sep, ''], [root, '.'], [home + path.sep, '~/'], [home, '~']];
+  for (const [prefix, replacement] of places) if (prefix.length > 1) result = result.split(prefix).join(replacement);
+  return plainText(result);
+}
+/** The opt-in CLASSRUP_DEBUG=1 line. It names the original error, never the environment, arguments or call stack. */
+function technicalDetails(error, plain, root, home) {
+  const parts = [];
+  const token = (label, value) => { if (typeof value === 'string' && SAFE_TOKEN.test(value)) parts.push(`${label}=${value}`); };
+  token('type', error.name);
+  token('code', error.code);
+  token('syscall', error.syscall);
+  if (Number.isInteger(error.errno)) parts.push(`errno=${error.errno}`);
+  const shown = value => JSON.stringify(redact(value, root, home).slice(0, 300));
+  const message = redact(error.message, root, home);
+  if (message !== plain) parts.push(`message=${shown(error.message)}`);
+  const cause = error.cause;
+  if (cause instanceof Error) { token('cause_code', cause.code); token('cause_syscall', cause.syscall); parts.push(`cause=${shown(cause.message)}`); }
+  else if (typeof cause === 'string') parts.push(`cause=${shown(cause)}`);
+  return `\nTechnical details (CLASSRUP_DEBUG=1): ${parts.join('; ')}`;
+}
+/**
+ * Turn any error into guidance without raw error codes, the checkout location or the home folder.
+ * CLASSRUP_DEBUG=1 appends a sanitised technical line for every error; it is off by default.
+ */
+export function explainError(error, { root = ROOT, home = os.homedir(), command, debug = process.env.CLASSRUP_DEBUG === '1' } = {}) {
+  const plain = explainWithoutDetails(error, { root, home, command });
+  return debug && error instanceof Error ? plain + technicalDetails(error, plain, root, home) : plain;
+}
+function explainWithoutDetails(error, { root, home, command }) {
   if (!(error instanceof Error)) return 'Something unexpected went wrong. Run corepack pnpm run doctor, then try again.';
-  if (error.code === 'EADDRINUSE' || error.code === 'EADDRNOTAVAIL') return portProblem({ host: error.address, port: error.port, code: error.code });
-  if (Object.hasOwn(SYSTEM_GUIDANCE, error.code)) {
-    const [what, next] = SYSTEM_GUIDANCE[error.code];
+  if (PORT_CODES.includes(error.code) || (error.code === 'EACCES' && error.syscall === 'listen')) return portProblem({ host: error.address, port: error.port, code: error.code });
+  const known = typeof error.code === 'string' && (Object.hasOwn(SYSTEM_GUIDANCE, error.code) || /^(E[A-Z0-9]+|ERR_[A-Z0-9_]+)$/.test(error.code));
+  if (known) {
     // A path inside the checkout helps debugging. Anything outside it (the home folder, other drives) stays private.
-    const inside = typeof error.path === 'string' && error.path.startsWith(root + path.sep)
-      ? error.path.slice(root.length + 1).replace(/[\u0000-\u001f\u007f]/g, '?') : undefined;
-    return [what, ...(inside === undefined ? [] : [`Path: ${inside}.`]), next].join(' ');
+    const relative = typeof error.path === 'string' && path.isAbsolute(error.path) ? path.relative(root, error.path) : undefined;
+    const inside = relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? plainText(relative) : undefined;
+    if (Object.hasOwn(SYSTEM_GUIDANCE, error.code)) {
+      const [what, next] = SYSTEM_GUIDANCE[error.code];
+      return [what, ...(inside === undefined ? [] : [`Path: ${inside}.`]), typeof next === 'function' ? next({ inside, command }) : next].join(' ');
+    }
+    return UNKNOWN_SYSTEM_ERROR;
   }
-  let message = String(error.message);
-  for (const [prefix, replacement] of [[root + path.sep, ''], [root, '.'], [home + path.sep, '~/'], [home, '~']]) {
-    if (prefix.length > 1) message = message.split(prefix).join(replacement);
-  }
-  return message;
+  return redact(error.message, root, home);
 }
 /** The settings in words a first-time user can act on. They contain no secrets. */
 export function describeSettings(config) {
@@ -458,15 +511,20 @@ export function describeSettings(config) {
   return `host ${config.host} (${reach}), port ${config.port}, base path ${config.base}`;
 }
 const NEXT_AFTER_SETTINGS = 'Next: corepack pnpm run doctor (checks your setup), then corepack pnpm dev (starts the app).';
-// Domain commands print fixed, path-free diagnostics. In human mode only, say which cause applies.
-function infrastructureHint() {
+// Domain commands print fixed, path-free diagnostics. In human mode only, say which cause applies, and only
+// assert missing packages when Node reported a missing package: any other start-up failure gets a hedged hint.
+function infrastructureHint(error) {
   try { assertRuntime(); } catch { return `Your Node.js is too old (${process.versions.node}). Install Node 22.18.0 or newer, then check with: node --version`; }
   try { assertPackageManager(); } catch { return 'This was started by a package manager other than the pinned pnpm 10.28.0. Run it directly with node, or through corepack pnpm.'; }
-  return 'Packages are not installed. Run: corepack pnpm install --frozen-lockfile';
+  if (error?.code === 'ERR_MODULE_NOT_FOUND' && /Cannot find package/.test(String(error.message))) return 'Packages are not installed. Run: corepack pnpm install --frozen-lockfile';
+  return 'The tool could not start. Run corepack pnpm run doctor to check your setup; for technical details, run the command again with CLASSRUP_DEBUG=1.';
 }
-function reportInfrastructureFailure(json, name, message) {
+function reportInfrastructureFailure(json, name, message, error) {
   if (json) console.log(JSON.stringify({ schemaVersion: 1, command: name, ok: false, error: { code: 'INFRASTRUCTURE_FAILURE', message } }));
-  else console.error(`ClassRup: INFRASTRUCTURE_FAILURE: ${message}\nNext step: ${infrastructureHint()}`);
+  else {
+    const details = process.env.CLASSRUP_DEBUG === '1' && error instanceof Error ? technicalDetails(error, '', ROOT, os.homedir()) : '';
+    console.error(`ClassRup: INFRASTRUCTURE_FAILURE: ${message}\nNext step: ${infrastructureHint(error)}${details}`);
+  }
   process.exitCode = 3;
 }
 export async function main(args = process.argv.slice(2)) {
@@ -481,9 +539,9 @@ export async function main(args = process.argv.slice(2)) {
       const { exitCode, result } = await runPublicListingCommand(command, rest);
       (json || exitCode === 0 ? console.log : console.error)(formatPublicListingResult(result, json));
       process.exitCode = exitCode;
-    } catch {
+    } catch (error) {
       const name = command === 'search' ? 'search' : rest[0] === 'list' ? 'listing.list' : rest[0] === 'show' ? 'listing.show' : 'listing';
-      reportInfrastructureFailure(json, name, 'Public listing queries are unavailable. Check Node >=22.18.0 and the installed pinned dependencies.');
+      reportInfrastructureFailure(json, name, 'Public listing queries are unavailable. Check Node >=22.18.0 and the installed pinned dependencies.', error);
     }
     return;
   }
@@ -495,8 +553,8 @@ export async function main(args = process.argv.slice(2)) {
       const { exitCode, result } = await runRecordCommand(rest);
       (json || exitCode === 0 ? console.log : console.error)(formatRecordResult(result, json));
       process.exitCode = exitCode;
-    } catch {
-      reportInfrastructureFailure(json, 'record.verify', 'Record verification is unavailable. Check Node >=22.18.0 and the installed pinned dependencies.');
+    } catch (error) {
+      reportInfrastructureFailure(json, 'record.verify', 'Record verification is unavailable. Check Node >=22.18.0 and the installed pinned dependencies.', error);
     }
     return;
   }
@@ -507,10 +565,13 @@ export async function main(args = process.argv.slice(2)) {
   assertRuntime(); assertPackageManager();
   if (command === 'configure') {
     const options = parseOptions(rest);
-    const config = await configure(ROOT, options);
-    console.log(Object.keys(options).length
-      ? `Updated ${CONFIG}. Browser vault data is untouched.\nSettings: ${describeSettings(config)}\n${NEXT_AFTER_SETTINGS}`
-      : `Nothing was changed because no option was given. Current settings: ${describeSettings(config)}\nTo change one, for example: corepack pnpm run configure --port 4181`);
+    if (Object.keys(options).length) {
+      const config = await configure(ROOT, options);
+      console.log(`Updated ${CONFIG}. Browser vault data is untouched.\nSettings: ${describeSettings(config)}\n${NEXT_AFTER_SETTINGS}`);
+    } else {
+      // Nothing to write: read and check the settings, and show them.
+      console.log(`No option given; settings left as they are. Current settings: ${describeSettings(await readConfig())}\nTo change one, for example: corepack pnpm run configure --port 4181`);
+    }
   } else if (command === 'setup') {
     const result = await setup(ROOT, parseOptions(rest));
     console.log(`${result.created ? 'Created' : 'Preserved'} ${CONFIG} (settings only, no secrets). Browser vault data is untouched.\nSettings: ${describeSettings(result.config)}\n${NEXT_AFTER_SETTINGS}`);
@@ -547,5 +608,5 @@ const isEntry = entryPath && (entryPath === modulePath
   || await Promise.all([fs.realpath(entryPath), fs.realpath(modulePath)])
     .then(([entry, own]) => entry === own, () => false));
 if (isEntry) {
-  main().catch(error => { console.error(`ClassRup: ${explainError(error)}`); process.exitCode = 1; });
+  main().catch(error => { console.error(`ClassRup: ${explainError(error, { command: process.argv[2] })}`); process.exitCode = 1; });
 }

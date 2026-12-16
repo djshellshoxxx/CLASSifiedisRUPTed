@@ -307,7 +307,7 @@ test('malformed, unreadable, non-regular and oversized input errors do not discl
   assert.equal(human.status, 4);
   assert.equal(human.stdout, '');
   assert.equal(human.stderr, 'ClassRup: NOT_FOUND: No current listing for the selected owner and listing ID exists in the supplied public files.\n'
-    + 'Next step: Run listing list with --json first and copy the exact author and listing ID. (node tools/cli/classrup.mjs listing --help)\n');
+    + 'Next step: Run listing list with --json first and copy the exact owner (listing.ownerId) and listing ID. (node tools/cli/classrup.mjs listing --help)\n');
 });
 
 test('queries perform no network, key generation, signing, private-key import or persistent writes', async t => {

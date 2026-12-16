@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import * as cli from '../../tools/cli/classrup.mjs';
 import { ROOT, checkout, env, freePort, noLeak, occupied, run, runAsync, script } from './ux-support.mjs';
@@ -301,7 +301,7 @@ test('infrastructure failures say whether Node or the installed packages are the
   const selected = await checkout(t);
   const old = path.join(selected.directory, 'old-node.mjs');
   await fs.writeFile(old, "Object.defineProperty(process.versions, 'node', { value: '20.11.0', configurable: true });\n");
-  const tooOld = spawnSync(process.execPath, ['--import', old, selected.script, 'search', '--file', 'x.json'], { cwd: selected.directory, env, encoding: 'utf8', timeout: 20000 });
+  const tooOld = spawnSync(process.execPath, ['--import', pathToFileURL(old).href, selected.script, 'search', '--file', 'x.json'], { cwd: selected.directory, env, encoding: 'utf8', timeout: 20000 });
   assert.equal(tooOld.status, 3);
   assert.match(tooOld.stderr, /^ClassRup: INFRASTRUCTURE_FAILURE: Public listing queries are unavailable\. Check Node >=22\.18\.0 and the installed pinned dependencies\.\nNext step: Your Node\.js is too old \(20\.11\.0\)\. Install Node 22\.18\.0 or newer, then check with: node --version\n$/);
   const wrongManager = run(selected, ['record', 'verify', '--file', 'x.json'], { npm_config_user_agent: 'unsupported/PRIVATE_VALUE' });

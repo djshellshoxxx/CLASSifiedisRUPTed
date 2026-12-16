@@ -141,8 +141,9 @@ test('a busy 127.0.0.1 port does not block a different configured host, and the 
 
 test('CLASSRUP_DEBUG=1 adds sanitised technical details to every kind of error, and only then', async t => {
   const root = path.join(os.tmpdir(), 'my checkout');
-  const home = '/home/someone';
-  const make = (code, extra = {}) => Object.assign(new Error(`${code}: boom, open '${root}/.classrup/x' and '${home}/private/y'`), { code, syscall: 'open', errno: -2, ...extra });
+  const home = path.join(os.tmpdir(), 'someone home');
+  // Built with path.join so the separators are the platform's own (the redaction matches the root plus path.sep).
+  const make = (code, extra = {}) => Object.assign(new Error(`${code}: boom, open '${path.join(root, '.classrup', 'x')}' and '${path.join(home, 'private', 'y')}'`), { code, syscall: 'open', errno: -2, ...extra });
   const errors = ['EACCES', 'EPERM', 'ENOSPC', 'EROFS', 'ENOENT', 'ENOTDIR', 'EEXIST', 'EBUSY', 'EISDIR', 'EMFILE', 'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'ERR_SOMETHING', 'EADDRINUSE', 'EADDRNOTAVAIL', 'EAFNOSUPPORT']
     .map(code => make(code, code.startsWith('EADDR') || code === 'EAFNOSUPPORT' ? { address: '127.0.0.1', port: 4173 } : {}));
   errors.push(new Error('Port must be fine.', { cause: new Error(`inner ${root}/z`) }), Object.assign(new Error('with cause'), { cause: 'string cause' }));
@@ -156,7 +157,7 @@ test('CLASSRUP_DEBUG=1 adds sanitised technical details to every kind of error, 
     if (error.syscall) assert.match(detailed, /syscall=open/, error.code);
     assert.ok(!detailed.includes(root) && !detailed.includes(home), `${error.code}: ${detailed}`);
     // The original message (shortened paths) is added when the plain text replaced it, and not repeated when it is the plain text.
-    if (error.code) assert.match(detailed, /; message="[^"]*boom, open '\.classrup\/x' and '~\/private\/y'"/, error.code);
+    if (error.code) assert.match(detailed, /; message="[^"]*boom, open '\.classrup[\\/]+x' and '~[\\/]+private[\\/]+y'"/, error.code);
     else assert.doesNotMatch(detailed, /message=/);
   }
   const hostile = Object.assign(new Error('x\u001b[31m\u009b‮'), { code: 'EACCES\u001b', syscall: 'open\nfake' });

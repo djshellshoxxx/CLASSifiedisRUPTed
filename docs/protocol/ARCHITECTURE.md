@@ -2,7 +2,7 @@
 
 Every diagram says which parts are IMPLEMENTED and which are PROPOSED. Repo paths were checked on 2026-12-16. Where a step was not read in this pass, the diagram says UNVERIFIED.
 
-Sources read for these diagrams: `apps/pwa/src/barter.ts`, `apps/pwa/src/publication-backup.ts`, `packages/federation/src/envelope.ts` (HEAD `ca5ac47`, same as the working tree for this file), `packages/federation/src/protocol/signatures/envelope.ts` (by grep and the protocol-port README), `packages/protocol-port/README.md`, `tools/deps/deps.mjs`.
+Sources read for these diagrams: `apps/pwa/src/barter.ts`, `apps/pwa/src/publication-backup.ts`, `packages/federation/src/envelope.ts` (read at branch HEAD; line numbers in the cited files may move), `packages/federation/src/protocol/signatures/envelope.ts` (by grep and the protocol-port README), `packages/protocol-port/README.md`, `tools/deps/deps.mjs`.
 
 ## (a) Layered architecture: IMPLEMENTED vs PROPOSED
 
@@ -21,7 +21,7 @@ flowchart TB
     L3P["bazaar, mutiny, services, auctions, rentals, blindmatch"]
   end
   subgraph ADAPT["Integration adapters"]
-    PORT["protocol-port: ProtocolPort (WIP in HEAD, uncommitted edits, IMPLEMENTED)"]
+    PORT["protocol-port: ProtocolPort (IMPLEMENTED in the package; no app imports it yet)"]
     LEGACY["legacy-ts adapter (IMPLEMENTED, temporary)"]
     WASMAD["wasm-ts adapter (PROPOSED)"]
   end
@@ -44,7 +44,7 @@ flowchart TB
   RELAY["relay app (named in ADR-0016; not in repo)"]:::prop
 
   PWA --> VAULT --> L3P --> L2P --> L1P --> KERNEL
-  PWA --> PORT
+  PWA -. "PROPOSED: no app imports the port yet" .-> PORT
   PORT --> LEGACY --> L2P
   PORT -. "future" .-> WASMAD -.-> WASM -.-> RSDK
   RELAY -. "future" .-> L2P
@@ -52,7 +52,7 @@ flowchart TB
   classDef prop stroke-dasharray:5 5,fill:#fff,color:#555
 ```
 
-Note: `protocol-port` is layer 3 in `tools/deps/deps.mjs` (line 14, at HEAD). It may import federation, security and kernel only, per its README. Mermaid was not rendered in this pass (no Mermaid CLI in the repo; UNVERIFIED that the `classDef` line renders). The `PWA --> PORT` edge is app code importing the port.
+Note: `protocol-port` is layer 3 in `tools/deps/deps.mjs` (line 14, at HEAD). It may import federation, security and kernel only, per its README. Mermaid was not rendered in this pass (no Mermaid CLI in the repo; UNVERIFIED that the `classDef` line renders). The dotted `PWA -.-> PORT` edge is PROPOSED: no file outside `packages/protocol-port` imports the port yet (IMPLEMENTED: grep; the only references are `tools/deps/deps.mjs` and the contracts tooling). The solid edges are IMPLEMENTED.
 
 ## (b) Module dependency: the actual LAYERS
 
@@ -141,7 +141,7 @@ Boundary rules (from ADR-0016, IMPLEMENTED as text): vault policy accepts incomi
 ```mermaid
 flowchart TD
   START["verify(raw)"] --> PARSE{"parse + shape ok?"}
-  PARSE -->|no| E1["reject: Error text (legacy) / PORT_NOT_CANONICAL or PORT_INVALID_INPUT (port)"]
+  PARSE -->|no| E1["reject: Error text (legacy) / PORT_NOT_CANONICAL, PORT_ENVELOPE_INVALID, PORT_LIMIT_EXCEEDED or PORT_EXT_REJECTED (port)"]
   PARSE -->|yes| WIN{"type, author, window ok?"}
   WIN -->|no| E2["reject: wrong type / unauthorized author / outside validity window"]
   WIN -->|yes| CID{"cid recomputes?"}

@@ -6,7 +6,7 @@ import { decodeBase64url, encodeBase64url } from '@classrup/security';
 import { bytesToHex, hexToBytes, reverseKeys, utf8 } from './bytes.ts';
 import type { ConformanceCorpus } from './corpus.ts';
 import { malleableSig } from './oracles/ed25519.ts';
-import type { EnvelopeDraft, ProtocolPort, SignedEnvelope, VerifiedEnvelope } from './port.ts';
+import type { EnvelopeDraft, PortVerifiedEnvelope, ProtocolPort, SignedEnvelope } from './port.ts';
 import {
   asJson,
   draftOf,
@@ -26,6 +26,7 @@ import {
   type Json,
   type SignVector,
   type VerifyVector,
+  withOwnProto,
 } from './vectors-base.ts';
 
 import { buildBoundaryDidDecodeVectors, buildBoundarySignVectors, buildBoundaryVerifyVectors } from './vectors-boundary.ts';
@@ -74,6 +75,10 @@ export function buildCanonVectors(corpus: ConformanceCorpus): CanonVector[] {
     ['empty-array', () => [], '[]'],
     ['empty-object', () => ({}), '{}'],
     ['depth-32', () => deepArray(32), `${'['.repeat(32)}1${']'.repeat(32)}`],
+    // JCS keeps array order (only object members are sorted) and writes DEL and the line separators as literal characters
+    ['array-order-preserved', () => ({ a: [3, 1, 2], b: ['b', 'a'] }), '{"a":[3,1,2],"b":["b","a"]}'],
+    ['del-literal', () => ({ a: '\u007f' }), '{"a":"\u007f"}'],
+    ['u2028-literal', () => ({ a: '\u2028\u2029' }), '{"a":"\u2028\u2029"}'],
   ];
   for (const [n, value, text] of accept) out.push({ name: `jcs/accept/${n}`, value, expect: 'ok', expectBytes: utf8(text) });
   const reject: [string, () => unknown][] = [
@@ -92,7 +97,7 @@ export function buildCanonVectors(corpus: ConformanceCorpus): CanonVector[] {
     ['undefined-member', () => ({ a: undefined })],
     ['depth-33', () => deepArray(33)],
   ];
-  for (const [n, value] of reject) out.push({ name: `jcs/reject/${n}`, value, expect: 'PORT_NOT_CANONICAL' });
+  for (const [n, value] of reject) out.push({ name: `jcs/reject/${n}`, value, expect: n.startsWith('depth-') ? 'PORT_LIMIT_EXCEEDED' : 'PORT_CANONICALIZATION_FAILED' });
   return out;
 }
 
@@ -143,14 +148,22 @@ export function buildCidVectors(corpus: ConformanceCorpus): CidVector[] {
     out.push({ name: `golden/cid/${n}/no-sig`, input: noSig, expect: 'ok', expectCid: g.cid });
     out.push({ name: `golden/cid/${n}/bare`, input: bare, expect: 'ok', expectCid: g.cid });
   }
-  const reject: [string, () => unknown][] = [
-    ['string', () => 'abc'],
-    ['array', () => []],
-    ['null', () => null],
-    ['number', () => 1],
-    ['non-json-member', () => ({ v: 1, payload: Number.NaN })],
+  // A whole argument that is not a plain object is a caller bug (PORT_INVALID_INPUT, like didKeyDecode(5)); a value inside it
+  // that JCS cannot write is PORT_CANONICALIZATION_FAILED; nesting beyond 32 is PORT_LIMIT_EXCEEDED.
+  const reject: [string, () => unknown, Expect][] = [
+    ['string', () => 'abc', 'PORT_INVALID_INPUT'],
+    ['array', () => [], 'PORT_INVALID_INPUT'],
+    ['null', () => null, 'PORT_INVALID_INPUT'],
+    ['number', () => 1, 'PORT_INVALID_INPUT'],
+    ['date', () => new Date(0), 'PORT_INVALID_INPUT'],
+    ['non-json-member', () => ({ v: 1, payload: Number.NaN }), 'PORT_CANONICALIZATION_FAILED'],
+    ['depth-33', () => ({ v: 1, payload: deepArray(32) }), 'PORT_LIMIT_EXCEEDED'],
+    // an own `__proto__` member would be dropped from the hashed bytes by a plain JS copy: refused, never silently omitted
+    ['proto-member', () => withOwnProto({ v: 1, payload: {} }), 'PORT_ENVELOPE_INVALID'],
   ];
-  for (const [n, input] of reject) out.push({ name: `cid/reject/${n}`, input, expect: 'PORT_NOT_CANONICAL' });
+  for (const [n, input, expect] of reject) out.push({ name: `cid/reject/${n}`, input, expect });
+  // members named cid/sig INSIDE the payload are content (the runner compares this cid with the one without them)
+  out.push({ name: 'cid/nested-cid-sig-keys-are-hashed/payload', input: () => ({ ...draftOf(goldenEnvelope(corpus, 'rootSigned')), payload: { cid: 'x', sig: 'y', inner: { cid: 1, sig: 2 } } }), expect: 'ok' });
   return out;
 }
 
@@ -169,15 +182,15 @@ export function buildSignVectors(corpus: ConformanceCorpus): SignVector[] {
     out.push({ name: `sign/reject/${n}`, draft: () => mod(base()) as EnvelopeDraft, secretKey: k, expect });
   };
   withDraft('version-2', (d) => ({ ...d, v: 2 }), 'PORT_UNSUPPORTED_VERSION');
-  withDraft('seq-zero', (d) => ({ ...d, seq: 0 }), 'PORT_NOT_CANONICAL');
-  withDraft('seq-fraction', (d) => ({ ...d, seq: 1.5 }), 'PORT_NOT_CANONICAL');
-  withDraft('type-empty', (d) => ({ ...d, type: '' }), 'PORT_NOT_CANONICAL');
-  withDraft('createdAt-garbage', (d) => ({ ...d, createdAt: 'not-a-timestamp' }), 'PORT_NOT_CANONICAL');
-  withDraft('prev-number', (d) => ({ ...d, prev: 123 }), 'PORT_NOT_CANONICAL');
-  withDraft('payload-missing', (d) => ({ ...d, payload: undefined }), 'PORT_NOT_CANONICAL');
-  withDraft('payload-nan', (d) => ({ ...d, payload: { n: Number.NaN } }), 'PORT_NOT_CANONICAL');
-  withDraft('draft-array', () => [], 'PORT_NOT_CANONICAL');
-  withDraft('oversize', (d) => ({ ...d, payload: { pad: 'a'.repeat(262144) } }), 'PORT_NOT_CANONICAL');
+  withDraft('seq-zero', (d) => ({ ...d, seq: 0 }), 'PORT_ENVELOPE_INVALID');
+  withDraft('seq-fraction', (d) => ({ ...d, seq: 1.5 }), 'PORT_ENVELOPE_INVALID');
+  withDraft('type-empty', (d) => ({ ...d, type: '' }), 'PORT_ENVELOPE_INVALID');
+  withDraft('createdAt-garbage', (d) => ({ ...d, createdAt: 'not-a-timestamp' }), 'PORT_ENVELOPE_INVALID');
+  withDraft('prev-number', (d) => ({ ...d, prev: 123 }), 'PORT_ENVELOPE_INVALID');
+  withDraft('payload-missing', (d) => ({ ...d, payload: undefined }), 'PORT_ENVELOPE_INVALID');
+  withDraft('payload-nan', (d) => ({ ...d, payload: { n: Number.NaN } }), 'PORT_CANONICALIZATION_FAILED');
+  withDraft('draft-array', () => [], 'PORT_INVALID_INPUT');
+  withDraft('oversize', (d) => ({ ...d, payload: { pad: 'a'.repeat(262144) } }), 'PORT_LIMIT_EXCEEDED');
   withDraft('author-not-did', (d) => ({ ...d, author: 'did:key:bad' }), 'PORT_DID_UNSUPPORTED');
   withDraft('author-secp256k1', (d) => ({ ...d, author: secpDid() }), 'PORT_DID_UNSUPPORTED');
   withDraft('signerKey-not-did', (d) => ({ ...d, ext: { stream: 'pub', signerKey: 'did:key:bad' } }), 'PORT_DID_UNSUPPORTED');
@@ -186,6 +199,13 @@ export function buildSignVectors(corpus: ConformanceCorpus): SignVector[] {
   withDraft('secret-31-bytes', (d) => d, 'PORT_INVALID_INPUT', () => new Uint8Array(31));
   withDraft('secret-33-bytes', (d) => d, 'PORT_INVALID_INPUT', () => new Uint8Array(33));
   withDraft('secret-not-bytes', (d) => d, 'PORT_INVALID_INPUT', () => 'k' as unknown as Uint8Array);
+  withDraft('secret-64-bytes', (d) => d, 'PORT_INVALID_INPUT', () => new Uint8Array([...key(), ...key()])); // seed||seed: a "libsodium style" secret is NOT accepted
+  // every member is REQUIRED on a draft: nothing is defaulted
+  for (const m of ['v', 'type', 'author', 'createdAt', 'seq', 'prev', 'payload'] as const) {
+    withDraft(`missing-${m}`, (d) => { const c = { ...d }; delete c[m]; return c; }, 'PORT_ENVELOPE_INVALID');
+  }
+  withDraft('author-not-string', (d) => ({ ...d, author: 123 }), 'PORT_ENVELOPE_INVALID');
+  withDraft('proto-member', (d) => withOwnProto(d), 'PORT_ENVELOPE_INVALID');
   out.push(...buildBoundarySignVectors(corpus));
   return out;
 }
@@ -230,7 +250,7 @@ export function buildVerifyVectors(corpus: ConformanceCorpus, helper: ProtocolPo
   const add = (name: string, wire: () => Promise<string | Uint8Array>, expect: Expect, extra: Partial<VerifyVector> = {}): void => {
     out.push({ name, wire, expect, ...extra });
   };
-  const value = (e: SignedEnvelope): VerifiedEnvelope => ({ cid: e.cid, author: e.author, signerKey: signerKeyOf(e), signerIsAuthor: signerKeyOf(e) === e.author });
+  const value = (e: SignedEnvelope): Omit<PortVerifiedEnvelope, 'envelope'> => ({ cid: e.cid, author: e.author, signerKey: signerKeyOf(e), signerIsAuthor: signerKeyOf(e) === e.author });
 
   for (const n of goldenNames) {
     const g = goldenEnvelope(corpus, n);
@@ -281,15 +301,15 @@ export function buildVerifyVectors(corpus: ConformanceCorpus, helper: ProtocolPo
   );
   add('tamper/signerKey-secp256k1-did', edit(D, (c) => { (c['ext'] as Json)['signerKey'] = secpDid(); }), 'PORT_DID_UNSUPPORTED');
   add('tamper/author-secp256k1-did', edit(R, (c) => { c['author'] = secpDid(); }), 'PORT_DID_UNSUPPORTED');
-  add('tamper/author-not-string', edit(R, (c) => { c['author'] = 123; }), 'PORT_NOT_CANONICAL');
+  add('tamper/author-not-string', edit(R, (c) => { c['author'] = 123; }), 'PORT_ENVELOPE_INVALID');
 
   add('tamper/version-2', edit(R, (c) => { c['v'] = 2; }), 'PORT_UNSUPPORTED_VERSION');
   add('tamper/version-string-1', edit(R, (c) => { c['v'] = '1'; }), 'PORT_UNSUPPORTED_VERSION');
-  add('tamper/version-missing', edit(R, (c) => { delete c['v']; }), 'PORT_NOT_CANONICAL');
-  add('tamper/seq-zero', edit(R, (c) => { c['seq'] = 0; }), 'PORT_NOT_CANONICAL');
-  add('tamper/createdAt-garbage', edit(R, (c) => { c['createdAt'] = 'yesterday-ish'; }), 'PORT_NOT_CANONICAL');
-  add('tamper/type-empty', edit(R, (c) => { c['type'] = ''; }), 'PORT_NOT_CANONICAL');
-  add('tamper/prev-number', edit(R, (c) => { c['prev'] = 7; }), 'PORT_NOT_CANONICAL');
+  add('tamper/version-missing', edit(R, (c) => { delete c['v']; }), 'PORT_ENVELOPE_INVALID');
+  add('tamper/seq-zero', edit(R, (c) => { c['seq'] = 0; }), 'PORT_ENVELOPE_INVALID');
+  add('tamper/createdAt-garbage', edit(R, (c) => { c['createdAt'] = 'yesterday-ish'; }), 'PORT_ENVELOPE_INVALID');
+  add('tamper/type-empty', edit(R, (c) => { c['type'] = ''; }), 'PORT_ENVELOPE_INVALID');
+  add('tamper/prev-number', edit(R, (c) => { c['prev'] = 7; }), 'PORT_ENVELOPE_INVALID');
   add('tamper/trailing-garbage', text(`${JSON.stringify(R)}x`), 'PORT_NOT_CANONICAL');
 
   // Strict wire parsing: rejected before any hash/signature work.
@@ -297,36 +317,64 @@ export function buildVerifyVectors(corpus: ConformanceCorpus, helper: ProtocolPo
   const tail = `,"ext":{},"cid":"sha256-${'A'.repeat(43)}","sig":"${'A'.repeat(86)}"}`;
   let nested = '1';
   for (let i = 0; i < 32; i++) nested = `{"k":${nested}}`;
-  const strict: [string, () => Promise<string | Uint8Array>][] = [
-    ['empty', text('')],
-    ['truncated', text('{')],
-    ['array', text('[]')],
-    ['null', text('null')],
-    ['number', text('1')],
-    ['duplicate-keys', text('{"a":1,"a":2}')],
-    ['duplicate-keys-nested', text(`${head},"payload":{"k":1,"k":2}${tail}`)],
-    ['lone-surrogate', text(`${head},"payload":{"s":"\\ud800"}${tail}`)],
-    ['nonfinite-number', text(`${head},"payload":{"n":1e400}${tail}`)],
-    ['depth-33', text(`${head},"payload":${nested}${tail}`)],
-    ['oversize', edit(R, (c) => { (c['payload'] as Json)['pad'] = 'a'.repeat(262144); })],
-    ['invalid-utf8-bytes', async () => Uint8Array.from([0x7b, 0xff, 0xfe, 0x7d])],
+  // Wire verdicts: unparseable text/bytes NOT_CANONICAL; strict JSON that is no envelope object ENVELOPE_INVALID; size/depth LIMIT_EXCEEDED.
+  const strict: [string, () => Promise<string | Uint8Array>, Expect][] = [
+    ['empty', text(''), 'PORT_NOT_CANONICAL'],
+    ['truncated', text('{'), 'PORT_NOT_CANONICAL'],
+    ['array', text('[]'), 'PORT_ENVELOPE_INVALID'],
+    ['null', text('null'), 'PORT_ENVELOPE_INVALID'],
+    ['number', text('1'), 'PORT_ENVELOPE_INVALID'],
+    ['duplicate-keys', text('{"a":1,"a":2}'), 'PORT_NOT_CANONICAL'],
+    ['duplicate-keys-nested', text(`${head},"payload":{"k":1,"k":2}${tail}`), 'PORT_NOT_CANONICAL'],
+    ['lone-surrogate', text(`${head},"payload":{"s":"\\ud800"}${tail}`), 'PORT_NOT_CANONICAL'],
+    ['nonfinite-number', text(`${head},"payload":{"n":1e400}${tail}`), 'PORT_NOT_CANONICAL'],
+    ['depth-33', text(`${head},"payload":${nested}${tail}`), 'PORT_LIMIT_EXCEEDED'],
+    ['oversize', edit(R, (c) => { (c['payload'] as Json)['pad'] = 'a'.repeat(262144); }), 'PORT_LIMIT_EXCEEDED'],
+    ['invalid-utf8-bytes', async () => Uint8Array.from([0x7b, 0xff, 0xfe, 0x7d]), 'PORT_NOT_CANONICAL'],
+    // JSON whitespace is exactly SP, HT, LF, CR: NBSP, VT, FF and a BOM char are not, so a trim() in front of the parser is a defect
+    ['whitespace-nbsp', text(`\u00a0${JSON.stringify(R)}`), 'PORT_NOT_CANONICAL'],
+    ['whitespace-vt', text(`\u000b${JSON.stringify(R)}`), 'PORT_NOT_CANONICAL'],
+    ['whitespace-ff', text(`\u000c${JSON.stringify(R)}`), 'PORT_NOT_CANONICAL'],
+    ['bom-string', text(`\ufeff${JSON.stringify(R)}`), 'PORT_NOT_CANONICAL'],
   ];
-  for (const [n, wire] of strict) add(`verify/strict/${n}`, wire, 'PORT_NOT_CANONICAL');
+  for (const [n, wire, expect] of strict) add(`verify/strict/${n}`, wire, expect);
+  add('verify/whitespace-ascii-padded', text(` \t\r\n${JSON.stringify(R)} \t\r\n`), 'ok', { expectValue: value(R) });
+
+  // An own `__proto__` member is refused: a plain JS copy drops it from the hashed bytes, so cid and signature would be
+  // checked over a different envelope than the one the app would see (checked before version/structure, cid is stale on purpose).
+  for (const [n, literal] of [['null', 'null'], ['string', '"x"'], ['number', '1'], ['object', '{"a":1}']] as const) {
+    add(`tamper/proto-member-unsigned/${n}`, text(`{"__proto__":${literal},${JSON.stringify(R).slice(1)}`), 'PORT_ENVELOPE_INVALID');
+  }
 
   // ext.crit: signer lists a critical extension; verifier must understand it.
-  const critDraft = (): EnvelopeDraft => ({ ...draftOf(R), ext: { stream: 'pub', crit: ['x-feature'], 'x-feature': 1 } });
-  const critWire = async (): Promise<string> => {
-    const s = await helper.signEnvelope(critDraft(), goldenSeed(corpus, 'rootSigned'));
+  const critWireOf = (names: string[]): (() => Promise<string>) => async (): Promise<string> => {
+    const ext = { stream: 'pub', crit: names, ...Object.fromEntries(names.map((n) => [n, 1])) };
+    const s = await helper.signEnvelope({ ...draftOf(R), ext }, goldenSeed(corpus, 'rootSigned'));
     if (!s.ok) throw new Error(`helper signEnvelope failed: ${s.error.code}`);
     return JSON.stringify(s.value);
   };
+  const critWire = critWireOf(['x-feature']);
+  const critTwo = critWireOf(['x-feat-a', 'x-feat-b']);
   add('verify/ext-crit-unknown', critWire, 'PORT_EXT_REJECTED');
   add('verify/ext-crit-understood', critWire, 'ok', { opts: { understoodExt: ['x-feature'] } });
+  // EVERY critical member must be understood, by exact (case-sensitive, whole-string) match; the list's order and extras do not matter
+  add('verify/ext-crit-partially-understood', critTwo, 'PORT_EXT_REJECTED', { opts: { understoodExt: ['x-feat-a'] } });
+  add('verify/ext-crit-partially-understood-reversed', critTwo, 'PORT_EXT_REJECTED', { opts: { understoodExt: ['x-feat-b'] } });
+  add('verify/ext-crit-all-understood', critTwo, 'ok', { opts: { understoodExt: ['x-other', 'x-feat-b', 'x-feat-a'] } });
+  add('verify/ext-crit-understood-case-differs', critWire, 'PORT_EXT_REJECTED', { opts: { understoodExt: ['X-FEATURE'] } });
+  add('verify/ext-crit-understood-prefix', critWire, 'PORT_EXT_REJECTED', { opts: { understoodExt: ['x-feat'] } });
+  add('verify/ext-crit-understood-superstring', critWire, 'PORT_EXT_REJECTED', { opts: { understoodExt: ['x-feature-2'] } });
+  add('verify/ext-crit-understood-padded', critWire, 'PORT_EXT_REJECTED', { opts: { understoodExt: [' x-feature '] } });
+  add('verify/ext-crit-empty-understood-list', critWire, 'PORT_EXT_REJECTED', { opts: { understoodExt: [] } });
 
   out.push(...buildBoundaryVerifyVectors(corpus, helper));
   out.push(...buildForgeryVerifyVectors(corpus, helper));
   return out;
 }
+
+/** Case name shared by runConformance and diffPorts for a mistyped-argument case: `<area>/invalid-input/<name>`. */
+export const invalidArgCaseName = (c: { readonly op: string; readonly name: string }): string =>
+  `${c.op === 'verifyEnvelope' ? 'verify' : c.op === 'sha256Base64url' ? 'sha256' : 'did'}/invalid-input/${c.name}`;
 
 /** Mistyped arguments: PORT_INVALID_INPUT, never a throw. */
 export const INVALID_ARG_CASES: readonly { readonly name: string; readonly op: 'verifyEnvelope' | 'sha256Base64url' | 'didKeyEncode' | 'didKeyDecode'; readonly arg: unknown }[] = [
@@ -339,4 +387,7 @@ export const INVALID_ARG_CASES: readonly { readonly name: string; readonly op: '
   { name: 'didKeyEncode-string', op: 'didKeyEncode', arg: 'abc' },
   { name: 'didKeyDecode-number', op: 'didKeyDecode', arg: 5 },
   { name: 'didKeyDecode-bytes', op: 'didKeyDecode', arg: new Uint8Array(3) },
+  // a plain number[] is not a Uint8Array, however byte-like it looks
+  { name: 'sha256-number-array', op: 'sha256Base64url', arg: [97, 98, 99] },
+  { name: 'didKeyEncode-number-array', op: 'didKeyEncode', arg: Array.from({ length: 32 }, () => 1) },
 ];

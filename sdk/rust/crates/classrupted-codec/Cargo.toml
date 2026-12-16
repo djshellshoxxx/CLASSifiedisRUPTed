@@ -15,3 +15,7 @@ std = []
 
 [dependencies]
 classrupted-types.workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+proptest.workspace = true

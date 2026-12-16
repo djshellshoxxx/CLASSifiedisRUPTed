@@ -100,6 +100,8 @@ name = "classrupted-codec"
 version = "0.1.0"
 dependencies = [
  "classrupted-types",
+ "proptest",
+ "serde_json",
 ]
 
 [[package]]
@@ -129,8 +131,11 @@ dependencies = [
 name = "classrupted-crypto"
 version = "0.1.0"
 dependencies = [
+ "classrupted-codec",
  "classrupted-types",
  "ed25519-dalek",
+ "proptest",
+ "serde_json",
  "sha2",
  "zeroize",
 ]
@@ -166,6 +171,9 @@ dependencies = [
 [[package]]
 name = "classrupted-types"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "core_detect"
@@ -204,6 +212,7 @@ dependencies = [
  "fiat-crypto",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -246,6 +255,7 @@ dependencies = [
  "ed25519",
  "sha2",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]

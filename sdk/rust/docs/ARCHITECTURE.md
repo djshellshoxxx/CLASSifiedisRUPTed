@@ -9,7 +9,7 @@ Scope owner: protocol + SDK mission. Application code (`packages/`, `apps/`, `to
 |---|---|---|---|
 | `classrupted-types` | Limits/constants, `ErrorCode` catalog, protocol version types | none | yes |
 | `classrupted-codec` | Strict JSON parse (dup keys, depth, size), RFC 8785 JCS, base64url (unpadded, canonical-only) | types | yes |
-| `classrupted-crypto` | `Hasher`/`Verifier`/`Signer`/`Rng` traits; SHA-256; strict Ed25519 (`ed25519` feature → `ed25519-dalek` `verify_strict` + extra checks); `did:key`; zeroize | types, sha2, ed25519-dalek, zeroize | yes |
+| `classrupted-crypto` | `Hasher`/`Verifier`/`Signer`/`Rng` traits; SHA-256; strict Ed25519 (`ed25519` feature → `ed25519-dalek` `verify_strict` + torsion-free + extra checks); `did:key`; zeroize | types, codec (base64url), sha2, ed25519-dalek, zeroize | yes |
 | `classrupted-core` | Envelope model, `cid`, sign/verify pipeline V01–V08, limits, error mapping; (later) RFC 9421 request signatures | types, codec, crypto | yes |
 | `classrupted-matching` | `discover_cycles` (mutiny), `match_local_candidates` (blindmatch); pure, deterministic, injected clock | types, codec, crypto (hash only) | yes |
 | `classrupted-parser-api` | Parser/ingest trait contracts + synthetic test impl. **No parsing algorithms.** | types | yes |

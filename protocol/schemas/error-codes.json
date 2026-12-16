@@ -1,0 +1,1007 @@
+{
+  "$comment": "ClassRupted protocol error catalogue, spec set CR-PROTO 0.1.0-draft. Single source of truth for codes, HTTP status and retryability (OD-14 proposes drift tests against TS and Rust). Sections 'common', 'federation-signatures', 'security-envelope' are Implemented-TS (values copied from source and equal to the module specs); 'federation-spec-only' and 'security-spec-only' are copied from the module specs and have no implementation. Codes are stable forever and never reused (CTR-ERR-001 ERR-1, CRP-VER-028). The 'matching' section is intentionally empty: matching specifications are a later phase.",
+  "catalogVersion": "0.1.0-draft",
+  "problem": {
+    "typeTemplate": "urn:classrup:error:<CODE>",
+    "contentType": "application/problem+json"
+  },
+  "statusValues": [
+    "Implemented-TS",
+    "Spec-only",
+    "Proposed"
+  ],
+  "categories": [
+    "validation",
+    "integrity",
+    "authentication",
+    "authorization",
+    "not_found",
+    "conflict",
+    "precondition",
+    "expired",
+    "size",
+    "rate_limit",
+    "unsupported",
+    "dependency",
+    "internal"
+  ],
+  "common": [
+    {
+      "code": "VALIDATION_FAILED",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "Input failed validation; `fields` carries `{path, code}` entries (see extFieldCodes for the envelope layer).",
+      "fieldsSection": "extFieldCodes"
+    },
+    {
+      "code": "UNAUTHENTICATED",
+      "httpStatus": 401,
+      "category": "authentication",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "No valid authentication for the operation."
+    },
+    {
+      "code": "FORBIDDEN",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "Authenticated but not permitted."
+    },
+    {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "category": "not_found",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001 ERR-4",
+      "description": "Resource absent, or hidden from this actor."
+    },
+    {
+      "code": "CONFLICT_REVISION",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "Optimistic-concurrency revision mismatch."
+    },
+    {
+      "code": "CONFLICT_STATE",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "Operation not valid in the current state."
+    },
+    {
+      "code": "IDEMPOTENCY_KEY_REUSED",
+      "httpStatus": 422,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "Idempotency key reused with a different request."
+    },
+    {
+      "code": "PRECONDITION_FAILED",
+      "httpStatus": 412,
+      "category": "precondition",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "A stated precondition does not hold."
+    },
+    {
+      "code": "EXPIRED",
+      "httpStatus": 410,
+      "category": "expired",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "The resource or request is past its validity."
+    },
+    {
+      "code": "RATE_LIMITED",
+      "httpStatus": 429,
+      "category": "rate_limit",
+      "retryable": true,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "Rate limit exceeded; retry after the indicated delay."
+    },
+    {
+      "code": "FEATURE_DISABLED",
+      "httpStatus": 404,
+      "category": "not_found",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "Feature switched off (federation is off by default, ADR-0004)."
+    },
+    {
+      "code": "PAYLOAD_TOO_LARGE",
+      "httpStatus": 413,
+      "category": "size",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "Payload exceeds a declared size limit."
+    },
+    {
+      "code": "UNSUPPORTED_SCHEMA_VERSION",
+      "httpStatus": 400,
+      "category": "unsupported",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001; CRP-ENV-002, CRP-VER-004",
+      "description": "Wire or schema version not supported; never retried with another version."
+    },
+    {
+      "code": "BLOCKED_PARTY",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "The counterparty is blocked."
+    },
+    {
+      "code": "DEPENDENCY_UNAVAILABLE",
+      "httpStatus": 503,
+      "category": "dependency",
+      "retryable": true,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001; CRP-SEC-031",
+      "description": "A required dependency (store, key-status source, nonce store) is unavailable; verifiers fail closed."
+    },
+    {
+      "code": "INTERNAL",
+      "httpStatus": 500,
+      "category": "internal",
+      "retryable": true,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ERR-001",
+      "description": "Unexpected internal error."
+    },
+    {
+      "code": "ID_TIMESTAMP_SKEW",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/kernel/src/errors/codes.ts:7-25; CTR-ID-001 ID-1",
+      "description": "Identifier timestamp is outside the allowed skew (24 h)."
+    }
+  ],
+  "federation-signatures": [
+    {
+      "code": "FED_SIGNATURE_INVALID",
+      "httpStatus": 400,
+      "category": "integrity",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/federation/src/protocol/signatures/envelope.ts:38-42; 11_Federation/01_protocol/mod_signatures/module.spec.yaml:100-104; CRP-SIG-002, CRP-SIG-003, CRP-ENV-040 VS08/VS12",
+      "description": "Signature missing, malformed, non-canonical, malleable or not valid for the verification key."
+    },
+    {
+      "code": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "category": "authentication",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/federation/src/protocol/signatures/envelope.ts:38-42; 11_Federation/01_protocol/mod_signatures/module.spec.yaml:100-104; CR-PROTO-0008 CRP-SIG-060",
+      "description": "RFC 9421 request signature, Content-Digest, created window, nonce replay or key resolution failed; `params.reason` carries a requestReasons slug.",
+      "reasonSection": "requestReasons"
+    },
+    {
+      "code": "FEDERATION_CID_MISMATCH",
+      "httpStatus": 422,
+      "category": "integrity",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/federation/src/protocol/signatures/envelope.ts:38-42; 11_Federation/01_protocol/mod_signatures/module.spec.yaml:100-104; CRP-ENV-011, CRP-ENV-040 VS09/VS10",
+      "description": "Claimed `cid` is malformed or differs from the value computed over the envelope without `sig` and `cid`."
+    },
+    {
+      "code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/federation/src/protocol/signatures/envelope.ts:38-42; 11_Federation/01_protocol/mod_signatures/module.spec.yaml:100-104; CRP-SER-050, CRP-ENV-040 VS01/VS02/VS04/VS05/VS11",
+      "description": "Input is not a strict-profile JSON object, cannot be serialized under RFC 8785, exceeds size or depth limits, or has an invalid core member; `params.reason` MAY carry a codecReasons slug or `unparsed_object`.",
+      "reasonSection": "codecReasons"
+    },
+    {
+      "code": "FEDERATION_DID_UNSUPPORTED",
+      "httpStatus": 422,
+      "category": "unsupported",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/federation/src/protocol/signatures/envelope.ts:38-42; 11_Federation/01_protocol/mod_signatures/module.spec.yaml:100-104; CRP-DID-002, CRP-ENV-014",
+      "description": "`author` or `ext.signerKey` is not a did:key with the Ed25519 multicodec 0xED 0x01."
+    }
+  ],
+  "security-envelope": [
+    {
+      "code": "SECURITY_SIGNATURE_INVALID",
+      "httpStatus": 422,
+      "category": "integrity",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/security/src/cryptography/signatures/envelope.ts:36-44; 16_Security/02_cryptography/mod_signatures/module.spec.yaml:115-121; CR-PROTO-0003 Annex B",
+      "description": "Security envelope malformed (unknown member, bad encoding, size) or signature invalid."
+    },
+    {
+      "code": "SECURITY_CONTEXT_MISMATCH",
+      "httpStatus": 422,
+      "category": "integrity",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/security/src/cryptography/signatures/envelope.ts:36-44; 16_Security/02_cryptography/mod_signatures/module.spec.yaml:115-121; CRP-SEC-041",
+      "description": "`ctx` unknown or different from the expected signing context."
+    },
+    {
+      "code": "SECURITY_PAYLOAD_NOT_CANONICAL",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/security/src/cryptography/signatures/envelope.ts:36-44; 16_Security/02_cryptography/mod_signatures/module.spec.yaml:115-121; CR-PROTO-0003 Annex B",
+      "description": "Payload cannot be canonicalized under the strict profile (floats, lone surrogates, depth)."
+    },
+    {
+      "code": "SECURITY_SIGNER_UNKNOWN",
+      "httpStatus": 422,
+      "category": "authentication",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/security/src/cryptography/signatures/envelope.ts:36-44; 16_Security/02_cryptography/mod_signatures/module.spec.yaml:115-121; CR-PROTO-0003 Annex B",
+      "description": "`kid` does not resolve to a known key."
+    },
+    {
+      "code": "SECURITY_BINDING_MISMATCH",
+      "httpStatus": 422,
+      "category": "integrity",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/security/src/cryptography/signatures/envelope.ts:36-44; 16_Security/02_cryptography/mod_signatures/module.spec.yaml:115-121; CRP-SEC-030",
+      "description": "Payload binding fields (subject, revision, statement key) do not match the expected context."
+    },
+    {
+      "code": "SECURITY_KEY_REVOKED",
+      "httpStatus": 422,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/security/src/cryptography/signatures/envelope.ts:36-44; 16_Security/02_cryptography/mod_signatures/module.spec.yaml:115-121; CRP-SEC-060",
+      "description": "Signing key is revoked or expired at the evaluated time (a final statement may be flagged instead)."
+    },
+    {
+      "code": "SECURITY_PAYLOAD_HASH_MISMATCH",
+      "httpStatus": 422,
+      "category": "integrity",
+      "retryable": false,
+      "status": "Implemented-TS",
+      "specRef": "packages/security/src/cryptography/signatures/envelope.ts:36-44; 16_Security/02_cryptography/mod_signatures/module.spec.yaml:115-121; CR-PROTO-0003 Annex B",
+      "description": "`payloadHash` differs from the digest of the canonical payload."
+    }
+  ],
+  "federation-spec-only": [
+    {
+      "code": "FEDERATION_AUTHOR_NOT_OWNED",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_records/commands_queries_events.md:77",
+      "description": "the envelope author or signer key does not belong to the local principal or relay"
+    },
+    {
+      "code": "FEDERATION_BATCH_TOO_LARGE",
+      "httpStatus": 413,
+      "category": "size",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_records/commands_queries_events.md:71",
+      "description": "more than 100 envelopes, body over 4194304 bytes, envelope over 262144 bytes or participants envelope over 12288 bytes"
+    },
+    {
+      "code": "FEDERATION_BLOCKLIST_TOO_LARGE",
+      "httpStatus": 413,
+      "category": "size",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_blocklists/commands_queries_events.md:55",
+      "description": "list has more than 10000 entries"
+    },
+    {
+      "code": "FEDERATION_BLOCK_DUPLICATE",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_blocklists/commands_queries_events.md:53",
+      "description": "an active or pending rule with this type and value exists"
+    },
+    {
+      "code": "FEDERATION_BLOCK_LIMIT",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_blocklists/commands_queries_events.md:56",
+      "description": "100000 rules per tenant reached"
+    },
+    {
+      "code": "FEDERATION_BLOCK_SELF",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_blocklists/commands_queries_events.md:54",
+      "description": "a peer rule cannot target this relay"
+    },
+    {
+      "code": "FEDERATION_BUFFER_FULL",
+      "httpStatus": 429,
+      "category": "rate_limit",
+      "retryable": true,
+      "status": "Spec-only",
+      "specRef": "11_Federation/02_relay_sync/mod_dedup/commands_queries_events.md:36",
+      "description": "the gap buffer share of this author, source or tenant is full and nothing could be evicted from an offending source"
+    },
+    {
+      "code": "FEDERATION_CONFLICT_AUTHOR_LIMIT",
+      "httpStatus": 429,
+      "category": "rate_limit",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/02_relay_sync/mod_conflicts/commands_queries_events.md:53",
+      "description": "the author has 20 open conflicts; its further envelopes are quarantined at author level"
+    },
+    {
+      "code": "FEDERATION_CONFLICT_INVALID_RESOLUTION",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/02_relay_sync/mod_conflicts/commands_queries_events.md:51",
+      "description": "decision does not match the candidates or lacks a verified superseding statement"
+    },
+    {
+      "code": "FEDERATION_CONFLICT_NOT_AUTO_RESOLVABLE",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/02_relay_sync/mod_conflicts/commands_queries_events.md:52",
+      "description": "commitments accept only drop_all or a renegotiated statement signed by every required signer"
+    },
+    {
+      "code": "FEDERATION_CURRENCY_NOT_ALLOWED",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_records/commands_queries_events.md:78",
+      "description": "a public projection from a hosted vault names a currency outside the tenant allowedCurrencies (F15.S04.M03); params.currency"
+    },
+    {
+      "code": "FEDERATION_DESTINATION_INVALID",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/02_relay_sync/mod_delivery/commands_queries_events.md:63",
+      "description": "destination kind does not match the statement audience or flag state, or a participants statement was offered to a relay inbox"
+    },
+    {
+      "code": "FEDERATION_EXPORT_FORBIDDEN_FIELD",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_portable/commands_queries_events.md:39",
+      "description": "the record contains a field or precision that must not be exported"
+    },
+    {
+      "code": "FEDERATION_GAP_TOO_LARGE",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/02_relay_sync/mod_dedup/commands_queries_events.md:35",
+      "description": "reason attached to a reanchor decision: the envelope is more than 100 seq ahead of the head, so it is accepted with chainGap instead of being buffered"
+    },
+    {
+      "code": "FEDERATION_KEY_MISMATCH",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_trust/commands_queries_events.md:64",
+      "description": "peer key differs from the pinned key without a valid rotation statement, or the rotation overlap ended"
+    },
+    {
+      "code": "FEDERATION_MOVE_COOLDOWN",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_migration/commands_queries_events.md:58",
+      "description": "the subject moved less than 30 days ago"
+    },
+    {
+      "code": "FEDERATION_MOVE_SIGNER_INVALID",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_migration/commands_queries_events.md:57",
+      "description": "signer is not a device key active in the subject's portable document at the receiver's time, or the key is younger than 24 h"
+    },
+    {
+      "code": "FEDERATION_MOVE_TARGET_INVALID",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_migration/commands_queries_events.md:59",
+      "description": "target relay is not a confirmed active relay or equals the current relay"
+    },
+    {
+      "code": "FEDERATION_MOVE_VETO_INVALID",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_migration/commands_queries_events.md:60",
+      "description": "veto not signed by another device key of the subject or outside this receiver's veto window"
+    },
+    {
+      "code": "FEDERATION_NOT_ACCEPTED",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_records/commands_queries_events.md:72",
+      "description": "envelope or destination refused by local policy; reason intentionally generic"
+    },
+    {
+      "code": "FEDERATION_NOT_OPTED_IN",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_portable/commands_queries_events.md:38",
+      "description": "the owner has not enabled federation for this public record"
+    },
+    {
+      "code": "FEDERATION_ORIGIN_MISMATCH",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_records/commands_queries_events.md:75",
+      "description": "a peer relay sent something relays never forward to each other (a participants statement or sealed mailbox traffic); authorship is never decided by the sender"
+    },
+    {
+      "code": "FEDERATION_PAYLOAD_INVALID",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_portable/commands_queries_events.md:40",
+      "description": "inbound payload has unknown members, wrong types, a location finer than L2 or coordinates, or exceeds string limits"
+    },
+    {
+      "code": "FEDERATION_PEER_LIMIT",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_trust/commands_queries_events.md:65",
+      "description": "200 peers per tenant reached or relay id already present"
+    },
+    {
+      "code": "FEDERATION_PEER_NOT_ALLOWED",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_trust/commands_queries_events.md:66",
+      "description": "key id does not resolve to an active allowlisted peer or registered device key"
+    },
+    {
+      "code": "FEDERATION_PEER_URL_INVALID",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_trust/commands_queries_events.md:63",
+      "description": "base URL is not https on 443, resolves to a non-public address or redirects"
+    },
+    {
+      "code": "FEDERATION_QUOTA_EXCEEDED",
+      "httpStatus": 429,
+      "category": "rate_limit",
+      "retryable": true,
+      "status": "Spec-only",
+      "specRef": "11_Federation/03_interop/mod_trust/commands_queries_events.md:67",
+      "description": "peer exceeded its envelope, batch or storage quota; retryAfterMs set"
+    },
+    {
+      "code": "FEDERATION_RECEIPT_INVALID",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/02_relay_sync/mod_delivery/commands_queries_events.md:64",
+      "description": "receipt or acknowledgement signature, signer or cid check failed"
+    },
+    {
+      "code": "FEDERATION_RECIPIENT_UNRESOLVED",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": true,
+      "status": "Spec-only",
+      "specRef": "11_Federation/02_relay_sync/mod_delivery/commands_queries_events.md:65",
+      "description": "no mailbox could be resolved for a moved recipient; the entry waits and is retried when a new portable document or mailbox hint arrives"
+    },
+    {
+      "code": "FEDERATION_RECORD_TIME_INVALID",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_records/commands_queries_events.md:73",
+      "description": "createdAt older than the type's maxAge or more than 10 minutes in the future"
+    },
+    {
+      "code": "FEDERATION_SIGNER_ROLE_INVALID",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_portable/commands_queries_events.md:41",
+      "description": "the type is unregistered or the signer key does not hold the role the type requires; the statement is quarantined"
+    },
+    {
+      "code": "FEDERATION_TOMBSTONED",
+      "httpStatus": 410,
+      "category": "expired",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_records/commands_queries_events.md:74",
+      "description": "the record was withdrawn by an applied author tombstone"
+    },
+    {
+      "code": "FEDERATION_TOMBSTONE_UNAUTHORIZED",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "11_Federation/01_protocol/mod_records/commands_queries_events.md:76",
+      "description": "tombstone not signed by the target's author principal, or removal advisory not signed by a relay hosting the item"
+    }
+  ],
+  "security-spec-only": [
+    {
+      "code": "SECURITY_AGREEMENT_KEY_UNBOUND",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_key/commands_queries_events.md:43",
+      "description": "agreement key is not derived from a device key listed in the peer's identity document"
+    },
+    {
+      "code": "SECURITY_ENVIRONMENT_UNSUPPORTED",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_key/commands_queries_events.md:41",
+      "description": "required browser capability is missing"
+    },
+    {
+      "code": "SECURITY_KEY_LIMIT",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_management/commands_queries_events.md:60",
+      "description": "more than 10 active device keys for one principal or 20 relay-owned keys on this relay"
+    },
+    {
+      "code": "SECURITY_KEY_ROLE_FORBIDDEN",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_key/commands_queries_events.md:42",
+      "description": "this key handle may not sign this statement type"
+    },
+    {
+      "code": "SECURITY_KEY_UNAUTHORIZED",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_management/commands_queries_events.md:59",
+      "description": "the signer is not authorized to register or revoke this key"
+    },
+    {
+      "code": "SECURITY_PASSPHRASE_WEAK",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_key/commands_queries_events.md:36",
+      "description": "passphrase too short or on the common list"
+    },
+    {
+      "code": "SECURITY_REVOCATION_LIST_STALE",
+      "httpStatus": 409,
+      "category": "conflict",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_management/commands_queries_events.md:61",
+      "description": "the revocation list head is older than or replays the one already stored for that relay"
+    },
+    {
+      "code": "SECURITY_ROTATION_INVALID",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_key/commands_queries_events.md:40",
+      "description": "device rotation step invalid - possession proof, root-signed device link or overlap bound"
+    },
+    {
+      "code": "SECURITY_UNLOCK_FAILED",
+      "httpStatus": 401,
+      "category": "authentication",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_key/commands_queries_events.md:37",
+      "description": "passphrase or blob authentication failed; generic on purpose"
+    },
+    {
+      "code": "SECURITY_VAULT_LOCKED",
+      "httpStatus": 403,
+      "category": "authorization",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_key/commands_queries_events.md:39",
+      "description": "operation needs the unlocked vault"
+    },
+    {
+      "code": "SECURITY_WRAPPED_KEY_INVALID",
+      "httpStatus": 422,
+      "category": "validation",
+      "retryable": false,
+      "status": "Spec-only",
+      "specRef": "16_Security/02_cryptography/mod_key/commands_queries_events.md:38",
+      "description": "stored blob has unsafe or unknown parameters"
+    }
+  ],
+  "extFieldCodes": [
+    {
+      "code": "INVALID_TYPE",
+      "path": "ext",
+      "rule": "CRP-ENV-030",
+      "httpStatus": 422,
+      "parentCode": "VALIDATION_FAILED",
+      "status": "Implemented-TS",
+      "description": "`ext` is not a JSON object (null, array or scalar)."
+    },
+    {
+      "code": "NOT_CANONICALIZABLE",
+      "path": "ext",
+      "rule": "CRP-ENV-031",
+      "httpStatus": 422,
+      "parentCode": "VALIDATION_FAILED",
+      "status": "Implemented-TS",
+      "description": "`ext` cannot be serialized under RFC 8785."
+    },
+    {
+      "code": "MAX_BYTES_EXCEEDED",
+      "path": "ext",
+      "rule": "CRP-ENV-031, CRP-LIM-004",
+      "httpStatus": 422,
+      "parentCode": "VALIDATION_FAILED",
+      "status": "Implemented-TS",
+      "description": "`len(JCS(ext))` exceeds 4096 bytes."
+    },
+    {
+      "code": "INVALID_CRIT_ARRAY",
+      "path": "ext.crit",
+      "rule": "CRP-ENV-033, CRP-LIM-005",
+      "httpStatus": 422,
+      "parentCode": "VALIDATION_FAILED",
+      "status": "Implemented-TS",
+      "description": "`crit` is not an array of 1..16 elements."
+    },
+    {
+      "code": "INVALID_CRIT_MEMBER",
+      "path": "ext.crit",
+      "rule": "CRP-ENV-033",
+      "httpStatus": 422,
+      "parentCode": "VALIDATION_FAILED",
+      "status": "Implemented-TS",
+      "description": "A `crit` element is empty, not a string, or duplicates an earlier element."
+    },
+    {
+      "code": "MISSING_CRIT_TARGET",
+      "path": "ext.crit",
+      "rule": "CRP-ENV-033",
+      "httpStatus": 422,
+      "parentCode": "VALIDATION_FAILED",
+      "status": "Implemented-TS",
+      "description": "A `crit` element names a member absent from `ext`."
+    },
+    {
+      "code": "UNKNOWN_CRITICAL_EXT",
+      "path": "ext.crit",
+      "rule": "CRP-ENV-033, CRP-ENV-034",
+      "httpStatus": 422,
+      "parentCode": "VALIDATION_FAILED",
+      "status": "Implemented-TS",
+      "description": "A `crit` element names a member the reader does not understand."
+    }
+  ],
+  "codecReasons": [
+    {
+      "slug": "raw_too_large",
+      "rule": "CRP-SER-003",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Raw input longer than `maxRawBytes` (default 1048576)."
+    },
+    {
+      "slug": "invalid_utf8",
+      "rule": "CRP-SER-001",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Input is not valid UTF-8 (overlong, surrogate, > U+10FFFF, truncated)."
+    },
+    {
+      "slug": "bom",
+      "rule": "CRP-SER-002",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Input begins with a UTF-8 byte-order mark (KD-01: TS accepts it on the byte path)."
+    },
+    {
+      "slug": "unexpected_eof",
+      "rule": "CRP-SER-004",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Input ended inside a value."
+    },
+    {
+      "slug": "unexpected_token",
+      "rule": "CRP-SER-004",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "A token not allowed by the grammar (comment, trailing comma, single quote, bad literal, leading `+`)."
+    },
+    {
+      "slug": "unterminated_string",
+      "rule": "CRP-SER-004",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "A string has no closing quote."
+    },
+    {
+      "slug": "control_char",
+      "rule": "CRP-SER-004",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Unescaped control character U+0000..U+001F inside a string."
+    },
+    {
+      "slug": "invalid_escape",
+      "rule": "CRP-SER-004",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Unknown or malformed backslash escape."
+    },
+    {
+      "slug": "lone_surrogate",
+      "rule": "CRP-SER-005",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Unpaired surrogate escape."
+    },
+    {
+      "slug": "number_grammar",
+      "rule": "CRP-SER-004",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Number token outside the RFC 8259 number grammar (leading zero, bare `.`, `NaN`)."
+    },
+    {
+      "slug": "number_non_finite",
+      "rule": "CRP-SER-008",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Number token overflows binary64 to infinity."
+    },
+    {
+      "slug": "duplicate_key",
+      "rule": "CRP-SER-006",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Duplicate member name (after unescaping) at any depth."
+    },
+    {
+      "slug": "depth_exceeded",
+      "rule": "CRP-SER-007",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Container depth above `maxDepth` (default 32)."
+    },
+    {
+      "slug": "trailing_content",
+      "rule": "CRP-SER-004",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Non-whitespace content after the top-level value."
+    },
+    {
+      "slug": "canonical_too_large",
+      "rule": "CRP-SER-011",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "`len(JCS(value))` above `maxBytes` (default 262144)."
+    },
+    {
+      "slug": "not_an_object",
+      "rule": "CRP-ENV-001",
+      "status": "Proposed",
+      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "description": "Top-level value is not an object."
+    },
+    {
+      "slug": "invalid_base64url",
+      "rule": "CRP-SER-031",
+      "status": "Proposed",
+      "wireCode": "FED_SIGNATURE_INVALID or FEDERATION_CID_MISMATCH (depends on the field; see CRP-ENV-040)",
+      "description": "Text is not canonical unpadded base64url (alphabet, length, tail bits)."
+    }
+  ],
+  "requestReasons": [
+    {
+      "slug": "missing_expires",
+      "step": "RS06 / RS10",
+      "outcome": "invalid",
+      "rule": "CRP-SIG-050..052",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "`tag` present or required without `expires` (device profile requires it)."
+    },
+    {
+      "slug": "created_window",
+      "step": "RS07",
+      "outcome": "stale",
+      "rule": "CRP-SIG-060",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "`|now - created| > 300 s`."
+    },
+    {
+      "slug": "expires_bound",
+      "step": "RS08",
+      "outcome": "invalid",
+      "rule": "CRP-SIG-060",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "`expires` not in `(created, created + 300]`."
+    },
+    {
+      "slug": "expired",
+      "step": "RS08",
+      "outcome": "stale",
+      "rule": "CRP-SIG-060",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "`now` is past `expires`."
+    },
+    {
+      "slug": "content_digest",
+      "step": "RS09",
+      "outcome": "invalid",
+      "rule": "CRP-SIG-060, CR-PROTO-0008 section 2",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "`Content-Digest` missing, malformed or different from the digest of the received body."
+    },
+    {
+      "slug": "key_resolution",
+      "step": "RS10",
+      "outcome": "invalid",
+      "rule": "CRP-SIG-060",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "The key resolver threw."
+    },
+    {
+      "slug": "unknown_key",
+      "step": "RS10",
+      "outcome": "invalid",
+      "rule": "CRP-SIG-060",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "The key resolver returned no key for `keyid`."
+    },
+    {
+      "slug": "profile_key_mismatch",
+      "step": "RS10",
+      "outcome": "invalid",
+      "rule": "CRP-SIG-050..052",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "Resolved key kind not allowed for the selected profile."
+    },
+    {
+      "slug": "tag_key_mismatch",
+      "step": "RS10",
+      "outcome": "invalid",
+      "rule": "CRP-SIG-050..052",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "`tag` not allowed for the resolved key kind."
+    },
+    {
+      "slug": "missing_device_tag",
+      "step": "RS10",
+      "outcome": "invalid",
+      "rule": "CRP-SIG-050",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "Device profile without the required `tag`."
+    },
+    {
+      "slug": "bad_signature",
+      "step": "RS11",
+      "outcome": "invalid",
+      "rule": "CRP-SIG-060",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "Strict Ed25519 verification of the rebuilt signature base failed."
+    },
+    {
+      "slug": "replay",
+      "step": "RS12",
+      "outcome": "replayed",
+      "rule": "CRP-SIG-061, CRP-SIG-062, CRP-SEC-031",
+      "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "httpStatus": 401,
+      "status": "Implemented-TS",
+      "description": "`(keyid, nonce)` seen within the nonce memory (600 s)."
+    }
+  ],
+  "matching": []
+}

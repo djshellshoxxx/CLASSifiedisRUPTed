@@ -11,11 +11,18 @@ workspace = true
 
 [features]
 default = ["std"]
+# `std` is kept for API stability; the crate is `no_std` and never links std in the library.
 std = []
-ed25519 = ["dep:ed25519-dalek", "dep:sha2"]
+# Strict Ed25519 (sign + verify) over ed25519-dalek; SHA-256, did:key and the traits are always available.
+ed25519 = ["dep:ed25519-dalek"]
 
 [dependencies]
 classrupted-types.workspace = true
-sha2 = { workspace = true, optional = true }
-ed25519-dalek = { workspace = true, optional = true }
+classrupted-codec.workspace = true
+sha2.workspace = true
+ed25519-dalek = { workspace = true, optional = true, features = ["zeroize"] }
 zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true

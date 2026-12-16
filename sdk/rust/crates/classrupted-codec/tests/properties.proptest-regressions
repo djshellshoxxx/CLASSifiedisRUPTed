@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7443232bc6ab8024526a7e67606f93bd391e4a6bfb0676c379a0276607fa864e # shrinks to v = Array([Number(0.0)])
+cc fd4e0902f39adf3d4c4fa5c5ba3b43a20a8eadb9c71c60c50c2c0716c23e1685 # shrinks to v = Object(Object { members: [("", Array([Number(9.756899938514967e-225)]))] })
+cc 5b00bca1d4e24519bc89510f45324171bff6d6daef104f65cc02c71c35ac8ac4 # shrinks to v = Object(Object { members: [("", Object(Object { members: [("\u{ffff}", Null), ("\u{10ffff}", Null)] }))] })

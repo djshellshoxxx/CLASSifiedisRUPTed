@@ -1,0 +1,164 @@
+{
+  "suite": "ts-constants",
+  "version": 1,
+  "source": {
+    "generator": "protocol/test-vectors/crypto/gen/gen-ts-constants.mjs",
+    "files": [
+      "packages/kernel/src/errors/codes.ts",
+      "packages/federation/src/protocol/signatures/envelope.ts",
+      "packages/federation/src/protocol/signatures/http-sig.ts",
+      "packages/security/src/cryptography/signatures/envelope.ts"
+    ]
+  },
+  "limits": {
+    "MAX_PROTOCOL_ENVELOPE_BYTES": 262144,
+    "MAX_PROTOCOL_ENVELOPE_DEPTH": 32,
+    "MAX_EXT_BYTES": 4096,
+    "MAX_CRIT_ITEMS": 16,
+    "REQUEST_WINDOW_SEC": 300,
+    "NONCE_TTL_SEC": 600,
+    "MAX_PAYLOAD_BYTES": 65536
+  },
+  "strings": {
+    "RELAY_REQUEST_TAG": "classrup/relay-request/v1",
+    "ENVELOPE_FORMAT": "classrup.security.envelope/v1"
+  },
+  "errors": {
+    "common": {
+      "BLOCKED_PARTY": {
+        "status": 403,
+        "retryable": false
+      },
+      "CONFLICT_REVISION": {
+        "status": 409,
+        "retryable": false
+      },
+      "CONFLICT_STATE": {
+        "status": 409,
+        "retryable": false
+      },
+      "DEPENDENCY_UNAVAILABLE": {
+        "status": 503,
+        "retryable": true
+      },
+      "EXPIRED": {
+        "status": 410,
+        "retryable": false
+      },
+      "FEATURE_DISABLED": {
+        "status": 404,
+        "retryable": false
+      },
+      "FORBIDDEN": {
+        "status": 403,
+        "retryable": false
+      },
+      "IDEMPOTENCY_KEY_REUSED": {
+        "status": 422,
+        "retryable": false
+      },
+      "ID_TIMESTAMP_SKEW": {
+        "status": 422,
+        "retryable": false
+      },
+      "INTERNAL": {
+        "status": 500,
+        "retryable": true
+      },
+      "NOT_FOUND": {
+        "status": 404,
+        "retryable": false
+      },
+      "PAYLOAD_TOO_LARGE": {
+        "status": 413,
+        "retryable": false
+      },
+      "PRECONDITION_FAILED": {
+        "status": 412,
+        "retryable": false
+      },
+      "RATE_LIMITED": {
+        "status": 429,
+        "retryable": true
+      },
+      "UNAUTHENTICATED": {
+        "status": 401,
+        "retryable": false
+      },
+      "UNSUPPORTED_SCHEMA_VERSION": {
+        "status": 400,
+        "retryable": false
+      },
+      "VALIDATION_FAILED": {
+        "status": 422,
+        "retryable": false
+      }
+    },
+    "platform": {
+      "PLATFORM_BUS_METHOD_NOT_ALLOWED": {
+        "status": 405,
+        "retryable": false
+      },
+      "PLATFORM_BUS_UNSUPPORTED_MEDIA_TYPE": {
+        "status": 415,
+        "retryable": false
+      },
+      "PLATFORM_STORE_MIGRATION_DRIFT": {
+        "status": 500,
+        "retryable": false
+      }
+    },
+    "federation_signature": {
+      "FEDERATION_CID_MISMATCH": {
+        "status": 422,
+        "retryable": false
+      },
+      "FEDERATION_DID_UNSUPPORTED": {
+        "status": 422,
+        "retryable": false
+      },
+      "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE": {
+        "status": 422,
+        "retryable": false
+      },
+      "FEDERATION_REQUEST_SIGNATURE_INVALID": {
+        "status": 401,
+        "retryable": false
+      },
+      "FED_SIGNATURE_INVALID": {
+        "status": 400,
+        "retryable": false
+      }
+    },
+    "security_signature": {
+      "SECURITY_BINDING_MISMATCH": {
+        "status": 422,
+        "retryable": false
+      },
+      "SECURITY_CONTEXT_MISMATCH": {
+        "status": 422,
+        "retryable": false
+      },
+      "SECURITY_KEY_REVOKED": {
+        "status": 422,
+        "retryable": false
+      },
+      "SECURITY_PAYLOAD_HASH_MISMATCH": {
+        "status": 422,
+        "retryable": false
+      },
+      "SECURITY_PAYLOAD_NOT_CANONICAL": {
+        "status": 422,
+        "retryable": false
+      },
+      "SECURITY_SIGNATURE_INVALID": {
+        "status": 422,
+        "retryable": false
+      },
+      "SECURITY_SIGNER_UNKNOWN": {
+        "status": 422,
+        "retryable": false
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import { encodeBase64url, decodeBase64url, didFromPublicKey, publicKeyFromDid, type StatementSigner } from '@classrup/security';
+import { encodeBase64url, decodeBase64url, didFromPublicKey, ed25519VerifyStrict, publicKeyFromDid, type StatementSigner } from '@classrup/security';
 export { encodeBase64url, decodeBase64url, didFromPublicKey, publicKeyFromDid } from '@classrup/security';
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
@@ -128,10 +128,10 @@ export async function unlockIdentity(input: unknown, passphrase: string): Promis
     let key: CryptoKey;
     try { key = await cryptoOperation('import-private-key', () => crypto.subtle.importKey('pkcs8', importBytes, 'Ed25519', false, ['sign'])); }
     finally { importBytes.fill(0); }
-    const publicKey = await cryptoOperation('import-public-key', () => crypto.subtle.importKey('raw', publicBytes, 'Ed25519', false, ['verify']));
     const challenge = crypto.getRandomValues(new Uint8Array(32));
-    const signature = await cryptoOperation('sign', () => crypto.subtle.sign('Ed25519', key, challenge));
-    if (!await cryptoOperation('verify', () => crypto.subtle.verify('Ed25519', publicKey, signature, challenge))) throw new Error('Identity key mismatch');
+    const signature = new Uint8Array(await cryptoOperation('sign', () => crypto.subtle.sign('Ed25519', key, challenge)));
+    // P1 (matrix DIV-01 / IR-001): strict noble verify, not engine-dependent crypto.subtle.importKey/verify.
+    if (!await cryptoOperation('verify', async () => ed25519VerifyStrict(signature, challenge, publicBytes))) throw new Error('Identity key mismatch');
     return signingIdentity(value.principal, key);
   } finally { privateBytes.fill(0); }
 }

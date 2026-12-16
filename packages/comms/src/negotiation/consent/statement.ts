@@ -1,5 +1,5 @@
 import { canonicalJson, sha256Hex, timestamp, uuidv7, z } from '@classrup/kernel';
-import { decodeBase64url, encodeBase64url, publicKeyFromDid, type StatementSigner } from '@classrup/security';
+import { decodeBase64url, ed25519VerifyStrict, encodeBase64url, publicKeyFromDid, type StatementSigner } from '@classrup/security';
 
 export const SUBJECT_TYPES = ['bazaar_offer', 'bazaar_negotiation', 'mutiny_proposal', 'mutiny_cycle', 'services_booking', 'rentals_reservation', 'rentals_deposit', 'comms_meetup'] as const;
 export type SubjectType = (typeof SUBJECT_TYPES)[number];
@@ -34,7 +34,8 @@ export async function verifyConsentStatement(input: unknown, keyFor: (payload: C
   if (!bytes || bytes.length !== 32) throw new Error('Consent key is not authorized');
   const expected = `sha256-${await sha256Hex(canonicalJson({ payload: statement.payload, signature: statement.signature }))}`;
   if (statement.cid !== expected) throw new Error('Consent CID mismatch');
-  const key = await crypto.subtle.importKey('raw', new Uint8Array(bytes), 'Ed25519', false, ['verify']);
-  if (!await crypto.subtle.verify('Ed25519', key, decodeBase64url(statement.signature, 64), consentSigningBytes(statement.payload))) throw new Error('Consent signature invalid');
+  // P1 (matrix DIV-01 / IR-001): raw crypto.subtle.verify is engine dependent (small-order/non-canonical keys,
+  // mixed-order R). Strict noble verifier is engine independent; same fix as federation/envelope.ts.
+  if (!ed25519VerifyStrict(decodeBase64url(statement.signature, 64), consentSigningBytes(statement.payload), new Uint8Array(bytes))) throw new Error('Consent signature invalid');
   return statement;
 }

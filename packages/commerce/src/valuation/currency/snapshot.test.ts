@@ -1,6 +1,7 @@
-// IR-001 / IR-010: the currency snapshot signer is a release trust root. Verification must use the strict,
-// engine independent Ed25519 verifier from @classrup/security, never raw WebCrypto (non-strict, engine dependent:
-// Node 22 accepts R=identity,S=0 for every small-order did:key on any message).
+// IR-001: the currency snapshot signer is a release trust root. Verification must use the strict, engine independent
+// Ed25519 verifier from @classrup/security, never raw WebCrypto (non-strict, engine dependent: Node 22 accepts
+// R=identity,S=0 for the identity key on any message, and for other small-order keys where [k]A is the identity).
+// DID-decode hardening (IR-010) is held as a separate handoff; these tests do not depend on it.
 import { sha512 } from '@noble/hashes/sha2.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {

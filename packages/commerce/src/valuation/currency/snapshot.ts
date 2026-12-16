@@ -65,8 +65,9 @@ export async function verifyCurrencySnapshot(input: unknown, trustedSignerDid: s
       codes.add(asset.code);
     }
     const bytes = currencySnapshotSigningBytes(envelope.payload);
-    // IR-001 / IR-010: strict RFC 8032 (canonical S, no small-order or mixed-order A or R, no non-canonical points). Raw
-    // crypto.subtle.verify is engine dependent: Node 22 accepts R=identity,S=0 from any small-order did:key on any message.
+    // IR-001: strict RFC 8032 (canonical S, no small-order or mixed-order A or R, no non-canonical points). Raw
+    // crypto.subtle.verify is engine dependent: Node 22 accepts R=identity,S=0 for the identity key on any message, and for
+    // other small-order keys on the messages where [k]A is the identity. DID-decode hardening (IR-010) is tracked separately.
     if (!ed25519VerifyStrict(decodeBase64url(envelope.signature, 64), bytes, publicKeyFromDid(trustedSignerDid))) return err(appError('PRECONDITION_FAILED'));
     const snapshot: VerifiedCurrencySnapshot = { payload: envelope.payload, signerDid: trustedSignerDid, digest: await sha256Hex(new TextDecoder().decode(bytes)) };
     for (const asset of snapshot.payload.assets) Object.freeze(asset);

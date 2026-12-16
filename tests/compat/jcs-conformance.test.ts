@@ -82,19 +82,23 @@ interface EdgeRow {
   readonly federation: string;
   readonly port: string;
 }
-const NOT_CANONICAL = 'reject:PORT_NOT_CANONICAL';
+// Since the port split its canonicalization-family codes (wave 1c, packages/protocol-port errors.ts PORT_ERROR_MEANING): an in-memory VALUE
+// outside the JSON domain is PORT_CANONICALIZATION_FAILED, nesting beyond 32 is PORT_LIMIT_EXCEEDED; PORT_NOT_CANONICAL now means "WIRE text
+// is not strict JSON" (verify input) and is never what port.canonicalize returns for a value.
+const CANON_FAILED = 'reject:PORT_CANONICALIZATION_FAILED';
+const LIMIT_EXCEEDED = 'reject:PORT_LIMIT_EXCEEDED';
 const agree = (text: string): Omit<EdgeRow, 'name' | 'value'> => ({
   kernel: `value:${text}`,
   security: `value:${text}`,
   federation: `value:${text}`,
   port: `value:${text}`,
 });
-/** Strict three reject (port code PORT_NOT_CANONICAL); kernel outcome given verbatim. */
-const strictRejects = (kernel: string, security: string, federation: string): Omit<EdgeRow, 'name' | 'value'> => ({
+/** Strict three reject (port code PORT_CANONICALIZATION_FAILED unless `port` says otherwise); kernel outcome given verbatim. */
+const strictRejects = (kernel: string, security: string, federation: string, port: string = CANON_FAILED): Omit<EdgeRow, 'name' | 'value'> => ({
   kernel,
   security,
   federation,
-  port: NOT_CANONICAL,
+  port,
 });
 const NOT_JSON = 'throw:Error:Not a JSON value';
 // V8 words a native stack overflow "Maximum call stack size exceeded"; other engines (and future V8 releases) word it differently.
@@ -218,7 +222,7 @@ const EDGE_ROWS: readonly EdgeRow[] = [
   {
     name: '33 levels of arrays: kernel has no depth limit',
     value: () => nestArrays(33),
-    ...strictRejects(`value:${'['.repeat(33)}1${']'.repeat(33)}`, 'throw:Error:JSON depth exceeded', 'throw:Error:JSON complexity exceeded'),
+    ...strictRejects(`value:${'['.repeat(33)}1${']'.repeat(33)}`, 'throw:Error:JSON depth exceeded', 'throw:Error:JSON complexity exceeded', LIMIT_EXCEEDED),
   },
   // ---- every implementation rejects, but with different error classes ----
   {
@@ -248,7 +252,7 @@ const EDGE_ROWS: readonly EdgeRow[] = [
     kernel: `value:${'['.repeat(33)}${']'.repeat(33)}`,
     security: 'throw:Error:JSON depth exceeded',
     federation: `value:${'['.repeat(33)}${']'.repeat(33)}`,
-    port: NOT_CANONICAL,
+    port: LIMIT_EXCEEDED,
   },
   {
     name: OFF_BY_ONE_OBJECTS,
@@ -256,7 +260,7 @@ const EDGE_ROWS: readonly EdgeRow[] = [
     kernel: `value:${'{"a":'.repeat(32)}{}${'}'.repeat(32)}`,
     security: 'throw:Error:JSON depth exceeded',
     federation: `value:${'{"a":'.repeat(32)}{}${'}'.repeat(32)}`,
-    port: NOT_CANONICAL,
+    port: LIMIT_EXCEEDED,
   },
 ];
 
@@ -271,13 +275,13 @@ describe('DIV-04-canonical-json IR-005 edge table: exact outcome of kernel, secu
     });
   }
 
-  it('DIV-04-canonical-json 200000 levels of arrays: kernel overflows the stack, security/federation/port reject by depth limit (coded)', async () => {
+  it('DIV-04-canonical-json 200000 levels of arrays: kernel overflows the stack, security/federation/port reject by depth limit (the port as the coded PORT_LIMIT_EXCEEDED)', async () => {
     const deep = nestArrays(200_000);
     const got = canonicalOutcomes(deep);
     expect(engineNeutral(got.kernel)).toBe(STACK_OVERFLOW);
     expect(engineNeutral(got.security)).toBe('throw:Error:JSON depth exceeded');
     expect(engineNeutral(got.federation)).toBe('throw:Error:JSON complexity exceeded');
-    expect(await portCanonical(deep)).toBe(NOT_CANONICAL);
+    expect(await portCanonical(deep)).toBe(LIMIT_EXCEEDED);
   });
 
   // The divergence index. Recomputed from LIVE outcomes (every implementation is run on every row's value again here), NOT filtered from
@@ -324,7 +328,11 @@ describe('DIV-04-canonical-json IR-005 edge table: exact outcome of kernel, secu
   it('DIV-04-canonical-json divergence index (live): the port never disagrees with security on accept/reject (it wraps security canonicalizeBytes)', async () => {
     const rows = await liveRows();
     expect(rows.filter((r) => accepted(r.port) !== accepted(r.security)).map((r) => r.name)).toEqual([]);
-    for (const r of rows) if (!accepted(r.port)) expect(r.port, r.name).toBe(NOT_CANONICAL);
+    // A port rejection is always one of the two coded canonicalization verdicts, and which one follows security's own reason:
+    // the depth guard is a LIMIT, everything else is a value outside the JSON domain.
+    for (const r of rows) {
+      if (!accepted(r.port)) expect(r.port, r.name).toBe(r.security === 'throw:Error:JSON depth exceeded' ? LIMIT_EXCEEDED : CANON_FAILED);
+    }
   });
 
   it('DIV-04-canonical-json divergence index (live): where kernel and security both accept, the bytes are identical', async () => {
@@ -447,7 +455,7 @@ describe('DIV-04-canonical-json properties (seed 20261216): plain finite JSON ca
         const o = canonicalOutcomes(wrapped);
         expect(o.security.startsWith('throw:'), `security rejects ${kind}`).toBe(true);
         expect(o.federation.startsWith('throw:'), `federation rejects ${kind}`).toBe(true);
-        expect(await portCanonical(wrapped)).toBe(NOT_CANONICAL);
+        expect(await portCanonical(wrapped)).toBe(CANON_FAILED);
         expect(o.kernel.startsWith(inject[kind].kernel === 'accepts' ? 'value:' : 'throw:TypeError'), `kernel ${kind}: ${o.kernel}`).toBe(true);
       }),
       fuzz(300),

@@ -1,5 +1,5 @@
 import { appError, canonicalJson, err, ok, sha256Hex, z, type Result } from '@classrup/kernel';
-import { decodeBase64url, publicKeyFromDid } from '@classrup/security';
+import { decodeBase64url, ed25519VerifyStrict, publicKeyFromDid } from '@classrup/security';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 
 export const currencyCodeSchema = z.string().regex(/^[A-Z0-9]{2,10}$/);
@@ -64,9 +64,10 @@ export async function verifyCurrencySnapshot(input: unknown, trustedSignerDid: s
       if (!canonical || canonicalJson(canonical) !== canonicalJson(asset) || codes.has(asset.code)) return err(appError('VALIDATION_FAILED'));
       codes.add(asset.code);
     }
-    const key = await crypto.subtle.importKey('raw', publicKeyFromDid(trustedSignerDid), 'Ed25519', false, ['verify']);
     const bytes = currencySnapshotSigningBytes(envelope.payload);
-    if (!await crypto.subtle.verify('Ed25519', key, decodeBase64url(envelope.signature, 64), bytes)) return err(appError('PRECONDITION_FAILED'));
+    // IR-001 / IR-010: strict RFC 8032 (canonical S, no small-order or mixed-order A or R, no non-canonical points). Raw
+    // crypto.subtle.verify is engine dependent: Node 22 accepts R=identity,S=0 from any small-order did:key on any message.
+    if (!ed25519VerifyStrict(decodeBase64url(envelope.signature, 64), bytes, publicKeyFromDid(trustedSignerDid))) return err(appError('PRECONDITION_FAILED'));
     const snapshot: VerifiedCurrencySnapshot = { payload: envelope.payload, signerDid: trustedSignerDid, digest: await sha256Hex(new TextDecoder().decode(bytes)) };
     for (const asset of snapshot.payload.assets) Object.freeze(asset);
     Object.freeze(snapshot.payload.assets); Object.freeze(snapshot.payload); Object.freeze(snapshot);

@@ -453,6 +453,145 @@ fn raw_limit_counts_utf16_code_units_like_js_string_length() {
     assert!(parse_strict("\"\u{20ac}\"", &o(3)).is_ok());
 }
 
+// F1 (CRP-SER-003 / CRP-LIM-001 / KD-04): the BYTES entry point measures the raw limit in bytes,
+// before UTF-8 decoding and before any O(n) scan; only the string entry point counts UTF-16 units.
+
+fn raw(m: usize) -> ParseOptions {
+    ParseOptions {
+        max_raw_bytes: Some(m),
+        ..ParseOptions::default()
+    }
+}
+
+#[test]
+fn bytes_path_counts_bytes_not_utf16_units() {
+    // 3-byte characters: bytes (2 + 3n) exceed the limit while UTF-16 units (2 + n) do not.
+    let n = 100;
+    let text = format!("\"{}\"", "\u{20ac}".repeat(n));
+    assert_eq!(text.len(), 2 + 3 * n);
+    assert_eq!(text.encode_utf16().count(), 2 + n);
+    let limit = 2 + 2 * n; // 202: units fit, bytes (302) do not
+    assert!(
+        parse_strict(&text, &raw(limit)).is_ok(),
+        "string path counts UTF-16 units"
+    );
+    assert_eq!(
+        parse_strict_bytes(text.as_bytes(), &raw(limit)),
+        Err(CodecError::RawInputTooLarge),
+        "bytes path counts bytes"
+    );
+    // the PoC shape: whitespace padding followed by 3-byte payload characters
+    assert_eq!(
+        parse_strict_bytes(
+            format!("{}{text}", " ".repeat(50)).as_bytes(),
+            &raw(limit + 50)
+        ),
+        Err(CodecError::RawInputTooLarge)
+    );
+}
+
+#[test]
+fn bytes_path_boundary_is_inclusive() {
+    assert!(
+        parse_strict_bytes(b"[1,2,3]", &raw(7)).is_ok(),
+        "exactly the limit"
+    );
+    assert_eq!(
+        parse_strict_bytes(b"[1,2,3]", &raw(6)),
+        Err(CodecError::RawInputTooLarge),
+        "one byte over"
+    );
+    // "€" is 5 UTF-8 bytes (3 units): the bytes path needs 5, the string path needs 3
+    let euro = "\"\u{20ac}\"";
+    assert!(parse_strict_bytes(euro.as_bytes(), &raw(5)).is_ok());
+    assert_eq!(
+        parse_strict_bytes(euro.as_bytes(), &raw(4)),
+        Err(CodecError::RawInputTooLarge)
+    );
+    assert!(
+        parse_strict(euro, &raw(3)).is_ok(),
+        "KD-04 string path unchanged"
+    );
+    // "😀" is 6 bytes (4 units)
+    let emoji = "\"\u{1f600}\"";
+    assert!(parse_strict_bytes(emoji.as_bytes(), &raw(6)).is_ok());
+    assert_eq!(
+        parse_strict_bytes(emoji.as_bytes(), &raw(5)),
+        Err(CodecError::RawInputTooLarge)
+    );
+    assert!(parse_strict(emoji, &raw(4)).is_ok());
+    assert_eq!(
+        parse_strict(emoji, &raw(3)),
+        Err(CodecError::RawInputTooLarge)
+    );
+}
+
+#[test]
+fn bytes_path_checks_size_before_utf8_decoding() {
+    // Oversize AND invalid UTF-8: the size verdict comes first (TS: `bytes.length > max` precedes
+    // the fatal TextDecoder).
+    let bad = [0xFFu8; 10];
+    assert_eq!(
+        parse_strict_bytes(&bad, &raw(5)),
+        Err(CodecError::RawInputTooLarge)
+    );
+    // within the limit the decoder verdict is unchanged
+    assert_eq!(
+        parse_strict_bytes(&bad, &raw(10)),
+        Err(CodecError::InvalidUtf8)
+    );
+    // an encoded lone surrogate (invalid UTF-8) past the limit is also a size error
+    assert_eq!(
+        parse_strict_bytes(b"\"\xED\xA0\x80\"", &raw(4)),
+        Err(CodecError::RawInputTooLarge)
+    );
+}
+
+#[test]
+fn bytes_path_counts_the_bom_and_checks_size_before_it() {
+    // TS measures `bytes.length` including a BOM, before the decoder strips it.
+    let doc = b"\xEF\xBB\xBF[]"; // 5 bytes
+    let strip = |m: usize| ParseOptions {
+        bom: BomPolicy::Strip,
+        ..raw(m)
+    };
+    assert_eq!(parse_strict_bytes(doc, &strip(5)), Ok(Value::Array(vec![])));
+    assert_eq!(
+        parse_strict_bytes(doc, &strip(4)),
+        Err(CodecError::RawInputTooLarge)
+    );
+    // Reject policy: the size check still comes first (it is O(1) and precedes every scan)
+    assert_eq!(
+        parse_strict_bytes(doc, &raw(5)),
+        Err(CodecError::ByteOrderMark)
+    );
+    assert_eq!(
+        parse_strict_bytes(doc, &raw(4)),
+        Err(CodecError::RawInputTooLarge)
+    );
+}
+
+#[test]
+fn bytes_path_uses_the_derived_raw_limit_and_validates_options_first() {
+    // derived cap = max(2 * maxBytes, maxBytes + 4096), here 4196 bytes
+    let o = ParseOptions {
+        max_bytes: Some(100),
+        ..ParseOptions::default()
+    };
+    let at_cap = format!("[{}]", " ".repeat(4194));
+    assert!(parse_strict_bytes(at_cap.as_bytes(), &o).is_ok());
+    let over = format!("[{}]", " ".repeat(4195));
+    assert_eq!(
+        parse_strict_bytes(over.as_bytes(), &o),
+        Err(CodecError::RawInputTooLarge)
+    );
+    // an invalid option wins over every input verdict, on the bytes path too
+    assert_eq!(
+        parse_strict_bytes(&[0xFF; 4], &raw(0)),
+        Err(CodecError::InvalidOption)
+    );
+}
+
 #[test]
 fn raw_limit_defaults_follow_max_bytes() {
     // derived cap = max(2 * maxBytes, maxBytes + 4096)

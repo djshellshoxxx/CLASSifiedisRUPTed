@@ -4,7 +4,9 @@
 //! *message string* is the only contract (`packages/mutiny/src/cycle_matching/index.ts`; its tests
 //! assert on message substrings). This crate keeps those messages verbatim ([`MatchError::ts_message`],
 //! [`MatchError::ts_kind`]) so the differential vectors can compare them, and adds a stable
-//! upper-snake-case [`MatchError::code`] for programmatic use.
+//! upper-snake-case [`MatchError::code`] for programmatic use. [`MatchError::Internal`] is the one error
+//! the reference has no counterpart for: its TypeScript kind and message are `None`, exactly as
+//! `protocol/schemas/error-codes.json` records (`tsKind: null`, `tsMessage: null`).
 //!
 //! Only `MUTINY_GRAPH_TOO_LARGE` exists as a literal in the TypeScript source (`index.ts` L109, L113).
 //! The other codes are **assigned by this crate** (`MUTINY_` + the message in upper snake case) and
@@ -52,14 +54,32 @@ macro_rules! match_errors {
                 match self { $( MatchError::$variant => $code, )+ }
             }
 
-            /// The exact message of the TypeScript error.
-            pub const fn ts_message(self) -> &'static str {
-                match self { $( MatchError::$variant => $msg, )+ }
+            /// The TypeScript error this failure corresponds to: `(message, class)`. A row with an empty
+            /// message has no TypeScript counterpart (`None`).
+            const fn ts(self) -> Option<(&'static str, TsErrorKind)> {
+                match self {
+                    $( MatchError::$variant => {
+                        if $msg.is_empty() { None } else { Some(($msg, TsErrorKind::$kind)) }
+                    } )+
+                }
             }
 
-            /// The JavaScript error class of the TypeScript error.
-            pub const fn ts_kind(self) -> TsErrorKind {
-                match self { $( MatchError::$variant => TsErrorKind::$kind, )+ }
+            /// The exact message of the TypeScript error; `None` for the failures that have no
+            /// TypeScript counterpart ([`MatchError::Internal`]).
+            pub const fn ts_message(self) -> Option<&'static str> {
+                match self.ts() {
+                    Some((message, _)) => Some(message),
+                    None => None,
+                }
+            }
+
+            /// The JavaScript error class of the TypeScript error; `None` for the failures that have
+            /// no TypeScript counterpart ([`MatchError::Internal`]).
+            pub const fn ts_kind(self) -> Option<TsErrorKind> {
+                match self.ts() {
+                    Some((_, kind)) => Some(kind),
+                    None => None,
+                }
             }
 
             /// The closest entry of the common protocol error catalogue.
@@ -104,13 +124,17 @@ match_errors! {
     /// A leg's `receiverOfferingListingCid` differs from the next leg's `listingCid`.
     WantOfferMismatch => ("MUTINY_WANT_OFFER_MISMATCH", "Want offer does not match next leg", TypeError, ValidationFailed),
     /// Canonical serialization of validated data failed. Unreachable for validated edges; kept so
-    /// the engine never panics.
-    Internal => ("MUTINY_INTERNAL", "Internal canonicalization failure", TypeError, Internal),
+    /// the engine never panics. No TypeScript counterpart (the empty message of its row below):
+    /// [`MatchError::ts_kind`] and [`MatchError::ts_message`] are `None`.
+    Internal => ("MUTINY_INTERNAL", "", TypeError, Internal),
 }
 
 impl fmt::Display for MatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.code(), self.ts_message())
+        match self.ts_message() {
+            Some(message) => write!(f, "{}: {}", self.code(), message),
+            None => f.write_str(self.code()),
+        }
     }
 }
 

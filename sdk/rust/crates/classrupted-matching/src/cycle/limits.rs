@@ -44,9 +44,11 @@ pub const MAX_DISTANCE_BUCKET: i64 = 4;
 
 /// Hard bounds enforced by the engine, as an explicit parameter.
 ///
-/// Callers may *tighten* these. Loosening them is outside the protocol: results would differ from
-/// the reference engine and, for [`MatchLimits::max_lmax`], from the `u128` score arithmetic's
-/// proven range only if [`MAX_VALUE_DIGITS`] were also raised (it is not a parameter).
+/// Callers may *tighten* these. They cannot loosen them: every field is clamped to its protocol
+/// ceiling (the `MAX_*` constants, the values hard-coded in the reference engine) by
+/// [`MatchLimits::clamped`], which the engine applies on entry, so a larger value behaves exactly like
+/// the ceiling. The reference engine has no such parameter at all; this is a Rust-side extension
+/// (Known Divergence: a Rust caller that tried to loosen a bound is clamped, never honoured).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MatchLimits {
     /// Maximum number of input edges ([`MAX_INPUT_EDGES`]).
@@ -79,6 +81,47 @@ impl MatchLimits {
         max_time_budget_ms: MAX_TIME_BUDGET_MS,
         max_suggestions: MAX_SUGGESTIONS,
     };
+}
+
+impl MatchLimits {
+    /// Every field limited to its protocol ceiling (the `MAX_*` constants); values already below the
+    /// ceiling are kept.
+    ///
+    /// The engine applies this at every entry point ([`crate::cycle::discover_cycles`],
+    /// [`crate::cycle::canonical_ring`], [`crate::cycle::cycle_key`]), so a limit can only be
+    /// *tightened*: a larger value is silently replaced by the ceiling, exactly as if the reference
+    /// engine's hard-coded constants were in force, and can never reach an allocation or a loop bound
+    /// (for example `max_lmax = 2^53 - 1` used to be usable as a `Vec::with_capacity` argument).
+    #[must_use]
+    pub const fn clamped(self) -> MatchLimits {
+        const fn min_i64(a: i64, b: i64) -> i64 {
+            if a < b {
+                a
+            } else {
+                b
+            }
+        }
+        const fn min_usize(a: usize, b: usize) -> usize {
+            if a < b {
+                a
+            } else {
+                b
+            }
+        }
+        MatchLimits {
+            max_input_edges: min_usize(self.max_input_edges, MAX_INPUT_EDGES),
+            max_nodes: min_usize(self.max_nodes, MAX_NODES),
+            max_retained_candidates: min_usize(
+                self.max_retained_candidates,
+                MAX_RETAINED_CANDIDATES,
+            ),
+            max_id_units: min_usize(self.max_id_units, MAX_ID_UNITS),
+            max_lmax: min_i64(self.max_lmax, MAX_LMAX),
+            max_expansion_budget: min_i64(self.max_expansion_budget, MAX_EXPANSION_BUDGET),
+            max_time_budget_ms: min_i64(self.max_time_budget_ms, MAX_TIME_BUDGET_MS),
+            max_suggestions: min_i64(self.max_suggestions, MAX_SUGGESTIONS),
+        }
+    }
 }
 
 impl Default for MatchLimits {
@@ -123,6 +166,7 @@ impl<'a> MatchOptions<'a> {
 
     /// Validates the options in the reference engine's order and resolves defaults.
     pub(crate) fn resolve(&self, limits: &MatchLimits) -> Result<ResolvedOptions<'a>, MatchError> {
+        let limits = &limits.clamped();
         if !in_range(self.now, 0, MAX_SAFE_INTEGER) {
             return Err(MatchError::InvalidNow);
         }

@@ -209,7 +209,8 @@ pub(crate) fn enumerate(
         start: 0,
         seen: alloc::vec![false; graph.node_count],
         items: alloc::vec![false; graph.item_count],
-        path: Vec::with_capacity(params.lmax),
+        // a path holds distinct parties, so it never outgrows the graph (and `lmax` is not trusted)
+        path: Vec::with_capacity(params.lmax.min(graph.node_count)),
     };
     for start in 0..graph.node_count {
         if search.stopped() {

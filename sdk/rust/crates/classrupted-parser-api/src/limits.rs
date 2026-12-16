@@ -21,23 +21,41 @@ pub const DEFAULT_MAX_STEPS: u64 = 100_000_000;
 pub const DEFAULT_TIME_BUDGET_MS: u64 = 1_000;
 
 /// Limits the host passes to a parse (CRP-IP-005). Every field is an explicit parameter; the
-/// `DEFAULT_*` constants and [`ParseLimits::PROTOCOL_DEFAULT`] are only defaults. The host enforces
-/// the limits around the call as well; a parser that exceeds them yields a typed error, never a
-/// partial result.
+/// `DEFAULT_*` constants and [`ParseLimits::PROTOCOL_DEFAULT`] are only defaults.
+///
+/// Two kinds of limit, stated plainly:
+///
+/// * **Enforced by the host around every call** ([`crate::run_parser`]), whatever the parser does:
+///   `max_input_bytes`, `max_output_bytes`, and `max_depth` / `max_nodes` on the document the parser
+///   returns ([`crate::UntrustedDocument::check_json_bounds`]). A violation yields a typed error, never
+///   a partial result.
+/// * **Cooperative:** `max_steps` and `time_budget_ms` are checked only when the parser calls
+///   [`ParseContext::charge`] / [`ParseContext::check_time`], plus one final time check after the parser
+///   returns. A safe synchronous executor cannot interrupt a parser, so a parser that never charges
+///   and never returns, or that spends memory or CPU while working, is not stopped by these fields;
+///   running parsers you do not trust behind a process, thread or WebAssembly boundary with its own
+///   limits is the host's responsibility (CRP-IP-007, CRP-IP-012). `max_depth` / `max_nodes` likewise
+///   bound only what the parser returns, not what it allocates while building it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseLimits {
     /// Maximum input length in bytes. Checked by the host before the parser runs.
     pub max_input_bytes: usize,
     /// Maximum output length in bytes. Checked by the host after the parser returns.
     pub max_output_bytes: usize,
-    /// Maximum nesting depth of the output the parser may build.
+    /// Maximum nesting depth (open containers) of the returned JSON. Checked by the host after the
+    /// parser returns ([`crate::UntrustedDocument::check_json_bounds`]); parsers should also call
+    /// [`ParseContext::check_depth`] while building.
     pub max_depth: usize,
-    /// Maximum number of nodes of the output the parser may build.
+    /// Maximum number of JSON values (containers and scalars, not member names) of the returned JSON.
+    /// Checked by the host after the parser returns; parsers should also call
+    /// [`ParseContext::check_nodes`].
     pub max_nodes: usize,
-    /// Maximum number of steps the parser may charge.
+    /// Maximum number of steps the parser may charge. **Cooperative**: counted only by
+    /// [`ParseContext::charge`].
     pub max_steps: u64,
     /// Time budget in injected-clock milliseconds; `0` means the budget is exhausted at the first
-    /// check.
+    /// check. **Cooperative**: evaluated by [`ParseContext::charge`], [`ParseContext::check_time`] and
+    /// once after the parser returns; it cannot stop a parser that is still running.
     pub time_budget_ms: u64,
 }
 

@@ -244,3 +244,245 @@ fn input_size_limit_is_enforced_before_any_search() {
     .unwrap();
     assert_eq!(ok.stats.edges as usize, MAX_INPUT_EDGES);
 }
+
+// ------------------------------------------------------------------------------------------------
+// MatchLimits can only tighten: anything above the protocol ceiling is clamped (the reference engine's
+// bounds are constants, so a loosened limit must never be honoured and never reach an allocation).
+// ------------------------------------------------------------------------------------------------
+
+/// Every limit raised as far as its type allows.
+fn limitless() -> MatchLimits {
+    MatchLimits {
+        max_input_edges: usize::MAX,
+        max_nodes: usize::MAX,
+        max_retained_candidates: usize::MAX,
+        max_id_units: usize::MAX,
+        max_lmax: i64::MAX,
+        max_expansion_budget: i64::MAX,
+        max_time_budget_ms: i64::MAX,
+        max_suggestions: i64::MAX,
+    }
+}
+
+/// The reviewer's PoC `limits_loose`: `lmax = 2^53 - 1` used to reach `Vec::with_capacity(lmax)` and abort
+/// the process.
+#[test]
+fn a_loosened_lmax_is_rejected_not_allocated() {
+    let edges = vec![edge("a", "b", "i1"), edge("b", "a", "i2")];
+    let mut limits = MatchLimits::PROTOCOL_DEFAULT;
+    limits.max_lmax = 9_007_199_254_740_991;
+    for lmax in [9_i64, 1_000_000, 9_007_199_254_740_991] {
+        let options = MatchOptions {
+            lmax: Some(lmax),
+            ..MatchOptions::new(NOW)
+        };
+        for l in [&limits, &limitless()] {
+            assert_eq!(
+                discover_cycles(&edges, &options, l, &mut FixedAtZero).unwrap_err(),
+                MatchError::InvalidLmax,
+                "lmax {lmax}"
+            );
+        }
+    }
+    // lmax 8 is the ceiling and works with loosened limits exactly as with the defaults
+    let options = MatchOptions {
+        lmax: Some(8),
+        ..MatchOptions::new(NOW)
+    };
+    let loose = discover_cycles(&edges, &options, &limitless(), &mut FixedAtZero).unwrap();
+    let strict = discover_cycles(&edges, &options, &LIMITS, &mut FixedAtZero).unwrap();
+    assert_eq!(loose.input_hash, strict.input_hash);
+    assert_eq!(loose.suggestions, strict.suggestions);
+    assert_eq!(loose.suggestions.len(), 1);
+}
+
+#[test]
+fn every_loosened_numeric_option_limit_is_clamped_to_the_protocol_ceiling() {
+    let edges = vec![edge("a", "b", "i1"), edge("b", "a", "i2")];
+    let run = |options: MatchOptions<'_>| {
+        discover_cycles(&edges, &options, &limitless(), &mut FixedAtZero).map(|_| ())
+    };
+    let base = MatchOptions::new(NOW);
+    assert_eq!(
+        run(MatchOptions {
+            expansion_budget: Some(100_001),
+            ..base
+        }),
+        Err(MatchError::InvalidExpansionBudget)
+    );
+    assert_eq!(
+        run(MatchOptions {
+            expansion_budget: Some(100_000),
+            ..base
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        run(MatchOptions {
+            time_budget_ms: Some(251),
+            ..base
+        }),
+        Err(MatchError::InvalidTimeBudget)
+    );
+    assert_eq!(
+        run(MatchOptions {
+            time_budget_ms: Some(250),
+            ..base
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        run(MatchOptions {
+            max_suggestions: Some(501),
+            ..base
+        }),
+        Err(MatchError::InvalidSuggestionLimit)
+    );
+    assert_eq!(
+        run(MatchOptions {
+            max_suggestions: Some(500),
+            ..base
+        }),
+        Ok(())
+    );
+    let long_principal = "p".repeat(513);
+    assert_eq!(
+        run(MatchOptions {
+            local_principal: Some(&long_principal),
+            ..base
+        }),
+        Err(MatchError::InvalidLocalPrincipal)
+    );
+}
+
+#[test]
+fn loosened_graph_limits_are_clamped_to_the_protocol_ceiling() {
+    let run = |edges: &[MatchEdge]| {
+        discover_cycles(
+            edges,
+            &MatchOptions::new(NOW),
+            &limitless(),
+            &mut FixedAtZero,
+        )
+        .map(|_| ())
+    };
+    // 20 001 edges (a chain of distinct parties would exceed the node limit first; reuse two parties
+    // is impossible because pairs are unique, so use one giver per 10 receivers: 2 001 + 20 001 > nodes)
+    let too_many_edges: Vec<MatchEdge> = (0..=MAX_INPUT_EDGES)
+        .map(|i| {
+            edge(
+                &format!("g{:05}", i / 100),
+                &format!("r{:05}", i % 100 + 100 * (i / 100)),
+                &format!("i{i}"),
+            )
+        })
+        .collect();
+    assert_eq!(too_many_edges.len(), MAX_INPUT_EDGES + 1);
+    assert_eq!(run(&too_many_edges), Err(MatchError::GraphTooLarge));
+    // 1 001 disjoint edges are 2 002 distinct parties: over the 2 000-node limit
+    let too_many_nodes: Vec<MatchEdge> = (0..1_001)
+        .map(|i| edge(&format!("a{i:04}"), &format!("b{i:04}"), &format!("i{i}")))
+        .collect();
+    assert_eq!(run(&too_many_nodes), Err(MatchError::GraphTooLarge));
+    assert_eq!(run(&too_many_nodes[..1_000]), Ok(()));
+    // ids of 513 UTF-16 units are over the 512-unit limit; 512 is fine (short cids: only the giver id is long)
+    let pair = |giver: &str| {
+        let mut forward = edge(giver, "b", "i1");
+        forward.want_cid = "w1".to_owned();
+        let mut back = edge("b", giver, "i2");
+        back.want_cid = "w2".to_owned();
+        [forward, back]
+    };
+    assert_eq!(
+        run(&pair(&"x".repeat(513))),
+        Err(MatchError::InvalidEdgeIdentity)
+    );
+    assert_eq!(run(&pair(&"x".repeat(512))), Ok(()));
+}
+
+#[test]
+fn a_loosened_candidate_cap_still_stops_at_500_candidates() {
+    let edges = complete(20);
+    let options = MatchOptions {
+        lmax: Some(8),
+        expansion_budget: Some(100_000),
+        ..MatchOptions::new(NOW)
+    };
+    let loose = discover_cycles(&edges, &options, &limitless(), &mut FixedAtZero).unwrap();
+    let strict = discover_cycles(&edges, &options, &LIMITS, &mut FixedAtZero).unwrap();
+    assert_eq!(loose.stats.cycles_found, MAX_RETAINED_CANDIDATES as u32);
+    assert_eq!(loose.stats.truncated, Truncation::Results);
+    assert_eq!(loose.suggestions, strict.suggestions);
+    assert_eq!(loose.input_hash, strict.input_hash);
+}
+
+#[test]
+fn a_loosened_ring_length_limit_is_clamped_in_canonical_ring_and_cycle_key() {
+    use classrupted_crypto::Sha256Hasher;
+    use classrupted_matching::cycle::{canonical_ring, cycle_key};
+    // a valid elementary ring of 9 legs is over the 8-leg ceiling
+    let ring = |n: usize| -> Vec<MatchEdge> {
+        (0..n)
+            .map(|i| {
+                edge(
+                    &format!("p{i}"),
+                    &format!("p{}", (i + 1) % n),
+                    &format!("i{i}"),
+                )
+            })
+            .collect()
+    };
+    for limits in [
+        limitless(),
+        MatchLimits {
+            max_lmax: 9,
+            ..LIMITS
+        },
+    ] {
+        assert_eq!(
+            canonical_ring(&ring(9), &limits).unwrap_err(),
+            MatchError::InvalidRingLength
+        );
+        assert_eq!(
+            cycle_key(&ring(9), &limits, &Sha256Hasher).unwrap_err(),
+            MatchError::InvalidRingLength
+        );
+        assert!(canonical_ring(&ring(8), &limits).is_ok());
+    }
+    // tightening still works
+    let tight = MatchLimits {
+        max_lmax: 3,
+        ..LIMITS
+    };
+    assert!(canonical_ring(&ring(3), &tight).is_ok());
+    assert_eq!(
+        canonical_ring(&ring(4), &tight).unwrap_err(),
+        MatchError::InvalidRingLength
+    );
+}
+
+#[test]
+fn clamping_never_loosens_and_keeps_tighter_values() {
+    assert_eq!(
+        MatchLimits::PROTOCOL_DEFAULT.clamped(),
+        MatchLimits::PROTOCOL_DEFAULT
+    );
+    assert_eq!(limitless().clamped(), MatchLimits::PROTOCOL_DEFAULT);
+    let tight = MatchLimits {
+        max_input_edges: 10,
+        max_nodes: 5,
+        max_retained_candidates: 7,
+        max_id_units: 3,
+        max_lmax: 4,
+        max_expansion_budget: 99,
+        max_time_budget_ms: 20,
+        max_suggestions: 2,
+    };
+    assert_eq!(tight.clamped(), tight);
+    // a negative bound stays negative: every value is then out of range
+    let negative = MatchLimits {
+        max_lmax: -1,
+        ..LIMITS
+    };
+    assert_eq!(negative.clamped().max_lmax, -1);
+}

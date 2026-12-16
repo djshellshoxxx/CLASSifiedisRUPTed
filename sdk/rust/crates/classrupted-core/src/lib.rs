@@ -12,7 +12,9 @@
 //! * [`verify_envelope_bytes`] / [`verify_envelope_text`] / [`verify_envelope`] -- the full
 //!   VS01..VS12 pipeline, fail closed, first failing step wins.
 //! * [`Profile`] -- the policy switch: `Compat` (default, byte-for-byte what the canonical
-//!   TypeScript verifier accepts) or `Portable` (spec-strict).
+//!   TypeScript verifier accepts, including a leading UTF-8 BOM) or `Portable` (spec-strict).
+//!   **New integrators SHOULD choose `Portable`**; `Compat` exists for parity with the legacy
+//!   TypeScript application.
 //! * [`request`] -- RFC 9421 request signatures with an injected nonce store and key resolver.
 //!
 //! The crate is `no_std` + `alloc`, contains no `unsafe`, reads no clock and no entropy: time and

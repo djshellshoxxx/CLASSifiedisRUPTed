@@ -50,7 +50,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("rfc9421", 8),
     ("rfc9421-differential", 2086),
     ("mutiny-cycle-discovery", 804),
-    ("blindmatch-local-matcher", 567),
+    ("blindmatch-local-matcher", 577),
     ("envelope-reasons", 56),
 ];
 

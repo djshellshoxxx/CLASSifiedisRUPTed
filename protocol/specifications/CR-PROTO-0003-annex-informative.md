@@ -17,7 +17,7 @@ Exact differences (every row from source; rows marked ✓ were also executed):
 | Canonicalizer | kernel `canonicalJson` behind a domain visitor (`kernel/src/hash/canonical.ts`; KD-03) | RFC 8785 JCS with strict domain (`primitives.ts:192`) |
 | Size/complexity | 1,048,576 bytes (`:4`), measured as running sum of string/key lengths in UTF-16 units **and** final UTF-8 length; ≤ 50,000 nodes; depth counted from 0 for the root **including scalars**, `> 32` rejected (a scalar nested in 32 containers is accepted, in 33 rejected; an empty 33rd container is accepted) ✓ | raw 1,048,576, canonical 262,144 B, container depth ≤ 32 (CRP-LIM-001..003) |
 | `type` | `^classrup\.[a-z][a-z0-9_.]{0,100}/v1$` (`:101`); major fixed `v1` | any non-empty string (CRP-ENV-003) |
-| `createdAt` | `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`, `Date.parse` finite, ISO round-trip equal (`:104`); ≤ now + 5 min (`:126`); optional `maxAgeMs` | RFC 3339 grammar, no clock check (CRP-ENV-005) |
+| `createdAt` | `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`, `Date.parse` finite, ISO round-trip equal (`:104`); ≤ now + 5 min (`:126`); optional `maxAgeMs` | Profile grammar (RFC 3339 for `portable`, ES5-ISO subset for `compat`), no clock check (CRP-ENV-005, CRP-PRF-001) |
 | `seq`/`prev` | safe integer ≥ 1; `seq==1` ⇒ `prev===null`, else `prev` matches the alpha cid regex (`:105-106`) | integer 1..2^53-1; `prev` null/string, relation unchecked |
 | Verifier key | `author` only (`:130`); `ext.signerKey` not interpreted | `ext.signerKey` else `author` (CRP-ENV-014) |
 | Ed25519 | WebCrypto `subtle.verify` only; no explicit small-order/canonical-S/torsion pre-checks in this path (`:130-131`) | Strict profile (CRP-SIG-003) |

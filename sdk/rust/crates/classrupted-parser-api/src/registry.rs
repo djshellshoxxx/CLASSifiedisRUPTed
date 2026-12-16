@@ -3,7 +3,7 @@
 
 use crate::error::ParseError;
 use crate::limits::{ParseClock, ParseLimits};
-use crate::parser::{run_parser, Capabilities, ParseOutcome, ParseRequest, Parser};
+use crate::parser::{run_checked, Capabilities, ParseOutcome, ParseRequest, Parser};
 use classrupted_types::limits::SHA256_LEN;
 
 /// What a registry reports about one parser.
@@ -26,11 +26,14 @@ pub trait Registry {
     /// Calls `visit` for every parser, in registration order.
     fn for_each(&self, visit: &mut dyn FnMut(ParserInfo<'_>));
 
-    /// Runs the parser named `parser_id` through [`run_parser`].
+    /// Runs the parser named `parser_id` through [`run_parser`](crate::run_parser). The id the parser
+    /// reports while it is executed must equal `parser_id`, so the provenance names the parser that
+    /// was asked for (a parser whose `id()` changes between calls is rejected).
     ///
     /// # Errors
-    /// [`ParseError::UnknownParser`] if no parser has that id, otherwise whatever [`run_parser`]
-    /// returns.
+    /// [`ParseError::UnknownParser`] if no parser has that id; [`ParseError::InvalidParserIdentity`] if
+    /// the parser's id differs when read for execution; otherwise whatever
+    /// [`run_parser`](crate::run_parser) returns.
     fn parse<D>(
         &self,
         parser_id: &str,
@@ -122,7 +125,7 @@ impl<R: Registry, P: Parser> Registry for Cons<R, P> {
         if self.rest.contains(parser_id) {
             self.rest.parse(parser_id, request, limits, clock, digest)
         } else if self.last.id() == parser_id {
-            run_parser(&self.last, request, limits, clock, digest)
+            run_checked(&self.last, Some(parser_id), request, limits, clock, digest)
         } else {
             Err(ParseError::UnknownParser)
         }

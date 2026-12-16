@@ -341,6 +341,39 @@ fn seeds_come_only_from_the_injected_rng() {
     );
 }
 
+struct ZeroRng;
+impl Rng for ZeroRng {
+    fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), CryptoError> {
+        dest.fill(0);
+        Ok(())
+    }
+}
+
+#[test]
+fn an_all_zero_draw_is_refused_as_a_failed_rng() {
+    // CRP-SEC-051: seeds come from a CSPRNG. An all-zero draw (probability 2^-256 from a real one)
+    // is the signature of a stubbed or uninitialised RNG, and the resulting key would be a public
+    // constant: fail closed instead of handing it out.
+    assert_eq!(
+        SecretSeed::generate(&mut ZeroRng).err(),
+        Some(CryptoError::Rng)
+    );
+    // one non-zero byte anywhere is not refused (the check looks at every byte)
+    struct LastByteOne;
+    impl Rng for LastByteOne {
+        fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), CryptoError> {
+            dest.fill(0);
+            if let Some(last) = dest.last_mut() {
+                *last = 1;
+            }
+            Ok(())
+        }
+    }
+    assert!(SecretSeed::generate(&mut LastByteOne).is_ok());
+    // `from_bytes` / `from_slice` take caller-chosen bytes (golden seeds, derivations): unchanged
+    assert!(SecretSeed::from_slice(&[0u8; 32]).is_ok());
+}
+
 // ---- secrecy ----------------------------------------------------------------------------------
 
 #[test]

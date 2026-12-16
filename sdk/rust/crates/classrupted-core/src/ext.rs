@@ -10,6 +10,12 @@ fn invalid(path: &'static str, code: FieldErrorCode) -> EnvelopeError {
     EnvelopeError::new(ErrorCode::ValidationFailed, None).with_field(path, code)
 }
 
+/// The failure of an `ext` that cannot be canonicalized (here: nested beyond any depth limit),
+/// exactly as [`validate_ext`] reports it. Lets a caller refuse a hostile `ext` before cloning it.
+pub(crate) fn ext_not_canonicalizable() -> EnvelopeError {
+    invalid("ext", FieldErrorCode::NotCanonicalizable)
+}
+
 /// Validates the `ext` member of an envelope (`None` = absent, which is valid).
 ///
 /// Checks, in order, each failing with `VALIDATION_FAILED` and one `fields` entry:

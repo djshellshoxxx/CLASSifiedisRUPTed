@@ -46,7 +46,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: cargo-src-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock') }}
+          key: cargo-src-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock', 'sdk/rust/fuzz/Cargo.lock') }}
           restore-keys: cargo-src-${{ runner.os }}-
       - name: Format
         working-directory: sdk/rust
@@ -73,9 +73,13 @@ jobs:
           done
       - name: Vector manifest and app-fixture drift
         run: bash protocol/tools/check-vector-drift.sh
+      # Replays the committed fuzz corpus and regressions on stable without libFuzzer (about 2 s of test time).
+      - name: Fuzz corpus replay
+        working-directory: sdk/rust/fuzz
+        run: cargo test --locked --no-default-features --release --jobs 4
 
   msrv:
-    name: MSRV 1.88 check
+    name: MSRV 1.88 tests
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -85,9 +89,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - run: rustup toolchain install "$MSRV_TOOLCHAIN" --profile minimal
-      - name: cargo check on the MSRV toolchain
+      # Tests, not only check: the MSRV compiler has different std behaviour (for example Unicode tables) and must
+      # produce identical protocol results.
+      - name: cargo test on the MSRV toolchain
         working-directory: sdk/rust
-        run: cargo "+$MSRV_TOOLCHAIN" check --workspace --all-targets --all-features --jobs 4
+        run: cargo "+$MSRV_TOOLCHAIN" test --locked --workspace --all-features --jobs 4
 
   platforms:
     name: Native tests on ${{ matrix.os }}

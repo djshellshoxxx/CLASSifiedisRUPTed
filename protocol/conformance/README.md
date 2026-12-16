@@ -49,7 +49,7 @@ to the suites whose verdict differs, unless `--profile` picks one.
 | `federation/rfc9421.json` | `rfc9421` | 3 | CC-5 |
 | `federation/rfc9421-differential.json` | `rfc9421-differential` | 2086 | CC-5 |
 | `matching/cycle-discovery.json` | `mutiny-cycle-discovery` | 804 | CC-6a |
-| `blindmatch/local-matcher.json` | `blindmatch-local-matcher` | 567 | CC-6b |
+| `blindmatch/local-matcher.json` | `blindmatch-local-matcher` | 577 | CC-6b |
 | `blindmatch/unicode-text.json` | not run by `cr-conformance` (see 6) | 5107 | CC-6b |
 
 The runner reports the number of **checks it executed**, which can differ from the manifest's
@@ -142,7 +142,7 @@ protocol, comparison, exit status) without any Rust in the implementation under 
 ```sh
 cr-conformance run --adapter --class CC-6a --class CC-6b \
   -- python3 -B protocol/conformance/adapter-examples/python-reference/adapter.py
-# mutiny-cycle-discovery   804/804 OK   blindmatch-local-matcher   567/567 OK   RESULT PASS   (exit 0)
+# mutiny-cycle-discovery   804/804 OK   blindmatch-local-matcher   577/577 OK   RESULT PASS   (exit 0)
 ```
 
 `cargo test -p classrupted-conformance --test adapter_process` runs this end to end (it is skipped

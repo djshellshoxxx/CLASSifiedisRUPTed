@@ -9,7 +9,7 @@ Independently implementable protocol definition. Application (`packages/`, `apps
 | `state-machines/` | JSON state machines |
 | `diagrams/` | Mermaid sources (each marked *implemented* or *proposed*) |
 | `test-vectors/` | Language-neutral vectors + `manifest.json` (sha256, provenance) |
-| `conformance/` | How to run conformance against any implementation; independent reference harnesses |
-| `tools/` | Vector generators and drift checks (read-only use of app code) |
+| `conformance/` | Run conformance against any implementation (`README.md`, `ADAPTER-PROTOCOL.md`, `adapter-examples/`); `reference-python/` clean-room checkers; `blind/` spec-only reimplementations with `SPEC-GAPS.md` |
+| `tools/` | Vector generators (`vectorgen/`), `check-vector-drift.sh`, `gen-manifest.mjs`, diagram parse check, WASI runners (read-only use of app code) |
 
 Rust SDK: `sdk/rust/` (see `sdk/rust/docs/ARCHITECTURE.md`).

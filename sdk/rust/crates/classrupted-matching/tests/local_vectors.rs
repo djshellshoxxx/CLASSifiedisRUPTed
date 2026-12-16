@@ -129,39 +129,71 @@ fn cps(v: &J) -> String {
         .collect()
 }
 
+/// Lowercase is exercised end to end through the public matcher (the crate's own `lowercase` is private and
+/// is compared with the vector file for every scalar value in `src/local/text.rs`): the query is lowercased
+/// with the pinned Unicode 17.0 tables, never with the compiler's, so these hold on every supported rustc
+/// (MSRV 1.88 knows only Unicode 16.0). Each single-code-point difference recorded from the JavaScript
+/// runtime must make `query = U` find a description containing `lower(U)` and vice versa.
 #[test]
-fn lowercase_matches_the_javascript_runtime() {
+fn lowercase_is_pinned_to_the_javascript_runtime_through_the_matcher() {
+    use classrupted_matching::local::UNICODE_VERSION;
+    assert_eq!(UNICODE_VERSION, (17, 0, 0));
     let doc: J = serde_json::from_str(include_str!(
         "../../../../../protocol/test-vectors/blindmatch/unicode-text.json"
     ))
     .unwrap();
-    // every single code point whose JS toLowerCase differs, and no other one changes in Rust
-    let mut expected = std::collections::BTreeMap::new();
+    let vectors: J = serde_json::from_str(VECTORS).unwrap();
+    // reuse a real candidate of the vector file as a template, replacing only the searched text
+    let template = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "query-final-sigma-3b1_2b0_3c2")
+        .unwrap()["input"]["candidates"][0]
+        .clone();
+    let options =
+        to_value(&serde_json::json!({ "ownerId": "did:key:me", "now": 1_795_651_200_000_u64 }));
+    let hits = |query: &str, text: &str| {
+        let mut cand = template.clone();
+        cand["projection"]["description"] =
+            J::String(format!("Listing text for the case: {text} here"));
+        cand["projection"]["title"] = J::String("Zzz title".into());
+        cand["projection"]["tags"] = J::Array(Vec::new());
+        let criteria = to_value(&serde_json::json!({ "query": query }));
+        let candidates = to_value(&J::Array(vec![cand]));
+        match_local_candidates_value(&criteria, &candidates, &options, &false, &TestNfc)
+            .map(|v| v.len())
+    };
+    let mut checked = 0_usize;
+    let mut failures = Vec::new();
     for pair in doc["lowercase_single"].as_array().unwrap() {
-        expected.insert(pair[0].as_u64().unwrap() as u32, cps(&pair[1]));
-    }
-    let mut mismatches = Vec::new();
-    for cp in 0..=0x10FFFFu32 {
-        let Some(c) = char::from_u32(cp) else {
+        let from = char::from_u32(pair[0].as_u64().unwrap() as u32).unwrap();
+        let to = cps(&pair[1]);
+        let upper = from.to_string();
+        // Cc/Cf and non-NFC queries are rejected before lowercasing is observable
+        if from.is_control() || TestNfc.nfc(&upper) != upper || TestNfc.nfc(&to) != to {
             continue;
-        };
-        let s = c.to_string();
-        let got = s.to_lowercase();
-        let want = expected.get(&cp).cloned().unwrap_or_else(|| s.clone());
-        if got != want {
-            mismatches.push(format!("U+{cp:04X}: js {want:?} rust {got:?}"));
         }
+        if hits(&upper, &to) != Ok(1) || hits(&to, &upper) != Ok(1) {
+            failures.push(format!(
+                "U+{:04X}: {:?}/{:?}",
+                u32::from(from),
+                hits(&upper, &to),
+                hits(&to, &upper)
+            ));
+        }
+        checked += 1;
     }
     assert!(
-        mismatches.is_empty(),
-        "{} lowercase differences, first: {:?}",
-        mismatches.len(),
-        &mismatches[..mismatches.len().min(10)]
+        failures.is_empty(),
+        "{} failures, first: {:?}",
+        failures.len(),
+        &failures[..failures.len().min(8)]
     );
-    for pair in doc["lowercase_sequences"].as_array().unwrap() {
-        let (input, want) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
-        assert_eq!(input.to_lowercase(), want, "sequence {input:?}");
-    }
+    assert!(
+        checked > 1400,
+        "only {checked} lowercase pairs were exercised"
+    );
 }
 
 #[test]
@@ -267,4 +299,54 @@ fn shipped_unicode_nfc_matches_the_javascript_runtime() {
         let want = singles.get(&cp).cloned().unwrap_or_else(|| s.clone());
         assert_eq!(UnicodeNfc.nfc(&s), want, "U+{cp:04X}");
     }
+}
+
+/// KNOWN DIVERGENCE (README, "Unicode and the `nfc` feature"): `unicode-normalization` 0.1.26 carries
+/// Unicode 18.0.0 data, the oracle (Node 22.23.5 / ICU 78.3) Unicode 17.0. Every single scalar value
+/// agrees (`shipped_unicode_nfc_matches_the_javascript_runtime`), but these 34 code points are unassigned
+/// in 17.0 (the oracle treats them as canonical-combining-class 0 starters) and are combining marks in
+/// 18.0, so sequences containing them are reordered by `UnicodeNfc` and not by the oracle. The test pins
+/// the dependency's Unicode version: upgrading it must be a conscious decision that revisits this list.
+#[cfg(feature = "nfc")]
+#[test]
+fn unicode_normalization_version_and_its_known_unicode_18_divergence_are_pinned() {
+    use classrupted_matching::local::UnicodeNfc;
+    assert_eq!(
+        unicode_normalization::UNICODE_VERSION,
+        (18, 0, 0),
+        "unicode-normalization changed its Unicode version: re-run the NFC differential against the \
+         oracle, update README and the Known Divergence"
+    );
+    let new_combining_marks: [(u32, u32); 10] = [
+        (0x5C8, 0x5C9),
+        (0x1ADE, 0x1ADF),
+        (0x1AEC, 0x1AF0),
+        (0x10ECB, 0x10ECF),
+        (0x10EF0, 0x10EF9),
+        (0x1D127, 0x1D128),
+        (0x1D250, 0x1D252),
+        (0x1D25B, 0x1D25C),
+        (0x1D25F, 0x1D25F),
+        (0x1D280, 0x1D281),
+    ];
+    let mut count = 0;
+    for (lo, hi) in new_combining_marks {
+        for cp in lo..=hi {
+            let c = char::from_u32(cp).unwrap();
+            assert_ne!(
+                unicode_normalization::char::canonical_combining_class(c),
+                0,
+                "U+{cp:04X}"
+            );
+            // a single character is unchanged by NFC in both Unicode versions
+            assert_eq!(UnicodeNfc.nfc(&c.to_string()), c.to_string(), "U+{cp:04X}");
+            count += 1;
+        }
+    }
+    assert_eq!(count, 34);
+    // oracle: `"\u{1B70}\u{1D251}\u{116E}".normalize("NFC")` is unchanged; Unicode 18 reorders the marks
+    // (U+1B70 has class 230, U+1D251 class 216).
+    let s = "\u{1B70}\u{1D251}\u{116E}";
+    assert_eq!(UnicodeNfc.nfc(s), "\u{1D251}\u{1B70}\u{116E}");
+    assert!(!UnicodeNfc.is_nfc(s));
 }

@@ -19,6 +19,35 @@ use crate::protocol::{
 use crate::util::hex_decode;
 use serde_json::{json, Map, Value};
 
+/// `Number.MAX_SAFE_INTEGER`, the largest integer a JavaScript number holds exactly.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// The integer a JSON number token denotes the way JavaScript reads it. JavaScript has one number type,
+/// so `0.0`, `-0.0`, `1e0` and `1999913600000.0` are the integers `0`, `0`, `1` and `1999913600000`;
+/// `serde_json` keeps such tokens as `f64`, so besides `as_i64` an integral `f64` of magnitude at most
+/// `2^53 - 1` is accepted. Fractional, larger and non-number values are `None`.
+pub(crate) fn json_i64(v: &Value) -> Option<i64> {
+    let Value::Number(n) = v else {
+        return None;
+    };
+    if let Some(i) = n.as_i64() {
+        return Some(i);
+    }
+    let f = n.as_f64()?;
+    (f.fract() == 0.0 && f.abs() <= MAX_SAFE_INTEGER).then_some(f as i64)
+}
+
+/// [`json_i64`] restricted to non-negative values.
+pub(crate) fn json_u64(v: &Value) -> Option<u64> {
+    let Value::Number(n) = v else {
+        return None;
+    };
+    if let Some(u) = n.as_u64() {
+        return Some(u);
+    }
+    u64::try_from(json_i64(v)?).ok()
+}
+
 /// A malformed request (missing or mistyped member).
 pub(crate) struct Bad(pub(crate) String);
 
@@ -57,14 +86,14 @@ impl<'a> In<'a> {
     }
 
     pub(crate) fn i64(&self, k: &str) -> R<i64> {
-        match self.val(k)?.as_i64() {
+        match json_i64(self.val(k)?) {
             Some(n) => Ok(n),
             None => bad(format!("input member `{k}` is not an integer")),
         }
     }
 
     pub(crate) fn u64(&self, k: &str) -> R<u64> {
-        match self.val(k)?.as_u64() {
+        match json_u64(self.val(k)?) {
             Some(n) => Ok(n),
             None => bad(format!("input member `{k}` is not an unsigned integer")),
         }
@@ -211,5 +240,120 @@ mod tests {
     fn hello_names_the_protocol() {
         let a = call("meta.hello", json!({}));
         assert_eq!(a.result().and_then(|r| r.get("protocol")), Some(&json!(1)));
+    }
+
+    /// JavaScript has one number type: `0.0`, `1e0` and `1999913600000.0` are integers there, and the
+    /// reference harness accepts them wherever it accepts `0`, `1` and `1999913600000`. serde_json keeps
+    /// such tokens as `f64`, so the integer accessors must accept an integral binary64 value of at most
+    /// `2^53 - 1` in magnitude.
+    #[test]
+    fn integer_accessors_accept_integer_valued_float_tokens() {
+        let parse = |t: &str| serde_json::from_str::<Value>(t).unwrap();
+        for (token, want) in [
+            ("0", 0_i64),
+            ("0.0", 0),
+            ("-0.0", 0),
+            ("1e0", 1),
+            ("1E2", 100),
+            ("1999913600000.0", 1_999_913_600_000),
+            ("-5.0", -5),
+            ("9007199254740991.0", 9_007_199_254_740_991),
+            ("-9007199254740991.0", -9_007_199_254_740_991),
+            ("12", 12),
+        ] {
+            let v = parse(&format!("{{\"n\": {token}}}"));
+            assert_eq!(In(&v).i64("n").ok(), Some(want), "i64 {token}");
+        }
+        for (token, want) in [
+            ("0", 0_u64),
+            ("7.0", 7),
+            ("1e3", 1000),
+            ("9007199254740991.0", 9_007_199_254_740_991),
+        ] {
+            let v = parse(&format!("{{\"n\": {token}}}"));
+            assert_eq!(In(&v).u64("n").ok(), Some(want), "u64 {token}");
+        }
+        for token in [
+            "1.5",
+            "-0.5",
+            "1e300",
+            "9007199254740992.0",
+            "-9007199254740992.0",
+            "1e16",
+            "\"5\"",
+            "null",
+            "true",
+            "[]",
+        ] {
+            let v = parse(&format!("{{\"n\": {token}}}"));
+            assert!(In(&v).i64("n").is_err(), "i64 must reject {token}");
+        }
+        for token in ["-1.0", "-1", "2.5", "1e300", "9007199254740992.0"] {
+            let v = parse(&format!("{{\"n\": {token}}}"));
+            assert!(In(&v).u64("n").is_err(), "u64 must reject {token}");
+        }
+    }
+
+    /// The spurious `ADAPTER_BAD_REQUEST` of the review: a request that spells its integers as floats
+    /// (`now: 1999913600000.0`, `lmax: 5.0`, `distanceBucket: 0.0`) is the same request.
+    #[test]
+    fn integer_valued_float_tokens_are_not_a_bad_request_in_matching_operations() {
+        let edge = |from: &str, to: &str, bucket: &str, created: &str| {
+            serde_json::from_str::<Value>(&format!(
+                "{{\"giverId\":\"{from}\",\"receiverId\":\"{to}\",\"inventoryItemId\":\"item:{from}\",\"listingCid\":\"listing:{from}\",\"wantCid\":\"want:{to}\",\"valueMinor\":\"100\",\"currency\":\"CAD\",\"distanceBucket\":{bucket},\"wantCreatedAt\":{created}}}"
+            ))
+            .unwrap()
+        };
+        let request = |bucket: &str, created: &str, now: &str, lmax: &str| {
+            let text = format!(
+                "{{\"now\":{now},\"edges\":[{},{}],\"options\":{{\"lmax\":{lmax}}},\"clock\":{{\"kind\":\"zero\"}}}}",
+                edge("a", "b", bucket, created),
+                edge("b", "a", bucket, created)
+            );
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let ints = call(
+            "cycles.discover",
+            request("0", "1999913600000", "2000000000000", "5"),
+        );
+        let floats = call(
+            "cycles.discover",
+            request("0.0", "1999913600000.0", "2000000000000.0", "5.0"),
+        );
+        assert_eq!(ints.code(), None, "{ints:?}");
+        assert_eq!(floats.code(), None, "spurious bad request: {floats:?}");
+        let exp = |a: &Answer| {
+            a.result().cloned().map(|mut r| {
+                if let Some(stats) = r.get_mut("stats").and_then(Value::as_object_mut) {
+                    stats.remove("durationMs");
+                }
+                r
+            })
+        };
+        assert_eq!(exp(&ints), exp(&floats));
+        // a genuinely fractional or out-of-range value is still a bad request
+        for (bucket, created, now, lmax) in [
+            ("0.5", "1999913600000", "2000000000000", "5"),
+            ("0", "1999913600000.5", "2000000000000", "5"),
+            ("0", "1999913600000", "2000000000000.5", "5"),
+            ("0", "1999913600000", "9007199254740992.0", "5"),
+            ("0", "1999913600000", "2000000000000", "5.5"),
+        ] {
+            let a = call("cycles.discover", request(bucket, created, now, lmax));
+            assert_eq!(
+                a.code(),
+                Some(ERR_BAD_REQUEST),
+                "{bucket} {created} {now} {lmax}: {a:?}"
+            );
+        }
+        // canonical_ring and cycle_key read the same members
+        let legs = format!(
+            "{},{}",
+            edge("a", "b", "0.0", "1999913600000.0"),
+            edge("b", "a", "0.0", "1999913600000.0")
+        );
+        let ring = serde_json::from_str::<Value>(&format!("{{\"legs\":[{legs}]}}")).unwrap();
+        assert_eq!(call("cycles.canonical_ring", ring.clone()).code(), None);
+        assert_eq!(call("cycles.cycle_key", ring).code(), None);
     }
 }

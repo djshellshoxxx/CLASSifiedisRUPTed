@@ -19,13 +19,27 @@ use classrupted_types::Limits;
 /// Everything else (the VS01..VS12 order, the error codes, the limits, strict Ed25519) is identical
 /// in both profiles. An envelope accepted by `Portable` is accepted by `Compat`; the converse does
 /// not hold. Producers that interoperate with other implementations should sign under `Portable`.
+///
+/// # Which profile to choose
+///
+/// **New integrators SHOULD choose [`Profile::Portable`]** and set it explicitly on every
+/// [`VerifyOptions`] and [`SignOptions`]. `Compat` is the *default* only because the first
+/// consumer of this crate is the legacy TypeScript application, whose verifier it must agree with
+/// byte for byte (KD-01, OD-10); it exists for that parity and for nothing else. In particular
+/// `Compat` accepts a leading UTF-8 byte-order mark in front of an envelope
+/// (CRP-SER-002 says a verifier MUST reject it): two different byte strings (with and without the
+/// BOM) then verify to the same `cid`, which matters to any system that hashes, stores or
+/// de-duplicates the *received bytes*. `Portable` rejects it with reason `bom`. A deployment that
+/// has to read envelopes written by the TS application chooses `Compat` on its own initiative and
+/// should de-duplicate by `cid`, never by raw bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Profile {
-    /// TS-compatible behaviour (default).
+    /// TS-compatible behaviour (the default, for parity with the legacy TypeScript application;
+    /// new integrators SHOULD use [`Profile::Portable`] instead). Accepts a leading UTF-8 BOM.
     #[default]
     Compat,
-    /// Spec-strict behaviour.
+    /// Spec-strict behaviour. Recommended for every new integration.
     Portable,
 }
 
@@ -85,7 +99,8 @@ pub struct VerifyOptions {
     /// Size, depth and `ext` limits; defaults to [`Limits::PROTOCOL_DEFAULT`]. Do not raise them
     /// for envelopes from untrusted peers (CRP-LIM-008).
     pub limits: Limits,
-    /// Policy switch; defaults to [`Profile::Compat`].
+    /// Policy switch; defaults to [`Profile::Compat`] (legacy-TS parity); new integrators SHOULD
+    /// set [`Profile::Portable`].
     pub profile: Profile,
     /// Injected clock, milliseconds since the Unix epoch.
     pub now_ms: i64,
@@ -146,7 +161,8 @@ impl VerifyOptions {
 pub struct SignOptions {
     /// Size, depth and `ext` limits.
     pub limits: Limits,
-    /// Policy switch; defaults to [`Profile::Compat`].
+    /// Policy switch; defaults to [`Profile::Compat`] (legacy-TS parity); new integrators SHOULD
+    /// set [`Profile::Portable`].
     pub profile: Profile,
 }
 

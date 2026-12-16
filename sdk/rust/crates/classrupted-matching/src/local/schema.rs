@@ -487,7 +487,10 @@ pub(crate) struct ParsedOptions {
 /// Host-supplied options of one matching call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalMatchOptions<'a> {
-    /// The caller's own principal (`did:key:`, 9..=128 UTF-16 units); its own listings are skipped.
+    /// The caller's own principal: `did:key:` plus at least one character, 9..=128 Unicode **code
+    /// points** (zod 4's `string().min(9).max(128)` counts UTF-16 units but switches to code points at
+    /// the bounds, so an owner of 128 astral characters is accepted; pinned by the vector grid). Its
+    /// own listings are skipped.
     pub owner_id: &'a str,
     /// Current time, milliseconds since the epoch, `0..=8.64e15`.
     pub now: i64,

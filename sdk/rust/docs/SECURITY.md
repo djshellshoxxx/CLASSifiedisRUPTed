@@ -1,8 +1,10 @@
 # ClassRupted Rust SDK: cryptography and parsing security notes
 
-Scope: `classrupted-types`, `classrupted-codec`, `classrupted-crypto`. Higher crates (`core`,
-`matching`, `sdk`) add protocol logic on top; this file covers only what these three guarantee, how
-they were checked against the TypeScript implementation, and what they do **not** guarantee.
+Scope: `classrupted-types`, `classrupted-codec`, `classrupted-crypto`, plus the integrator
+obligations of `classrupted-core` (envelope and request signatures; see
+[Integrator obligations](#integrator-obligations)). Higher crates (`matching`, `sdk`) add logic on
+top; this file covers what these crates guarantee, how they were checked against the TypeScript
+implementation, and what they do **not** guarantee.
 
 Oracle rule: the TypeScript code (`packages/security/src/cryptography/primitives.ts`,
 `packages/federation/src/protocol/signatures/envelope.ts`, `packages/kernel/src/errors/codes.ts`)
@@ -160,7 +162,11 @@ verification does that.
   array dump appears in `{:?}` / `{:#?}`.
 * `SecretSeed::generate(&mut impl Rng)` calls `fill_bytes` once, wipes its local copy, and on
   error returns the error with the half-filled seed already dropped (zeroized). It never retries
-  and never falls back to another entropy source.
+  and never falls back to another entropy source. **The caller must pass a CSPRNG** (CRP-SEC-051):
+  a counter, a fixed buffer or a seeded test double gives a predictable private key. The one
+  defect it can detect, an **all-zero draw** (2^-256 from a real CSPRNG, the symptom of a stubbed
+  or uninitialised generator), is refused with `CryptoError::Rng` (checked over every byte without
+  an early exit; `from_bytes`/`from_slice` take caller-chosen bytes and are not affected).
 * No `unsafe` anywhere (`#![forbid(unsafe_code)]` plus workspace lint). No `unwrap`, `expect`,
   `panic!` or slice indexing in library code (clippy `deny`); parsers are fuzz-shaped
   (`proptest` "never panics" properties over arbitrary bytes).
@@ -191,7 +197,17 @@ verification does that.
   `SecretSeed::from_bytes`), moves, stack spills, swap, core dumps and hibernation images are out of
   scope.
 * **Entropy quality** is the caller's: the library cannot tell a CSPRNG from a counter (tests use a
-  counter RNG on purpose).
+  counter RNG on purpose); it only refuses an all-zero seed draw.
+* **Hand-built `Value`s are not bounded.** The parser never nests deeper than its `max_depth`
+  (at most 256), but a `Value` you assemble yourself can be nested a million levels deep, and
+  cloning, comparing (`==`), `Debug`-printing or dropping such a value recurses once per level and
+  aborts the process on a stack overflow. This crate cannot fix that for a value that already
+  exists (a custom `Drop` would forbid moving fields out of the enum). What it does: every public
+  entry that accepts a caller-built value (`canonicalize*`, `verify_envelope`, `sign_envelope`,
+  `Envelope::to_canonical_json`, `cid_of`, `signing_bytes`) refuses nesting beyond 256 with the
+  ordinary depth error **before** it clones or recurses (`Value::check_nesting`, iterative, 256
+  frames of memory). Build values from untrusted data only through the parser, or call
+  `check_nesting` as you build.
 * **A `did:key` has no checksum.** A single changed character usually decodes to a different valid
   key; the did-key vectors contain many such accepted mutations. A DID is an identifier, never an
   integrity proof.
@@ -208,18 +224,70 @@ verification does that.
 
 | Topic | TS | Rust | Why |
 |---|---|---|---|
-| UTF-8 BOM | the envelope byte parser (`TextDecoder`, `fatal`) silently strips one leading BOM; `parseStrictJson` on a string rejects U+FEFF | `parse_strict_bytes` rejects a BOM by default (`BomPolicy::Reject`); `BomPolicy::Strip` reproduces the TS envelope path | a stripped BOM means two different byte strings carry the same envelope; rejecting is safer, parity is one option away |
-| Nesting depth | no hard cap beyond the caller's `maxDepth` | `ABSOLUTE_MAX_DEPTH = 256`; larger `max_depth` is `InvalidOption`. The parser is iterative (1,000,000 `[` returns `DepthExceeded` without stack growth) | defends embedders that pass a huge limit |
-| Raw size unit | JS `string.length` (UTF-16 code units) | same, measured in UTF-16 units | parity |
+| UTF-8 BOM | the envelope byte parser (`TextDecoder`, `fatal`) silently strips one leading BOM; `parseStrictJson` on a string rejects U+FEFF | `parse_strict_bytes` rejects a BOM by default (`BomPolicy::Reject`); `BomPolicy::Strip` reproduces the TS envelope path. **`classrupted-core` defaults to `Profile::Compat`, which strips** (KD-01, OD-10); `Profile::Portable` rejects (reason `bom`) | a stripped BOM means two different byte strings carry the same envelope; rejecting is safer, parity is one option away. New integrators choose `Portable` |
+| Nesting depth | no hard cap beyond the caller's `maxDepth` | `ABSOLUTE_MAX_DEPTH = 256`; larger `max_depth` is `InvalidOption`. The parser is iterative (1,000,000 `[` returns `DepthExceeded` without stack growth). Hand-built values over 256 deep are refused before any clone (`Value::check_nesting`) | defends embedders that pass a huge limit, and hostile hand-built values. Tiny reason-slug difference: a hand-built value deeper than 256 that also holds an earlier non-finite number reports `depth_exceeded`, not `number_non_finite` (same wire code) |
+| Raw size unit | string input: JS `string.length` (UTF-16 code units). Byte input (`parseStrictRaw`): `bytes.length > 4 * 262144` is rejected **before** UTF-8 decoding (the later UTF-16 check is implied) | string entry points (`parse_strict`, `verify_envelope_text`): UTF-16 units, parity. **Byte entry points (`parse_strict_bytes`, `verify_envelope_bytes`, `Envelope::parse_bytes`): bytes, BOM included, checked before decoding or any scan**, so an oversize invalid-UTF-8 input is `raw_too_large`, not `invalid_utf8` | CRP-SER-003, CRP-LIM-001, KD-04. A byte input that is within the limit in UTF-16 units but over it in bytes (3-byte characters, padding) was accepted by an earlier revision of this crate and is now `raw_too_large`, as in TS. Pinned by crate tests (`strict_json.rs`, `hardening.rs`). A one-off Node differential of 4,003 generated boundary cases against the TS byte path agreed; its script is not committed, because the vector schema carries text, not bytes, for valid UTF-8 (so the two `maxRaw-utf16-units-*` string vectors are run through the text entry point in `differential.rs`) |
+| `sign_request` size | no bound on the `Signature-Input` it emits; its own verifier refuses > 4096 UTF-16 units | same (parity; documented on `sign_request`, pinned by `tests/hardening.rs`) | a `keyid` + `nonce` over ~3.9 KiB yields a request no verifier accepts; keep both short (`generate_nonce` gives 22 characters) |
+| `Signature-Input` component list | `"(" *SP [ item *( 1*SP item ) *SP ] ")"` (RFC 8941 inner list): several spaces, a space after `(` or before `)` are accepted | same (pinned both ways by `tests/hardening.rs`) | CRP-SIG-046 says "single spaces"; the code follows RFC 9421/8941 and the spec text is to be relaxed. The list is signed verbatim, so the spacing cannot be altered in transit |
+| `SecretSeed::generate` all-zero draw | n/a (no TS equivalent) | `CryptoError::Rng` | a zero seed is a public key; cheap to refuse, consistent with CRP-SEC-051 |
+
+<a id="integrator-obligations"></a>
+## Integrator obligations
+
+The library fails closed on everything it can see. These are the things it cannot see, which are
+therefore yours. Each is also in the rustdoc of the item concerned.
+
+1. **Choose `Profile::Portable`.** `Profile::Compat` is the default because the first consumer is
+   the legacy TypeScript application and the Rust verifier must agree with it byte for byte. It
+   accepts a leading UTF-8 byte-order mark (KD-01, OD-10; CRP-SER-002 says a verifier MUST reject
+   one): the same envelope then arrives as two different byte strings with one `cid`, which breaks
+   any system that hashes, stores or de-duplicates the *received bytes* instead of the `cid`.
+   `Portable` rejects it (reason `bom`) and also applies the stricter `createdAt` and `seq` rules
+   (KD-07, KD-08) and the signer-key check at signing (KD-10). Set it explicitly on every
+   `VerifyOptions` and `SignOptions`. Choose `Compat` on purpose, for TS parity only, and
+   de-duplicate by `cid`.
+2. **Only ever tighten `Limits`.** The fields of `Limits` are public and nothing stops you from
+   raising them. Do not: CRP-LIM-008 forbids a verifier from raising them for envelopes from
+   untrusted peers, and each one multiplies what a hostile envelope can cost (raw and canonical
+   size: parse, canonicalization, hashing; depth: stack). The protocol defaults are the ceiling.
+   This is advisory and not enforced in code (the TS implementation does not enforce it either).
+3. **Pass your own canonical destination as `Request::target_uri` when verifying.** `@target-uri`
+   is what stops a request signed for relay A from verifying at relay B (CRP-SIG-043). The binding
+   exists only if the verifier supplies the URI from its own configuration. Never rebuild it from
+   the `Host` header, `X-Forwarded-Host`/`Forwarded`, an absolute-form request line or the scheme
+   a proxy reports: the sender chooses all of them, and a verifier that trusts them verifies a
+   request signed for any other relay.
+4. **Key your `NonceStore` on the pair, not on a concatenation.** `keyid` and `nonce` are
+   attacker-chosen text; they are only required to be non-empty and within the header size, so
+   control characters and every separator character can occur in either. Use a tuple or a
+   length-prefixed encoding. `("a", "b:c")` and `("a:b", "c")` collide under `"{keyid}:{nonce}"`,
+   which lets one signer's nonce suppress another signer's request. Make check-and-insert atomic,
+   bound the store and fail closed when it is full (CRP-SIG-062). A restart empties an in-memory
+   store: requests captured in the last 300 s are replayable afterwards (CRP-SEC-031).
+5. **Supply a CSPRNG** to `SecretSeed::generate` and `generate_nonce` (CRP-SEC-051). The library
+   cannot tell. It refuses only an all-zero seed draw.
+6. **Never build deep `Value`s by hand without bounding them.** See the first bullet of
+   "What is NOT guaranteed" for what the library does and does not do about hand-built nesting.
+   Dropping, cloning, comparing or printing a value nested hundreds of thousands of levels deep
+   aborts the process; no entry point of this crate can prevent that for a value that already
+   exists.
+7. **Keep `keyid` and `nonce` short when signing requests.** `sign_request` does not bound the
+   `Signature-Input` header (parity with TS) and `verify_request` refuses more than 4096 UTF-16
+   units, so a ~4 KB `nonce` produces a request that signs and then fails everywhere, including
+   at the signer's own verifier.
+8. **A valid signature is not authorization** (CRP-ENV-043). `VerifiedEnvelope::not_checked()`
+   lists what was not looked at: chain position, de-duplication and replay of envelopes,
+   delegation of `ext.signerKey`, revocation. Do not show a verified envelope as "authentic" or
+   "approved" without the record layer having established it.
 
 ## Reproduce
 
 ```sh
 cd sdk/rust
 export CARGO_TARGET_DIR=/home/user/cr-target
-cargo test -p classrupted-types -p classrupted-codec -p classrupted-crypto --all-features
-cargo clippy -p classrupted-types -p classrupted-codec -p classrupted-crypto --all-targets --all-features -- -D warnings
-cargo build --target thumbv7em-none-eabi --no-default-features -p classrupted-types -p classrupted-codec -p classrupted-crypto
+cargo test -p classrupted-types -p classrupted-codec -p classrupted-crypto -p classrupted-core --all-features
+cargo clippy -p classrupted-types -p classrupted-codec -p classrupted-crypto -p classrupted-core --all-targets --all-features -- -D warnings
+cargo build --target thumbv7em-none-eabi --no-default-features -p classrupted-types -p classrupted-codec -p classrupted-crypto -p classrupted-core
 cargo build --target wasm32-unknown-unknown -p classrupted-codec -p classrupted-crypto --features ed25519
 
 # regenerate vectors (deterministic; output must be byte-identical)

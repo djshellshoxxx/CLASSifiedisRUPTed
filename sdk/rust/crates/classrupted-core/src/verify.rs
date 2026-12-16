@@ -129,6 +129,9 @@ pub fn verify_envelope<V: Verifier + ?Sized>(
     verifier: &V,
 ) -> Result<VerifiedEnvelope, EnvelopeError> {
     let obj = envelope.as_object();
+    // A caller-built object has no parser bound: refuse hostile nesting before it is cloned.
+    obj.check_nesting()
+        .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs01))?;
     canonicalize(&Value::Object(obj.clone()), &canon_options(&options.limits))
         .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs01))?;
     validate_ext(obj.get("ext"), &options.understood_ext, &options.limits)

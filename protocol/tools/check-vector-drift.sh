@@ -7,7 +7,8 @@
 #
 # 1. The four goldens mirrored from the application must equal tests/fixtures/federation/* byte for byte
 #    (override the application fixture directory with CR_APP_FIXTURES).
-# 2. node protocol/tools/gen-manifest.mjs --check (hashes, sizes, case counts, spec refs).
+# 2. node protocol/tools/gen-manifest.mjs --check (hashes, sizes, case counts, spec refs), and
+#    node protocol/tools/gen-rust-unicode-tables.mjs --check (committed Rust tables == vector file).
 # 3. --regen: every generator under protocol/tools/vectorgen/** and protocol/test-vectors/crypto/gen/
 #    must reproduce its committed vector file byte for byte.
 set -euo pipefail
@@ -56,6 +57,13 @@ else
   bad "manifest: $(printf '%s' "$out" | tr '\n' ' ')"
 fi
 
+# 2b. the committed Rust Unicode tables must be what the generator makes from unicode-text.json
+if out="$(node "$root/protocol/tools/gen-rust-unicode-tables.mjs" --check 2>&1)"; then
+  ok "$out"
+else
+  bad "rust unicode tables: $(printf '%s' "$out" | tr '\n' ' ')"
+fi
+
 # 3. generators
 if ((regen)); then
   export TZ=UTC
@@ -70,18 +78,8 @@ if ((regen)); then
       gen-created-at-differential.mjs | gen-envelope-differential.mjs | gen-envelope-sign-differential.mjs | gen-rfc9421-differential.mjs)
         cmd=(node "$gen" --check) ;;
       gen-local-matcher-vectors.mjs) cmd=(node "$gen" --check "$vectors/blindmatch/local-matcher.json") ;;
-      # `source.gitCommit` of unicode-text.json is the last commit that touched the generator
-      # ("uncommitted" when the file was produced); the tables are what must not drift.
-      gen-unicode-vectors.mjs)
-        cmd=(node -e '
-          const fs = require("fs");
-          const [gen, file] = process.argv.slice(1);
-          const out = process.argv[3] + ".gen";
-          require("child_process").execFileSync("node", [gen, "--out", out]);
-          const norm = (f) => { const d = JSON.parse(fs.readFileSync(f, "utf8")); delete d.source.gitCommit; return JSON.stringify(d); };
-          if (norm(out) !== norm(file)) { console.error("tables differ (gitCommit ignored)"); process.exit(1); }
-          console.log("identical (source.gitCommit ignored)");
-        ' "$gen" "$vectors/blindmatch/unicode-text.json" "$tmp/unicode") ;;
+      # `source.gitCommit` is provenance only; --check ignores it, the tables are what must not drift.
+      gen-unicode-vectors.mjs) cmd=(node "$gen" --check "$vectors/blindmatch/unicode-text.json") ;;
       gen-cycle-vectors.mjs) cmd=(node "$gen" --check "$vectors/matching/cycle-discovery.json") ;;
       # crypto generators only write to stdout: compare with the committed file
       gen-codec-differential.mjs) target=crypto/codec-differential.json ;;

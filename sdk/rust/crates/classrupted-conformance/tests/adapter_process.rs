@@ -341,7 +341,7 @@ fn python_reference_adapter_conforms_for_the_matching_suites() {
         totals,
         vec![
             ("mutiny-cycle-discovery".to_owned(), 804, 804),
-            ("blindmatch-local-matcher".to_owned(), 567, 567)
+            ("blindmatch-local-matcher".to_owned(), 577, 577)
         ]
     );
 }

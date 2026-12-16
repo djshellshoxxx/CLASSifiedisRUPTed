@@ -85,6 +85,8 @@ pub fn discover_cycles_with(
     hasher: &dyn Hasher,
     ranking: &dyn RankingPolicy,
 ) -> Result<MatchResult, MatchError> {
+    // Limits can only be tightened: clamp to the protocol ceilings before anything uses them.
+    let limits = &limits.clamped();
     let resolved = options.resolve(limits)?;
     let graph = Graph::build(edges, &resolved, limits)?;
     let input_hash = input_digest(hasher, &graph.edges, &resolved)?;

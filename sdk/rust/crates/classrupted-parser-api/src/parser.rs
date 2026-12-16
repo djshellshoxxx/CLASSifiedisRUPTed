@@ -59,10 +59,12 @@ impl<'a> ParseRequest<'a> {
 
 /// What a parser returns: a kind label and UTF-8 JSON text.
 ///
-/// **Untrusted** (CRP-IP-004): this crate checks only the output size, the label syntax and that
-/// the text is valid UTF-8. The SDK re-validates the text with the strict codec and the protocol
-/// limits before it signs, hashes, stores or transmits anything derived from it; a parser's claim
-/// that the output is valid has no effect.
+/// **Untrusted** (CRP-IP-004): [`run_parser`] checks the output size, the label syntax, that the text
+/// is valid UTF-8 and, with [`UntrustedDocument::check_json_bounds`], the nesting depth and node count.
+/// None of that is JSON validation. The host MUST still re-validate the text with the strict codec
+/// (`classrupted_codec::parse_strict_bytes`, which this crate cannot depend on) and the protocol limits
+/// before it signs, hashes, stores or transmits anything derived from it; a parser's claim that the
+/// output is valid has no effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UntrustedDocument {
     kind: String,
@@ -87,6 +89,35 @@ impl UntrustedDocument {
     /// The JSON text, not yet validated.
     pub fn json(&self) -> &[u8] {
         &self.json
+    }
+
+    /// Checks the nesting depth and the node count of the JSON text against `limits.max_depth` and
+    /// `limits.max_nodes` without trusting the parser to have done so ([`run_parser`] calls this on every
+    /// result, after the size check).
+    ///
+    /// This is a **bound check, not a JSON validator**: one pass over the bytes, no allocation, no
+    /// recursion (so a 100 000-level document cannot exhaust the stack or the heap), and no judgement on
+    /// whether the text is well-formed. Strict validation (grammar, duplicate names, number rules,
+    /// canonical limits) is the host's job with `classrupted_codec::parse_strict_bytes`.
+    ///
+    /// * **Depth** is the number of containers open at the same time (`[` and `{`); a container opened at
+    ///   depth `d` is rejected when `d > max_depth`, the same rule as `ParseContext::check_depth` and the
+    ///   strict codec. A scalar document has depth 0. Closers never take the depth below 0.
+    /// * **Nodes** are JSON values: every container, every string that is not an object member name,
+    ///   and every bare scalar token (number, `true`, `false`, `null`). A string followed by `:` (after
+    ///   optional whitespace) is a member name and is not counted. A document is rejected when the count
+    ///   exceeds `max_nodes`.
+    /// * Brackets, quotes and colons inside string literals are text; a backslash escapes the next byte,
+    ///   so `\"` does not end a string. An unterminated string runs to the end of the input.
+    /// * An empty or whitespace-only document passes.
+    ///
+    /// The checks run in document order and the first violation is returned; at a container opener the
+    /// depth is checked before the node count.
+    ///
+    /// # Errors
+    /// [`ParseError::DepthExceeded`] or [`ParseError::NodeLimitExceeded`].
+    pub fn check_json_bounds(&self, limits: &ParseLimits) -> Result<(), ParseError> {
+        scan_json_bounds(&self.json, limits.max_depth, limits.max_nodes)
     }
 
     /// Splits into `(kind, json)`.
@@ -203,13 +234,104 @@ fn is_version(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// JSON structural whitespace.
+const fn is_json_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+/// Bytes that end a bare scalar token (number, `true`, `false`, `null`, or garbage).
+const fn ends_bare_token(b: u8) -> bool {
+    is_json_space(b) || matches!(b, b',' | b':' | b'[' | b']' | b'{' | b'}' | b'"')
+}
+
+/// The scan behind [`UntrustedDocument::check_json_bounds`]: iterative, allocation-free, linear.
+fn scan_json_bounds(bytes: &[u8], max_depth: usize, max_nodes: usize) -> Result<(), ParseError> {
+    let mut depth = 0_usize;
+    let mut nodes = 0_usize;
+    let mut i = 0_usize;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'{' | b'[' => {
+                depth = depth.saturating_add(1);
+                if depth > max_depth {
+                    return Err(ParseError::DepthExceeded);
+                }
+                nodes = nodes.saturating_add(1);
+                if nodes > max_nodes {
+                    return Err(ParseError::NodeLimitExceeded);
+                }
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'"' => {
+                // one string literal: a backslash escapes the next byte; unterminated runs to the end
+                let mut j = i + 1;
+                while let Some(&c) = bytes.get(j) {
+                    j += if c == b'\\' { 2 } else { 1 };
+                    if c == b'"' {
+                        break;
+                    }
+                }
+                let j = j.min(bytes.len());
+                // a string followed by `:` is an object member name, not a value
+                let mut k = j;
+                while bytes.get(k).copied().is_some_and(is_json_space) {
+                    k += 1;
+                }
+                if bytes.get(k) != Some(&b':') {
+                    nodes = nodes.saturating_add(1);
+                    if nodes > max_nodes {
+                        return Err(ParseError::NodeLimitExceeded);
+                    }
+                }
+                i = j;
+            }
+            b',' | b':' => i += 1,
+            _ if is_json_space(b) => i += 1,
+            _ => {
+                // a bare scalar token
+                nodes = nodes.saturating_add(1);
+                if nodes > max_nodes {
+                    return Err(ParseError::NodeLimitExceeded);
+                }
+                while bytes.get(i).copied().is_some_and(|c| !ends_bare_token(c)) {
+                    i += 1;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs `parser` under the host's enforcement. This is the only way to obtain a [`ParseOutcome`]:
 /// provenance is created here, never by the parser.
 ///
-/// Order of checks: parser identity; media type; input length (`min(limits, capabilities)`); input
-/// digest (computed **before** the parser runs); the parser; output kind label, UTF-8 and size
-/// (`limits.max_output_bytes`); finally the time budget once more, so a parser that overran its
-/// budget without charging it still yields [`ParseError::TimeBudgetExceeded`] and no result.
+/// Order of checks: parser identity (`id()` and `version()` are each read **once**, and the validated
+/// copies are what [`Provenance`] publishes, so a stateful parser cannot present one identity to the
+/// validation and another to the provenance); media type; input length (`min(limits, capabilities)`);
+/// input digest (computed **before** the parser runs); the parser; output kind label, UTF-8 and size
+/// (`limits.max_output_bytes`); output nesting depth and node count
+/// ([`UntrustedDocument::check_json_bounds`], `limits.max_depth` / `limits.max_nodes`); finally the
+/// time budget once more, so a parser that overran its budget without charging it still yields
+/// [`ParseError::TimeBudgetExceeded`] and no result.
+///
+/// # What is enforced by the host and what is cooperative
+///
+/// * **Enforced here, whatever the parser does:** input size, output size, label, UTF-8, depth and
+///   node count of the returned document, the final time check.
+/// * **Cooperative:** `max_steps` and `time_budget_ms` are checked only when the parser calls
+///   [`ParseContext::charge`] / [`ParseContext::check_time`] (and once more after it returns). A safe
+///   synchronous function cannot be preempted: a parser that never charges and never returns, or that
+///   burns CPU without charging, is detected (time budget, with an injected clock that advances) only
+///   after it returns, if at all. Hosts that run parsers they do not trust MUST put them behind a
+///   process, thread or WebAssembly boundary with its own resource and wall-clock limits
+///   (CRP-IP-007, CRP-IP-012). Likewise the depth and node limits bound what the parser may *return*,
+///   not the memory it uses while working.
+/// * **Not done here:** JSON validation. The host re-parses the document with the strict codec
+///   (CRP-IP-004) before using it.
 ///
 /// `digest` is injected because this crate depends only on `classrupted-types`: hosts pass
 /// `classrupted_crypto::sha256`. It MUST be SHA-256; the crate cannot check that.
@@ -227,7 +349,30 @@ where
     P: Parser + ?Sized,
     D: Fn(&[u8]) -> [u8; SHA256_LEN],
 {
-    if !is_parser_id(parser.id()) || !is_version(parser.version()) {
+    run_checked(parser, None, request, limits, clock, digest)
+}
+
+/// [`run_parser`] that additionally requires the parser's (single) `id()` read to equal `expected_id`:
+/// used by the registry so the id it dispatched on is the id that ends up in the provenance.
+pub(crate) fn run_checked<P, D>(
+    parser: &P,
+    expected_id: Option<&str>,
+    request: &ParseRequest<'_>,
+    limits: &ParseLimits,
+    clock: &mut dyn ParseClock,
+    digest: &D,
+) -> Result<ParseOutcome, ParseError>
+where
+    P: Parser + ?Sized,
+    D: Fn(&[u8]) -> [u8; SHA256_LEN],
+{
+    // One read of each, owned: validation, dispatch comparison and provenance all see the same values.
+    let parser_id = String::from(parser.id());
+    let parser_version = String::from(parser.version());
+    if !is_parser_id(&parser_id)
+        || !is_version(&parser_version)
+        || expected_id.is_some_and(|expected| expected != parser_id)
+    {
         return Err(ParseError::InvalidParserIdentity);
     }
     let capabilities = parser.capabilities();
@@ -255,13 +400,14 @@ where
     if document.json().len() > limits.max_output_bytes {
         return Err(ParseError::OutputTooLarge);
     }
+    document.check_json_bounds(limits)?;
     ctx.check_time()?;
 
     Ok(ParseOutcome {
         document,
         provenance: Provenance {
-            parser_id: String::from(parser.id()),
-            parser_version: String::from(parser.version()),
+            parser_id,
+            parser_version,
             input_sha256,
             input_len: request.bytes.len(),
         },

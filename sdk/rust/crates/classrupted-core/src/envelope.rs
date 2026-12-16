@@ -88,6 +88,10 @@ impl Envelope {
     /// VS01: raw size, UTF-8, strict JSON (no duplicate keys, depth, canonical size); a leading
     /// byte-order mark is stripped under [`crate::Profile::Compat`] and rejected under
     /// [`crate::Profile::Portable`]. VS02: the top-level value is an object. VS03: `ext` is valid.
+    ///
+    /// The raw limit (`Limits::max_raw_bytes`) is measured in **bytes** (a BOM counts) and checked
+    /// first, before the input is decoded or scanned (CRP-SER-003): an oversize input is
+    /// `raw_too_large` even if it is also not UTF-8.
     pub fn parse_bytes(bytes: &[u8], options: &VerifyOptions) -> Result<Self, EnvelopeError> {
         let value = parse_strict_bytes(bytes, &parse_options(options))
             .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs01))?;
@@ -96,6 +100,9 @@ impl Envelope {
 
     /// Like [`Envelope::parse_bytes`] for text that is already valid UTF-8. A U+FEFF at the start
     /// of `text` is not a byte-order mark here; it is an unexpected token under both profiles.
+    /// The raw limit counts UTF-16 code units here (the TypeScript string semantics, KD-04), so
+    /// text with many multi-byte characters can pass this entry point and fail
+    /// [`Envelope::parse_bytes`] on the same data.
     pub fn parse_text(text: &str, options: &VerifyOptions) -> Result<Self, EnvelopeError> {
         let value = parse_strict(text, &parse_options(options))
             .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs01))?;
@@ -119,7 +126,14 @@ impl Envelope {
     ///
     /// This is the form to put on the wire: member order and whitespace are fixed, so equal
     /// envelopes serialize to equal bytes.
+    ///
+    /// An envelope assembled by hand is not bounded by the parser: its nesting is checked
+    /// (iteratively, before anything is cloned) and anything deeper than the codec's hard bound
+    /// fails with `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` / `depth_exceeded` like parsed input.
     pub fn to_canonical_json(&self, limits: &Limits) -> Result<String, EnvelopeError> {
+        self.obj
+            .check_nesting()
+            .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs01))?;
         canonicalize(&Value::Object(self.obj.clone()), &canon_options(limits))
             .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs01))
     }
@@ -150,7 +164,12 @@ fn without(obj: &Object, excluded: &[&str]) -> Value {
 }
 
 /// `JCS(E without cid and sig)`, bounded by `limits`.
+///
+/// `obj` may be caller-built (`cid_of`): its nesting is bounded iteratively *before* `without`
+/// clones it, so a hostile depth cannot overflow the stack.
 pub(crate) fn unsigned_bytes(obj: &Object, limits: &Limits) -> Result<Vec<u8>, EnvelopeError> {
+    obj.check_nesting()
+        .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs10))?;
     canonicalize_bytes(&without(obj, &["cid", "sig"]), &canon_options(limits))
         .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs10))
 }
@@ -171,6 +190,8 @@ pub(crate) fn signing_bytes_of_object(
     obj: &Object,
     limits: &Limits,
 ) -> Result<Vec<u8>, EnvelopeError> {
+    obj.check_nesting()
+        .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs11))?;
     canonicalize_bytes(&without(obj, &["sig"]), &canon_options(limits))
         .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs11))
 }

@@ -1,11 +1,30 @@
 //! The library's own JSON value model (no serde).
 
 use crate::error::CodecError;
+use crate::ABSOLUTE_MAX_DEPTH;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// A JSON value. Numbers are IEEE-754 doubles, exactly as in JavaScript.
+///
+/// # Nesting of hand-built values
+///
+/// The parser ([`crate::parse_strict`]) never produces nesting deeper than its `max_depth`
+/// (at most [`ABSOLUTE_MAX_DEPTH`]). A `Value` you assemble yourself has no such bound, and the
+/// derived [`Clone`], [`PartialEq`], [`Debug`](core::fmt::Debug) and, above all, the compiler
+/// generated `Drop` of this type recurse once per nesting level, so a value nested hundreds of
+/// thousands of levels deep overflows the stack and **aborts the process** when it is cloned,
+/// compared, printed or dropped. This crate cannot prevent that for a value that already exists
+/// (implementing `Drop` would forbid moving fields out of the enum).
+///
+/// What this crate does guarantee: [`crate::canonicalize`] checks `max_depth` (at most
+/// [`ABSOLUTE_MAX_DEPTH`]) before it descends, so it never recurses deeper than that; and every
+/// function of `classrupted-core` that accepts a caller-built value (`verify_envelope`,
+/// `sign_envelope`, `Envelope::to_canonical_json`, `cid_of`, `signing_bytes`) first walks it
+/// iteratively ([`Value::check_nesting`]) and fails closed with [`CodecError::DepthExceeded`]
+/// before it clones or recurses. So: build values from untrusted data only through the parser, or
+/// call [`Value::check_nesting`] while you build, and never construct nesting you did not bound.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     /// `null`
@@ -74,6 +93,71 @@ impl Value {
         let n = self.as_f64()?;
         f64_as_integer(n)
     }
+
+    /// Checks, **without recursion**, that no container is nested deeper than
+    /// [`ABSOLUTE_MAX_DEPTH`] (the root container is at depth 1; scalars have no depth).
+    ///
+    /// This is the guard that makes the later, recursive steps (cloning, canonicalization, drop)
+    /// safe to run on a value of unknown origin: it uses an explicit stack of at most
+    /// `ABSOLUTE_MAX_DEPTH` iterators and stops at the first container that is too deep, so it
+    /// needs `O(ABSOLUTE_MAX_DEPTH)` memory and `O(n)` time at worst, whatever the depth. It does
+    /// not look at `max_depth` options: a value that passes may still exceed a stricter
+    /// `max_depth`, which [`crate::canonicalize`] enforces exactly.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::DepthExceeded`] if a container sits deeper than [`ABSOLUTE_MAX_DEPTH`].
+    ///
+    /// ```
+    /// use classrupted_codec::{CodecError, Value};
+    ///
+    /// let mut v = Value::Null;
+    /// for _ in 0..1_000 {
+    ///     v = Value::Array(vec![v]);
+    /// }
+    /// assert_eq!(v.check_nesting(), Err(CodecError::DepthExceeded));
+    /// // Dropping `v` would recurse 1,000 levels; deeper values must be `mem::forget`-ten.
+    /// ```
+    pub fn check_nesting(&self) -> Result<(), CodecError> {
+        match self {
+            Value::Array(items) => walk_nesting(Cursor::Array(items.iter())),
+            Value::Object(obj) => obj.check_nesting(),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// An iterator over the children of one container, the frame of the explicit stack used by
+/// [`Value::check_nesting`].
+enum Cursor<'a> {
+    Array(core::slice::Iter<'a, Value>),
+    Object(core::slice::Iter<'a, (String, Value)>),
+}
+
+fn walk_nesting(root: Cursor<'_>) -> Result<(), CodecError> {
+    // `stack.len()` is the depth of the container whose children are being visited.
+    let mut stack: Vec<Cursor<'_>> = Vec::new();
+    stack.push(root);
+    while let Some(top) = stack.last_mut() {
+        let next = match top {
+            Cursor::Array(it) => it.next(),
+            Cursor::Object(it) => it.next().map(|(_, v)| v),
+        };
+        let child = match next {
+            None => {
+                stack.pop();
+                continue;
+            }
+            Some(Value::Array(items)) => Cursor::Array(items.iter()),
+            Some(Value::Object(obj)) => Cursor::Object(obj.members.iter()),
+            Some(_) => continue,
+        };
+        if stack.len() >= ABSOLUTE_MAX_DEPTH {
+            return Err(CodecError::DepthExceeded);
+        }
+        stack.push(child);
+    }
+    Ok(())
 }
 
 /// `Some(n as i64)` iff `n` is an integer-valued double in `[-2^63, 2^63)`.
@@ -183,6 +267,15 @@ impl Object {
     /// Iterates member names in insertion order.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.members.iter().map(|(k, _)| k.as_str())
+    }
+
+    /// [`Value::check_nesting`] for this object (the object itself is the root container, depth 1).
+    ///
+    /// # Errors
+    ///
+    /// [`CodecError::DepthExceeded`] if a container sits deeper than [`ABSOLUTE_MAX_DEPTH`].
+    pub fn check_nesting(&self) -> Result<(), CodecError> {
+        walk_nesting(Cursor::Object(self.members.iter()))
     }
 }
 

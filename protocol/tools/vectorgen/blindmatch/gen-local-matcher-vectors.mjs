@@ -147,6 +147,22 @@ const P = { currency: 'CAD' };
   add('query-nfc-description-hangul', ['filter:query', 'nfc'], { query: '한' }, [cand(235, { description: 'Hangul 한 text here' })]);
   add('query-singleton-angstrom', ['filter:query', 'nfc'], { query: 'å' }, [cand(236, { description: 'Angstrom Å sign here' })]);
   add('query-kelvin-sign', ['filter:query', 'nfc', 'lowercase'], { query: 'k' }, [cand(237, { description: 'Kelvin K sign here', title: 'Zzz', tags: [] })]);
+  // Final_Sigma edges (ECMAScript / ICU): a character that is both Cased and Case_Ignorable (U+02B0) counts as
+  // ignorable; supplementary-plane, apostrophe/colon (MidLetter/MidNumLet) and U+0130 neighbours. The Rust port
+  // pins its own Unicode 17.0 case tables, so these hold on every compiler. (Unicode 17-only case pairs such as
+  // U+A7CE are deliberately not vectors: the Python references run on Unicode 15.1 and cannot reproduce them;
+  // `classrupted-matching/tests/local_vectors.rs` checks every pair of unicode-text.json through the matcher.)
+  const sigmaRows = [
+    cand(254, { description: 'Listing text for the case: x \u0391\u02B0\u03A3 y ok', title: 'Zzz', tags: [] }),
+    cand(255, { description: 'Listing text for the case: x \u0391\u03A3\u02B0\u0391 y ok', title: 'Zzz', tags: [] }),
+    cand(256, { description: 'Listing text for the case: x \u02B0\u03A3 y ok', title: 'Zzz', tags: [] }),
+    cand(257, { description: 'Listing text for the case: x \u0391\u2019\u03A3 y ok', title: 'Zzz', tags: [] }),
+    cand(258, { description: 'Listing text for the case: x \u0391\u03A3\u{E0100}\u0391 y ok', title: 'Zzz', tags: [] }),
+    cand(259, { description: 'Listing text for the case: x \u0130\u03A3 y ok', title: 'Zzz', tags: [] }),
+  ];
+  for (const q of ['\u03B1\u02B0\u03C2', '\u03B1\u02B0\u03C3', '\u03B1\u03C3\u02B0\u03B1', '\u03B1\u03C2\u02B0\u03B1', '\u02B0\u03C3', '\u02B0\u03C2', '\u03B1\u2019\u03C2', '\u03B1\u03C3\u{E0100}\u03B1', 'i\u0307\u03C2', 'i\u0307\u03C3']) {
+    add(`query-final-sigma-${[...q].map((c) => c.codePointAt(0).toString(16)).join('_')}`, ['filter:query', 'lowercase', 'final-sigma'], { query: q }, sigmaRows);
+  }
   add('query-reordered-marks', ['filter:query', 'nfc'], { query: 'q̣̇' }, [cand(238, { description: 'q̣̇ reorder test text', title: 'Zzz', tags: [] })]);
   add('query-reordered-marks-nfd-input-rejected', ['filter:query', 'nfc', 'error'], { query: 'q̣̇' }, [cand(238, { description: 'q̣̇ reorder test text' })]);
   add('query-decomposed-rejected', ['filter:query', 'nfc', 'error'], { query: 'café' }, [cand(239)]);

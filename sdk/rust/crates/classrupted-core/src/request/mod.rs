@@ -105,6 +105,18 @@ pub struct Request<'a> {
     /// HTTP method, as received (the signature base upper-cases it).
     pub method: &'a str,
     /// The absolute request target URI, exactly as signed (see the module docs on URI handling).
+    ///
+    /// # Security: do not rebuild this from the request
+    ///
+    /// `@target-uri` is what binds a signature to *this* verifier (CRP-SIG-043): a request signed
+    /// for relay A must not verify at relay B. That binding only holds if the verifier passes
+    /// **its own canonical destination URI**, fixed by its configuration (for example
+    /// `https://relay-b.example/fed/v1/inbox`). Never assemble it from what the request says about
+    /// itself: the `Host` header, `X-Forwarded-Host`/`Forwarded`, an absolute-form request line or
+    /// the scheme a reverse proxy reports are all chosen by the sender. A verifier that builds the
+    /// URI from the `Host` header verifies a request signed for any other relay as long as the
+    /// attacker sets `Host` to the signed value, which makes the cross-relay replay protection
+    /// void. When signing, `target_uri` is the destination the *sender* is about to contact.
     pub target_uri: &'a str,
     /// Header `(name, value)` pairs.
     pub headers: &'a [(&'a str, &'a str)],
@@ -234,6 +246,18 @@ pub struct NonceStoreError;
 /// `(keyid, nonce)` exists, return `Ok(false)` and change nothing; otherwise record the pair
 /// until `expires_at_ms` and return `Ok(true)`. An entry whose expiry is `<= now_ms` is expired
 /// and may be replaced. The check and the insert MUST be one atomic step.
+///
+/// # Keying the store
+///
+/// Key on the **pair**, as a tuple or with an unambiguous encoding (a length prefix on each part,
+/// or two columns of a composite primary key). Do not concatenate the two strings with or without
+/// a separator: `keyid` and `nonce` are attacker-chosen text that this library only requires to
+/// be non-empty and within the header size; control characters, `:`, `|` and every other
+/// separator character can occur in either, so `("a", "b:c")` and `("a:b", "c")` would collide
+/// under `format!("{keyid}:{nonce}")`. A collision lets one signer's nonce suppress another
+/// signer's request (a denial of service), or lets a replay through if the encoding is lossy in
+/// the other direction. Bound the store's size and fail closed (return `Ok(false)` or `Err`) when
+/// it is full (CRP-SIG-062).
 pub trait NonceStore {
     /// Atomic check-and-insert. `expires_at_ms` is `created * 1000 + 600_000`.
     fn check_and_insert(

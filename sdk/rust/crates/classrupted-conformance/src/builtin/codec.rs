@@ -4,8 +4,8 @@ use super::{bad, ok, In, R};
 use crate::protocol::Answer;
 use crate::util::hex_encode;
 use classrupted_codec::{
-    base64, base64url, canonicalize, parse_strict_bytes, CanonOptions, CodecError, ParseOptions,
-    Value as CValue,
+    base64, base64url, canonicalize, parse_strict as parse_strict_text, parse_strict_bytes,
+    CanonOptions, CodecError, ParseOptions, Value as CValue,
 };
 use serde_json::{json, Map, Value};
 
@@ -51,7 +51,17 @@ fn parse_options(i: In<'_>) -> R<ParseOptions> {
 pub(super) fn parse_strict(i: In<'_>) -> R<Answer> {
     let input = i.hex("input_hex")?;
     let o = parse_options(i)?;
-    let value = match parse_strict_bytes(&input, &o) {
+    // The vectors record the verdict of the TypeScript *string* entry point (`parseStrictJson(text)`),
+    // whose raw limit is counted in UTF-16 units; the input is that string as WTF-8. Valid UTF-8 is
+    // therefore parsed with the text entry point. WTF-8 that is not UTF-8 (a lone surrogate, which a
+    // Rust `&str` cannot hold) goes through the byte entry point, which rejects it as invalid UTF-8
+    // exactly like TypeScript rejects the lone surrogate. The byte path's raw limit counts bytes
+    // (KD-04, CRP-SER-003) and has its own tests in `classrupted-codec`.
+    let parsed = match core::str::from_utf8(&input) {
+        Ok(text) => parse_strict_text(text, &o),
+        Err(_) => parse_strict_bytes(&input, &o),
+    };
+    let value = match parsed {
         Ok(v) => v,
         Err(e) => return Ok(codec_err(e)),
     };

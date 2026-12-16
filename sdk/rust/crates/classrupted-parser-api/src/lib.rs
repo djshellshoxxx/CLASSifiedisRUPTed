@@ -32,17 +32,22 @@
 //! * **Pure** (CRP-IP-003): the output is a function of `(request bytes, media type, config,
 //!   limits)`; no I/O, no wall clock, no randomness. Time only through the injected [`ParseClock`].
 //! * **Bounded** (CRP-IP-005): the host passes [`ParseLimits`] (input, output, depth, nodes, steps,
-//!   time) and enforces them around the call; a parser charges work with [`ParseContext::charge`].
+//!   time). The executor enforces input size, output size and the depth and node count of the returned
+//!   document itself; steps and time are **cooperative** (a parser charges work with
+//!   [`ParseContext::charge`]; a synchronous executor cannot preempt it, see [`run_parser`]).
 //! * **Total** (CRP-IP-006): a complete [`UntrustedDocument`] or a [`ParseError`]; never a partial
 //!   result; errors carry no input excerpt. Each error maps to the **common** catalogue code through
 //!   [`ParseError::error_code`] (`PAYLOAD_TOO_LARGE`, `VALIDATION_FAILED`, `NOT_FOUND`,
 //!   `INTERNAL`); there is no parallel code space. The mapping is a proposal for the catalogue owner
 //!   (OD-14).
-//! * **Untrusted output** (CRP-IP-004): the document is JSON text of a claimed kind. The SDK
-//!   re-parses and re-validates it with the strict codec and protocol limits before using it; this
-//!   crate checks only size, label syntax and UTF-8.
+//! * **Untrusted output** (CRP-IP-004): the document is JSON text of a claimed kind. This crate checks
+//!   size, label syntax, UTF-8 and (with [`UntrustedDocument::check_json_bounds`], a non-validating
+//!   scan) nesting depth and node count. It does **not** validate JSON: the host MUST re-parse the text
+//!   with the strict codec (`classrupted_codec::parse_strict_bytes`) and the protocol limits before
+//!   using it.
 //! * **Provenance**: only [`run_parser`] creates a [`Provenance`] (parser id, parser version, SHA-256
-//!   and length of the exact input), so a parser cannot forge it.
+//!   and length of the exact input), from a single read of the parser's id and version, so a parser
+//!   cannot forge it (not even a stateful one that answers differently on each call).
 //!
 //! # Examples
 //!

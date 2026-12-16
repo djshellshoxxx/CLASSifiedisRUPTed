@@ -78,6 +78,18 @@ fn escape_sfv(s: &str) -> Option<String> {
 /// header already on `req` is ignored; the digest of `req.body` is computed.
 ///
 /// Failures are all `FEDERATION_REQUEST_SIGNATURE_INVALID` without a reason.
+///
+/// # The output is not size-checked (parity with the canonical implementation)
+///
+/// `sign_request` does not bound the length of the `Signature-Input` header it emits, but
+/// [`verify_request`](super::verify_request) refuses one longer than
+/// [`MAX_SIGNATURE_INPUT_HEADER_BYTES`](super::MAX_SIGNATURE_INPUT_HEADER_BYTES) (4096 UTF-16 code
+/// units; CRP-SIG-046). With the device profile the header is 149 characters plus the escaped
+/// `keyid` and `nonce`, so a `keyid` and `nonce` of more than 3,947 characters together yield a
+/// request that this function signs successfully and that every conforming verifier, including
+/// the signer's own, rejects. The canonical TypeScript signer behaves the same way, so this is
+/// deliberately not changed here (oracle parity). Keep both short: a `keyid` is a registry name,
+/// and [`generate_nonce`] produces 22 characters.
 pub fn sign_request<S: Signer + ?Sized>(
     req: &Request<'_>,
     signer: &S,

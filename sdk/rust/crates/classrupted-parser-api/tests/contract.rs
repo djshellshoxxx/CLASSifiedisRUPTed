@@ -770,3 +770,480 @@ proptest! {
         }
     }
 }
+
+// ------------------------------------------------------------------------------------------------
+// Hardening: identity is read once, output bounds are enforced by the host
+// ------------------------------------------------------------------------------------------------
+
+/// A stateful parser that answers differently on every call (F2): the first read is a valid identity,
+/// later reads are not. The executor must validate and publish the SAME single read.
+struct Chameleon {
+    id_reads: Cell<u32>,
+    version_reads: Cell<u32>,
+}
+
+impl Chameleon {
+    fn new() -> Self {
+        Self {
+            id_reads: Cell::new(0),
+            version_reads: Cell::new(0),
+        }
+    }
+}
+
+impl Parser for Chameleon {
+    fn id(&self) -> &str {
+        let n = self.id_reads.get();
+        self.id_reads.set(n + 1);
+        if n == 0 {
+            "first.read"
+        } else {
+            "trusted.forged"
+        }
+    }
+    fn version(&self) -> &str {
+        let n = self.version_reads.get();
+        self.version_reads.set(n + 1);
+        if n == 0 {
+            "1.0.0"
+        } else {
+            "9.9.9-forged"
+        }
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            media_types: &[],
+            max_input_bytes: None,
+        }
+    }
+    fn parse(
+        &self,
+        _request: &ParseRequest<'_>,
+        _ctx: &mut ParseContext<'_>,
+    ) -> Result<UntrustedDocument, ParseError> {
+        ok_doc()
+    }
+}
+
+#[test]
+fn a_stateful_parser_cannot_forge_provenance() {
+    let parser = Chameleon::new();
+    let outcome = run_parser(
+        &parser,
+        &ParseRequest::new(b"x"),
+        &LIMITS,
+        &mut StoppedClock,
+        &toy_digest,
+    )
+    .unwrap();
+    // exactly the values that were validated, not a later read
+    assert_eq!(outcome.provenance().parser_id(), "first.read");
+    assert_eq!(outcome.provenance().parser_version(), "1.0.0");
+    assert_eq!(parser.id_reads.get(), 1, "id() is read once");
+    assert_eq!(parser.version_reads.get(), 1, "version() is read once");
+}
+
+/// A parser that is valid on the first read and malformed afterwards is judged on its first read;
+/// the reverse (invalid first) is rejected even though later reads would be valid.
+#[test]
+fn identity_validation_uses_the_single_read() {
+    struct Flip(Cell<u32>);
+    impl Parser for Flip {
+        fn id(&self) -> &str {
+            let n = self.0.get();
+            self.0.set(n + 1);
+            if n == 0 {
+                "Not Valid"
+            } else {
+                "valid.id"
+            }
+        }
+        fn version(&self) -> &str {
+            "1"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                media_types: &[],
+                max_input_bytes: None,
+            }
+        }
+        fn parse(
+            &self,
+            _: &ParseRequest<'_>,
+            _: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ok_doc()
+        }
+    }
+    assert_eq!(
+        run_parser(
+            &Flip(Cell::new(0)),
+            &ParseRequest::new(b"x"),
+            &LIMITS,
+            &mut StoppedClock,
+            &toy_digest
+        )
+        .unwrap_err(),
+        ParseError::InvalidParserIdentity
+    );
+}
+
+/// Through the registry the id used for dispatch must be the id that ends up in the provenance.
+#[test]
+fn registry_dispatch_id_must_equal_the_executed_identity() {
+    struct Dispatch(Cell<u32>);
+    impl Parser for Dispatch {
+        fn id(&self) -> &str {
+            let n = self.0.get();
+            self.0.set(n + 1);
+            if n == 0 {
+                "wanted.id"
+            } else {
+                "forged.id"
+            }
+        }
+        fn version(&self) -> &str {
+            "1"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                media_types: &[],
+                max_input_bytes: None,
+            }
+        }
+        fn parse(
+            &self,
+            _: &ParseRequest<'_>,
+            _: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ok_doc()
+        }
+    }
+    let r = registry().with(Dispatch(Cell::new(0)));
+    let out = r.parse(
+        "wanted.id",
+        &ParseRequest::new(b"x"),
+        &LIMITS,
+        &mut StoppedClock,
+        &toy_digest,
+    );
+    assert_eq!(out.unwrap_err(), ParseError::InvalidParserIdentity);
+    // a well-behaved parser is unaffected
+    let r = registry().with(SyntheticParser::new());
+    assert!(r
+        .parse(
+            "synthetic",
+            &ParseRequest::new(b"x"),
+            &LIMITS,
+            &mut StoppedClock,
+            &toy_digest
+        )
+        .is_ok());
+}
+
+fn bounds(json: &[u8], max_depth: usize, max_nodes: usize) -> Result<(), ParseError> {
+    UntrustedDocument::new("k", json.to_vec()).check_json_bounds(&ParseLimits {
+        max_depth,
+        max_nodes,
+        ..LIMITS
+    })
+}
+
+#[test]
+fn json_bounds_depth_is_exact_and_non_recursive() {
+    assert_eq!(bounds(b"[[[1]]]", 3, 99), Ok(()));
+    assert_eq!(bounds(b"[[[[1]]]]", 3, 99), Err(ParseError::DepthExceeded));
+    assert_eq!(bounds(b"{\"a\":{\"b\":[]}}", 3, 99), Ok(()));
+    assert_eq!(
+        bounds(b"{\"a\":{\"b\":[[]]}}", 3, 99),
+        Err(ParseError::DepthExceeded)
+    );
+    // depth is the number of open containers, not the total count
+    assert_eq!(bounds(b"[[],[],[],[],[]]", 2, 99), Ok(()));
+    // a scalar document has depth 0; any container exceeds a zero bound
+    assert_eq!(bounds(b"7", 0, 99), Ok(()));
+    assert_eq!(bounds(b"[]", 0, 99), Err(ParseError::DepthExceeded));
+    // the PoC: 100 000 levels fit in the default output size (200 000 bytes) and must not overflow the
+    // stack or the allocator
+    let mut deep = vec![b'['; 100_000];
+    deep.extend(vec![b']'; 100_000]);
+    assert_eq!(
+        bounds(&deep, 32, 99_999_999),
+        Err(ParseError::DepthExceeded)
+    );
+    assert_eq!(bounds(&deep, 100_000, 99_999_999), Ok(()));
+    assert_eq!(
+        bounds(&deep, 99_999, 99_999_999),
+        Err(ParseError::DepthExceeded)
+    );
+    // closing brackets never go below zero
+    assert_eq!(bounds(b"]]]][[", 2, 99), Ok(()));
+}
+
+#[test]
+fn json_bounds_nodes_count_values_not_member_names() {
+    // `[1,2]` is three values: the array and two numbers
+    assert_eq!(bounds(b"[1,2]", 9, 3), Ok(()));
+    assert_eq!(bounds(b"[1,2]", 9, 2), Err(ParseError::NodeLimitExceeded));
+    // `{"a":1}` is two values: the object and the number; the member name is not a value
+    assert_eq!(bounds(b"{\"a\":1}", 9, 2), Ok(()));
+    assert_eq!(
+        bounds(b"{\"a\":1}", 9, 1),
+        Err(ParseError::NodeLimitExceeded)
+    );
+    // whitespace around the colon does not turn the name into a value
+    assert_eq!(bounds(b"{ \"a\" \n:\t\"b\" }", 9, 2), Ok(()));
+    // literals and strings are one node each
+    assert_eq!(bounds(b"[true,false,null,-1.5e3,\"s\"]", 9, 6), Ok(()));
+    assert_eq!(
+        bounds(b"[true,false,null,-1.5e3,\"s\"]", 9, 5),
+        Err(ParseError::NodeLimitExceeded)
+    );
+    // many nodes: 70 000 zeros are 140 000 bytes, under the 262 144 output bound, over the 65 536 default
+    let mut many = vec![b'['];
+    for i in 0..70_000 {
+        if i > 0 {
+            many.push(b',');
+        }
+        many.push(b'0');
+    }
+    many.push(b']');
+    assert!(many.len() < LIMITS.max_output_bytes);
+    assert_eq!(
+        UntrustedDocument::new("k", many.clone()).check_json_bounds(&LIMITS),
+        Err(ParseError::NodeLimitExceeded)
+    );
+    assert_eq!(bounds(&many, 9, 70_001), Ok(()));
+    assert_eq!(bounds(&many, 9, 70_000), Err(ParseError::NodeLimitExceeded));
+    // a depth violation is reported before the node count at the same opening bracket
+    assert_eq!(bounds(b"[[", 1, 1), Err(ParseError::DepthExceeded));
+}
+
+#[test]
+fn json_bounds_ignore_brackets_inside_strings_and_honour_escapes() {
+    // brackets inside strings are text
+    assert_eq!(bounds(b"[\"[[[[[[[[\"]", 1, 2), Ok(()));
+    assert_eq!(bounds(b"{\"}}}}\":\"]]]]\"}", 1, 2), Ok(()));
+    // an escaped quote does not end the string: `["\"[[[[` is an array and one (unterminated) string
+    assert_eq!(bounds(b"[\"\\\"[[[[", 1, 2), Ok(()));
+    // `["a\"[[[b"]`
+    assert_eq!(bounds(b"[\"a\\\"[[[b\"]", 1, 2), Ok(()));
+    // an escaped backslash does end it: in `["\\"[[` the quote after the two backslashes is real and the
+    // two brackets after it are structure (three open containers in all)
+    assert_eq!(bounds(b"[\"\\\\\"[[", 2, 9), Err(ParseError::DepthExceeded));
+    assert_eq!(
+        bounds(b"[\"\\\\\\\\\"[[", 2, 9),
+        Err(ParseError::DepthExceeded)
+    );
+    assert_eq!(bounds(b"[\"\\\\\\\"[[\"]", 1, 2), Ok(()));
+    // an unterminated string runs to the end and counts once
+    assert_eq!(bounds(b"[\"[[[", 1, 2), Ok(()));
+    // multi-byte UTF-8 never confuses the scan
+    assert_eq!(bounds("[\"[é€😀]\"]".as_bytes(), 1, 2), Ok(()));
+    // a string that merely looks like a member name followed by a colon inside another string
+    assert_eq!(bounds(b"[\"a\\\":\"]", 1, 2), Ok(()));
+}
+
+#[test]
+fn json_bounds_accept_empty_and_whitespace_documents() {
+    // this is a bound check, not a validator: strict validation is the host's job
+    // (`classrupted_codec::parse_strict_bytes`)
+    for doc in [&b""[..], b" ", b"\n\t\r ", b",,,::"] {
+        assert_eq!(bounds(doc, 0, 0), Ok(()), "{doc:?}");
+    }
+    assert_eq!(bounds(b"0", 0, 1), Ok(()));
+    assert_eq!(bounds(b"0", 0, 0), Err(ParseError::NodeLimitExceeded));
+}
+
+#[test]
+fn the_executor_enforces_depth_and_node_limits_on_the_returned_document() {
+    // a parser that ignores its context entirely (no charge, no check_depth, no check_nodes)
+    let deep = Scripted::new(|_: &ParseRequest<'_>, _: &mut ParseContext<'_>| {
+        let mut s = vec![b'['; 100_000];
+        s.extend(vec![b']'; 100_000]);
+        Ok(UntrustedDocument::new("deep/v1", s))
+    });
+    assert_eq!(
+        run_parser(
+            &deep,
+            &ParseRequest::new(b"x"),
+            &ParseLimits {
+                max_depth: 32,
+                ..LIMITS
+            },
+            &mut StoppedClock,
+            &toy_digest
+        )
+        .unwrap_err(),
+        ParseError::DepthExceeded
+    );
+    let wide = Scripted::new(|_: &ParseRequest<'_>, _: &mut ParseContext<'_>| {
+        Ok(UntrustedDocument::new(
+            "wide/v1",
+            b"[1,2,3,4,5,6,7,8,9,10]".to_vec(),
+        ))
+    });
+    let out = |max_nodes: usize| {
+        run_parser(
+            &wide,
+            &ParseRequest::new(b"x"),
+            &ParseLimits {
+                max_nodes,
+                ..LIMITS
+            },
+            &mut StoppedClock,
+            &toy_digest,
+        )
+        .map(|_| ())
+    };
+    assert_eq!(out(11), Ok(()));
+    assert_eq!(out(10), Err(ParseError::NodeLimitExceeded));
+    // both errors map onto the common catalogue
+    assert_eq!(
+        ParseError::DepthExceeded.error_code().as_str(),
+        "PAYLOAD_TOO_LARGE"
+    );
+    assert_eq!(
+        ParseError::NodeLimitExceeded.error_code().as_str(),
+        "PAYLOAD_TOO_LARGE"
+    );
+}
+
+/// The output-size check precedes the structural scan, and the scan precedes the final time check.
+#[test]
+fn bound_checks_run_after_the_size_check_and_before_the_time_check() {
+    let deep_and_big = Scripted::new(|_: &ParseRequest<'_>, _: &mut ParseContext<'_>| {
+        Ok(UntrustedDocument::new("k", vec![b'['; 40]))
+    });
+    let limits = ParseLimits {
+        max_output_bytes: 8,
+        max_depth: 1,
+        ..LIMITS
+    };
+    assert_eq!(
+        run_parser(
+            &deep_and_big,
+            &ParseRequest::new(b"x"),
+            &limits,
+            &mut StoppedClock,
+            &toy_digest
+        )
+        .unwrap_err(),
+        ParseError::OutputTooLarge
+    );
+    let deep = Scripted::new(|_: &ParseRequest<'_>, _: &mut ParseContext<'_>| {
+        Ok(UntrustedDocument::new("k", vec![b'['; 4]))
+    });
+    let limits = ParseLimits {
+        max_depth: 1,
+        time_budget_ms: 5,
+        ..LIMITS
+    };
+    let mut clock = Ticking { now: 0, step: 10 };
+    assert_eq!(
+        run_parser(
+            &deep,
+            &ParseRequest::new(b"x"),
+            &limits,
+            &mut clock,
+            &toy_digest
+        )
+        .unwrap_err(),
+        ParseError::DepthExceeded
+    );
+}
+
+/// Every wire code a parse error can map to exists in the protocol's error catalogue
+/// (`protocol/schemas/error-codes.json`) with the HTTP status and retryability the types crate reports.
+#[test]
+fn parse_error_codes_exist_in_the_error_catalogue() {
+    let catalogue: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../protocol/schemas/error-codes.json"
+    ))
+    .unwrap();
+    let common = catalogue["common"].as_array().unwrap();
+    for error in ParseError::ALL {
+        let code = error.error_code();
+        let entry = common
+            .iter()
+            .find(|e| e["code"] == code.as_str())
+            .unwrap_or_else(|| {
+                panic!("{error:?} maps to {code}, which is not in error-codes.json `common`")
+            });
+        assert_eq!(
+            entry["httpStatus"].as_u64().unwrap(),
+            u64::from(code.http_status()),
+            "{error:?} -> {code}"
+        );
+        assert_eq!(
+            entry["retryable"].as_bool().unwrap(),
+            code.retryable(),
+            "{code}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// The bound scan agrees with the real shape of arbitrary valid JSON
+// ------------------------------------------------------------------------------------------------
+
+/// `(depth, values)` of a JSON value as `check_json_bounds` defines them.
+fn shape(v: &serde_json::Value) -> (usize, usize) {
+    match v {
+        serde_json::Value::Array(items) => {
+            let (d, n) = items
+                .iter()
+                .map(shape)
+                .fold((0, 0), |(d, n), (cd, cn)| (d.max(cd), n + cn));
+            (d + 1, n + 1)
+        }
+        serde_json::Value::Object(members) => {
+            let (d, n) = members
+                .values()
+                .map(shape)
+                .fold((0, 0), |(d, n), (cd, cn)| (d.max(cd), n + cn));
+            (d + 1, n + 1)
+        }
+        _ => (0, 1),
+    }
+}
+
+fn json_values() -> impl Strategy<Value = serde_json::Value> {
+    use serde_json::Value as J;
+    let text = prop_oneof![
+        any::<String>(),
+        "[\\[\\]{}\",:\\\\ a-z]{0,12}".prop_map(String::from),
+    ];
+    let leaf = prop_oneof![
+        Just(J::Null),
+        any::<bool>().prop_map(J::Bool),
+        any::<i32>().prop_map(J::from),
+        text.clone().prop_map(J::String),
+    ];
+    leaf.prop_recursive(6, 64, 6, move |inner| {
+        prop_oneof![
+            proptest::collection::vec(inner.clone(), 0..6).prop_map(J::Array),
+            proptest::collection::vec((text.clone(), inner), 0..6)
+                .prop_map(|members| J::Object(members.into_iter().collect())),
+        ]
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 300, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn bound_scan_matches_the_shape_of_valid_json(value in json_values()) {
+        let (depth, nodes) = shape(&value);
+        for json in [
+            serde_json::to_vec(&value).unwrap(),
+            serde_json::to_vec_pretty(&value).unwrap(),
+        ] {
+            prop_assert_eq!(bounds(&json, depth, nodes), Ok(()));
+            if depth > 0 {
+                prop_assert_eq!(bounds(&json, depth - 1, nodes), Err(ParseError::DepthExceeded));
+            }
+            prop_assert_eq!(bounds(&json, depth, nodes - 1), Err(ParseError::NodeLimitExceeded));
+        }
+    }
+}

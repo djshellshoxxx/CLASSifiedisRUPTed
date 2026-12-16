@@ -31,7 +31,8 @@ macro_rules! codec_errors {
 codec_errors! {
     /// An option is out of range (zero limit, depth above `ABSOLUTE_MAX_DEPTH`).
     InvalidOption => "invalid_option",
-    /// Raw input exceeds the raw-size limit (counted in UTF-16 code units like JS `string.length`).
+    /// Raw input exceeds the raw-size limit: counted in bytes by the byte entry point, in UTF-16
+    /// code units (JS `string.length`) by the text entry point.
     RawInputTooLarge => "raw_input_too_large",
     /// Input bytes are not valid UTF-8 (this also rejects encoded surrogates).
     InvalidUtf8 => "invalid_utf8",

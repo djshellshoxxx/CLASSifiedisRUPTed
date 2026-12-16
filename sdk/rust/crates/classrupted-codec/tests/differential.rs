@@ -12,7 +12,8 @@
 )]
 
 use classrupted_codec::{
-    base64, base64url, canonicalize, parse_strict_bytes, CanonOptions, ParseOptions, Value,
+    base64, base64url, canonicalize, parse_strict, parse_strict_bytes, CanonOptions, CodecError,
+    ParseOptions, Value,
 };
 use serde_json::Value as J;
 
@@ -48,6 +49,10 @@ fn report(kind: &str, total: usize, failures: Vec<String>) {
     );
 }
 
+/// Cases whose raw size is, in bytes, above the limit while its UTF-16 length is within it: TS (a
+/// string entry point) accepts, the byte entry point rejects (KD-04). The text entry point accepts.
+const KD04_BYTES_STRICTER: &[&str] = &["maxRaw-utf16-units-astral-ok", "maxRaw-utf16-units-bmp"];
+
 #[test]
 fn strict_json_matches_typescript_oracle() {
     let c = corpus();
@@ -77,7 +82,31 @@ fn strict_json_matches_typescript_oracle() {
             }
         }
         let input = unhex(case["input_hex"].as_str().unwrap());
-        let got = parse_strict_bytes(&input, &o);
+        // The oracle is `parseStrictJson(text)`: a JS *string* entry point. Its Rust analogue is
+        // `parse_strict` (raw limit in UTF-16 units). The vectors store the string as WTF-8, so
+        // text that is not valid UTF-8 (a lone surrogate, which a Rust `&str` cannot hold) goes
+        // through the byte entry point, which rejects it as `InvalidUtf8` like TS rejects the
+        // lone surrogate.
+        let got = match core::str::from_utf8(&input) {
+            Ok(text) => parse_strict(text, &o),
+            Err(_) => parse_strict_bytes(&input, &o),
+        };
+        // The byte entry point is checked against the same verdict, except where the unit of the
+        // raw limit differs on purpose (KD-04, CRP-SER-003: bytes, not UTF-16 units).
+        let bytes_got = parse_strict_bytes(&input, &o);
+        if KD04_BYTES_STRICTER.contains(&id) {
+            if bytes_got != Err(CodecError::RawInputTooLarge) {
+                failures.push(format!(
+                    "{id}: KD-04 byte entry point must reject: {bytes_got:?}"
+                ));
+            }
+        } else if bytes_got.is_ok() != got.is_ok() || (got.is_ok() && bytes_got != got) {
+            // (a rejected text may carry a different reason: a BOM is `ByteOrderMark` as bytes
+            // and an unexpected token as text)
+            failures.push(format!(
+                "{id}: byte entry point {bytes_got:?} differs from text entry point {got:?}"
+            ));
+        }
         match case["expect"].as_str().unwrap() {
             "accept" => {
                 acc += 1;

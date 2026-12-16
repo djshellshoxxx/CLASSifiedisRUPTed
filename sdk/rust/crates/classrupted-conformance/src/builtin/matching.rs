@@ -1,6 +1,6 @@
 //! `cycles.*` (CR-PROTO-0004) and `local.match` (CR-PROTO-0005) operations.
 
-use super::{bad, In, R};
+use super::{bad, json_i64, In, R};
 use crate::protocol::Answer;
 use classrupted_codec::{Object, Value as CValue};
 use classrupted_crypto::Sha256Hasher;
@@ -13,7 +13,8 @@ use serde_json::{json, Map, Value};
 
 fn match_err(e: MatchError) -> Answer {
     let mut extra = Map::new();
-    extra.insert("message".into(), json!(e.ts_message()));
+    // `MUTINY_INTERNAL` has no TypeScript message: report its code.
+    extra.insert("message".into(), json!(e.ts_message().unwrap_or(e.code())));
     Answer::err_with(e.code(), extra)
 }
 
@@ -159,7 +160,7 @@ pub(super) fn discover(i: In<'_>) -> R<Answer> {
     let opt = |k: &str| -> R<Option<i64>> {
         match o.get(k) {
             None => Ok(None),
-            Some(v) => match v.as_i64() {
+            Some(v) => match json_i64(v) {
                 Some(n) => Ok(Some(n)),
                 None => bad(format!("option `{k}` is not an integer")),
             },

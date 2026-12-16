@@ -86,11 +86,26 @@ pub const SECURITY_MAX_WIRE_BYTES: usize = SECURITY_MAX_PAYLOAD_BYTES + 16_384;
 ///
 /// Library functions that enforce limits take a `Limits` (or the relevant fields) rather than
 /// reading the constants, so that every limit is injectable and testable.
+///
+/// # Integrators may only tighten
+///
+/// The fields are public and nothing stops a caller from raising them. Do not: CRP-LIM-008
+/// forbids a verifier from raising these limits for envelopes from untrusted peers, and every
+/// raised limit multiplies the CPU and memory a hostile envelope can cost (raw size and
+/// canonical size scale the parse, canonicalization and hashing work; depth scales the stack the
+/// recursive steps may use). The values of [`Limits::PROTOCOL_DEFAULT`] are the protocol's
+/// ceiling: an integrator that wants less (a smaller envelope, a shallower depth) may lower a
+/// field; one that wants more is speaking a different protocol. The library itself clamps only
+/// what it cannot survive: depth above `ABSOLUTE_MAX_DEPTH` (256) of `classrupted-codec` is
+/// rejected as an invalid option, never honoured. This is advisory; it is not enforced in code
+/// (the canonical TypeScript implementation does not enforce it either).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Maximum canonical envelope size ([`MAX_PROTOCOL_ENVELOPE_BYTES`]).
     pub max_envelope_bytes: usize,
-    /// Maximum raw input size before canonicalization ([`MAX_PROTOCOL_ENVELOPE_RAW_BYTES`]).
+    /// Maximum raw input size before canonicalization ([`MAX_PROTOCOL_ENVELOPE_RAW_BYTES`]):
+    /// bytes on the byte entry points (checked before UTF-8 decoding), UTF-16 code units on the
+    /// text entry points (the TypeScript string semantics; CRP-SER-003, KD-04).
     pub max_raw_bytes: usize,
     /// Maximum container nesting ([`MAX_PROTOCOL_ENVELOPE_DEPTH`]).
     pub max_depth: usize,

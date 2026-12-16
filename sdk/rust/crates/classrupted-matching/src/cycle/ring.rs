@@ -24,6 +24,8 @@ pub fn canonical_ring(
     legs: &[MatchEdge],
     limits: &MatchLimits,
 ) -> Result<Vec<MatchEdge>, MatchError> {
+    // Limits can only be tightened: clamp to the protocol ceilings before anything uses them.
+    let limits = &limits.clamped();
     let n = legs.len();
     let len = i64::try_from(n).unwrap_or(i64::MAX);
     if !in_range(len, MIN_LMAX, limits.max_lmax) {

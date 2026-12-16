@@ -215,7 +215,7 @@ fn result_json(r: &MatchResult) -> J {
 }
 
 fn error_json(e: MatchError) -> J {
-    serde_json::json!({ "type": e.ts_kind().as_str(), "message": e.ts_message() })
+    serde_json::json!({ "type": e.ts_kind().map(|k| k.as_str()), "message": e.ts_message() })
 }
 
 fn run_case(case: &J) -> Result<J, MatchError> {

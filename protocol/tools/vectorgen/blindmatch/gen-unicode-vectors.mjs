@@ -7,11 +7,17 @@
 //     normalized), and
 //   * `String.prototype.toLowerCase()` (full default case mapping including the final-sigma rule).
 // This generator records the runtime's answers so that a port can prove it uses equivalent tables, and so
-// that Unicode-version drift between the oracle runtime and the Rust toolchain is visible, not silent.
+// that Unicode-version drift between the oracle runtime and a port's toolchain is visible, not silent.
+// The Rust crate does not use the compiler's Unicode tables for lowercase: it embeds the tables recorded
+// here (`protocol/tools/gen-rust-unicode-tables.mjs` turns this file into
+// `sdk/rust/crates/classrupted-matching/src/local/unicode_tables.rs`), so `lowercase_single`,
+// `cased_ranges` and `case_ignorable_ranges` are normative inputs of that generator.
 //
 //   node protocol/tools/vectorgen/blindmatch/gen-unicode-vectors.mjs [--out FILE | --check FILE]
 //
 // Output depends on the Node/ICU build's Unicode version, which is recorded under `source.runtime`.
+// `--check` compares everything except `source.gitCommit`, which is provenance only (the last commit that
+// touched this generator, or `uncommitted`) and legitimately changes with history, not with the tables.
 // Prerequisite: Node >= 22.18. No install.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -35,12 +41,16 @@ function ranges(cps) {
 }
 const scalar = (cp) => !(cp >= 0xd800 && cp <= 0xdfff);
 const cc = /^\p{Cc}$/u, cf = /^\p{Cf}$/u;
-const ccList = [], cfList = [], lower = [], nfcSingle = [];
+// Final_Sigma context properties of toLowerCase (Unicode default case conversion, table 3-17).
+const cased = /^\p{Cased}$/u, caseIgnorable = /^\p{Case_Ignorable}$/u;
+const ccList = [], cfList = [], casedList = [], caseIgnorableList = [], lower = [], nfcSingle = [];
 for (let cp = 0; cp <= 0x10ffff; cp++) {
   if (!scalar(cp)) continue;
   const s = String.fromCodePoint(cp);
   if (cc.test(s)) ccList.push(cp);
   if (cf.test(s)) cfList.push(cp);
+  if (cased.test(s)) casedList.push(cp);
+  if (caseIgnorable.test(s)) caseIgnorableList.push(cp);
   const l = s.toLowerCase();
   if (l !== s) lower.push([cp, [...l].map((c) => c.codePointAt(0))]);
   const n = s.normalize('NFC');
@@ -64,6 +74,16 @@ const nfc = nfcSeq.map((input) => [input, input.normalize('NFC')]);
 
 // Lowercase: full mapping + final sigma context.
 const lowerSeq = ['Σ', 'ΑΣ', 'ΑΣ.', 'ΑΣ ', 'Σ ΑΣ', 'ΑΣΑ', 'ΑΣͅ', 'ΆΣ', 'ΑΣ́Α', 'Α.Σ', 'ΑΣ.Α', 'Α­Σ', 'ΑΣ­Α', 'ΟΔΟΣ BIKE', 'ΟΔΟΣ', 'ΣΑΣ', 'ΑΣΣ', 'ΑΣ-Α', "ΑΣ'Α", 'A Σ', '1Σ', 'Σ1', 'ΑΣ1', 'İ', 'İSTANBUL', 'I', 'ı', 'ǅ', 'ǈ', 'ǋ', 'ǲ', 'ẞ', 'ß', 'Ⅷ', 'Ⓐ', 'K', 'Å', 'Ω', 'ᲀ', 'Ა', 'ᏸ', 'Ꭰ', '\u{10400}', '\u{1E900}', 'ŉ', 'ǰ', 'ΐ', 'ῼ', 'ᾈ'];
+// Final_Sigma edge cases (escapes keep the invisible characters reviewable): characters that are both Cased
+// and Case_Ignorable (U+02B0, modifier letters) count as ignorable, supplementary-plane and unassigned
+// neighbours, variation selectors, runs of sigmas, apostrophes/colons (MidLetter / MidNumLet).
+for (const input of [
+  '\u0391\u02B0\u03A3', '\u02B0\u03A3', '\u0391\u03A3\u02B0', '\u0391\u03A3\u02B0\u0391', '\u0391\u03A3\u02B0\u02B1',
+  '\u03A3\u03A3', '\u03A3\u03A3\u03A3', '\u0391\u03A3\u03A3\u0391', '\u0391\u0301\u03A3', '\u0391\u03A3\u0301\u0391',
+  '\u0130\u03A3', '\u{10400}\u03A3', '\u0391\u{E0100}\u03A3', '\u0391\u03A3\u{E0100}\u0391', '\u0391\u0378\u03A3',
+  '\u0391\u2019\u03A3', '\u0391:\u03A3', '\u0391\u03A3:\u0391', '\u0391\u03A3\u2019', '\u03C2\u03A3', '\u03C3\u03A3',
+  '\u0391\u00AD\u03A3', '\u0391\u200B\u03A3', 'a\u03A3', 'a\u03A3b', '\u2160\u03A3', '\u24B6\u03A3', '\u{1E900}\u03A3',
+]) lowerSeq.push(input);
 const lowers = lowerSeq.map((input) => [input, input.toLowerCase()]);
 
 function gitCommit(files) {
@@ -76,20 +96,28 @@ const doc = {
     generator: [{ path: 'protocol/tools/vectorgen/blindmatch/gen-unicode-vectors.mjs', sha256: sha256(readFileSync(fileURLToPath(import.meta.url))) }],
     gitCommit: gitCommit(['protocol/tools/vectorgen/blindmatch/gen-unicode-vectors.mjs']),
     runtime: { engine: 'node', version: process.versions.node, unicode: process.versions.unicode, icu: process.versions.icu },
-    note: 'Code points are given as numbers; strings in `nfc`/`lowercase_sequences` as UTF-8 JSON strings. Surrogate code points are omitted. The tables depend on the runtime Unicode version above.',
+    note: 'Code points are given as numbers; strings in `nfc_sequences`/`lowercase_sequences` as UTF-8 JSON strings. Surrogate code points are omitted. `cased_ranges` and `case_ignorable_ranges` are the Final_Sigma context properties (\p{Cased}, \p{Case_Ignorable}). The tables depend on the runtime Unicode version above.',
   },
   cc_ranges: ranges(ccList),
   cf_ranges: ranges(cfList),
+  cased_ranges: ranges(casedList),
+  case_ignorable_ranges: ranges(caseIgnorableList),
   lowercase_single: lower,
   nfc_single: nfcSingle,
   nfc_sequences: nfc,
   lowercase_sequences: lowers,
 };
 const output = `{${Object.entries(doc).map(([k, v]) => `${JSON.stringify(k)}:${JSON.stringify(v)}`).join(',\n')}}\n`;
+// `source.gitCommit` is provenance (last commit touching the generator); it must not make --check fail.
+const withoutGitCommit = (text) => {
+  const d = JSON.parse(text);
+  delete d.source.gitCommit;
+  return JSON.stringify(d);
+};
 const args = process.argv.slice(2);
 if (args[0] === '--out') writeFileSync(args[1], output);
 else if (args[0] === '--check') {
-  const same = readFileSync(args[1], 'utf8') === output;
-  process.stderr.write(same ? 'OK identical\n' : 'DIFFERENT: regenerate with --out\n');
+  const same = withoutGitCommit(readFileSync(args[1], 'utf8')) === withoutGitCommit(output);
+  process.stderr.write(same ? 'OK identical (source.gitCommit ignored)\n' : 'DIFFERENT: regenerate with --out\n');
   process.exit(same ? 0 : 1);
 } else process.stdout.write(output);

@@ -7,6 +7,8 @@
 //! * input is `&str`/`&[u8]`, so raw lone surrogates are unrepresentable and surface as
 //!   [`CodecError::InvalidUtf8`] at the byte entry point (the TS entry point decodes UTF-8 with
 //!   `fatal: true`, which rejects the same byte sequences).
+//! * the raw-size limit is in **bytes** on the byte entry point and in **UTF-16 units** on the text
+//!   entry point (CRP-SER-003, KD-04); see [`ParseOptions::max_raw_bytes`].
 
 use crate::canonical::{canonicalize, check_options, CanonOptions};
 use crate::error::CodecError;
@@ -37,8 +39,13 @@ pub struct ParseOptions {
     pub max_bytes: Option<usize>,
     /// Maximum container nesting (default 32; at most [`ABSOLUTE_MAX_DEPTH`]).
     pub max_depth: usize,
-    /// Maximum raw input size, in UTF-16 code units (JS `string.length`). `None` = derived:
-    /// `max(2*max_bytes, max_bytes + 4096)` if `max_bytes` is set, else 16 MiB.
+    /// Maximum raw input size. `None` = derived: `max(2*max_bytes, max_bytes + 4096)` if
+    /// `max_bytes` is set, else 16 MiB.
+    ///
+    /// The unit depends on the entry point (CRP-SER-003, KD-04, CRP-LIM-001):
+    /// [`parse_strict_bytes`] counts **bytes** (BOM included) and checks them before UTF-8 decoding
+    /// and before any scan of the input; [`parse_strict`] takes text and counts **UTF-16 code
+    /// units** (JS `string.length`), exactly like the TS string path.
     pub max_raw_bytes: Option<usize>,
     /// Reject any number with a fraction part or a non-integer value.
     pub reject_floats: bool,
@@ -74,9 +81,19 @@ impl ParseOptions {
 
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
-/// Strictly parses UTF-8 bytes. Invalid UTF-8 (overlongs, encoded surrogates, > U+10FFFF) is
-/// [`CodecError::InvalidUtf8`]; a BOM is handled per [`ParseOptions::bom`].
+/// Strictly parses UTF-8 bytes.
+///
+/// Order of verdicts (CRP-SER-003; the TS byte path is `bytes.length > max` then the fatal
+/// `TextDecoder`): invalid options -> [`CodecError::InvalidOption`]; `bytes.len()` (a BOM counts)
+/// above the raw limit -> [`CodecError::RawInputTooLarge`], decided before the input is looked at
+/// again, so an oversize input is never decoded or scanned; a BOM is handled per
+/// [`ParseOptions::bom`]; invalid UTF-8 (overlongs, encoded surrogates, > U+10FFFF) ->
+/// [`CodecError::InvalidUtf8`]; then everything [`parse_strict`] checks.
 pub fn parse_strict_bytes(bytes: &[u8], options: &ParseOptions) -> Result<Value, CodecError> {
+    check_parse_options(options)?;
+    if bytes.len() > raw_limit(options) {
+        return Err(CodecError::RawInputTooLarge);
+    }
     let body = if bytes.starts_with(&UTF8_BOM) {
         match options.bom {
             BomPolicy::Reject => return Err(CodecError::ByteOrderMark),
@@ -87,6 +104,17 @@ pub fn parse_strict_bytes(bytes: &[u8], options: &ParseOptions) -> Result<Value,
     };
     let text = core::str::from_utf8(body).map_err(|_| CodecError::InvalidUtf8)?;
     parse_strict(text, options)
+}
+
+/// The effective raw limit (TS: `maxRawBytes ?? (maxBytes !== undefined ? max(2*maxBytes,
+/// maxBytes + 4096) : 16 MiB)`), in the unit of the entry point that asks.
+fn raw_limit(options: &ParseOptions) -> usize {
+    options
+        .max_raw_bytes
+        .unwrap_or_else(|| match options.max_bytes {
+            Some(m) => m.saturating_mul(2).max(m.saturating_add(4096)),
+            None => DEFAULT_MAX_RAW_JSON_BYTES,
+        })
 }
 
 fn utf16_len(s: &str) -> usize {
@@ -102,14 +130,8 @@ fn utf16_len(s: &str) -> usize {
 /// * container depth ≤ `max_depth`; raw size ≤ the raw limit; canonical size ≤ `max_bytes`.
 pub fn parse_strict(text: &str, options: &ParseOptions) -> Result<Value, CodecError> {
     check_parse_options(options)?;
-    let max_raw = options
-        .max_raw_bytes
-        .unwrap_or_else(|| match options.max_bytes {
-            Some(m) => m.saturating_mul(2).max(m.saturating_add(4096)),
-            None => DEFAULT_MAX_RAW_JSON_BYTES,
-        });
     let units = utf16_len(text);
-    if units > max_raw {
+    if units > raw_limit(options) {
         return Err(CodecError::RawInputTooLarge);
     }
     let mut p = Parser {

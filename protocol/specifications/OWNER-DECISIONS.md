@@ -36,6 +36,11 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 | OD-26 | Admission versus engine money domain (denial of service by one edge) | Tighten admission to the engine domain | Edge admission, CRP-CYC-152/161 |
 | OD-27 | `CONFLICT_REVISION` for duplicate local candidates | Keep in 0.x; adopt a validation code when TS may change | CRP-LOC-071, vectors |
 | OD-28 | Alpha trade-proposal statement types vs canonical envelope | Alpha machine stays informative, not a conformance target | CRP-STM-020..029 |
+| OD-29 | Default conformance profile of the SDK (`Compat` vs `Portable`) | `Portable` default before the first release; `Compat` explicit opt-in for legacy-TS parity | Facade API, CRP-PRF-002, CRP-SEC-070/077 |
+| OD-30 | NFC Unicode version of the `nfc` feature (Unicode 18 vs the 17.0 pin) | Pin `unicode-normalization` to a Unicode 17.0 release if verified against the vectors, else keep the documented 34-code-point divergence | Claim of Unicode 17.0 conformance for `nfc` |
+| OD-31 | Signer-side strictness (Signature-Input bound, method token, ID-7 `createdAt`) | Bound at signing in SDK and TS together; today parity with TS | CRP-SIG-074/075, CRP-ENV-005, KD-58/61 |
+| OD-32 | TypeScript app fixes surfaced by the differential work (`__proto__` member, nonce eviction, float/depth quirks) | App team fixes in a separate change; spec and SDK already strict | KD-52/53/55/56/59, app security posture |
+| OD-33 | Rust-only SDK hardening choices (limit clamp, zero-seed refusal, parser executor isolation) | Keep as implemented; require host isolation for untrusted parsers | CRP-CYC-022, CRP-IP-004/005, 0.x API |
 
 ## OD-01 Licence, copyright holder, patent grant, brand
 
@@ -115,6 +120,7 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Recommended default.** B, no compat flag in the public API; vectors for these inputs carry the strict expectation and a note naming the TS behaviour.
 - **Blocks.** Definition of CC-3; the TS/Rust differential test (must exclude exactly these categories, as in the 2906-case run).
 - **Affects.** CRP-SER-002, CRP-ENV-005/006/008, CRP-VER-025.
+- **Update 2026-12-16.** The profile model was implemented as option C without a public flag in the wire format: `Profile::Compat` (default in code) and `Profile::Portable`; see OD-29 for the default.
 
 ## OD-11 Chain and dedup semantics
 
@@ -220,6 +226,7 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Recommended default.** A, with the generator rerun and the diff reviewed on every Node or ICU upgrade.
 - **Blocks.** The Rust matcher's `Cc`/`Cf` set, normalizer and case-folder dependencies (their Unicode versions must match); a claim of full conformance on the 17.0 table by any non-TS implementation.
 - **Affects.** CRP-LOC-022..024, CRP-LOC-027, CRP-LOC-028, KD-48.
+- **Update 2026-12-16.** Option A is implemented for lowercase, Cased, Case_Ignorable and Cf (committed Unicode 17.0 tables in `classrupted-matching`, generated from `unicode-text.json`; independent of the rustc version, verified on 1.88.0 and 1.97.0). NFC remains library-backed: see OD-30.
 
 ## OD-24 Tolerance and compensation filtering of cycles
 
@@ -265,3 +272,46 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Recommended default.** A. The statement types are expected to change with OD-02, and a model with no vectors must not become a conformance target.
 - **Blocks.** Consent and proposal interoperability between app and SDK.
 - **Affects.** CRP-STM-020..029, KD-51, the `proposal` stage of the `matching` catalogue.
+
+## OD-29 Default conformance profile of the SDK
+
+- **Question.** `Profile::Compat` (default in code) reproduces the TypeScript verdicts, including a leading BOM, `createdAt` in the ES5-ISO subset, `seq` above 2^53−1 on verify and no signer-key check. OD-10 recommended strict-by-default with no compat flag. The profile model now exists (CRP-PRF-001..003) and the default is still `Compat`.
+- **Facts.** The canonical envelope has no production consumer (OD-02), so changing the default breaks no deployed flow. `Portable` accepts a subset of what `Compat` accepts. SECURITY.md tells new integrators to choose `Portable`.
+- **Options.** (A) Keep `Compat` default, document. (B) `Portable` default, `Compat` opt-in. (C) No default: callers must choose.
+- **Recommended default.** B (or C) before the first release; the 0.x policy allows the change.
+- **Blocks.** Facade defaults, conformance claims (a claim must name its profile, CRP-PRF-003).
+- **Affects.** OD-10, CRP-PRF-001..003, CRP-SEC-070, CRP-SEC-077, KD-01/07/08/10.
+
+## OD-30 NFC Unicode version of the `nfc` feature
+
+- **Question.** The `nfc` feature uses `unicode-normalization` 0.1.26, whose tables are Unicode 18.0.0. The oracle and the pin (OD-23) are Unicode 17.0. Lowercase, Cased, Case_Ignorable and Cf are now committed Unicode 17.0 tables inside the crate; Cc is `char::is_control`.
+- **Facts (measured).** Over all 1,112,064 scalar values NFC and NFD agree with the oracle. Combining class differs for exactly 34 code points (unassigned in 17.0, ccc != 0 in 18.0: U+05C8, U+05C9, U+1ADE, U+1ADF, U+1AEC..1AF0, U+10ECB..10ECF, U+10EF0..10EF9, U+1D127, U+1D128, U+1D250..1D252, U+1D25B, U+1D25C, U+1D25F, U+1D280, U+1D281). Only strings containing them can differ (1 mismatch in 400,000 random sequences; 0 after excluding them). A tripwire test pins the finding. A 17.0-embedding release (0.1.25 per crate source, **not run against the vectors**) is untested.
+- **Options.** (A) Accept the documented divergence. (B) Pin the 17.0 release after running the vectors. (C) Ship generated NFC tables in the crate like lowercase. (D) Hosts that need exact parity inject their own `TextNormalizer`.
+- **Recommended default.** B if the vectors pass, else A; C if exact parity is a release criterion.
+- **Blocks.** A full Unicode 17.0 conformance claim for the `nfc` feature.
+- **Affects.** OD-23, CRP-LOC-027, KD-48.
+
+## OD-31 Signer-side strictness
+
+- **Question.** TS and the SDK both sign requests that no verifier accepts (`Signature-Input` above 4096 UTF-16 units, KD-58) and accept any method string (KD-61); the signer accepts any `createdAt` of the active grammar although producers are told to emit the ID-7 form (OD-08).
+- **Options.** (A) Parity with TS (today). (B) Bound and validate at signing in the SDK and TS together. (C) SDK only (diverges from the oracle).
+- **Recommended default.** B: a signer should never emit what its own verifier refuses.
+- **Blocks.** CRP-SIG-074/075 leaving Proposed.
+- **Affects.** CRP-SIG-054, 074, 075, CRP-ENV-005, KD-58, KD-61.
+
+## OD-32 TypeScript app fixes surfaced by the differential work
+
+- **Question.** The differential and blind-implementation work found behaviours in the TypeScript code that the spec and the SDK do not copy. Who fixes the app?
+- **Facts.** KD-56: a top-level `__proto__` member is dropped by the TS envelope verifier (scalar) or rejected (object/array), so an unsigned member can ride along on a valid envelope; the cid mismatch rejects it in the SDK. KD-59: the TS in-memory nonce store evicts at capacity (spec: fail closed). KD-52/53/55: float-literal, `maxDepth` and `seq` signer quirks. These are application files, outside this mission.
+- **Options.** (A) App team fixes in a separate change and the vectors move to the strict expectation. (B) Leave the quirks documented. (C) Make the SDK bug-compatible (not recommended).
+- **Recommended default.** A, security-relevant item (KD-56) first.
+- **Blocks.** Nothing in the SDK; app security posture.
+- **Affects.** KD-52, KD-53, KD-55, KD-56, KD-59, vector tags TS-PROTO-01.
+
+## OD-33 Rust-only SDK hardening choices
+
+- **Question.** Choices that exist only in the SDK and have no TypeScript counterpart: (a) `MatchLimits` above the protocol ceilings are clamped, not rejected (CRP-CYC-022); (b) `SecretSeed::generate` refuses an all-zero RNG draw; (c) `UntrustedDocument::check_json_bounds` counts containers, non-member-name strings and bare scalars as nodes (Proposed); (d) `MatchError::ts_kind()/ts_message()` return `Option`; (e) `run_parser` is an in-process executor: steps and time are cooperative, panics are not caught, so untrusted parsers need process, thread or WASM isolation by the host; there is no typed adapter from `ParseOutcome` to a strictly validated value (Proposed).
+- **Options.** Per item: keep, or tighten (reject instead of clamp, add the typed adapter, ship an isolation helper).
+- **Recommended default.** Keep (a)-(d); document (e) (done) and add the typed adapter before any parser is integrated (OD-04).
+- **Blocks.** First publication of the matching and parser-api crates.
+- **Affects.** CRP-CYC-022, CRP-IP-004/005/006, OD-04.

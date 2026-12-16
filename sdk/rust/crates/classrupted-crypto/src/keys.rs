@@ -118,13 +118,33 @@ impl SecretSeed {
 
     /// Draws a fresh seed from the **injected** random source. An RNG error is returned as is;
     /// no partially filled seed ever escapes.
+    ///
+    /// # Security
+    ///
+    /// The caller MUST pass a cryptographically secure RNG (the operating system CSPRNG, or an
+    /// HSM; CRP-SEC-051). The library cannot tell a CSPRNG from a counter, a fixed buffer or a
+    /// seeded test double: a predictable `rng` gives a predictable private key, and everything
+    /// signed with it is forgeable by anyone who can guess the stream. Deterministic doubles are
+    /// for tests only; the seeds they produce are public constants (CRP-SEC-052).
+    ///
+    /// The one failure of an RNG that this function can detect is an **all-zero** draw
+    /// (probability 2^-256 from a real CSPRNG, and the typical symptom of a stubbed or
+    /// uninitialised generator): it is refused with [`CryptoError::Rng`] rather than returned as a
+    /// key anybody can recompute. [`SecretSeed::from_bytes`] and [`SecretSeed::from_slice`] take
+    /// caller-chosen bytes and are not affected.
     pub fn generate<R: Rng + ?Sized>(rng: &mut R) -> Result<Self, CryptoError> {
         let mut bytes = [0u8; ED25519_SEED_LEN];
         let filled = rng.fill_bytes(&mut bytes);
+        // Branch-free over every byte: no early exit that depends on secret bytes.
+        let all_zero = bytes.iter().fold(0u8, |acc, b| acc | b) == 0;
         let seed = Self(bytes);
         // Best effort: wipe the local copy that was moved into `seed` (arrays are `Copy`).
         bytes.zeroize();
-        filled.map(|()| seed)
+        filled?;
+        if all_zero {
+            return Err(CryptoError::Rng);
+        }
+        Ok(seed)
     }
 
     /// The secret bytes. Named loudly on purpose; never log the result.

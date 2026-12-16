@@ -1,6 +1,6 @@
 # ClassRupted Rust SDK — architecture and engineering contract
 
-Status: **IMPLEMENTED scaffold; crate contents land per phase**. Diagrams labelled *proposed* are not implemented.
+Status: **IMPLEMENTED** for types, codec, crypto, core (envelope + RFC 9421 request signatures), matching, parser-api (traits + executor), conformance, sdk facade, fuzz and bench. **Proposed, not created:** state, storage-api, transport-api crates. Diagrams labelled *proposed* are not implemented.
 Scope owner: protocol + SDK mission. Application code (`packages/`, `apps/`, `tools/`, `tests/`, `.github/workflows/{alpha-checks,cli-setup,pages-demo}.yml`) is **not** modified by this mission.
 
 ## 1. Crates, responsibilities, dependency policy
@@ -10,10 +10,11 @@ Scope owner: protocol + SDK mission. Application code (`packages/`, `apps/`, `to
 | `classrupted-types` | Limits/constants, `ErrorCode` catalog, protocol version types | none | yes |
 | `classrupted-codec` | Strict JSON parse (dup keys, depth, size), RFC 8785 JCS, base64url (unpadded, canonical-only) | types | yes |
 | `classrupted-crypto` | `Hasher`/`Verifier`/`Signer`/`Rng` traits; SHA-256; strict Ed25519 (`ed25519` feature → `ed25519-dalek` `verify_strict` + torsion-free + extra checks); `did:key`; zeroize | types, codec (base64url), sha2, ed25519-dalek, zeroize | yes |
-| `classrupted-core` | Envelope model, `cid`, sign/verify pipeline V01–V08, limits, error mapping; (later) RFC 9421 request signatures | types, codec, crypto | yes |
+| `classrupted-core` | Envelope model, `cid`, sign/verify pipeline VS01–VS12, limits, error mapping; RFC 9421 request signatures with injected `NonceStore`/`KeyResolver` | types, codec, crypto | yes |
 | `classrupted-matching` | `discover_cycles` (mutiny), `match_local_candidates` (blindmatch); pure, deterministic, injected clock | types, codec, crypto (hash only) | yes |
-| `classrupted-parser-api` | Parser/ingest trait contracts + synthetic test impl. **No parsing algorithms.** | types | yes |
-| `classrupted-conformance` | Vector loader/runner, differential + property tests, benches. Never a dependency of other crates | all + serde_json (+dev proptest, criterion) | no |
+| `classrupted-parser-api` | `Parser` trait, host-side executor `run_parser` (limits, provenance), `Registry`, `SyntheticParser` test impl. **No parsing algorithms.** | types | yes |
+| `classrupted-conformance` | `cr-conformance` CLI: built-in vector runner and language-neutral adapter protocol (JSON-Lines over stdio, `protocol/conformance/ADAPTER-PROTOCOL.md`); stress/concurrency tests. Never a dependency of other crates | all + serde_json | no |
+| `classrupted-bench` | criterion benchmarks (`docs/BENCHMARKS.md`). Not published, never a dependency | portable crates + criterion | no |
 | `classrupted-sdk` | Facade, feature-gated re-exports, semver surface for apps | all portable crates | follows features |
 
 Rules (enforced by review + CI): one-way deps (graph below), no cycles; no `unsafe`; no `unwrap/expect/panic/indexing` in non-test code (workspace lints); no global mutable state; clock, RNG, storage, transport are **injected**; every limit is an explicit parameter with a protocol-default constant; no `std::time`/OS RNG in portable crates; no application, DB, runtime or transport assumptions; platform glue only in adapter crates (none yet). Planned-but-**proposed** crates (not created; add only when a consumer exists): `classrupted-state` (proposal/consent/reservation FSM), `classrupted-storage-api`, `classrupted-transport-api`.
@@ -61,7 +62,18 @@ flowchart LR
 | A spec | `protocol/specifications/**`, `protocol/schemas/**`, `protocol/state-machines/**`, `protocol/diagrams/**` |
 | B/D core+crypto | `sdk/rust/crates/{classrupted-types,classrupted-codec,classrupted-crypto,classrupted-core}/**`, `sdk/rust/docs/SECURITY.md` |
 | C matching+parser | `sdk/rust/crates/{classrupted-matching,classrupted-parser-api}/**`, `protocol/tools/vectorgen/**`, `protocol/test-vectors/{matching,blindmatch}/**` |
-| E conformance/QA | `sdk/rust/crates/classrupted-conformance/**`, `sdk/rust/{fuzz,benchmarks}/**`, `protocol/conformance/**`, `protocol/test-vectors/{federation,crypto}/**` |
+| E conformance/QA | `sdk/rust/crates/{classrupted-conformance,classrupted-bench}/**`, `sdk/rust/fuzz/**`, `sdk/rust/docs/{FUZZING,BENCHMARKS}.md`, `protocol/conformance/**`, `protocol/test-vectors/{federation,crypto}/**` |
 | Coordinator | workspace `Cargo.toml`, `sdk/rust/crates/classrupted-sdk/**`, `sdk/rust/docs/{ARCHITECTURE,COMPATIBILITY}.md`, CI workflow, commits |
 
-Workers do not commit; the coordinator commits per stage. Shared `CARGO_TARGET_DIR=/home/user/cr-target`.
+Workers do not commit; the coordinator commits per stage. Each worker builds into its own `CARGO_TARGET_DIR` outside the repository (the app's `tools/trace` and `tools/lib/walk.mjs` do not skip `target/`).
+
+## 5. Qualification documents
+
+| Doc | Content |
+|---|---|
+| `docs/COMPATIBILITY.md` | Measured platform, feature and MSRV matrix; what was executed vs type-checked only |
+| `docs/SECURITY.md` | Threat model, profile semantics, hardening notes, review findings |
+| `docs/FUZZING.md` | 9 cargo-fuzz targets, corpus policy, replay on stable |
+| `docs/BENCHMARKS.md` | criterion benches, indicative numbers, method |
+| `protocol/conformance/README.md` | How to claim conformance (classes CC-1..CC-6) with `cr-conformance` |
+| `protocol/conformance/blind/` | Spec-only reimplementations and their `SPEC-GAPS.md` |

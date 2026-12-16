@@ -15,6 +15,7 @@ mod matcher;
 mod schema;
 mod text;
 mod time;
+mod unicode_tables;
 
 pub use error::LocalMatchError;
 pub use matcher::{
@@ -28,3 +29,4 @@ pub use schema::{
 pub use text::TextNormalizer;
 #[cfg(feature = "nfc")]
 pub use text::UnicodeNfc;
+pub use unicode_tables::UNICODE_VERSION;

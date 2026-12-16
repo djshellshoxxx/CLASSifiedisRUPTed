@@ -2,7 +2,7 @@
 
 use crate::envelope::{canon_options, cid_of_object, Envelope};
 use crate::error::{EnvelopeError, VerifyStep};
-use crate::ext::validate_ext;
+use crate::ext::{ext_not_canonicalizable, validate_ext};
 use crate::policy::{Profile, SignOptions, MAX_SAFE_INTEGER};
 use alloc::string::String;
 use alloc::vec;
@@ -135,20 +135,31 @@ pub fn sign_envelope<S: Signer + ?Sized>(
     }
     let author_key = public_key_from_did(&draft.author).map_err(|_| did_unsupported())?;
 
-    // ext, with the signerKey merged in.
-    let mut ext = draft.ext.clone();
+    // ext, with the signerKey merged in. `draft.ext` is caller-built, so its nesting is bounded
+    // (iteratively) before it is cloned; the failure is reported where validation would report
+    // it, i.e. after the `did:key` checks below, so the documented failure order does not change.
+    let ext_unbounded = draft
+        .ext
+        .as_ref()
+        .is_some_and(|e| e.check_nesting().is_err());
     let mut verify_key = author_key;
     if let Some(did) = signer_key {
         verify_key = public_key_from_did(did).map_err(|_| did_unsupported())?;
-        ext.get_or_insert_with(Object::new)
-            .insert(String::from("signerKey"), Value::String(String::from(did)));
-    } else if let Some(existing) = ext.as_ref().and_then(|e| e.get("signerKey")) {
+    } else if let Some(existing) = draft.ext.as_ref().and_then(|e| e.get("signerKey")) {
         match existing {
             Value::String(did) => {
                 verify_key = public_key_from_did(did).map_err(|_| did_unsupported())?;
             }
             _ => return Err(did_unsupported()),
         }
+    }
+    if ext_unbounded {
+        return Err(ext_not_canonicalizable());
+    }
+    let mut ext = draft.ext.clone();
+    if let Some(did) = signer_key {
+        ext.get_or_insert_with(Object::new)
+            .insert(String::from("signerKey"), Value::String(String::from(did)));
     }
     let crit_understood: Vec<String> = ext
         .as_ref()
@@ -172,6 +183,13 @@ pub fn sign_envelope<S: Signer + ?Sized>(
     if options.profile == Profile::Portable && signer.public_key() != verify_key {
         return Err(signature_invalid("signer_key_mismatch"));
     }
+
+    // `draft.payload` is caller-built: bound its nesting before it is cloned into the body. The
+    // error is the one the cid computation below reports for an over-deep body.
+    draft
+        .payload
+        .check_nesting()
+        .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs10).detached())?;
 
     // U -> cid -> E -> M.
     let mut members: Vec<(String, Value)> = vec![

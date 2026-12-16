@@ -79,6 +79,14 @@ pub(crate) fn parse_signature_input(header: &str) -> Option<SignatureInput> {
         return None;
     }
 
+    // The component list is an RFC 9421 section 4.1 / RFC 8941 section 3.1.1 `sf-inner-list`:
+    // `"(" *SP [ sf-item *( 1*SP sf-item ) *SP ] ")"`. Any number of spaces may therefore follow
+    // `(`, separate two items and precede `)`; the canonical TypeScript parser accepts the same
+    // forms. CRP-SIG-046 words this as "single spaces" (what signers emit, CRP-SIG-045); a spec
+    // editor relaxes that text to the RFC grammar (decision of the Phase-4 review, finding F4).
+    // This is safe: `params_tail` is signed verbatim, so the spacing is covered by the signature.
+    // Only SP separates items (a tab, a comma or no separator at all is rejected below).
+    // `tests/hardening.rs` pins the accepted and the rejected forms.
     let mut pos = 1;
     let mut covered: Vec<String> = Vec::new();
     while pos < t.len() {

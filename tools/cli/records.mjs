@@ -13,6 +13,37 @@ const ERRORS = Object.freeze({
   INVALID_RECORD: [2, 'Public record verification failed. Check the signed file, author, payload and expiry.'],
 });
 
+const CLI = 'node tools/cli/classrup.mjs';
+const USAGE_EXAMPLES = Object.freeze({
+  'record.verify': `${CLI} record verify --file listing.json (details: ${CLI} record --help)`,
+  listing: `${CLI} listing list --file listing.json (details: ${CLI} listing --help)`,
+  'listing.list': `${CLI} listing list --file listing.json (details: ${CLI} listing --help)`,
+  'listing.show': `${CLI} listing show --file listing.json --owner DID --id UUID (details: ${CLI} listing --help)`,
+  search: `${CLI} search --file listing.json --query bicycle (details: ${CLI} search --help)`,
+});
+// Human-only second line. JSON keeps its fixed messages, so machine readers are unaffected.
+const HUMAN_HINTS = Object.freeze({
+  FILE_INVALID: 'Choose a normal file. Folders, links, devices and web addresses are not accepted.',
+  FILE_TOO_LARGE: 'Signed listing files are small. Check that you chose the exported listing file.',
+  FILE_UNREADABLE: 'Check the file path is spelled correctly and that you can read the file.',
+  INVALID_JSON: 'Check that this is the signed file exported from ClassRup and that it was not edited or cut short.',
+  INVALID_RECORD: 'The file may be damaged, edited, expired or not a ClassRup listing. Export it again from the app.',
+  INPUT_LIMIT: 'Choose fewer or smaller files and try again.',
+  HISTORY_CONFLICT: 'Two selected files disagree about one listing. Choose only the files you trust.',
+  SNAPSHOT_CHANGED: 'Run the first page again without --snapshot, then use the new snapshot value.',
+  NOT_FOUND: `Run listing list with --json first and copy the exact owner (listing.ownerId) and listing ID. (${CLI} listing --help)`,
+  QUERY_FAILED: 'Nothing was changed. Try again; if it keeps failing, run corepack pnpm run doctor.',
+});
+/** The plain next step for a failed domain command, or undefined. Never includes input values. */
+export function humanHint(code, command) {
+  if (code === 'USAGE') return `Example: ${USAGE_EXAMPLES[command] ?? USAGE_EXAMPLES.listing}`;
+  return HUMAN_HINTS[code];
+}
+export function formatFailure(result) {
+  const hint = humanHint(result.error.code, result.command);
+  return `ClassRup: ${result.error.code}: ${result.error.message}${hint ? `\nNext step: ${hint}` : ''}`;
+}
+
 class RecordFailure extends Error {
   constructor(code) { super(ERRORS[code][1]); this.code = code; }
 }
@@ -102,7 +133,7 @@ export async function runRecordCommand(args) {
 
 export function formatRecordResult(result, json) {
   if (json) return JSON.stringify(result);
-  if (!result.ok) return `ClassRup: ${result.error.code}: ${result.error.message}`;
+  if (!result.ok) return formatFailure(result);
   const { record, verification } = result;
   return [
     'Verified public signed record.',

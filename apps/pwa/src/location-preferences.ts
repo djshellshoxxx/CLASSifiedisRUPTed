@@ -94,7 +94,7 @@ export function mountLocationPreferences(ports: LocationPorts) {
     const result = await requestCoarsePosition(ports.geolocation ?? globalThis.navigator?.geolocation, controller.signal);
     if (!active || request !== generation || inputs !== inputGeneration) return;
     positionRequest = undefined;
-    if (!result.ok) { status.textContent = 'Device location is unavailable. Enter an area tile manually.'; return; }
+    if (!result.ok) { status.textContent = 'Device location is unavailable. You may have declined permission, or no position was found within 10 seconds. Enter an area tile manually.'; return; }
     cell.value = result.cell5; entryMode = 'device_gps_once'; inputGeneration++; dirty = true; updateCopyButtons(); previewInput();
     status.textContent = 'Device position reduced to an area tile. Choose visibility and save to keep it.';
   });
@@ -157,7 +157,7 @@ export function mountLocationPreferences(ports: LocationPorts) {
     const invalid = (): never => {
       dirty = true; updateCopyButtons();
       status.textContent = 'Area update could not be confirmed. Reload this vault before copying an area.';
-      throw new Error('Saved area does not match the submitted preferences.');
+      throw new Error('The saved area does not match what you submitted, so it was not confirmed. Reload this vault and check your area before copying it.');
     };
     const parsed = receiptSchema.safeParse(input);
     if (!parsed.success) return invalid();

@@ -275,7 +275,7 @@ it('preserves the draft and revision after a rejected or mismatched save receipt
   f.command.mockRejectedValueOnce(new Error('CONFLICT_REVISION'));
   f.submit(); await expect(f.flush()).rejects.toThrow('CONFLICT_REVISION');
   f.command.mockResolvedValueOnce({ ...row, id: 'another-listing', revision: 8 });
-  f.submit(); await expect(f.flush()).rejects.toThrow('does not match');
+  f.submit(); await expect(f.flush()).rejects.toThrow('The saved listing does not match what you submitted, so the change was not confirmed. Reload your listings and check this listing before trying again.');
   expect(f.field('title').value).toBe('Keep this draft'); expect(f.container.hidden).toBe(false);
   expect(f.saved).not.toHaveBeenCalled(); expect(f.message).not.toHaveBeenCalled();
   f.submit(); await f.flush();

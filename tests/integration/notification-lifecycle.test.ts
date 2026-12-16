@@ -258,9 +258,17 @@ it('rejects a regressing preference receipt without rolling back the next expect
     f.command.mockResolvedValueOnce({ cells: [{ id: 'cycles', revision: 1, userDid: f.principal,
       category: 'cycles', inApp: true, push: true, email: false, inAppLocked: false,
       defaultsVersion: 1, mirrorSeq: 0, updatedAtClaim: '2026-12-02T12:00:00.000Z' }] });
-    f.edit(true); f.submit(); await expect(f.flush()).rejects.toThrow('do not match');
+    f.edit(true); f.submit(); await expect(f.flush()).rejects.toThrow('Saved notification preferences do not match the changes you submitted. Refresh notifications and check your preferences before trying again.');
     await f.inbox.refresh(); expect(f.cycles.checked).toBe(true);
     f.submit(); await f.flush();
     expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', { cells: [{ category: 'cycles', inApp: true, expectedRevision: 2 }] });
+  } finally { await f.close(); }
+});
+
+it('says how to recover when the preference list has no cycle setting', async () => {
+  const f = await preferencesFixture();
+  try {
+    f.query.mockImplementation(async (name, input) => name === 'notify.preference.get_matrix' ? { cells: [] } : f.read(name, input));
+    await expect(f.inbox.refresh()).rejects.toThrow('Notification preferences could not be read. Refresh notifications and try again.');
   } finally { await f.close(); }
 });

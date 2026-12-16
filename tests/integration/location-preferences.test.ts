@@ -167,6 +167,15 @@ it('manual input releases a pending GPS action and later device callbacks cannot
   expect(f.command).not.toHaveBeenCalled(); f.ui.destroy();
 });
 
+it('says why device position is unavailable and keeps manual entry as the next step', async () => {
+  const f = mount({ getCurrentPosition: (_success, failure) => { failure?.({ code: 1, message: 'denied' } as GeolocationPositionError); } });
+  await f.ui.refresh();
+  f.nodes.find(n => n.id === 'location-gps-once')!.fire('click'); await Promise.all(f.tasks);
+  expect(f.nodes.find(n => n.id === 'location-status')!.textContent)
+    .toBe('Device location is unavailable. You may have declined permission, or no position was found within 10 seconds. Enter an area tile manually.');
+  expect(f.command).not.toHaveBeenCalled(); f.ui.destroy();
+});
+
 it('preserves edits made during a save and refreshes the revision used by the next save', async () => {
   const f = mount(); await f.ui.refresh();
   const home = f.nodes.find(n => n.id === 'location-home-cell')!;
@@ -327,7 +336,7 @@ it.each([
   try {
     const before = z.object({ settingId: z.string() }).parse(await f.read());
     f.command.mockResolvedValueOnce({ settingId: before.settingId, revision: 2, publicLevel: 'L0', ...invalid });
-    f.field('location-clear').click(); await expect(f.flush()).rejects.toThrow('does not match');
+    f.field('location-clear').click(); await expect(f.flush()).rejects.toThrow('The saved area does not match what you submitted, so it was not confirmed. Reload this vault and check your area before copying it.');
     expect(f.field('location-use-listing').hidden).toBe(true); expect(f.field('location-use-search').hidden).toBe(true);
     f.field('location-use-listing').click(); f.field('location-use-search').click(); await f.flush();
     expect(f.applyToListing).not.toHaveBeenCalled(); expect(f.applyToSearch).not.toHaveBeenCalled();

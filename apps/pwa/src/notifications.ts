@@ -116,14 +116,14 @@ export function mountNotifications(ports: InboxPorts) {
   function resetPage() { cursor = undefined; history.length = 0; }
   function readCycle(input: unknown) {
     const cycle = matrixSchema.parse(input).cells.find(cell => cell.category === 'cycles');
-    if (!cycle) throw new Error('Notification preferences are unavailable.');
+    if (!cycle) throw new Error('Notification preferences could not be read. Refresh notifications and try again.');
     return cycle;
   }
   function acceptPreferenceReceipt(input: unknown, draft: number, enabled: boolean) {
     // The command committed even if the following list refresh fails.
     const cycle = readCycle(input);
     if (cycle.id !== 'cycles' || (cycleOwner !== undefined && cycle.userDid !== cycleOwner)
-      || cycle.revision < cycleRevision || cycle.inApp !== enabled) throw new Error('Saved notification preferences do not match the submitted changes.');
+      || cycle.revision < cycleRevision || cycle.inApp !== enabled) throw new Error('Saved notification preferences do not match the changes you submitted. Refresh notifications and check your preferences before trying again.');
     cycleRevision = cycle.revision; cycleOwner = cycle.userDid;
     if (draft === preferenceDraft) { preferenceDirty = false; cycles.checked = cycle.inApp; }
   }

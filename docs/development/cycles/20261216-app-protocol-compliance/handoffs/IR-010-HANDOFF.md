@@ -37,10 +37,14 @@ makes consumers that read `author` without verifying safer.
 3. Update the port's small-order vectors (`PORT_SIGNATURE_INVALID` vs `PORT_DID_UNSUPPORTED`) in
    `packages/protocol-port/src/vectors-*.ts` in the same change.
 
-## Separate open item found by the same worker (IR-001 detail)
+## Separate open item found by the same worker (IR-001 detail): OPEN here, patch delivered
 
 `ed25519VerifyStrictAsync` takes mixed-order `R` and off-curve `R` rejection from the platform engine
-only; a mocked engine that returns `true` accepts both. Characterization is in the independent review
-of the W1 branch. Recorded as `it.todo` in `ed25519-strict-negatives.test.ts`. Async-only callers:
-`packages/security/src/cryptography/signatures/envelope.ts:804` and
-`packages/federation/src/protocol/**/http-sig.ts:542`.
+only; a mocked or cofactored engine that returns `true` accepts both. A candidate fix (a per-engine
+capability probe; the engine becomes a veto and pure-JS strict decides for engines that fail the probe)
+exists as a patch for the #208 owner: `W7-async-verify-engine-probe.patch`, with
+`W7-ASYNC-VERIFY-PROBE-HANDOFF.md` and the independent review's open findings in
+`W7-REVIEW-R2-OPEN-FINDINGS.md`. It is **not applied on this branch** and the item stays open until the
+owner applies it (it has open P2 findings and an order-dependent dup-protocol baseline step). Async-only
+callers (they would get the fix with no change): `packages/security/src/cryptography/signatures/envelope.ts:804`
+and `packages/federation/src/protocol/**/http-sig.ts:542`.

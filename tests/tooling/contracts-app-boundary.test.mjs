@@ -59,10 +59,28 @@ test('ratchet: new deep import fails, removal of a baselined import fails until 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('committed app-boundary baseline matches the repository (ratchet passes)', () => {
+test('committed app-boundary baseline matches the repository and is zero (BV-01..BV-04 closed)', () => {
   const res = runAppBoundary(REPO);
   assert.equal(res.ok, true, JSON.stringify({ added: res.added, vanished: res.vanished }));
-  assert.ok(scanAppBoundary(REPO).length >= 4, 'recon lists known deep imports in apps/pwa');
+  assert.deepEqual(scanAppBoundary(REPO).map((f) => `${f.file} ${f.specifier}`), [], 'apps import packages through src/index.ts only');
+  assert.deepEqual(JSON.parse(readFileSync(join(REPO, BASELINE_PATH), 'utf8')).findings, [], 'baseline ratcheted down to zero');
+});
+
+test('zero baseline: any new deep import or undeclared subpath fails the gate', () => {
+  const root = tmpRoot();
+  try {
+    put(root, 'apps/pwa/src/main.ts', "import { k } from '../../../packages/kernel/src/index.ts';\nimport { b } from '@classrup/kernel/browser';\n");
+    assert.equal(runAppBoundary(root, { update: true }).count, 0);
+    assert.equal(runAppBoundary(root).ok, true);
+    put(root, 'apps/pwa/src/feature.ts', "import { x } from '../../../packages/kernel/src/internal/x.ts';\n");
+    const deep = runAppBoundary(root);
+    assert.equal(deep.ok, false);
+    assert.deepEqual(deep.added.map((f) => f.specifier), ['../../../packages/kernel/src/internal/x.ts']);
+    put(root, 'apps/pwa/src/feature.ts', "import { s } from '@classrup/kernel/secret';\n");
+    const sub = runAppBoundary(root);
+    assert.equal(sub.ok, false);
+    assert.deepEqual(sub.added.map((f) => f.specifier), ['@classrup/kernel/secret']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('scan also covers require(), dynamic import() and export-from re-exports of deep paths', () => {

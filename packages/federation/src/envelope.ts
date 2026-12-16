@@ -1,5 +1,5 @@
 import { canonicalJson, sha256Hex } from '@classrup/kernel';
-import { decodeBase64url, encodeBase64url, publicKeyFromDid, type StatementSigner } from '@classrup/security';
+import { decodeBase64url, ed25519VerifyStrict, ed25519VerifyStrictAsync, encodeBase64url, publicKeyFromDid, type StatementSigner } from '@classrup/security';
 
 export const MAX_ENVELOPE_BYTES = 1024 * 1024;
 const encoder = new TextEncoder();
@@ -127,8 +127,13 @@ export async function verifyEnvelope(input: unknown, options: VerificationOption
   const cid = `sha256-${await sha256Hex(strictCanonicalJson(content(envelope), limits))}`;
   if (cid !== envelope.cid) throw new Error('CID mismatch');
   const { sig, ...unsigned } = envelope;
-  const key = await crypto.subtle.importKey('raw', publicKeyFromDid(envelope.author), 'Ed25519', false, ['verify']);
-  if (!await crypto.subtle.verify('Ed25519', key, decodeBase64url(sig, 64), encoder.encode(strictCanonicalJson(unsigned, limits)))) throw new Error('Invalid signature');
+  // P1: raw crypto.subtle.verify is engine dependent (small-order/mixed-order keys, non-canonical points).
+  // Sync noble strict check is the authority (engine independent). Async strict leg stays: engine can only
+  // further reject, and callers' cancel/revoke race handling relies on an async yield at the signature check.
+  const signature = decodeBase64url(sig, 64);
+  const signed = encoder.encode(strictCanonicalJson(unsigned, limits));
+  const publicKey = publicKeyFromDid(envelope.author);
+  if (!ed25519VerifyStrict(signature, signed, publicKey) || !await ed25519VerifyStrictAsync(signature, signed, publicKey)) throw new Error('Invalid signature');
   return freeze(envelope) as VerifiedEnvelope;
 }
 

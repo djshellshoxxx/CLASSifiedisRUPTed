@@ -1,0 +1,18 @@
+{
+  "name": "@classrup/protocol-port",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "@classrup/federation": "workspace:*",
+    "@classrup/security": "workspace:*",
+    "@classrup/kernel": "workspace:*"
+  },
+  "description": "App-side port for the ClassRupted protocol: stable async interface, conformance suite, differential harness, and the TEMPORARY legacy TypeScript adapter."
+}

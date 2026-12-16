@@ -1,0 +1,205 @@
+// Legacy envelope (classrup.*/v1, hex cid) verify strictness. P1 remediation.
+// Bug: verifyEnvelope used crypto.subtle.verify('Ed25519') => engine-dependent. Strict noble verifier
+// (@classrup/security ed25519VerifyStrict) is the protocol-path policy. Vectors below are synthetic,
+// pinned, generated offline (noble Point math) against the pre-fix signEnvelope/strictCanonicalJson.
+// Node 22 / OpenSSL 3.5 WebCrypto ACCEPTS every forged vector (see "engine canary" test).
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ED25519_ORDER,
+  decodeBase64url,
+  didFromPublicKey,
+  ed25519GetPublicKey,
+  ed25519Sign,
+  ed25519VerifyStrict,
+  encodeBase64url,
+  publicKeyFromDid,
+  type StatementSigner,
+} from '@classrup/security';
+import { signEnvelope, strictCanonicalJson, verifyEnvelope } from './envelope.ts';
+
+const NOW = Date.parse('2026-11-09T12:00:00.000Z');
+const enc = new TextEncoder();
+
+const secretKey = Uint8Array.from({ length: 32 }, (_, i) => i);
+const publicKey = ed25519GetPublicKey(secretKey);
+const signer: StatementSigner = {
+  principal: didFromPublicKey(publicKey),
+  sign: async (bytes) => ed25519Sign(bytes, secretKey),
+  lock() {},
+};
+const input = { type: 'classrup.test.divergence/v1', createdAt: '2026-11-09T12:00:00.000Z', seq: 1, prev: null, payload: { note: 'synthetic' } };
+
+/** Honest envelope signed by the PRE-FIX code. Must verify byte-identically after fix (alpha files). */
+const GOLDEN = {
+  author: 'did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd',
+  cid: 'sha256-53bf37209a47642f6641d62090238bf6958e90b2d6d46667be31f2028678bb54',
+  createdAt: '2026-11-09T12:00:00.000Z',
+  ext: {},
+  payload: { note: 'synthetic' },
+  prev: null,
+  seq: 1,
+  sig: '_N5R72y3XgME4adOE7NLU6asiFDr9K7tGlMK1XfPXQw_RfSRXnuKwBDgxL9tEu_2cU_k6vchfxbhAdu_JOPkCw',
+  type: 'classrup.test.divergence/v1',
+  v: 1,
+} as const;
+
+const forged = (author: string, cid: string, sig: string) => ({
+  v: 1, author, type: input.type, createdAt: input.createdAt, seq: 1, prev: null, payload: input.payload, ext: {}, cid, sig,
+});
+const SIG_IDENTITY_R_ZERO_S = 'AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+/** Each: engine accepts, strict rejects. name -> envelope. */
+const FORGERIES: Record<string, ReturnType<typeof forged>> = {
+  // A = identity point (small order). sig = R(identity)||S(0) verifies for ANY message: universal forgery for that DID.
+  'small-order key A=identity, R=identity, S=0': forged(
+    'did:key:z6MkeXATEjyXENzBXBxgC5EHk2JE5aqd7qMGGtDpLUH1e2Sj',
+    'sha256-2a91e266d90dee24f094b3c03400261249bbae9b30f2d21b563609a192d06790',
+    SIG_IDENTITY_R_ZERO_S,
+  ),
+  // A = 0x01..80 = identity (0,1) with negative x sign bit: non-canonical encoding.
+  'non-canonical key A=identity with sign bit': forged(
+    'did:key:z6MkeXATEjyXENzBXBxgC5EHk2JE5aqd7qMGGtDpLUH1e2Uw',
+    'sha256-5e69d391b08908fd1dd332a30c22c48e35cfa00373b5acbc1b37f5bc2b352587',
+    SIG_IDENTITY_R_ZERO_S,
+  ),
+  // A = 0xee..7f = y=p+1 aliasing y=1 (identity): non-canonical y >= p.
+  'non-canonical key A=identity with y=p+1': forged(
+    'did:key:z6MkvYDV6cfbwNp6jpaZGAcYpZgdfuK59wb3FKdA8t7sBVka',
+    'sha256-23fe1d2408d082204f5001b5ea7c9dd3a811f6f6267e530725295d6cb020d906',
+    SIG_IDENTITY_R_ZERO_S,
+  ),
+  // A = P + T8 (mixed order). R = rB + mT8 with (m+k)%8==0 cancels torsion under the cofactorless equation.
+  'mixed-order key A=P+T8, torsion-cancelling R': forged(
+    'did:key:z6MkrdrVLUn6GaiCDRxP9YJbPc4XvnXGvfYXo9bu4CVAupUo',
+    'sha256-ed64e9a491ca85c9fc5e1adbdb73aa20f396ba66b943af958e0704131ba98364',
+    '5v8OSVWSWyEA6M7rvU_-k-b9_HHCJrM0CaVw2RYlT3Kw-GQeyK5srwe5zM_aesJ1wvi_vapeh53na7QhzpUMAg',
+  ),
+  // Honest prime-order key, R = identity (small order), S = k*a mod L. Needs signer's scalar (own-key forgery).
+  'small-order R=identity with prime-order key': forged(
+    GOLDEN.author,
+    GOLDEN.cid,
+    'AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1vTuzw3TEYc8uURcC6aam8r1o3oXDr0FHlxJRt7aqCg',
+  ),
+};
+
+/**
+ * Honest prime-order key, R = rB + T8 (mixed order). Cofactored equation [8][S]B == [8]R + [8][k]A holds,
+ * cofactorless does not: OpenSSL (Node 22) rejects, a cofactored/ZIP-215 engine would accept. No such engine
+ * here => simulated below by forcing crypto.subtle.verify true. Strict noble verifier rejects regardless.
+ */
+const MIXED_ORDER_R = forged(
+  GOLDEN.author,
+  GOLDEN.cid,
+  '6bL-mBWH765kePSLofpgzsYSbQ4m3ecqCiT2QNzXg-UOAxDaDz9xkx6xi2yDzg0TeZQmYTUj8cj5aeDWGg0DAQ',
+);
+
+/** Raw engine verify of the exact bytes verifyEnvelope signs over. Used as engine canary only. */
+async function engineAccepts(env: Record<string, unknown>): Promise<boolean> {
+  const { sig, ...unsigned } = env as { sig: string } & Record<string, unknown>;
+  const key = await crypto.subtle.importKey('raw', publicKeyFromDid(env.author as string), 'Ed25519', false, ['verify']);
+  return crypto.subtle.verify('Ed25519', key, decodeBase64url(sig, 64), enc.encode(strictCanonicalJson(unsigned)));
+}
+function strictAccepts(env: Record<string, unknown>): boolean {
+  const { sig, ...unsigned } = env as { sig: string } & Record<string, unknown>;
+  return ed25519VerifyStrict(decodeBase64url(sig, 64), enc.encode(strictCanonicalJson(unsigned)), publicKeyFromDid(env.author as string));
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('legacy envelope: honest behaviour preserved (wire format, cid, errors)', () => {
+  it('pre-fix golden envelope still verifies; cid stays sha256-<64 hex>', async () => {
+    const v = await verifyEnvelope(GOLDEN, { now: NOW });
+    expect(v.cid).toMatch(/^sha256-[0-9a-f]{64}$/);
+    expect(v.cid).toBe(GOLDEN.cid);
+    expect(Object.isFrozen(v)).toBe(true);
+  });
+
+  it('signEnvelope output is byte-identical to pre-fix golden (Ed25519 deterministic)', async () => {
+    const signed = await signEnvelope(signer, input);
+    expect(strictCanonicalJson(signed)).toBe(strictCanonicalJson(GOLDEN));
+  });
+
+  it('honest sign -> verify round-trip, expectedType/expectedAuthor honoured', async () => {
+    const signed = await signEnvelope(signer, input);
+    await expect(verifyEnvelope(signed, { now: NOW, expectedType: input.type, expectedAuthor: signer.principal })).resolves.toBeTruthy();
+  });
+
+  it('error messages unchanged: Invalid signature / CID mismatch / Invalid envelope fields', async () => {
+    const badSig = { ...GOLDEN, sig: encodeBase64url(Uint8Array.from({ length: 64 }, (_, i) => (i === 0 ? 1 : 0))) };
+    await expect(verifyEnvelope(badSig, { now: NOW })).rejects.toThrow('Invalid signature');
+    const badCid = { ...GOLDEN, payload: { note: 'tampered' } };
+    await expect(verifyEnvelope(badCid, { now: NOW })).rejects.toThrow('CID mismatch');
+    await expect(verifyEnvelope({ ...GOLDEN, extra: 1 }, { now: NOW })).rejects.toThrow('Invalid envelope fields');
+    await expect(verifyEnvelope(null, { now: NOW })).rejects.toThrow();
+  });
+
+  it('flipped bit in honest sig rejected with Invalid signature', async () => {
+    const raw = decodeBase64url(GOLDEN.sig, 64).slice();
+    raw[40] = (raw[40] ?? 0) ^ 1;
+    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toThrow('Invalid signature');
+  });
+
+  it('malleable S+L rejected (already rejected by engine and strict)', async () => {
+    const raw = decodeBase64url(GOLDEN.sig, 64).slice();
+    let s = 0n;
+    for (let i = 31; i >= 0; i--) s = (s << 8n) | BigInt(raw[32 + i] ?? 0);
+    let t = s + ED25519_ORDER;
+    for (let i = 0; i < 32; i++) { raw[32 + i] = Number(t & 0xffn); t >>= 8n; }
+    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toThrow('Invalid signature');
+  });
+});
+
+describe('legacy envelope: strict Ed25519 policy (P1, cross-engine)', () => {
+  it('vector sanity: strict verifier rejects every forgery', () => {
+    for (const [name, env] of Object.entries(FORGERIES)) expect(strictAccepts(env), name).toBe(false);
+  });
+
+  it('engine canary (Node 22 / OpenSSL 3.5): WebCrypto Ed25519 ACCEPTS every forgery', async () => {
+    // Documents the divergence. If a future engine/OpenSSL turns strict this fails: then delete canary, keep rest.
+    for (const [name, env] of Object.entries(FORGERIES)) expect(await engineAccepts(env), name).toBe(true);
+  });
+
+  for (const [name, env] of Object.entries(FORGERIES)) {
+    it(`rejects forgery: ${name}`, async () => {
+      await expect(verifyEnvelope(env, { now: NOW })).rejects.toThrow('Invalid signature');
+    });
+  }
+
+  it('engine independent: engine verify forced true, garbage sig still rejected', async () => {
+    vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
+    const raw = decodeBase64url(GOLDEN.sig, 64).slice();
+    raw[3] = (raw[3] ?? 0) ^ 0x55;
+    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toThrow('Invalid signature');
+  });
+
+  it('mixed-order R: real engine (cofactorless) rejects, strict rejects', async () => {
+    expect(strictAccepts(MIXED_ORDER_R)).toBe(false);
+    expect(await engineAccepts(MIXED_ORDER_R)).toBe(false);
+    await expect(verifyEnvelope(MIXED_ORDER_R, { now: NOW })).rejects.toThrow('Invalid signature');
+  });
+
+  it('engine independent: mixed-order R rejected even when a cofactored engine would accept (verify forced true)', async () => {
+    vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
+    await expect(verifyEnvelope(MIXED_ORDER_R, { now: NOW })).rejects.toThrow('Invalid signature');
+  });
+
+  it('engine independent: every forgery rejected even when engine verify forced true', async () => {
+    vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
+    for (const [name, env] of Object.entries(FORGERIES)) await expect(verifyEnvelope(env, { now: NOW }), name).rejects.toThrow('Invalid signature');
+  });
+
+  it('honest verify still yields at the async engine signature check (callers race cancel/revoke there)', async () => {
+    const spy = vi.spyOn(crypto.subtle, 'verify');
+    await expect(verifyEnvelope(GOLDEN, { now: NOW })).resolves.toBeTruthy();
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('engine independent: engine without Ed25519 importKey (old WebKit) still verifies honest sig', async () => {
+    const real = crypto.subtle.importKey.bind(crypto.subtle) as (...a: unknown[]) => Promise<CryptoKey>;
+    vi.spyOn(crypto.subtle, 'importKey').mockImplementation(((fmt: unknown, ...rest: unknown[]) => {
+      if (rest[1] === 'Ed25519' || (rest[1] as { name?: string } | undefined)?.name === 'Ed25519') return Promise.reject(new DOMException('unsupported', 'NotSupportedError'));
+      return real(fmt, ...rest);
+    }) as typeof crypto.subtle.importKey);
+    await expect(verifyEnvelope(GOLDEN, { now: NOW })).resolves.toBeTruthy();
+  });
+});

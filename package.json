@@ -15,6 +15,8 @@
     "test:watch": "vitest",
     "trace": "node tools/trace/trace.mjs",
     "deps:check": "node tools/deps/deps.mjs",
+    "contracts:check": "node tools/contracts/check.mjs",
+    "contracts:report": "node tools/contracts/report.mjs --write",
     "setup": "node tools/cli/classrup.mjs setup",
     "doctor": "node tools/cli/classrup.mjs doctor",
     "dev": "node tools/cli/classrup.mjs dev",

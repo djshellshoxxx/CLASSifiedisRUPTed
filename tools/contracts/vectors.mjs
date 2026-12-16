@@ -7,8 +7,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, posix, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { rootArg, runMain } from './args.mjs';
-import { walk } from '../lib/walk.mjs';
+import { parseArgs, runMain } from './args.mjs';
+import { walkFiles } from './walk.mjs';
 import { ROOT } from './matrix.mjs';
 
 export const MANIFEST_PATH = 'tests/fixtures/MANIFEST.json';
@@ -62,7 +62,7 @@ function referencedBasenames(root) {
   for (const dir of REFERENCE_SCOPE) {
     const abs = join(root, dir);
     if (!existsSync(abs)) continue;
-    for (const p of walk(abs, (f) => REFERENCER.test(f))) {
+    for (const p of walkFiles(abs, (f) => REFERENCER.test(f))) {
       const rel = relative(root, p).split(sep).join('/');
       if (SELF_REFERENCE.test(rel)) continue;
       corpus.push(readFileSync(p, 'utf8'));
@@ -103,9 +103,8 @@ export function checkVectors(root = ROOT) {
 }
 
 function main(argv) {
-  const args = argv.slice(2);
-  const root = rootArg(args);
-  if (args.includes('--write')) {
+  const { root, flags } = parseArgs(argv.slice(2), { flags: ['write'] });
+  if (flags.has('write')) {
     writeManifest(root);
     console.log(`wrote ${MANIFEST_PATH} with ${listVectorFiles(root).length} files`);
     return 0;

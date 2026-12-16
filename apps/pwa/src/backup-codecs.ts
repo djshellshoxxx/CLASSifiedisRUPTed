@@ -4,7 +4,7 @@ import { retainedBackupCodec } from './retained-backup.ts';
 import { barterCodecs } from './barter-runtime.ts';
 import { localNotificationBackupCodecs } from '../../../packages/notify/src/index.ts';
 import { locationBackupCodecs } from '../../../packages/discovery/src/index.ts';
-import { privateIntentBackupCodecs } from '../../../packages/blindmatch/src/intents/local/index.ts';
+import { privateIntentBackupCodecs } from '../../../packages/blindmatch/src/index.ts';
 import { backupCodec, type BackupCodec } from '../../../packages/vault/src/index.ts';
 import { inventoryHoldRepo, listingRepo, listingRevisionId, listingRevisionRepo, validateListingRevision } from '../../../packages/bazaar/src/index.ts';
 

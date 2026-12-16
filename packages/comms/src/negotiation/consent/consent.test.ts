@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { canonicalJson, defineCommand, sha256Hex, z, type Actor } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
 import { decodeBase64url, didFromPublicKey, encodeBase64url, publicKeyFromDid, type StatementSigner } from '@classrup/security';
-import { consentDefinitions, consentRepo, consentSigningBytes, signConsentStatement, verifyConsentStatement, type ConsentPayload, type ConsentStatement, type ConsentSubject } from './index.ts';
+import * as consentModule from './index.ts';
+import * as commsApi from '../../index.ts';
+import { consentDefinitions, consentRepo, consentSigningBytes, payloadSchema, signConsentStatement, statementSchema, verifyConsentStatement, type ConsentPayload, type ConsentStatement, type ConsentSubject } from './index.ts';
 
 type Res = { ok: boolean; value?: unknown; error?: { code: string } };
 function val<T>(r: Res): T { if (!r.ok) throw new Error(r.error?.code); return (r.value as { value: T }).value; }
@@ -286,5 +288,108 @@ describe('Consent verification is strict Ed25519, independent of the WebCrypto e
     try {
       await expect(verifyConsentStatement(honest)).resolves.toEqual(honest);
     } finally { spy.mockRestore(); }
+  });
+});
+
+// T-08 (DIV-06): did:key fields are decoded by the authoritative decoder (security publicKeyFromDid), not only prefix-checked.
+// Only ordinary valid keys and clearly malformed DIDs are used here; small-order key handling is the decoder's own contract.
+describe('did:key fields in consent statements and queries use the authoritative decoder', () => {
+  const MALFORMED: ReadonlyArray<readonly [string, string]> = [
+    ['not base58', 'did:key:z6MkNotBase58Because0OIlAreExcluded000000000000'],
+    ['too short', 'did:key:zabc'],
+    ['a plausible string that is not an Ed25519 multicodec key', `did:key:z6Mk${'a'.repeat(44)}`],
+    ['a secp256k1 did:key', 'did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme'],
+  ];
+
+  it('accepts statements and queries carrying ordinary generated did:key signers', async () => {
+    const e = await setup();
+    const honest = await e.make(e.bob);
+    expect(payloadSchema.safeParse(honest.payload).success).toBe(true);
+    expect(statementSchema.safeParse(honest).success).toBe(true);
+    expect(val(await e.ask('comms.consent.verify', { ...e.query, signerDid: e.bob.principal }))).toMatchObject({ result: 'missing' });
+  });
+
+  for (const [name, did] of MALFORMED) {
+    it(`rejects ${name} as signerDid and as signerKeyId`, async () => {
+      const e = await setup();
+      const honest = await e.make(e.bob);
+      for (const field of ['signerDid', 'signerKeyId'] as const) {
+        const parsed = payloadSchema.safeParse({ ...honest.payload, [field]: did });
+        expect(parsed.success).toBe(false);
+        expect(parsed.error?.issues.some(i => i.path[0] === field)).toBe(true);
+      }
+      expect(statementSchema.safeParse({ ...honest, payload: { ...honest.payload, signerDid: did } }).success).toBe(false);
+    });
+
+    it(`comms.consent.verify rejects ${name} as signerDid input`, async () => {
+      const e = await setup();
+      expect(code(await e.ask('comms.consent.verify', { ...e.query, signerDid: did }))).toBe('VALIDATION_FAILED');
+    });
+  }
+});
+
+// The consent did:key schema is an implementation detail: exporting it would put a second, differently strict
+// `didKeySchema` (governance's is prefix-only) on the comms public API. It must stay module-private (W9-DEPS item 5).
+describe('consent did:key schema is not part of the comms public API', () => {
+  const didKeyNames = (api: object) => Object.keys(api).filter(name => /didkey/i.test(name));
+
+  it('is exported neither by the consent module, the consent namespace nor the comms package entry point', () => {
+    expect(didKeyNames(consentModule)).toEqual([]);
+    expect(didKeyNames(commsApi.consent)).toEqual([]);
+    expect(didKeyNames(commsApi)).toEqual([]);
+  });
+
+  it('still exposes the schemas that embed it', () => {
+    expect(typeof consentModule.payloadSchema.safeParse).toBe('function');
+    expect(typeof consentModule.statementSchema.safeParse).toBe('function');
+  });
+});
+
+// Deliberate behaviour (kept from T-08): every violated rule is reported, in a fixed order -
+// format, then size, then the authoritative decoder (INVALID_DID_KEY). Callers therefore see BOTH the generic reason
+// (INVALID_FORMAT / TOO_BIG) and INVALID_DID_KEY for a non-did:key or oversize value; a value with a valid prefix that
+// the decoder rejects reports INVALID_DID_KEY alone; wrong-typed input stops at the type error (no decoder run).
+describe('comms.consent.verify signerDid VALIDATION_FAILED field issues are pinned', () => {
+  type Failure = { ok: boolean; error?: { code: string; fields?: readonly { path: string; code: string }[] } };
+  const fieldsFor = async (signerDid: unknown, omit = false) => {
+    const e = await setup();
+    const { signerDid: _unused, ...rest } = e.query;
+    const r = await e.ask('comms.consent.verify', omit ? rest : { ...rest, signerDid }) as unknown as Failure;
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe('VALIDATION_FAILED');
+    return r.error?.fields;
+  };
+
+  it('reports INVALID_FORMAT and INVALID_DID_KEY for a value without the did:key: prefix', async () => {
+    expect(await fieldsFor('not-a-did')).toEqual([{ path: 'signerDid', code: 'INVALID_FORMAT' }, { path: 'signerDid', code: 'INVALID_DID_KEY' }]);
+  });
+
+  it('reports TOO_BIG and INVALID_DID_KEY for an oversize did:key value', async () => {
+    expect(await fieldsFor(`did:key:${'z'.repeat(130)}`)).toEqual([{ path: 'signerDid', code: 'TOO_BIG' }, { path: 'signerDid', code: 'INVALID_DID_KEY' }]);
+  });
+
+  it('reports all three for a value that has neither the prefix nor the size', async () => {
+    expect(await fieldsFor(`x${'z'.repeat(130)}`)).toEqual([
+      { path: 'signerDid', code: 'INVALID_FORMAT' }, { path: 'signerDid', code: 'TOO_BIG' }, { path: 'signerDid', code: 'INVALID_DID_KEY' },
+    ]);
+  });
+
+  it('reports INVALID_DID_KEY alone when only the authoritative decoder rejects the value', async () => {
+    expect(await fieldsFor('did:key:zabc')).toEqual([{ path: 'signerDid', code: 'INVALID_DID_KEY' }]);
+  });
+
+  it('stops at the type error for wrong-typed or missing input (the decoder never runs)', async () => {
+    expect(await fieldsFor(5)).toEqual([{ path: 'signerDid', code: 'INVALID_TYPE' }]);
+    expect(await fieldsFor(undefined, true)).toEqual([{ path: 'signerDid', code: 'REQUIRED' }]);
+  });
+
+  it('applies the same rules to payload signerDid and signerKeyId', async () => {
+    const e = await setup();
+    const honest = await e.make(e.bob);
+    for (const field of ['signerDid', 'signerKeyId'] as const) {
+      const parsed = payloadSchema.safeParse({ ...honest.payload, [field]: 'not-a-did' });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.filter(i => i.path[0] === field).map(i => i.code)).toEqual(['invalid_format', 'custom']);
+    }
   });
 });

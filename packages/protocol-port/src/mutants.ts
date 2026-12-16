@@ -3,12 +3,14 @@
 // `detectedBy` = case-name prefixes that MUST fail for that mutant. If a suite edit makes a mutant pass, the suite
 // lost sensitivity. SDK adapter authors can run the same mutants over their adapter's base to sanity-check wiring:
 // wrapping goes through explicit delegation (wrapPort), so class-based adapters (prototype methods) work too.
+// The non-strict-verify mutants are built on the pure-JS textbook oracle (src/oracles/ed25519-textbook.ts), never on the
+// host engine: their behaviour (and therefore the suite's verdict on them) is identical on every Node build.
 import { decodeBase64url } from '@classrup/security';
 import { bytesToHex, utf8 } from './bytes.ts';
-import { engineEd25519Verify } from './oracles/engine-verify.ts';
 import { IDENTITY_POINT_ENCODING } from './oracles/ed25519.ts';
+import { textbookEd25519Verify, type TextbookOptions } from './oracles/ed25519-textbook.ts';
 import { jcsCodePointOrder } from './oracles/jcs-codepoint-order.ts';
-import type { EnvelopeDraft, PortResult, ProtocolPort, VerifiedEnvelope } from './port.ts';
+import type { EnvelopeDraft, PortResult, PortVerifiedEnvelope, ProtocolPort, SignedEnvelope } from './port.ts';
 import { portErr, portOk } from './port.ts';
 
 export interface PortMutant {
@@ -34,14 +36,62 @@ const withVerify = (base: ProtocolPort, verifyEnvelope: ProtocolPort['verifyEnve
 
 const textOf = (raw: string | Uint8Array): string => (typeof raw === 'string' ? raw : new TextDecoder().decode(raw));
 
+/** Results are deep-frozen by contract; mutants that are not ABOUT freezing keep that property so each breaks exactly one thing. */
+const freezeDeep = <T>(x: T): T => {
+  if (x !== null && typeof x === 'object' && !Object.isFrozen(x)) {
+    Object.freeze(x);
+    for (const v of Object.values(x)) freezeDeep(v);
+  }
+  return x;
+};
+
+const wireObject = (raw: string | Uint8Array): Record<string, unknown> | null => {
+  try {
+    const o = JSON.parse(textOf(raw)) as unknown;
+    return o !== null && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+};
+
+const critOf = (raw: string | Uint8Array): string[] => {
+  const crit = (wireObject(raw)?.['ext'] as Record<string, unknown> | undefined)?.['crit'];
+  return Array.isArray(crit) ? crit.filter((x): x is string => typeof x === 'string') : [];
+};
+
+/**
+ * A verifier with a more lenient idea of "every critical extension is understood". `lenient(crit, understood)` is true when the
+ * mutant would accept; the base then gets a list that makes it agree, otherwise the base's own (correct) rule decides.
+ */
+const withUnderstoodRule = (base: ProtocolPort, lenient: (crit: readonly string[], understood: readonly string[]) => boolean): ProtocolPort =>
+  withVerify(base, (raw, opts) => {
+    const understood = opts?.understoodExt ?? [];
+    const crit = critOf(raw);
+    return base.verifyEnvelope(raw, { ...opts, understoodExt: lenient(crit, understood) ? [...understood, ...crit] : understood });
+  });
+
+const stripCidSigDeep = (v: unknown): unknown => {
+  if (Array.isArray(v)) return v.map(stripCidSigDeep);
+  if (v === null || typeof v !== 'object') return v;
+  return Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'cid' && k !== 'sig').map(([k, x]) => [k, stripCidSigDeep(x)]));
+};
+
+const sortArraysDeep = (v: unknown): unknown => {
+  if (Array.isArray(v)) return v.map(sortArraysDeep).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+  if (v === null || typeof v !== 'object') return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, sortArraysDeep(x)]));
+};
+
+const asBytes = (x: unknown): unknown => (Array.isArray(x) ? Uint8Array.from(x as number[]) : x);
+
 /** Claims whatever the wire says: the classic "forgot to verify" bug. */
-function trustWire(raw: string | Uint8Array): PortResult<VerifiedEnvelope> | null {
+function trustWire(raw: string | Uint8Array): PortResult<PortVerifiedEnvelope> | null {
   try {
     const o = JSON.parse(textOf(raw)) as Record<string, unknown>;
     const ext = o['ext'] as Record<string, unknown> | undefined;
     const author = String(o['author']);
     const signerKey = String(ext?.['signerKey'] ?? o['author']);
-    return portOk({ cid: String(o['cid']), author, signerKey, signerIsAuthor: signerKey === author });
+    return portOk(freezeDeep({ cid: String(o['cid']), author, signerKey, signerIsAuthor: signerKey === author, envelope: o as unknown as SignedEnvelope }));
   } catch {
     return null;
   }
@@ -61,6 +111,19 @@ async function signatureInputs(base: ProtocolPort, raw: string | Uint8Array): Pr
     return null;
   }
 }
+
+/**
+ * A port whose signature step, after the strict verdict said PORT_SIGNATURE_INVALID, falls back to the pure-JS textbook
+ * verifier (src/oracles/ed25519-textbook.ts). Engine-free, so the mutant is vulnerable to the same forgeries on EVERY Node
+ * build (the host WebCrypto/OpenSSL verdict on small-order inputs differs between Node 22 and Node 24 and must not matter).
+ */
+const withNonStrictFallback = (base: ProtocolPort, opts: TextbookOptions): ProtocolPort =>
+  withVerify(base, async (raw, o) => {
+    const r = await base.verifyEnvelope(raw, o);
+    if (r.ok || r.error.code !== 'PORT_SIGNATURE_INVALID') return r;
+    const input = await signatureInputs(base, raw);
+    return input !== null && (await textbookEd25519Verify(input.sig, input.message, input.key, opts)) ? (trustWire(raw) ?? r) : r;
+  });
 
 const KNOWN_DRAFT_KEYS = ['v', 'type', 'author', 'createdAt', 'seq', 'prev', 'payload', 'ext'] as const;
 
@@ -84,23 +147,25 @@ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
       }),
   },
   {
-    id: 'verify-nonstrict-engine',
+    id: 'verify-nonstrict-textbook',
     description:
-      'signature step falls back to the raw engine Ed25519 verify (WebCrypto/OpenSSL, non-strict: accepts small-order keys, small-order R, mixed-order keys)',
+      'signature step falls back to the textbook cofactorless verifier [S]B == R + [k]A (pure JS oracle, identical on every Node): accepts small-order keys, small-order R and mixed-order keys',
     detectedBy: ['tamper/small-order-key/', 'tamper/small-order-r/', 'tamper/mixed-order/key-pinned-wire'],
     visibleToDiff: true,
-    mutate: (base) =>
-      withVerify(base, async (raw, opts) => {
-        const r = await base.verifyEnvelope(raw, opts);
-        if (r.ok || r.error.code !== 'PORT_SIGNATURE_INVALID') return r;
-        const input = await signatureInputs(base, raw);
-        return input !== null && (await engineEd25519Verify(input.sig, input.message, input.key)) ? (trustWire(raw) ?? r) : r;
-      }),
+    mutate: (base) => withNonStrictFallback(base, {}),
+  },
+  {
+    id: 'verify-nonstrict-cofactored',
+    description:
+      'signature step falls back to a cofactored (ZIP-215 style) verifier [8][S]B == [8]R + [8][k]A (pure JS oracle): accepts everything the cofactorless one does PLUS the mixed-order R wire',
+    detectedBy: ['tamper/small-order-key/', 'tamper/small-order-r/', 'tamper/mixed-order/key-pinned-wire', 'tamper/mixed-order/r-pinned-wire'],
+    visibleToDiff: true,
+    mutate: (base) => withNonStrictFallback(base, { cofactored: true }),
   },
   {
     id: 'verify-accepts-identity-key-forgery',
     description:
-      'engine-independent twin of verify-nonstrict-engine: a textbook verifier that accepts R=identity, S=0 under the identity key (valid for ANY message)',
+      'minimal engine-free twin of verify-nonstrict-textbook: accepts only R=identity, S=0 under the identity key (a signature valid for ANY message), no point math',
     detectedBy: ['tamper/small-order-key/'],
     visibleToDiff: true,
     mutate: (base) =>
@@ -121,7 +186,7 @@ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
     mutate: (base) =>
       withVerify(base, async (raw, opts) => {
         const r = await base.verifyEnvelope(raw, opts);
-        return r.ok ? portOk({ ...r.value, signerIsAuthor: true }) : r;
+        return r.ok ? portOk(freezeDeep({ ...r.value, signerIsAuthor: true })) : r;
       }),
   },
   {
@@ -170,7 +235,7 @@ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
       wrapPort(base, {
         canonicalize: async (value) => {
           const r = await base.canonicalize(value);
-          return !r.ok && r.error.code === 'PORT_NOT_CANONICAL' ? portOk(utf8(String(JSON.stringify(value)))) : r;
+          return !r.ok && r.error.code === 'PORT_CANONICALIZATION_FAILED' ? portOk(utf8(String(JSON.stringify(value)))) : r;
         },
       }),
   },
@@ -348,5 +413,263 @@ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
           return r.ok ? portOk({ ...r.value, payload: d.payload }) : r;
         },
       }),
+  },
+  {
+    id: 'ext-crit-accepts-if-any-understood',
+    description: 'verifyEnvelope accepts an envelope with several critical extensions when ANY of them is understood (must be ALL)',
+    detectedBy: ['verify/ext-crit-partially-understood'],
+    visibleToDiff: true,
+    mutate: (base) => withUnderstoodRule(base, (crit, u) => crit.some((c) => u.includes(c))),
+  },
+  {
+    id: 'ext-crit-checks-only-first-member',
+    description: 'verifyEnvelope checks only the first ext.crit member against the understood list',
+    detectedBy: ['verify/ext-crit-partially-understood'],
+    visibleToDiff: true,
+    mutate: (base) => withUnderstoodRule(base, (crit, u) => crit.length > 0 && u.includes(crit[0] ?? '')),
+  },
+  {
+    id: 'ext-crit-checks-only-last-member',
+    description: 'verifyEnvelope checks only the last ext.crit member against the understood list',
+    detectedBy: ['verify/ext-crit-partially-understood-reversed'],
+    visibleToDiff: true,
+    mutate: (base) => withUnderstoodRule(base, (crit, u) => crit.length > 0 && u.includes(crit[crit.length - 1] ?? '')),
+  },
+  {
+    id: 'ext-understood-case-insensitive',
+    description: 'understoodExt names are matched case-insensitively (X-FEATURE understands x-feature)',
+    detectedBy: ['verify/ext-crit-understood-case-differs'],
+    visibleToDiff: true,
+    mutate: (base) => withUnderstoodRule(base, (crit, u) => crit.every((c) => u.some((x) => x.toLowerCase() === c.toLowerCase()))),
+  },
+  {
+    id: 'ext-understood-prefix-match',
+    description: 'an understoodExt entry that is a PREFIX of a critical member (x-feat for x-feature) counts as understanding it',
+    detectedBy: ['verify/ext-crit-understood-prefix'],
+    visibleToDiff: true,
+    mutate: (base) => withUnderstoodRule(base, (crit, u) => crit.every((c) => u.some((x) => x !== '' && c.startsWith(x)))),
+  },
+  {
+    id: 'ext-understood-superstring-match',
+    description: 'an understoodExt entry that merely STARTS WITH the critical member (x-feature-2 for x-feature) counts as understanding it',
+    detectedBy: ['verify/ext-crit-understood-superstring'],
+    visibleToDiff: true,
+    mutate: (base) => withUnderstoodRule(base, (crit, u) => crit.every((c) => u.some((x) => x.startsWith(c)))),
+  },
+  {
+    id: 'ext-understood-trimmed',
+    description: 'understoodExt names are trimmed before matching (" x-feature " understands x-feature)',
+    detectedBy: ['verify/ext-crit-understood-padded'],
+    visibleToDiff: true,
+    mutate: (base) => withUnderstoodRule(base, (crit, u) => crit.every((c) => u.some((x) => x.trim() === c))),
+  },
+  {
+    id: 'ext-empty-understood-list-means-all',
+    description: 'an empty understoodExt list is read as "understand everything"',
+    detectedBy: ['verify/ext-crit-empty-understood-list'],
+    visibleToDiff: true,
+    mutate: (base) => withUnderstoodRule(base, (_crit, u) => u.length === 0),
+  },
+  {
+    id: 'verify-signer-is-author-false-when-signer-key-present',
+    description: 'signerIsAuthor is false whenever ext.signerKey exists, even when it names the author itself',
+    detectedBy: ['verify/signer-key-equals-author'],
+    visibleToDiff: true,
+    mutate: (base) =>
+      withVerify(base, async (raw, opts) => {
+        const r = await base.verifyEnvelope(raw, opts);
+        if (!r.ok) return r;
+        const ext = wireObject(raw)?.['ext'] as Record<string, unknown> | undefined;
+        return portOk(freezeDeep({ ...r.value, signerIsAuthor: ext?.['signerKey'] === undefined }));
+      }),
+  },
+  {
+    id: 'verify-signer-key-reports-author',
+    description: 'signerKey is always reported as the author, so a device-signed envelope hides which key signed',
+    detectedBy: ['golden/verify/deviceSigned'],
+    visibleToDiff: true,
+    mutate: (base) =>
+      withVerify(base, async (raw, opts) => {
+        const r = await base.verifyEnvelope(raw, opts);
+        return r.ok ? portOk(freezeDeep({ ...r.value, signerKey: r.value.author })) : r;
+      }),
+  },
+  {
+    id: 'verify-envelope-unfrozen-copy',
+    description: 'the verified envelope is a correct but mutable copy (the caller can edit what was verified)',
+    detectedBy: ['verify/result-envelope-detached'],
+    visibleToDiff: false,
+    mutate: (base) =>
+      withVerify(base, async (raw, opts) => {
+        const r = await base.verifyEnvelope(raw, opts);
+        return r.ok ? portOk({ ...r.value, envelope: JSON.parse(JSON.stringify(r.value.envelope)) as SignedEnvelope }) : r;
+      }),
+  },
+  {
+    id: 'verify-envelope-shared-object',
+    description: 'verifyEnvelope caches results by wire and hands every caller the SAME result object',
+    detectedBy: ['verify/result-envelope-detached'],
+    visibleToDiff: false,
+    mutate: (base) => {
+      const cache = new Map<string, PortResult<PortVerifiedEnvelope>>();
+      return withVerify(base, async (raw, opts) => {
+        if (typeof raw !== 'string' && !(raw instanceof Uint8Array)) return base.verifyEnvelope(raw, opts);
+        const key = `${textOf(raw)}\n${JSON.stringify(opts ?? null)}`;
+        const hit = cache.get(key);
+        if (hit) return hit;
+        const r = await base.verifyEnvelope(raw, opts);
+        if (r.ok) cache.set(key, r);
+        return r;
+      });
+    },
+  },
+  {
+    id: 'verify-envelope-content-tampered',
+    description: 'the verified envelope is not the verified wire (its payload is replaced)',
+    detectedBy: ['golden/verify/'],
+    visibleToDiff: true,
+    mutate: (base) =>
+      withVerify(base, async (raw, opts) => {
+        const r = await base.verifyEnvelope(raw, opts);
+        return r.ok ? portOk(freezeDeep({ ...r.value, envelope: { ...r.value.envelope, payload: {} } })) : r;
+      }),
+  },
+  {
+    id: 'sign-result-not-frozen',
+    description: 'signEnvelope returns a correct but mutable envelope (it can be edited after it was signed)',
+    detectedBy: ['sign/result-deep-frozen'],
+    visibleToDiff: false,
+    mutate: (base) =>
+      wrapPort(base, {
+        signEnvelope: async (d, k) => {
+          const r = await base.signEnvelope(d, k);
+          return r.ok ? portOk(JSON.parse(JSON.stringify(r.value)) as SignedEnvelope) : r;
+        },
+      }),
+  },
+  {
+    id: 'sign-defaults-missing-members',
+    description: 'signEnvelope fills in members the draft lacks (v, type, createdAt, seq, prev, payload) instead of refusing',
+    detectedBy: ['sign/reject/missing-'],
+    visibleToDiff: true,
+    mutate: (base) =>
+      wrapPort(base, {
+        signEnvelope: (d, k) => {
+          if (d === null || typeof d !== 'object') return base.signEnvelope(d, k);
+          const defaults = { v: 1, type: 'x', createdAt: '2026-01-01T00:00:00.000Z', seq: 1, prev: null, payload: {} };
+          return base.signEnvelope({ ...defaults, ...d } as unknown as EnvelopeDraft, k);
+        },
+      }),
+  },
+  {
+    id: 'sign-trims-type',
+    description: 'signEnvelope trims the type before signing, so the signed type is not the one the caller gave',
+    detectedBy: ['sign/accept/type-with-spaces'],
+    visibleToDiff: true,
+    mutate: (base) =>
+      wrapPort(base, { signEnvelope: (d, k) => base.signEnvelope(d !== null && typeof d === 'object' && typeof d.type === 'string' ? { ...d, type: d.type.trim() } : d, k) }),
+  },
+  {
+    id: 'sign-normalizes-created-at',
+    description: 'signEnvelope rewrites a valid createdAt to canonical UTC ISO form before signing',
+    detectedBy: ['sign/accept/createdAt-'],
+    visibleToDiff: true,
+    mutate: (base) =>
+      wrapPort(base, {
+        signEnvelope: (d, k) => {
+          const t = d !== null && typeof d === 'object' && typeof d.createdAt === 'string' ? Date.parse(d.createdAt) : Number.NaN;
+          return base.signEnvelope(Number.isFinite(t) && d !== null ? { ...d, createdAt: new Date(t).toISOString() } : d, k);
+        },
+      }),
+  },
+  {
+    id: 'sign-accepts-64-byte-secret',
+    description: 'signEnvelope accepts a 64-byte secret (seed||public) by using its first 32 bytes',
+    detectedBy: ['sign/reject/secret-64-bytes'],
+    visibleToDiff: true,
+    mutate: (base) => wrapPort(base, { signEnvelope: (d, k) => base.signEnvelope(d, k instanceof Uint8Array && k.length === 64 ? k.slice(0, 32) : k) }),
+  },
+  {
+    id: 'cid-deep-strips-cid-and-sig',
+    description: 'cidOf drops members named cid or sig at EVERY depth (payload content disappears from the hash)',
+    detectedBy: ['cid/nested-cid-sig-keys-are-hashed'],
+    visibleToDiff: true,
+    mutate: (base) => wrapPort(base, { cidOf: (env) => base.cidOf(stripCidSigDeep(env) as Readonly<Record<string, unknown>>) }),
+  },
+  {
+    id: 'verify-trims-unicode-whitespace',
+    description: 'verifyEnvelope trims a string wire with String.trim() first, so NBSP, VT, FF and a BOM char before the JSON are tolerated',
+    detectedBy: ['verify/strict/whitespace-', 'verify/strict/bom-'],
+    visibleToDiff: true,
+    mutate: (base) => withVerify(base, (raw, opts) => base.verifyEnvelope(typeof raw === 'string' ? raw.trim() : raw, opts)),
+  },
+  {
+    id: 'verify-strips-bom',
+    description: 'verifyEnvelope strips a leading U+FEFF from a string wire before parsing',
+    detectedBy: ['verify/strict/bom-'],
+    visibleToDiff: true,
+    mutate: (base) => withVerify(base, (raw, opts) => base.verifyEnvelope(typeof raw === 'string' ? raw.replace(/^\ufeff/, '') : raw, opts)),
+  },
+  {
+    id: 'verify-accepts-own-proto-member',
+    description: 'verifyEnvelope accepts a wire carrying an own __proto__ member (a plain JS copy drops it from cid and signature)',
+    detectedBy: ['tamper/proto-member-unsigned/'],
+    visibleToDiff: true,
+    mutate: (base) =>
+      withVerify(base, async (raw, opts) => {
+        const r = await base.verifyEnvelope(raw, opts);
+        return !r.ok && r.error.code === 'PORT_ENVELOPE_INVALID' && textOf(raw).includes('"__proto__"') ? (trustWire(raw) ?? r) : r;
+      }),
+  },
+  {
+    id: 'did-accepts-other-multibase',
+    description: 'didKeyDecode treats did:key:u..., f..., Z... (other multibase prefixes) as base58btc z...',
+    detectedBy: ['did/reject/decode-multibase-'],
+    visibleToDiff: true,
+    mutate: (base) => wrapPort(base, { didKeyDecode: (d) => base.didKeyDecode(typeof d === 'string' ? d.replace(/^did:key:[uFfZm]/, 'did:key:z') : d) }),
+  },
+  {
+    id: 'did-lenient-method-and-suffix',
+    description: 'didKeyDecode matches the did:key: prefix case-insensitively and ignores a trailing /path or ?query',
+    detectedBy: ['did/reject/decode-mixed-case-method', 'did/reject/decode-trailing-slash', 'did/reject/decode-query'],
+    visibleToDiff: true,
+    mutate: (base) =>
+      wrapPort(base, { didKeyDecode: (d) => base.didKeyDecode(typeof d === 'string' ? d.replace(/^did:key:/i, 'did:key:').replace(/[/?].*$/, '') : d) }),
+  },
+  {
+    id: 'jcs-sorts-arrays',
+    description: 'canonicalize sorts array elements as well as object members (RFC 8785 keeps array order)',
+    detectedBy: ['jcs/accept/array-order-preserved'],
+    visibleToDiff: true,
+    mutate: (base) => wrapPort(base, { canonicalize: (value) => base.canonicalize(sortArraysDeep(value)) }),
+  },
+  {
+    id: 'jcs-escapes-del-and-line-separators',
+    description: 'canonicalize writes U+007F, U+2028 and U+2029 as \\uXXXX escapes instead of literal characters',
+    detectedBy: ['jcs/accept/del-literal', 'jcs/accept/u2028-literal'],
+    visibleToDiff: true,
+    mutate: (base) =>
+      wrapPort(base, {
+        canonicalize: async (value) => {
+          const r = await base.canonicalize(value);
+          if (!r.ok) return r;
+          const text = new TextDecoder().decode(r.value);
+          return portOk(utf8(text.replace(/\u007f/g, '\\u007f').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')));
+        },
+      }),
+  },
+  {
+    id: 'sha256-accepts-number-array',
+    description: 'sha256Base64url accepts a plain number[] as bytes',
+    detectedBy: ['sha256/invalid-input/sha256-number-array'],
+    visibleToDiff: true,
+    mutate: (base) => wrapPort(base, { sha256Base64url: (b) => base.sha256Base64url(asBytes(b) as Uint8Array) }),
+  },
+  {
+    id: 'did-encode-accepts-number-array',
+    description: 'didKeyEncode accepts a plain number[] as the public key',
+    detectedBy: ['did/invalid-input/didKeyEncode-number-array'],
+    visibleToDiff: true,
+    mutate: (base) => wrapPort(base, { didKeyEncode: (k) => base.didKeyEncode(asBytes(k) as Uint8Array) }),
   },
 ]);

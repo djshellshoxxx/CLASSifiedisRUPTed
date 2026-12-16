@@ -17,8 +17,8 @@
 import { readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { rootArg, runMain } from './args.mjs';
-import { walk } from '../lib/walk.mjs';
+import { parseArgs, runMain } from './args.mjs';
+import { walkFiles, findSymlinks } from './walk.mjs';
 import { ROOT } from './matrix.mjs';
 import { readBaseline, writeBaseline, ratchet } from './baseline.mjs';
 
@@ -41,7 +41,9 @@ const CONST_FN_DECL = /(?:^|\n)[ \t]*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*
 const METHOD_DECL = /(?:^|\n)[ \t]+(?:async\s+)?(?!(?:if|for|while|switch|catch|return|function|with)\b)([A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\s*\([^)\n]*\)\s*(?::[^{\n]+)?\{/g;
 const ALIAS_DECL = /(?:^|\n)[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*([A-Za-z_$][\w$]*)\s*;/g;
 // Only local renames count: `export { impl as name }` without `from`. Plain re-exports are not definitions.
-const EXPORT_LIST = /(?:^|\n)[ \t]*export\s*\{([^}]*)\}(?!\s*from\b)/g;
+// `[^{}]*` (not `[^}]*`): an export list holds no braces, and the narrower class keeps the scan linear when a file
+// has many unterminated `export {` lines (each attempt used to run to end of file).
+const EXPORT_LIST = /(?:^|\n)[ \t]*export\s*\{([^{}]*)\}(?!\s*from\b)/g;
 const CONST_REGEX_DECL = /(?:^|\n)[ \t]*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*\/[^\n]+\//g;
 const WEBCRYPTO_ED25519_VERIFY = /subtle\s*\.\s*verify\s*\(|subtle\s*\[\s*['"]verify['"]\s*\]\s*\(/g;
 
@@ -57,8 +59,8 @@ const isInScope = (rel) => (
 
 /** Lists non-test .ts sources that the scan covers, as repo-relative POSIX paths. */
 function scopedFiles(root) {
-  return walk(join(root, 'packages'), () => true)
-    .concat(walk(join(root, 'apps', 'pwa', 'src'), () => true))
+  return walkFiles(join(root, 'packages'), () => true)
+    .concat(walkFiles(join(root, 'apps', 'pwa', 'src'), () => true))
     .map((abs) => relative(root, abs).split(sep).join('/'))
     .filter(isInScope)
     .sort();
@@ -118,20 +120,20 @@ export const keyOf = (f) => `${f.file}|${f.kind}|${f.symbol}`;
 /** Runs the ratchet. update=true rewrites the baseline from the current scan. */
 export function runDupProtocol(root = ROOT, { update = false } = {}) {
   const findings = scanDuplicates(root);
+  const symlinks = [...findSymlinks(join(root, 'packages'), root), ...findSymlinks(join(root, 'apps', 'pwa', 'src'), root)];
   const path = join(root, BASELINE_PATH);
   if (update) {
     writeBaseline(path, 'dup-protocol', findings, { excluded_paths: EXCLUDED_PATHS });
-    return { ok: true, count: findings.length, added: [], vanished: [], updated: true };
+    return { ok: symlinks.length === 0, count: findings.length, added: [], vanished: [], symlinks, updated: true };
   }
   const baseline = readBaseline(path);
   const { added, vanished } = ratchet(findings, baseline, keyOf);
-  return { ok: added.length === 0 && vanished.length === 0, count: findings.length, added, vanished, updated: false };
+  return { ok: added.length === 0 && vanished.length === 0 && symlinks.length === 0, count: findings.length, added, vanished, symlinks, updated: false };
 }
 
 function main(argv) {
-  const args = argv.slice(2);
-  const root = rootArg(args);
-  const res = runDupProtocol(root, { update: args.includes('--update-baseline') });
+  const { root, flags } = parseArgs(argv.slice(2), { flags: ['update-baseline'] });
+  const res = runDupProtocol(root, { update: flags.has('update-baseline') });
   if (res.updated) {
     console.log(`PASS dup-protocol: baseline updated with ${res.count} findings`);
     return 0;
@@ -141,6 +143,7 @@ function main(argv) {
     return 0;
   }
   console.log(`FAIL dup-protocol: ${res.count} findings`);
+  for (const l of res.symlinks) console.log(`  symlink under a scanned tree (hides code from the scan): ${l}`);
   for (const f of res.added) console.log(`  new duplicate definition: ${f.file} ${f.kind} ${f.symbol}`);
   for (const f of res.vanished) console.log(`  baseline entry no longer found (remove it via --update-baseline): ${f.file} ${f.kind} ${f.symbol}`);
   return 1;

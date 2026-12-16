@@ -4,7 +4,7 @@
 //   - deliberately independent test oracles live ONLY in src/oracles/ and say so in their first line.
 // The regexes below MIRROR the scanner heuristics. The authoritative gate is `node tools/contracts/check.mjs`.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const SRC = import.meta.dirname;
@@ -69,7 +69,7 @@ describe('package layout vs dup-protocol ratchet', () => {
 
   it('the known deliberately-independent oracles moved there', () => {
     const text = oracles.map((f) => readFileSync(f, 'utf8')).join('\n');
-    for (const name of ['stableStringify', 'didKeyFromMulticodec', 'jcsCodePointOrder']) {
+    for (const name of ['stableStringify', 'didKeyFromMulticodec', 'jcsCodePointOrder', 'textbookEd25519Verify']) {
       expect(text, name).toMatch(new RegExp(`function ${name}\\b`));
     }
   });
@@ -79,5 +79,65 @@ describe('package layout vs dup-protocol ratchet', () => {
     expect(bytes).not.toMatch(/b64url/i);
     const users = production.filter((f) => /encodeBase64url|decodeBase64url/.test(readFileSync(f, 'utf8')));
     for (const f of users) expect(readFileSync(f, 'utf8'), relative(SRC, f)).toMatch(/from '@classrup\/security'/);
+  });
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+// Barrel split: '.' = the contract only; './testing' = conformance / differential / mutants / vectors / oracles.
+
+const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)'(\.{1,2}\/[^']+)'/g;
+
+/** Every file reachable from `entry` through relative import / re-export specifiers (static and dynamic). */
+function reachable(entry: string): Set<string> {
+  const seen = new Set<string>();
+  const stack = [entry];
+  while (stack.length > 0) {
+    const file = stack.pop() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = readFileSync(file, 'utf8');
+    for (const m of text.matchAll(RELATIVE_IMPORT)) stack.push(resolve(dirname(file), m[1] ?? ''));
+  }
+  return seen;
+}
+
+describe('barrel split: src/index.ts is the contract, src/testing.ts is the harness', () => {
+  const pkg = JSON.parse(readFileSync(join(SRC, '..', 'package.json'), 'utf8')) as { exports?: Record<string, string>; sideEffects?: unknown };
+  const fromIndex = [...reachable(join(SRC, 'index.ts'))].map((f) => relative(SRC, f).split('\\').join('/')).sort();
+  const HARNESS = /^(?:oracles\/|conformance|differential|mutants|vectors|corpus|unpinned|bytes|testing)/;
+
+  it('the reachability walker self-test: it follows re-exports and dynamic imports', () => {
+    const probeDir = join(SRC, 'adapters');
+    expect([...reachable(join(probeDir, 'legacy-ts.ts'))].some((f) => f.endsWith('errors.ts'))).toBe(true);
+  });
+
+  it('src/oracles/** is NOT reachable from the "." entry (no deliberately broken or non-strict code in a consumer bundle)', () => {
+    expect(fromIndex.filter((f) => f.startsWith('oracles/'))).toEqual([]);
+  });
+
+  it('nothing of the harness (conformance, differential, mutants, vectors, corpus, unpinned) is reachable from the "." entry', () => {
+    expect(fromIndex.filter((f) => HARNESS.test(f))).toEqual([]);
+  });
+
+  it('the "." entry reaches exactly: index, port, errors and the legacy adapter', () => {
+    expect(fromIndex).toEqual(['adapters/legacy-ts.ts', 'adapters/snapshot.ts', 'errors.ts', 'index.ts', 'port.ts']);
+  });
+
+  it('src/testing.ts exists and reaches the harness (conformance, differential, mutants, vectors, oracles)', () => {
+    expect(existsSync(join(SRC, 'testing.ts'))).toBe(true);
+    const files = [...reachable(join(SRC, 'testing.ts'))].map((f) => relative(SRC, f).split('\\').join('/'));
+    for (const want of ['conformance.ts', 'differential.ts', 'mutants.ts', 'vectors.ts', 'corpus.ts', 'unpinned.ts', 'oracles/ed25519-textbook.ts']) expect(files, want).toContain(want);
+  });
+
+  it('package.json: exports map is exactly { ".", "./testing" } and sideEffects is false', () => {
+    expect(pkg.exports).toEqual({ '.': './src/index.ts', './testing': './src/testing.ts' });
+    expect(pkg.sideEffects).toBe(false);
+  });
+
+  it('the "." entry exports the contract surface only (no harness symbol leaks through a star re-export)', async () => {
+    const root = await import('./index.ts');
+    expect(Object.keys(root).sort()).toEqual(
+      ['CODE_DIVERGENCES', 'LEGACY_CODE_MAP', 'PORT_ERROR_CODES', 'PORT_ERROR_MEANING', 'TEMPORARY_ADAPTER', 'createLegacyTsPort', 'mapLegacyCode', 'portErr', 'portOk'].sort(),
+    );
   });
 });

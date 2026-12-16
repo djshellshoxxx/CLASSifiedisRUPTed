@@ -13,7 +13,7 @@
 
 ## Context
 
-- No SDK exists (IMPLEMENTED: no Rust/Cargo in the repo; compliance matrix `sdk.status = not-available-in-repo-or-accessible-remotes`). The protocol is TypeScript today: `packages/federation` (envelope and protocol signatures) and `packages/security` (JCS, Ed25519, did:key).
+- No SDK exists (IMPLEMENTED: no Rust/Cargo in the repo; compliance matrix `sdk.status = not-in-this-repository-remotes-unchecked`). The protocol is TypeScript today: `packages/federation` (envelope and protocol signatures) and `packages/security` (JCS, Ed25519, did:key).
 - The app is a browser PWA (`apps/pwa`) that must run offline (ADR-0016). The relay side is optional.
 - 12 known divergences (compliance DIV-01..12, IMPLEMENTED) mean there is no single verifier today.
 - `packages/protocol-port` (WIP in HEAD, uncommitted edits, IMPLEMENTED) defines `ProtocolPort`: async methods, `PortResult` values, and a `legacy-ts` adapter marked `notSdkCompliance = true`. Conformance and differential harnesses exist there.

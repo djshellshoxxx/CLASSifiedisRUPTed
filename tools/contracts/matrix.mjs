@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readStringLiteral, stripComments } from './source.mjs';
 
 export const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const MATRIX_PATH = 'planning/compliance/compliance-matrix.json';
@@ -29,6 +30,15 @@ const ENTRY_FIELDS = [
 const REQUIREMENT_ID = /^(CTR-[A-Z]+-\d{3}:[A-Z]+-\d+|DIV-\d{2})$/;
 // A compliant row must be backed by a test or spec file, in the same shape the test runner uses.
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$|\.py$/;
+// Compliant rows that predate the rule-id-in-title requirement. A row listed here is accepted on the older proof
+// (rule id or a cited symbol anywhere in the verification file) and ONLY while its test names no rule id in a title.
+// The list only shrinks: once a title names the rule, validateMatrix reports the exemption as stale. Adding a row
+// here is a reviewed decision, never a way to make a failing row pass. Owners of the tests are asked to tag a title
+// (see docs/protocol/INTERFACE_REQUESTS.md).
+export const LEGACY_UNTITLED = new Map([
+  ['CTR-FED-001:FED-2', 'packages/federation signatures.test.ts has no FED-2 in any title (titles carry TEST-PS-085-09.Tnn ids); proof is by cited symbols. Owner asked to tag a title (IR-017).'],
+  ['CTR-FLG-001:FLG-2', 'packages/platform flags.test.ts names FLG-2 only in comments, not in a title. Owner asked to tag a title (IR-017).'],
+]);
 // Contract bullet: `- **ID-n**` or `- **ID-n (ALIAS-m)**` (an ADR amendment naming an earlier rule).
 const BULLET = /^- \*\*([A-Z]+-\d+)(?: \(([A-Z]+-\d+)\))?\*\*/;
 
@@ -69,6 +79,32 @@ function lineCount(text) {
 /** Short rule id from a requirement id: CTR-FED-001:FED-2 -> FED-2. */
 const shortId = (requirementId) => requirementId.split(':').pop();
 
+/** Regex that matches a rule id only as a whole token: FED-1 matches `FED-1` and `FED-1-x` but not FED-10, XFED-1 or FED-1a. */
+export function ruleIdToken(id) {
+  const escaped = String(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_]|-\\d)`);
+}
+
+// The lookbehind keeps a chain like `it.it.it.` from starting a match at every `it` (that was quadratic).
+const TEST_CALL = /(?<![.\w$])(?:it|test|describe|suite)(?:\.[A-Za-z]+(?:\([^()\n]*\))?)*\s*\(\s*(?=["'`])/g;
+const PY_TITLE_LINE = /^[ \t]*(?:@|(?:async[ \t]+)?def[ \t]+test|class[ \t]+Test)[^\n]*/gm;
+
+/**
+ * Test and describe titles in a test file: the first string literal of each it/test/describe/suite call (JS and TS,
+ * modifiers such as .only and .skip allowed, comments ignored). For .py files a "title" is a decorator, a
+ * `def test*` or a `class Test*` line. Titles from `it.each` tables with multi-line arguments are not seen.
+ */
+export function testTitles(text, file = '') {
+  if (/\.py$/.test(file)) return [...String(text).matchAll(PY_TITLE_LINE)].map((m) => m[0].trim());
+  const code = stripComments(String(text));
+  const titles = [];
+  for (const m of code.matchAll(TEST_CALL)) {
+    const lit = readStringLiteral(code, m.index + m[0].length);
+    if (lit) titles.push(lit.value);
+  }
+  return titles;
+}
+
 /** Identifiers a compliant claim cites: camelCase or UPPER_SNAKE tokens in current_behavior. */
 export function citedSymbols(text) {
   const tokens = String(text).match(/\b[A-Za-z_][A-Za-z0-9_]*\b/g) ?? [];
@@ -76,7 +112,7 @@ export function citedSymbols(text) {
 }
 
 /** Returns a list of human-readable errors (empty when valid). Coverage is checked by validateCoverage. */
-export function validateMatrix(m, { root = ROOT } = {}) {
+export function validateMatrix(m, { root = ROOT, titleExempt = LEGACY_UNTITLED } = {}) {
   const errors = [];
   if (!m || typeof m !== 'object') return ['matrix is not an object'];
   if (m.schema_version !== 1) errors.push(`schema_version must be 1, got ${m.schema_version}`);
@@ -149,10 +185,21 @@ export function validateMatrix(m, { root = ROOT } = {}) {
         if (text === null) {
           errors.push(`${where}: compliant requires an existing verification test path, got ${e.verification}`);
         } else {
-          const cites = citedSymbols(e.current_behavior);
-          const referenced = text.includes(shortId(e.requirement_id)) || cites.some((sym) => text.includes(sym));
-          if (!referenced) {
-            errors.push(`${where}: verification ${e.verification} does not reference rule ${shortId(e.requirement_id)} or any cited symbol (${cites.join(', ') || 'none'})`);
+          const id = shortId(e.requirement_id);
+          const token = ruleIdToken(id);
+          const titled = testTitles(text, e.verification).some((t) => token.test(t));
+          if (titleExempt.has(e.requirement_id)) {
+            if (titled) {
+              errors.push(`${where}: exemption for ${e.requirement_id} is stale: ${e.verification} now names ${id} in a title, remove it from LEGACY_UNTITLED`);
+            } else {
+              const cites = citedSymbols(e.current_behavior);
+              const referenced = token.test(text) || cites.some((sym) => new RegExp(`(?<![\\w$])${sym}(?![\\w$])`).test(text));
+              if (!referenced) {
+                errors.push(`${where}: verification ${e.verification} does not reference rule ${id} or any cited symbol (${cites.join(', ') || 'none'})`);
+              }
+            }
+          } else if (!titled) {
+            errors.push(`${where}: verification ${e.verification} names no test or describe title with rule ${id} as a whole token (FED-1 does not match FED-10)`);
           }
         }
       }

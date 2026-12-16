@@ -1,7 +1,7 @@
 // runConformance(port, corpus): framework-agnostic protocol conformance for ANY ProtocolPort (legacy TS, Rust SDK).
 // Returns data, never throws, never touches fs (corpus is supplied by the caller). Case names are stable ids:
 // '<area>/<...>' with areas info|corpus|jcs|sha256|did|cid|rfc8032|sign|verify|tamper|golden.
-import { decodeBase64url } from '@classrup/security';
+import { canonicalizeBytes, decodeBase64url, sha256Base64url } from '@classrup/security';
 import { bytesEqual, bytesToHex, cloneJson, utf8 } from './bytes.ts';
 import type { ConformanceCorpus } from './corpus.ts';
 import { stableStringify } from './oracles/stable-stringify.ts';
@@ -20,6 +20,7 @@ import {
   goldenEnvelope,
   goldenNames,
   goldenSeed,
+  invalidArgCaseName,
   type Expect,
 } from './vectors.ts';
 import { SMALL_ORDER_KEYS_HEX } from './vectors-forgery.ts';
@@ -35,6 +36,51 @@ export interface ConformanceReport {
   readonly sdkVersion: string | null;
   readonly results: readonly ConformanceCaseResult[];
   readonly totals: { readonly total: number; readonly passed: number; readonly failed: number };
+  /**
+   * `sha256-<base64url>` of the JCS bytes of the corpus that was run ({rfc8785, rfc8032, envelopeGolden}), or null when the
+   * corpus is not canonicalizable (malformed). Port-independent. A gate compares it with COMMITTED_CORPUS_DIGEST (or passes
+   * it as `expectedCorpusDigest`), so a corpus that quietly lost vectors cannot produce a green run.
+   */
+  readonly corpusDigest: string | null;
+}
+
+/**
+ * Digest of the committed fixtures tests/fixtures/federation/{rfc8785,rfc8032,envelope-golden}.json as runConformance reads them.
+ * It changes ONLY with a reviewed fixture change; conformance.test.ts pins the same literal independently.
+ */
+export const COMMITTED_CORPUS_DIGEST = 'sha256-xg75BfzOxr5fKsoe7kckIwcai5kRpjftQlAmm-vRK1Q';
+
+/** Smallest corpus the shape check accepts. Anything smaller is a trimmed corpus, not a different one. */
+export const CORPUS_MIN_COUNTS = Object.freeze({ rfc8785Vectors: 2, rfc8785NumberSamples: 24, rfc8032Vectors: 5 });
+
+/**
+ * Minimum number of cases a FULL run (no `only`) must have produced per area, for the committed corpus: the counts of the day
+ * they were pinned. A full run ends with `corpus/area-counts`, which fails when an area ran fewer cases than this (a vector
+ * list that silently shrank, a builder that returned nothing). Raise it when cases are added; lowering it is a contract
+ * decision, never a way to get green.
+ */
+export const AREA_MIN_CASES: Readonly<Record<string, number>> = Object.freeze({
+  info: 1,
+  jcs: 49,
+  sha256: 6,
+  did: 38,
+  cid: 13,
+  rfc8032: 6,
+  sign: 61,
+  verify: 64,
+  tamper: 60,
+  golden: 18,
+});
+
+/**
+ * `only`: run just the cases whose name starts with one of these prefixes (plus `info/shape` and `corpus/shape`, which
+ * always run). For mutation tests that need a mutant's targeted cases, not for a release gate: a gate calls
+ * runConformance(port, corpus) with no options, which runs every case.
+ */
+export interface ConformanceOptions {
+  readonly only?: readonly string[];
+  /** When set, `corpus/shape` fails unless the corpus digest equals it. A release gate passes COMMITTED_CORPUS_DIGEST. */
+  readonly expectedCorpusDigest?: string;
 }
 
 class Fail extends Error {}
@@ -50,11 +96,20 @@ function expectResult(r: PortResult<unknown>, expect: Expect): void {
   must(got === expect, `expected ${expect}, got ${got}${r.ok ? '' : ` (${r.error.message})`}`);
 }
 
-function assertCorpusShape(c: ConformanceCorpus): void {
+function corpusDigestOf(c: ConformanceCorpus): string | null {
+  try {
+    return `sha256-${sha256Base64url(canonicalizeBytes({ rfc8785: c.rfc8785, rfc8032: c.rfc8032, envelopeGolden: c.envelopeGolden }))}`;
+  } catch {
+    return null;
+  }
+}
+
+function assertCorpusShape(c: ConformanceCorpus, expectedDigest: string | undefined): void {
   const g = c.envelopeGolden;
-  must(Array.isArray(c.rfc8785?.vectors) && c.rfc8785.vectors.length > 0, 'rfc8785.vectors missing');
-  must(Array.isArray(c.rfc8785.numberSamples), 'rfc8785.numberSamples missing');
-  must(Array.isArray(c.rfc8032?.vectors) && c.rfc8032.vectors.length >= 2, 'rfc8032.vectors needs >= 2 entries');
+  const min = CORPUS_MIN_COUNTS;
+  must(Array.isArray(c.rfc8785?.vectors) && c.rfc8785.vectors.length >= min.rfc8785Vectors, `rfc8785.vectors needs >= ${min.rfc8785Vectors} entries`);
+  must(Array.isArray(c.rfc8785.numberSamples) && c.rfc8785.numberSamples.length >= min.rfc8785NumberSamples, `rfc8785.numberSamples needs >= ${min.rfc8785NumberSamples} entries`);
+  must(Array.isArray(c.rfc8032?.vectors) && c.rfc8032.vectors.length >= min.rfc8032Vectors, `rfc8032.vectors needs >= ${min.rfc8032Vectors} entries`);
   // The forged-signature vectors are built from the pinned list; a corpus that omits or edits it must FAIL, never skip.
   const so: unknown = c.rfc8032.smallOrderPublicKeys;
   must(Array.isArray(so), 'rfc8032.smallOrderPublicKeys missing: the 8 canonical small-order Ed25519 keys are required');
@@ -66,12 +121,41 @@ function assertCorpusShape(c: ConformanceCorpus): void {
     `rfc8032.smallOrderPublicKeys must be exactly the ${SMALL_ORDER_KEYS_HEX.length} canonical small-order encodings`,
   );
   for (const k of ['root', 'device', 'relay'] as const) must(typeof g?.keys?.[k]?.seedHex === 'string', `golden key ${k} missing`);
-  for (const n of goldenNames) must(typeof g?.federationEnvelopes?.[n]?.cid === 'string', `golden envelope ${n} missing`);
+  for (const k of ['root', 'device', 'relay'] as const) {
+    must(typeof g.keys[k].did === 'string' && typeof g.keys[k].publicKeyBase64url === 'string', `golden key ${k} needs did and publicKeyBase64url`);
+  }
+  for (const n of goldenNames) {
+    const e = g?.federationEnvelopes?.[n];
+    must(typeof e?.cid === 'string' && typeof e.sig === 'string' && typeof e.author === 'string', `golden envelope ${n} missing (needs cid, sig, author)`);
+  }
+  if (expectedDigest !== undefined) {
+    const got = corpusDigestOf(c);
+    must(got === expectedDigest, `corpus digest ${String(got)} is not the expected ${expectedDigest}: the corpus differs from the one the gate pins`);
+  }
 }
 
-export async function runConformance(port: ProtocolPort, corpus: ConformanceCorpus): Promise<ConformanceReport> {
+const DRAFT_MEMBERS = ['v', 'type', 'author', 'createdAt', 'seq', 'prev', 'payload', 'ext'] as const;
+
+function isDeepFrozen(x: unknown): boolean {
+  if (x === null || typeof x !== 'object') return true;
+  return Object.isFrozen(x) && Object.values(x).every(isDeepFrozen);
+}
+
+/** Wire text as the verifier sees it (strings as-is, bytes as UTF-8), parsed with plain JSON.parse. Null when it is not JSON. */
+function parseWire(wire: string | Uint8Array): unknown {
+  try {
+    return JSON.parse(typeof wire === 'string' ? wire : new TextDecoder().decode(wire)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+export async function runConformance(port: ProtocolPort, corpus: ConformanceCorpus, options: ConformanceOptions = {}): Promise<ConformanceReport> {
   const results: ConformanceCaseResult[] = [];
-  const run = async (name: string, fn: () => Promise<string | void> | string | void): Promise<void> => {
+  const only = options.only;
+  const selected = (name: string): boolean => only === undefined || only.some((prefix) => name.startsWith(prefix));
+  const run = async (name: string, fn: () => Promise<string | void> | string | void, always = false): Promise<void> => {
+    if (!always && !selected(name)) return;
     try {
       const detail = await fn();
       results.push({ name, ok: true, detail: detail ?? 'ok' });
@@ -90,10 +174,11 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
     must(info.protocolVersion === 1, `protocolVersion must be 1, got ${String(info.protocolVersion)}`);
     must(info.sdkVersion === null || typeof info.sdkVersion === 'string', 'sdkVersion must be string|null');
     return `${info.implementation} sdk=${String(info.sdkVersion)}`;
-  });
+  }, true);
 
-  await run('corpus/shape', () => assertCorpusShape(corpus));
-  if (results.some((r) => r.name === 'corpus/shape' && !r.ok)) return finish(results, implementation, sdkVersion);
+  const corpusDigest = corpusDigestOf(corpus);
+  await run('corpus/shape', () => assertCorpusShape(corpus, options.expectedCorpusDigest), true);
+  if (results.some((r) => r.name === 'corpus/shape' && !r.ok)) return finish(results, implementation, sdkVersion, corpusDigest);
 
   // JCS ---------------------------------------------------------------------
   for (const v of buildCanonVectors(corpus)) {
@@ -127,7 +212,7 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
 
   // Mistyped arguments ------------------------------------------------------------
   for (const c of INVALID_ARG_CASES) {
-    await run(`${c.op === 'verifyEnvelope' ? 'verify' : c.op === 'sha256Base64url' ? 'sha256' : 'did'}/invalid-input/${c.name}`, async () => {
+    await run(invalidArgCaseName(c), async () => {
       expectResult(await (port[c.op] as (x: unknown) => Promise<PortResult<unknown>>)(c.arg), 'PORT_INVALID_INPUT');
     });
   }
@@ -172,6 +257,17 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
       if (r.ok && v.expectEnvelope) {
         must(stableStringify(cloneJson(r.value)) === stableStringify(v.expectEnvelope), 'signed envelope differs from golden');
       }
+      if (r.ok) {
+        // The signature covers exactly what the caller gave: no member is trimmed, defaulted, normalised or added.
+        const draft = v.draft() as unknown as Record<string, unknown>;
+        const signed = r.value as unknown as Record<string, unknown>;
+        for (const k of DRAFT_MEMBERS) {
+          if (draft[k] !== undefined) must(stableStringify(signed[k]) === stableStringify(draft[k]), `signed ${k} differs from the draft`);
+        }
+        const extra = Object.keys(signed).filter((k) => !(DRAFT_MEMBERS as readonly string[]).includes(k) && k !== 'cid' && k !== 'sig');
+        must(extra.length === 0, `signed envelope carries members the draft did not: ${extra.join(',')}`);
+        must(typeof signed['cid'] === 'string' && typeof signed['sig'] === 'string', 'signed envelope needs string cid and sig');
+      }
       return show(r);
     });
   }
@@ -189,6 +285,13 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
     must(r.ok, `sign failed: ${show(r)}`);
     must(stableStringify(d) === before, 'draft content changed');
     must(!Object.isFrozen(d.payload) && !Object.isFrozen(d.payload.nested), 'draft payload was frozen in place');
+  });
+
+  await run('sign/result-deep-frozen', async () => {
+    const g = goldenEnvelope(corpus, 'rootSigned');
+    const r = await port.signEnvelope({ ...draftOf(g), payload: { nested: { a: 1 }, list: [1, { b: 2 }] }, ext: { stream: 'pub', k: { z: 1 } } }, goldenSeed(corpus, 'rootSigned'));
+    must(r.ok, `sign failed: ${show(r)}`);
+    if (r.ok) must(isDeepFrozen(r.value), 'the signed envelope must be deep-frozen (a mutable result can be edited after it was signed)');
   });
 
   // RFC 8032 keys through the port -----------------------------------------------------------
@@ -294,12 +397,12 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
     must(stableStringify(r.value) === before, 'editing the draft after signing changed the signed envelope (shared objects)');
   });
   await run('sign/does-not-mutate-input-with-extra-nonjson-key', async () => {
-    // Unknown top-level members make the sign REFUSE (PORT_NOT_CANONICAL). Refusing must not touch the caller's objects.
+    // Unknown top-level members make the sign REFUSE (PORT_ENVELOPE_INVALID). Refusing must not touch the caller's objects.
     const payload = { nested: { a: 1 }, list: [1, 2] };
     const ext = { stream: 'pub', k: { z: 1 } };
     const d = { ...draftOf(goldenEnvelope(corpus, 'rootSigned')), payload, ext, note: undefined, when: new Date(0), cb: () => 1, n: Number.NaN };
     const r = await port.signEnvelope(d as unknown as EnvelopeDraft, goldenSeed(corpus, 'rootSigned'));
-    expectResult(r, 'PORT_NOT_CANONICAL');
+    expectResult(r, 'PORT_ENVELOPE_INVALID');
     must(!Object.isFrozen(payload) && !Object.isFrozen(payload.nested) && !Object.isFrozen(payload.list), 'payload was frozen in place');
     must(!Object.isFrozen(ext) && !Object.isFrozen(ext.k), 'ext was frozen in place');
     must(stableStringify(payload) === stableStringify({ nested: { a: 1 }, list: [1, 2] }), 'payload content changed');
@@ -320,6 +423,12 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
       expectResult(r, v.expect);
       if (r.ok) {
         must(typeof r.value.signerIsAuthor === 'boolean' && r.value.signerIsAuthor === (r.value.signerKey === r.value.author), `signerIsAuthor must equal (signerKey === author): ${stableStringify(r.value)}`);
+        // The verified content: what the app must use. Exactly the parsed wire, owned by the result, deep-frozen.
+        const env: unknown = r.value.envelope;
+        must(env !== null && typeof env === 'object', 'verify result needs an envelope object');
+        must(isDeepFrozen(r.value), 'the verify result (and its envelope) must be deep-frozen');
+        must(stableStringify(env) === stableStringify(parseWire(wire)), 'result.envelope differs from the verified wire content');
+        must(r.value.envelope.cid === r.value.cid && r.value.envelope.author === r.value.author, 'envelope.cid/author disagree with the result');
         for (const [field, want] of Object.entries(v.expectValue ?? {})) {
           must((r.value as unknown as Record<string, unknown>)[field] === want, `verified ${field} differs: ${stableStringify(r.value)}`);
         }
@@ -333,12 +442,44 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
     const b = await port.verifyEnvelope(utf8(wire));
     must(s.ok && b.ok && stableStringify(s.value) === stableStringify(b.value), `string=${show(s)} bytes=${show(b)}`);
   });
+  await run('verify/result-envelope-detached', async () => {
+    const wire = JSON.stringify(goldenEnvelope(corpus, 'deviceSigned'));
+    const a = await port.verifyEnvelope(wire);
+    const b = await port.verifyEnvelope(wire);
+    must(a.ok && b.ok, `verify failed: ${show(a)}/${show(b)}`);
+    if (!a.ok || !b.ok) return;
+    must(isDeepFrozen(a.value) && isDeepFrozen(b.value), 'verify results must be deep-frozen');
+    must(a.value !== b.value && a.value.envelope !== b.value.envelope, 'two verifies returned the same result object');
+    must(a.value.envelope.payload !== b.value.envelope.payload && a.value.envelope.ext !== b.value.envelope.ext, 'two verify results share nested objects');
+    const before = stableStringify(a.value.envelope);
+    for (const o of [a.value.envelope, a.value.envelope.payload, a.value.envelope.ext]) {
+      try {
+        (o as unknown as Record<string, unknown>)['__probe'] = 1;
+      } catch {
+        // frozen: the write throws in strict mode, which is the contract
+      }
+    }
+    must(stableStringify(a.value.envelope) === before, 'a caller edit changed the verified envelope');
+    must(stableStringify(b.value.envelope) === before, 'editing one verify result changed another');
+  });
   await run('cid/ignores-cid-and-sig', async () => {
     const g = goldenEnvelope(corpus, 'rootSigned');
     const withBoth = await port.cidOf(cloneJson(g) as unknown as Record<string, unknown>);
     const { cid: _c, sig: _s, ...bare } = cloneJson(g);
     const without = await port.cidOf(bare);
     must(withBoth.ok && without.ok && withBoth.value === without.value, `with=${show(withBoth)} without=${show(without)}`);
+  });
+  await run('cid/nested-cid-sig-keys-are-hashed', async () => {
+    // Only the TOP-LEVEL cid and sig are excluded from the hashed bytes. The same names inside payload are content.
+    const { cid: _c, sig: _s, ...bare } = cloneJson(goldenEnvelope(corpus, 'rootSigned'));
+    const of = (payload: unknown): Promise<PortResult<string>> => port.cidOf({ ...bare, payload });
+    const [empty, flat, flatReordered, innerEmpty, inner] = [await of({}), await of({ cid: 'x', sig: 'y' }), await of({ sig: 'y', cid: 'x' }), await of({ k: {} }), await of({ k: { cid: 1, sig: 2 } })];
+    must(empty.ok && flat.ok && flatReordered.ok && innerEmpty.ok && inner.ok, 'cidOf failed');
+    if (empty.ok && flat.ok && flatReordered.ok && innerEmpty.ok && inner.ok) {
+      must(empty.value !== flat.value, 'payload members named cid/sig were dropped from the hashed bytes');
+      must(innerEmpty.value !== inner.value, 'nested members named cid/sig were dropped from the hashed bytes');
+      must(flat.value === flatReordered.value, 'key order of payload members changed the cid');
+    }
   });
   await run('cid/consistent-with-sign', async () => {
     const s = await port.signEnvelope(draftOf(goldenEnvelope(corpus, 'relaySigned')), goldenSeed(corpus, 'relaySigned'));
@@ -354,10 +495,21 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
     must(r.ok && bytesEqual(r.value, decodeBase64url(k.publicKeyBase64url, 32)), 'did does not decode to publicKeyBase64url');
   });
 
-  return finish(results, implementation, sdkVersion);
+  // A full run proves its own size: every area produced at least its pinned minimum (a sliced run makes no such claim).
+  if (only === undefined) {
+    await run('corpus/area-counts', () => {
+      const per = new Map<string, number>();
+      for (const r of results) per.set(r.name.split('/')[0] ?? '', (per.get(r.name.split('/')[0] ?? '') ?? 0) + 1);
+      const short = Object.entries(AREA_MIN_CASES).filter(([area, min]) => (per.get(area) ?? 0) < min).map(([area, min]) => `${area}: ${per.get(area) ?? 0} < ${min}`);
+      must(short.length === 0, `areas ran fewer cases than pinned: ${short.join('; ')}`);
+      return [...per].map(([a, n]) => `${a}=${n}`).join(' ');
+    }, true);
+  }
+
+  return finish(results, implementation, sdkVersion, corpusDigest);
 }
 
-function finish(results: ConformanceCaseResult[], implementation: string, sdkVersion: string | null): ConformanceReport {
+function finish(results: ConformanceCaseResult[], implementation: string, sdkVersion: string | null, corpusDigest: string | null): ConformanceReport {
   const passed = results.filter((r) => r.ok).length;
-  return { implementation, sdkVersion, results, totals: { total: results.length, passed, failed: results.length - passed } };
+  return { implementation, sdkVersion, results, totals: { total: results.length, passed, failed: results.length - passed }, corpusDigest };
 }

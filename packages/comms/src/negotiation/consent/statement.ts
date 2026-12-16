@@ -6,9 +6,16 @@ export type SubjectType = (typeof SUBJECT_TYPES)[number];
 export const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const cidSchema = z.string().regex(/^sha256-[a-f0-9]{64}$/);
 export const statementKeySchema = z.string().regex(/^[a-z][a-z0-9]*(?:\.[a-z0-9]+)+$/).max(80);
-const did = z.string().startsWith('did:key:').max(128);
+/** did:key accepted only when the authoritative decoder (security publicKeyFromDid) accepts it (T-08 / DIV-06). */
+function isDecodableDid(value: string): boolean {
+  try { publicKeyFromDid(value); return true; } catch { return false; }
+}
+// Module-private on purpose: exported through `export *` it would join the comms public API next to governance's weaker,
+// prefix-only didKeySchema. Consumers take it from payloadSchema.shape.signerDid. Every violated rule is reported (format,
+// size, then INVALID_DID_KEY from the decoder); pinned in consent.test.ts.
+const didKeySchema = z.string().startsWith('did:key:').max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } });
 export const payloadSchema = z.strictObject({
-  signerDid: did, signerKeyId: did, subjectType: z.enum(SUBJECT_TYPES), subjectRef: uuidv7(), subjectRevision: z.int().min(1),
+  signerDid: didKeySchema, signerKeyId: didKeySchema, subjectType: z.enum(SUBJECT_TYPES), subjectRef: uuidv7(), subjectRevision: z.int().min(1),
   subjectRevisionHash: hashSchema, statementKey: statementKeySchema, statementTextHash: hashSchema,
   signedAtClaim: timestamp(), kind: z.enum(['consent', 'decline', 'revocation']), revokes: cidSchema.optional(),
 }).refine(p => (p.kind === 'revocation') === (p.revokes !== undefined));

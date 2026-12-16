@@ -48,14 +48,14 @@ Status: `integrated` = merged into this branch after independent review and gate
 | ID | Team | Task | Status |
 |---|---|---|---|
 | W1 | A | Commerce snapshot strict verify (`ed25519VerifyStrict`) | integrated; `publicKeyFromDid` small-order rejection (IR-010) **held** (changes weak-author code, breaks 19 tests; see `handoffs/IR-010-HANDOFF.md`) |
-| W2 | A | Conformance + differential tests for JCS/CID/base64url/money/did (DIV-03..08, 12): 194 tests, fixed seed | integrated; review findings (A-key guard unpinned, exact-message pins, dead code) with follow-up worker W2-FIX |
+| W2 | A | Conformance + differential tests for JCS/CID/base64url/money/did (DIV-03..08, 12): 194 tests, fixed seed | integrated + W2-FIX (236 tests; non-small-order-R forgeries, exact pins, DIV-12 row, re-pinned to wave 1c codes) |
 | W3 | A/B | Deep-import fixes BV-01..04 (app-boundary baseline 6 -> 0), UUIDv7 pins, comms did:key via `publicKeyFromDid` | integrated |
 | W9 | A/E | Scanner hardening from W3 review (side-effect/require/dynamic/export-from, shared `exports.mjs`), real-repo sanity test | integrated |
-| W4 | B | App composition point for `ProtocolPort` (`apps/pwa/src/protocol.ts`), live path unchanged | revising (bundle split, parity tests, port-wire size limits) |
-| W5 | C | New module F04.S02.M02 anti-sniping soft close (`packages/auctions`), 32 tests, 19/20 mutants killed | in review |
-| W6 | D | CLI + message usability (11 frictions, 10 fixed), docs onboarding | in review |
-| W7 | A | Async strict verify: engine capability probe (replaces per-verify R check) | in review; one federation test needs the 1-line "settle then count" fix |
-| W8 | A/E | Gate hardening (whole-token ids, `validateCoverage`, dup-protocol evasions), 3 strict-minus-one mutants, FED-2 matrix honesty | merged with sibling oracle rework; in review |
+| W4 | B | App composition point for `ProtocolPort` (`apps/pwa/src/protocol.ts`), live path unchanged; bundle +126 B raw / +30 B gz; adopts wave 1c `PortVerifiedEnvelope.envelope` | revision 2 in independent re-review |
+| W5 | C | New module F04.S02.M02 anti-sniping soft close (`packages/auctions`) | review: 1 P1 (flaky unseeded property test), 7 P2 (retention leak, dup-cid accept shortcut, push payload, untested vault checks); worker fixing |
+| W6 | D | CLI + message usability, docs onboarding | review: no P0/P1, 5 P2 (pnpm build raw error, archive message, Windows test, no debug escape hatch, unpinned outputs); worker fixing |
+| W7 | A | Async strict verify: engine capability probe (replaces per-verify R check). Measured ~1.0x base, NOT a speedup | review: no P0/P1, 4 P2 (TOCTOU, untrusted engine still decides, identity churn, red envelope test); worker fixing. Hand to #208 owner as patch (primitives.ts is theirs) |
+| W8 | A/E | Gate hardening, 3 strict-minus-one mutants, FED-2 matrix honesty | review: no P0/P1, P2 scanner evasions; **NOT merged into #209** (files owned by #208 owner, wave 1c overlaps): delta ported to a handoff patch against fcfb966 |
 | E1 | E | Adversarial review of #208 | done (no P0/P1; P2 async-R torsion -> W7; matrix self-declaration -> W8) |
 | E2 | E | Independent review of each worker branch (3 lenses + adversarial verifier) | running per branch |
 
@@ -65,6 +65,8 @@ Status: `integrated` = merged into this branch after independent review and gate
   Reproduced locally on `main` `7cfcb9e`, `53aef2c` and `295e58a` (last CI-green head) with pinned Playwright 1.64.1 WebKit (rev 2370):
   **pre-existing / host-or-race, not from #208 or #209**. Not skipped, not edited. Owner: BlindMatch mission (`codex/blindmatch-*`).
   Hidden until now because earlier #208 heads failed at tooling/vitest before the browser stage.
+
+- `domain` vitest on `7e55f55`: single failure, federation T12 (PS-085) p50 2.48 ms > 2 ms: load-sensitive perf budget (cold-key strict verify 1.6-3.2 ms), fails on the #208 base too; owner: #208 session (strict verify cost). Not loosened.
 
 ## Blocked / owner decisions
 

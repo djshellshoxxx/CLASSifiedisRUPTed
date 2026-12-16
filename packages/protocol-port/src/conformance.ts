@@ -37,6 +37,15 @@ export interface ConformanceReport {
   readonly totals: { readonly total: number; readonly passed: number; readonly failed: number };
 }
 
+/**
+ * `only`: run just the cases whose name starts with one of these prefixes (plus `info/shape` and `corpus/shape`, which
+ * always run). For mutation tests that need a mutant's targeted cases, not for a release gate: a gate calls
+ * runConformance(port, corpus) with no options, which runs every case.
+ */
+export interface ConformanceOptions {
+  readonly only?: readonly string[];
+}
+
 class Fail extends Error {}
 
 const must = (cond: boolean, msg: string): void => {
@@ -69,9 +78,12 @@ function assertCorpusShape(c: ConformanceCorpus): void {
   for (const n of goldenNames) must(typeof g?.federationEnvelopes?.[n]?.cid === 'string', `golden envelope ${n} missing`);
 }
 
-export async function runConformance(port: ProtocolPort, corpus: ConformanceCorpus): Promise<ConformanceReport> {
+export async function runConformance(port: ProtocolPort, corpus: ConformanceCorpus, options: ConformanceOptions = {}): Promise<ConformanceReport> {
   const results: ConformanceCaseResult[] = [];
-  const run = async (name: string, fn: () => Promise<string | void> | string | void): Promise<void> => {
+  const only = options.only;
+  const selected = (name: string): boolean => only === undefined || only.some((prefix) => name.startsWith(prefix));
+  const run = async (name: string, fn: () => Promise<string | void> | string | void, always = false): Promise<void> => {
+    if (!always && !selected(name)) return;
     try {
       const detail = await fn();
       results.push({ name, ok: true, detail: detail ?? 'ok' });
@@ -90,9 +102,9 @@ export async function runConformance(port: ProtocolPort, corpus: ConformanceCorp
     must(info.protocolVersion === 1, `protocolVersion must be 1, got ${String(info.protocolVersion)}`);
     must(info.sdkVersion === null || typeof info.sdkVersion === 'string', 'sdkVersion must be string|null');
     return `${info.implementation} sdk=${String(info.sdkVersion)}`;
-  });
+  }, true);
 
-  await run('corpus/shape', () => assertCorpusShape(corpus));
+  await run('corpus/shape', () => assertCorpusShape(corpus), true);
   if (results.some((r) => r.name === 'corpus/shape' && !r.ok)) return finish(results, implementation, sdkVersion);
 
   // JCS ---------------------------------------------------------------------

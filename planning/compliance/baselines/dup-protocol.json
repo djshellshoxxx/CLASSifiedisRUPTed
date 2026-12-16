@@ -9,11 +9,6 @@
   ],
   "findings": [
     {
-      "file": "packages/commerce/src/valuation/currency/snapshot.ts",
-      "kind": "ed25519-webcrypto-verify",
-      "symbol": "verifyCurrencySnapshot"
-    },
-    {
       "file": "packages/discovery/src/search/filter/index.ts",
       "kind": "canonical-json",
       "symbol": "canonicalize"

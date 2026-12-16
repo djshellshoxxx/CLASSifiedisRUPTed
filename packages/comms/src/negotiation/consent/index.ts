@@ -1,7 +1,7 @@
 import { appError, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, err, ok, timestamp, uuidv7, z,
   type AppError, type CommandContext, type QueryContext, type ReadScope, type Result, type StoredRecord } from '@classrup/kernel';
 import { publicKeyFromDid, type StatementSigner } from '@classrup/security';
-import { SUBJECT_TYPES, cidSchema, hashSchema, statementKeySchema, statementSchema, signConsentStatement, verifyConsentStatement,
+import { SUBJECT_TYPES, cidSchema, hashSchema, payloadSchema, statementKeySchema, statementSchema, signConsentStatement, verifyConsentStatement,
   type ConsentPayload, type ConsentStatement, type SubjectType } from './statement.ts';
 export * from './statement.ts';
 
@@ -174,7 +174,7 @@ export function consentDefinitions(options: ConsentOptions) {
   });
   type Verification = { result: 'valid' | 'stale' | 'revoked' | 'conflicted' | 'missing'; consentId?: string; signedAtClaim?: string; clockSuspect?: boolean };
   const verify = defineQuery({ name: 'comms.consent.verify', module: MODULE, capability: 'comms.consent.verify',
-    input: z.strictObject({ ...subjectInput, subjectRevisionHash: hashSchema, signerDid: z.string().startsWith('did:key:').max(128), statementKey: statementKeySchema }),
+    input: z.strictObject({ ...subjectInput, subjectRevisionHash: hashSchema, signerDid: payloadSchema.shape.signerDid, statementKey: statementKeySchema }),
     async handler(ctx, input): Promise<Result<Verification, AppError>> {
       const subject = access(ctx, input.subjectType, input.subjectRef); if (!subject) return err(appError('NOT_FOUND'));
       const page = rowsFor(ctx, input.subjectType, input.subjectRef); if (!page.ok) return page;

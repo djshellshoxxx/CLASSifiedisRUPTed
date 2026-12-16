@@ -1,5 +1,7 @@
-// Forged-signature verify vectors. Without these a port that falls back to the engine's NON-strict Ed25519 verify
-// (WebCrypto/OpenSSL, what the alpha envelope used before the P1 fix) passes every other case yet accepts a forgery.
+// Forged-signature verify vectors. Without these a port that falls back to a NON-strict Ed25519 verify (the host engine's
+// WebCrypto/OpenSSL is what the alpha envelope used before the P1 fix) passes every other case yet accepts a forgery.
+// "Non-strict" is defined by the pure-JS textbook oracle (oracles/ed25519-textbook.ts), never by the host engine: engine
+// verdicts on these inputs differ between Node builds.
 // Every vector here must be rejected with PORT_SIGNATURE_INVALID, i.e. by the SIGNATURE check, not by an earlier one:
 // the cid is always correct and the author did always decodes.
 //
@@ -73,9 +75,9 @@ export const ALPHA_PINNED_FORGERIES = Object.freeze({
  * by @classrup/security) from seeds 0x31..0x50 (`key`) and 0x51..0x70 (`r`); T8 = point c7176a70...ac037a (order 8).
  *  key: A = [a]B + T8 (mixed order). r = SHA-512(seed || M) mod L; R = [r]B + [m]T8 with m in 0..7 such that
  *       (m + k) % 8 == 0, k = SHA-512(R || A || M) mod L; S = r + k*a mod L. The COFACTORLESS equation holds:
- *       WebCrypto/OpenSSL and any non-strict verifier accept; the strict verifier rejects the mixed-order key.
+ *       the textbook cofactorless and the cofactored oracle verifiers accept; the strict verifier rejects the mixed-order key.
  *  r:   honest A = [a]B, R = [r]B + T8 (mixed order), S = r + k*a. Only the COFACTORED equation [8][S]B == [8]R + [8][k]A
- *       holds: cofactorless engines reject, ZIP-215 / cofactored verifiers accept; strict rejects.
+ *       holds: cofactorless verifiers reject, ZIP-215 / cofactored verifiers accept; strict rejects.
  * M = JCS(wire minus sig). A strict verifier that only checks "not small order" (not torsion-free) would still accept `key`.
  */
 export const PINNED_MIXED_ORDER_WIRES = Object.freeze({

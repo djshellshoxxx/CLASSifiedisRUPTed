@@ -521,12 +521,16 @@ interface ValidatedPubEntry {
 const VALIDATED_PUB_CACHE = new Map<string, ValidatedPubEntry | null>();
 const VALIDATED_PUB_CACHE_LIMIT = 128;
 
-function getValidatedPublicKeyEntry(publicKey: Uint8Array): ValidatedPubEntry | null {
+/**
+ * `countHit:false` is for the engine-backed async verifier: it only needs the validation verdict, never the precomputed
+ * point table, so it must not push a key to the precompute threshold (hits===2) ahead of real JS-path reuse.
+ */
+function getValidatedPublicKeyEntry(publicKey: Uint8Array, countHit = true): ValidatedPubEntry | null {
   if (publicKey.length !== 32 || !isCanonicalPointEncoding(publicKey)) return null;
   const keyHex = bytesToHexLower(publicKey);
   const hit = VALIDATED_PUB_CACHE.get(keyHex);
   if (hit !== undefined) {
-    if (hit !== null) {
+    if (hit !== null && countHit) {
       hit.hits++;
       if (hit.hits === 2) {
         hit.point.precompute(4, false);
@@ -626,7 +630,7 @@ export async function ed25519VerifyStrictAsync(
   if (!isCanonicalPointEncoding(rBytes) || SMALL_ORDER_POINT_HEXES.has(bytesToHexLower(rBytes))) {
     return false;
   }
-  if (!getValidatedPublicKeyEntry(pubCopy)) return false;
+  if (!getValidatedPublicKeyEntry(pubCopy, false)) return false;
 
   const subtle = globalThis.crypto?.subtle;
   if (subtle) {

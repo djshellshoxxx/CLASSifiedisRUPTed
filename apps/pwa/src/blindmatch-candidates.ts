@@ -1,7 +1,7 @@
 import { canonicalJson, type Clock, type Storage, type StoredRecord } from '../../../packages/kernel/src/index.ts';
 import { retainedListingId, retainedListingRepo, validateRetainedRecord, type RetainedListing } from '../../../packages/discovery/src/index.ts';
-import { verifyEnvelope } from '../../../packages/federation/src/index.ts';
 import { MAX_LOCAL_MATCH_CANDIDATES, type LocalCandidateRequest } from '../../../packages/blindmatch/src/index.ts';
+import { appProtocol } from './protocol.ts';
 
 export interface LocalCandidateLoaderOptions {
   /** Use the current unlocked vault's storage and principal. This port does not open a vault. */
@@ -62,7 +62,7 @@ export function createLocalCandidateLoader(options: LocalCandidateLoaderOptions)
       const snapshot = await readSnapshot();
       for (const row of snapshot) {
         guard();
-        await validateRetainedRecord(row.data, input => verifyEnvelope(input, { now: at }));
+        await validateRetainedRecord(row.data, input => appProtocol.verifyEnvelope(input, { now: at }));
         guard();
       }
       // Signature verification yields. Refuse results if a withdrawal, fork, revision,

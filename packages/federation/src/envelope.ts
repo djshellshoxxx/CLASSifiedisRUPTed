@@ -4,6 +4,21 @@ import { decodeBase64url, ed25519VerifyStrict, ed25519VerifyStrictAsync, encodeB
 export const MAX_ENVELOPE_BYTES = 1024 * 1024;
 const encoder = new TextEncoder();
 const CID = /^sha256-[a-f0-9]{64}$/;
+/**
+ * Positive-only memo of fully verified signatures. Key = author | cid | sig. The CID check runs before every lookup, so a
+ * hit means the exact signed bytes (content + cid) and exact signature were already strictly verified for this author:
+ * pure function of its inputs, so a memo hit cannot change a verdict. Failures are never cached. Bounded, FIFO eviction.
+ * Without it, repeated re-verification of the same stored evidence (O(n^2) ingest) paid the JS strict leg every time.
+ */
+const VERIFIED_SIGNATURES = new Set<string>();
+const VERIFIED_SIGNATURES_LIMIT = 4096;
+function rememberVerified(key: string): void {
+  if (VERIFIED_SIGNATURES.size >= VERIFIED_SIGNATURES_LIMIT) {
+    const oldest = VERIFIED_SIGNATURES.values().next().value;
+    if (oldest !== undefined) VERIFIED_SIGNATURES.delete(oldest);
+  }
+  VERIFIED_SIGNATURES.add(key);
+}
 declare const verified: unique symbol;
 export interface Envelope {
   readonly v: 1;
@@ -133,7 +148,10 @@ export async function verifyEnvelope(input: unknown, options: VerificationOption
   const signature = decodeBase64url(sig, 64);
   const signed = encoder.encode(strictCanonicalJson(unsigned, limits));
   const publicKey = publicKeyFromDid(envelope.author);
-  if (!ed25519VerifyStrict(signature, signed, publicKey) || !await ed25519VerifyStrictAsync(signature, signed, publicKey)) throw new Error('Invalid signature');
+  const memoKey = `${envelope.author}|${envelope.cid}|${sig}`;
+  const strictOk = VERIFIED_SIGNATURES.has(memoKey) || ed25519VerifyStrict(signature, signed, publicKey);
+  if (!strictOk || !await ed25519VerifyStrictAsync(signature, signed, publicKey)) throw new Error('Invalid signature');
+  rememberVerified(memoKey);
   return freeze(envelope) as VerifiedEnvelope;
 }
 

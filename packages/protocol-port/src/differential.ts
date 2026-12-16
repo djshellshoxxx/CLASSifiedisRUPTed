@@ -56,12 +56,27 @@ function compare(a: Outcome, b: Outcome): string | null {
   return null;
 }
 
-export async function diffPortsReport(a: ProtocolPort, b: ProtocolPort, corpus: ConformanceCorpus): Promise<DiffReport> {
+/**
+ * Narrow a diff to a slice of the comparison set. Both filters AND together; omitted = no restriction.
+ * For mutation / harness tests that need only the operation or vector family a defect touches; a release gate calls
+ * diffPorts(a, b, corpus) with no options, which compares everything.
+ */
+export interface DiffOptions {
+  /** Compare only these operations (`canonicalize`, `verifyEnvelope`, ...). */
+  readonly ops?: readonly string[];
+  /** Compare only inputs whose name starts with one of these prefixes (vector names, `invalid/`, `sha256/`, `cross/`). */
+  readonly only?: readonly string[];
+}
+
+export async function diffPortsReport(a: ProtocolPort, b: ProtocolPort, corpus: ConformanceCorpus, options: DiffOptions = {}): Promise<DiffReport> {
   const mismatches: DiffMismatch[] = [];
   const ops = new Set<string>();
   let compared = 0;
+  const selected = (op: string, input: string): boolean =>
+    (options.ops === undefined || options.ops.includes(op)) && (options.only === undefined || options.only.some((prefix) => input.startsWith(prefix)));
 
   const both = async (op: string, input: string, call: (p: ProtocolPort) => Promise<PortResult<unknown>>): Promise<void> => {
+    if (!selected(op, input)) return;
     ops.add(op);
     compared++;
     const [oa, ob] = [await observe(() => call(a)), await observe(() => call(b))];
@@ -97,6 +112,7 @@ export async function diffPortsReport(a: ProtocolPort, b: ProtocolPort, corpus: 
   for (const v of signs) await both('signEnvelope', v.name, (p) => p.signEnvelope(v.draft(), v.secretKey()));
 
   for (const v of buildVerifyVectors(corpus, a)) {
+    if (!selected('verifyEnvelope', v.name)) continue; // deriving a wire can be expensive (ground nonces, signing)
     let wire: string | Uint8Array;
     try {
       wire = await v.wire();
@@ -106,7 +122,7 @@ export async function diffPortsReport(a: ProtocolPort, b: ProtocolPort, corpus: 
     }
     await both('verifyEnvelope', v.name, (p) => p.verifyEnvelope(wire, v.opts));
   }
-  for (const s of signs.filter((x) => x.expect === 'ok')) {
+  for (const s of signs.filter((x) => x.expect === 'ok' && selected('verifyEnvelope', `cross/${x.name}`))) {
     // Cross-feed: whatever `a` signs, both ports must verify identically.
     try {
       const signed = await a.signEnvelope(s.draft(), s.secretKey());
@@ -121,6 +137,6 @@ export async function diffPortsReport(a: ProtocolPort, b: ProtocolPort, corpus: 
   return { compared, operations: [...ops].sort(), mismatches };
 }
 
-export async function diffPorts(a: ProtocolPort, b: ProtocolPort, corpus: ConformanceCorpus): Promise<readonly DiffMismatch[]> {
-  return (await diffPortsReport(a, b, corpus)).mismatches;
+export async function diffPorts(a: ProtocolPort, b: ProtocolPort, corpus: ConformanceCorpus, options: DiffOptions = {}): Promise<readonly DiffMismatch[]> {
+  return (await diffPortsReport(a, b, corpus, options)).mismatches;
 }

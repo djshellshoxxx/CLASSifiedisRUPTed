@@ -69,7 +69,7 @@ describe('package layout vs dup-protocol ratchet', () => {
 
   it('the known deliberately-independent oracles moved there', () => {
     const text = oracles.map((f) => readFileSync(f, 'utf8')).join('\n');
-    for (const name of ['stableStringify', 'didKeyFromMulticodec', 'jcsCodePointOrder']) {
+    for (const name of ['stableStringify', 'didKeyFromMulticodec', 'jcsCodePointOrder', 'textbookEd25519Verify']) {
       expect(text, name).toMatch(new RegExp(`function ${name}\\b`));
     }
   });

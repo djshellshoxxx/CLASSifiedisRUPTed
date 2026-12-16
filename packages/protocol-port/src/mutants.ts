@@ -3,10 +3,12 @@
 // `detectedBy` = case-name prefixes that MUST fail for that mutant. If a suite edit makes a mutant pass, the suite
 // lost sensitivity. SDK adapter authors can run the same mutants over their adapter's base to sanity-check wiring:
 // wrapping goes through explicit delegation (wrapPort), so class-based adapters (prototype methods) work too.
+// The non-strict-verify mutants are built on the pure-JS textbook oracle (src/oracles/ed25519-textbook.ts), never on the
+// host engine: their behaviour (and therefore the suite's verdict on them) is identical on every Node build.
 import { decodeBase64url } from '@classrup/security';
 import { bytesToHex, utf8 } from './bytes.ts';
-import { engineEd25519Verify } from './oracles/engine-verify.ts';
 import { IDENTITY_POINT_ENCODING } from './oracles/ed25519.ts';
+import { textbookEd25519Verify, type TextbookOptions } from './oracles/ed25519-textbook.ts';
 import { jcsCodePointOrder } from './oracles/jcs-codepoint-order.ts';
 import type { EnvelopeDraft, PortResult, ProtocolPort, VerifiedEnvelope } from './port.ts';
 import { portErr, portOk } from './port.ts';
@@ -62,6 +64,19 @@ async function signatureInputs(base: ProtocolPort, raw: string | Uint8Array): Pr
   }
 }
 
+/**
+ * A port whose signature step, after the strict verdict said PORT_SIGNATURE_INVALID, falls back to the pure-JS textbook
+ * verifier (src/oracles/ed25519-textbook.ts). Engine-free, so the mutant is vulnerable to the same forgeries on EVERY Node
+ * build (the host WebCrypto/OpenSSL verdict on small-order inputs differs between Node 22 and Node 24 and must not matter).
+ */
+const withNonStrictFallback = (base: ProtocolPort, opts: TextbookOptions): ProtocolPort =>
+  withVerify(base, async (raw, o) => {
+    const r = await base.verifyEnvelope(raw, o);
+    if (r.ok || r.error.code !== 'PORT_SIGNATURE_INVALID') return r;
+    const input = await signatureInputs(base, raw);
+    return input !== null && (await textbookEd25519Verify(input.sig, input.message, input.key, opts)) ? (trustWire(raw) ?? r) : r;
+  });
+
 const KNOWN_DRAFT_KEYS = ['v', 'type', 'author', 'createdAt', 'seq', 'prev', 'payload', 'ext'] as const;
 
 export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
@@ -84,23 +99,25 @@ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
       }),
   },
   {
-    id: 'verify-nonstrict-engine',
+    id: 'verify-nonstrict-textbook',
     description:
-      'signature step falls back to the raw engine Ed25519 verify (WebCrypto/OpenSSL, non-strict: accepts small-order keys, small-order R, mixed-order keys)',
+      'signature step falls back to the textbook cofactorless verifier [S]B == R + [k]A (pure JS oracle, identical on every Node): accepts small-order keys, small-order R and mixed-order keys',
     detectedBy: ['tamper/small-order-key/', 'tamper/small-order-r/', 'tamper/mixed-order/key-pinned-wire'],
     visibleToDiff: true,
-    mutate: (base) =>
-      withVerify(base, async (raw, opts) => {
-        const r = await base.verifyEnvelope(raw, opts);
-        if (r.ok || r.error.code !== 'PORT_SIGNATURE_INVALID') return r;
-        const input = await signatureInputs(base, raw);
-        return input !== null && (await engineEd25519Verify(input.sig, input.message, input.key)) ? (trustWire(raw) ?? r) : r;
-      }),
+    mutate: (base) => withNonStrictFallback(base, {}),
+  },
+  {
+    id: 'verify-nonstrict-cofactored',
+    description:
+      'signature step falls back to a cofactored (ZIP-215 style) verifier [8][S]B == [8]R + [8][k]A (pure JS oracle): accepts everything the cofactorless one does PLUS the mixed-order R wire',
+    detectedBy: ['tamper/small-order-key/', 'tamper/small-order-r/', 'tamper/mixed-order/key-pinned-wire', 'tamper/mixed-order/r-pinned-wire'],
+    visibleToDiff: true,
+    mutate: (base) => withNonStrictFallback(base, { cofactored: true }),
   },
   {
     id: 'verify-accepts-identity-key-forgery',
     description:
-      'engine-independent twin of verify-nonstrict-engine: a textbook verifier that accepts R=identity, S=0 under the identity key (valid for ANY message)',
+      'minimal engine-free twin of verify-nonstrict-textbook: accepts only R=identity, S=0 under the identity key (a signature valid for ANY message), no point math',
     detectedBy: ['tamper/small-order-key/'],
     visibleToDiff: true,
     mutate: (base) =>

@@ -1,0 +1,1 @@
+{"criteria":{},"candidates":[{"ownerIId":"0195aaaa-00137","remotngId":[{"synthetic":true}],"projection":{"listingId":"0195aaa-0000011-26T00:01:00.000Z"},"observedAt":"2.","con~flicted":false,"evidenceCids":["cid-311"]}],"options":{"ownerId":"did:key:me","now":1795651200000,"blockedOwners":["not-a-did"]}}

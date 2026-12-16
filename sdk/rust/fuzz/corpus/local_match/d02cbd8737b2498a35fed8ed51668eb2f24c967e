@@ -1,0 +1,1 @@
+{"criteria":{"priclocalee":{"currency":"CAD\n"}},"candidates":[{"ownerIdcid":"cid-1","envelopes":[{"synthetic":true}],"projection":{"OptIn":false,"avaialue":{"amount":"100","currency":"CAD"},"expiresAt":"2026-11-26T00:01:00.000Z"},"d":false,"evidenceCids":["cid-2"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

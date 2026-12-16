@@ -1,0 +1,35 @@
+%% implemented (crates exist and build); the dashed `proposed` crates do NOT exist yet
+%% Rust SDK crate dependency graph (sdk/rust/docs/ARCHITECTURE.md section 1). Arrows point from user to dependency.
+%% `classrupted-conformance` and `classrupted-bench` are test tooling and are never dependencies of the shipped crates.
+flowchart TD
+  sdk["classrupted-sdk (facade, semver surface)"]
+  core["classrupted-core (envelope, request signatures)"]
+  matching["classrupted-matching (cycles, local matcher)"]
+  parser["classrupted-parser-api (traits only)"]
+  crypto["classrupted-crypto (SHA-256, did:key, strict Ed25519)"]
+  codec["classrupted-codec (strict JSON, JCS, base64url)"]
+  types["classrupted-types (limits, ErrorCode, version)"]
+  conf["classrupted-conformance (vectors runner, stress)"]
+  sdk --> core
+  sdk --> matching
+  sdk --> parser
+  core --> crypto
+  core --> codec
+  core --> types
+  matching --> crypto
+  matching --> codec
+  matching --> types
+  parser --> types
+  crypto --> codec
+  crypto --> types
+  codec --> types
+  conf -. "test only" .-> sdk
+  conf -. "test only" .-> core
+  conf -. "test only" .-> matching
+  stateCrate["classrupted-state (proposed)"]:::proposed
+  storage["classrupted-storage-api (proposed)"]:::proposed
+  transport["classrupted-transport-api (proposed)"]:::proposed
+  stateCrate -. "proposed" .-> core
+  storage -. "proposed" .-> types
+  transport -. "proposed" .-> core
+  classDef proposed stroke-dasharray: 5 5,fill:#fff,color:#555

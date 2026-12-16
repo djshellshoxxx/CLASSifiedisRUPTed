@@ -1,0 +1,1 @@
+{"criteria":{},"candidates":[{"ownerId":"did:k8:59.000Z","conflicted":false,"evidenceCids":["cid-1"]},{"ownerId":"did:key:zA","lidpes":[{"synthetic":true}],"projection":{"junk":true},"observedAt":"2026-11-25T23:59:59.000Z","conflicted":false,"evidenceCids":["cid-1"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

@@ -1,0 +1,1 @@
+{"criteria":{},"candidates":[{"listingId":1,"cid":"cid-1","envelopes":[{"synthetic":true}],"projection":{"listingId":"01950Z"},"obedAt":"Z","conflicted":false,"evs":["cid-2"]}],"options":{"ownerId":"did:key:me","now":3591302400000}}

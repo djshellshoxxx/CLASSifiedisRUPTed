@@ -1,0 +1,1 @@
+{"criteria":{"price":{"currency":"CAD","max":"100"},"condition":"nnowew"},"candidates":[{"ownerId":"did:key:","listconflicted":false,"evidenceCids":["cid-1"]}],"options":{"ownerId":"did:key:me","now":1795651200000,"blockedOwners":["did:key:zAB"]}}

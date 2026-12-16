@@ -136,7 +136,7 @@ pub(crate) fn decode_padded(
         return Err(CodecError::Base64TooLarge);
     }
     let bytes = input.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(CodecError::InvalidBase64Length);
     }
     let pad = bytes.iter().rev().take_while(|b| **b == b'=').count();

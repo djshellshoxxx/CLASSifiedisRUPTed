@@ -1,8 +1,86 @@
-//! `classrupted-sdk` — Facade: re-exports the portable crates behind features. Semver surface for application developers.
+//! `classrupted-sdk`: the semver-stable entry point to the portable ClassRupted protocol
+//! implementation.
 //!
-//! STUB: owner fills this crate; see `sdk/rust/docs/ARCHITECTURE.md` for the
-//! responsibility, dependency policy and public-interface contract.
+//! The facade only re-exports; all logic lives in the focused crates:
+//!
+//! | Module | Crate | What |
+//! |---|---|---|
+//! | [`types`] | `classrupted-types` | protocol limits, [`ErrorCode`](types::ErrorCode) catalog, version |
+//! | [`codec`] | `classrupted-codec` | strict JSON parse, RFC 8785 canonical JSON, base64url |
+//! | [`crypto`] | `classrupted-crypto` | `Hasher`/`Verifier`/`Signer`/`Rng` traits, SHA-256, `did:key`, strict Ed25519 |
+//! | [`envelope`] | `classrupted-core` | signed protocol envelope: build, sign, verify (VS01..VS12), RFC 9421 request signatures |
+//! | [`matching`] | `classrupted-matching` (feature `matching`) | bounded cycle discovery, local filter matcher |
+//! | [`parser_api`] | `classrupted-parser-api` (feature `parser-api`) | parser/ingest trait contracts |
+//!
+//! # Design contract
+//!
+//! * No global state, clock, RNG, storage or transport: callers inject them through traits.
+//! * `no_std` + `alloc`; `std` only forwards feature flags. No `unsafe` anywhere in the SDK.
+//! * Every untrusted-input entry point returns a typed error carrying a stable
+//!   [`ErrorCode`](types::ErrorCode); none panics.
+//! * Behaviour follows the normative specifications `protocol/specifications/CR-PROTO-*`; where the
+//!   TypeScript app differs the spec records a numbered known divergence and the SDK offers a
+//!   [`Profile`](envelope::Profile) (`Compat` reproduces the TypeScript verdicts, `Portable` is
+//!   the spec-strict reading).
+//!
+//! # Example: sign and verify an envelope
+//!
+//! ```
+//! # #[cfg(feature = "ed25519")] {
+//! use classrupted_sdk::codec::Value;
+//! use classrupted_sdk::crypto::ed25519::{Ed25519Signer, Ed25519Verifier};
+//! use classrupted_sdk::crypto::{did_from_public_key, SecretSeed, Signer};
+//! use classrupted_sdk::envelope::{sign_envelope, verify_envelope, EnvelopeDraft, SignOptions, VerifyOptions};
+//!
+//! // Demo seed only. Real keys come from your key store; never hard-code them.
+//! let signer = Ed25519Signer::from_seed(&SecretSeed::from_bytes([7; 32]));
+//! let author = did_from_public_key(&signer.public_key());
+//! let draft = EnvelopeDraft::new("example/v1", author.clone(), "2026-11-04T10:00:00.000Z", 1, Value::Null);
+//! let env = sign_envelope(&draft, &signer, None, &SignOptions::new())?;
+//! let verified = verify_envelope(&env, &VerifyOptions::new(0), &Ed25519Verifier)?;
+//! assert_eq!(verified.author, author);
+//! # }
+//! # Ok::<(), classrupted_sdk::envelope::EnvelopeError>(())
+//! ```
+//!
+//! # Features
+//!
+//! `std` (default), `ed25519` (default), `matching` (default), `parser-api` (default), `nfc`.
+//! See `sdk/rust/docs/COMPATIBILITY.md` for the platform and feature matrix.
 #![no_std]
-extern crate alloc;
-#[cfg(feature = "std")]
-extern crate std;
+#![forbid(unsafe_code)]
+
+/// Protocol limits, the stable error-code catalog and the protocol version.
+pub mod types {
+    pub use classrupted_types::*;
+}
+
+/// Strict JSON parsing, RFC 8785 canonical JSON and canonical-only base64url.
+pub mod codec {
+    pub use classrupted_codec::*;
+}
+
+/// Crypto traits and primitives (SHA-256, `did:key`, strict Ed25519 behind feature `ed25519`).
+pub mod crypto {
+    pub use classrupted_crypto::*;
+}
+
+/// Signed protocol envelope and RFC 9421 request signatures (crate `classrupted-core`).
+pub mod envelope {
+    pub use classrupted_core::*;
+}
+
+/// Bounded cycle discovery and the local filter matcher.
+#[cfg(feature = "matching")]
+pub mod matching {
+    pub use classrupted_matching::*;
+}
+
+/// Parser/ingest trait contracts. No parsing algorithms are provided.
+#[cfg(feature = "parser-api")]
+pub mod parser_api {
+    pub use classrupted_parser_api::*;
+}
+
+/// The protocol version this SDK implements.
+pub use classrupted_types::PROTOCOL_VERSION;

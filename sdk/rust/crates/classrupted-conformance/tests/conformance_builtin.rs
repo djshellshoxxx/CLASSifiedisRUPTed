@@ -1,0 +1,325 @@
+//! The in-process SDK against every conformance suite, plus negative controls proving the suites
+//! really inspect the adapter's answers.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use classrupted_conformance::{
+    locate_vectors, run, Adapter, Answer, BuiltinAdapter, CallError, Context, Report, Request,
+    RunSummary, Selection, VectorStore, SUITES,
+};
+use serde_json::json;
+use std::path::PathBuf;
+
+fn vectors_dir() -> PathBuf {
+    locate_vectors(None).expect("protocol/test-vectors/manifest.json not found")
+}
+
+fn context(strict: bool) -> Context {
+    let store = VectorStore::open(&vectors_dir(), true).expect("manifest");
+    let mut ctx = Context::new(store);
+    ctx.strict_annotations = strict;
+    ctx
+}
+
+fn run_suite(id: &str, adapter: &mut dyn Adapter, strict: bool) -> RunSummary {
+    let sel = Selection {
+        suites: vec![id.to_owned()],
+        profile: None,
+    };
+    run(&context(strict), adapter, &sel, "test").expect("run")
+}
+
+/// Cases each suite must attempt (a floor, so regenerated vectors may grow). A suite that
+/// silently stops running cases fails here even though "0 failures" would otherwise pass.
+const FLOORS: &[(&str, usize)] = &[
+    ("codec-differential", 7264),
+    ("rfc8785", 26),
+    ("rfc8032", 24),
+    ("ed25519-strict", 354),
+    ("did-key", 427),
+    ("ts-constants", 30),
+    ("created-at-differential", 3387),
+    ("envelope-golden", 3),
+    ("envelope-golden-sign", 3),
+    ("envelope-differential", 3195),
+    ("envelope-sign-differential", 364),
+    ("rfc9421", 8),
+    ("rfc9421-differential", 2086),
+    ("mutiny-cycle-discovery", 804),
+    ("blindmatch-local-matcher", 567),
+    ("envelope-reasons", 56),
+];
+
+fn assert_suite_conforms(id: &str) {
+    let summary = run_suite(id, &mut BuiltinAdapter, true);
+    let floor = FLOORS.iter().find(|(s, _)| *s == id).expect("floor").1;
+    assert!(!summary.reports.is_empty());
+    for r in &summary.reports {
+        assert!(r.ok(), "{}: {}", id, summary.to_text());
+        assert_eq!(r.failed, 0, "{id}");
+        assert_eq!(r.unsupported, 0, "{id}");
+        assert!(r.aborted.is_none(), "{id}");
+        assert!(
+            r.total >= floor,
+            "{id}: attempted {} < floor {floor}",
+            r.total
+        );
+        assert_eq!(r.passed + r.skipped, r.total, "{id}");
+    }
+}
+
+macro_rules! conformance_tests {
+    ($($name:ident => $id:literal),+ $(,)?) => {
+        $(#[test] fn $name() { assert_suite_conforms($id); })+
+    };
+}
+
+conformance_tests! {
+    codec_differential => "codec-differential",
+    rfc8785 => "rfc8785",
+    rfc8032 => "rfc8032",
+    ed25519_strict => "ed25519-strict",
+    did_key => "did-key",
+    ts_constants => "ts-constants",
+    created_at_differential => "created-at-differential",
+    envelope_golden => "envelope-golden",
+    envelope_golden_sign => "envelope-golden-sign",
+    envelope_differential => "envelope-differential",
+    envelope_sign_differential => "envelope-sign-differential",
+    rfc9421_golden => "rfc9421",
+    rfc9421_differential => "rfc9421-differential",
+    mutiny_cycle_discovery => "mutiny-cycle-discovery",
+    blindmatch_local_matcher => "blindmatch-local-matcher",
+    envelope_reasons_advisory => "envelope-reasons",
+}
+
+#[test]
+fn every_suite_has_a_test_and_a_floor() {
+    let ids: Vec<&str> = SUITES.iter().map(|s| s.id).collect();
+    let floors: Vec<&str> = FLOORS.iter().map(|(s, _)| *s).collect();
+    assert_eq!(
+        ids, floors,
+        "add the new suite to conformance_tests! and FLOORS"
+    );
+}
+
+#[test]
+fn every_class_names_existing_suites_and_every_suite_belongs_to_a_class() {
+    use classrupted_conformance::suites::{class_suites, find_suite};
+    let mut covered = std::collections::BTreeSet::new();
+    for class in ["CC-1", "CC-2", "CC-3", "CC-4", "CC-5", "CC-6a", "CC-6b"] {
+        for id in class_suites(class).expect(class) {
+            assert!(find_suite(id).is_some(), "{class} names unknown suite {id}");
+            covered.insert(*id);
+        }
+    }
+    for def in SUITES.iter().filter(|d| !d.advisory) {
+        assert!(
+            covered.contains(def.id),
+            "{} is in no conformance class",
+            def.id
+        );
+    }
+    // CC-6c has no vectors (model-checked); an unknown class is not silently empty
+    assert!(class_suites("CC-6c").is_none());
+    assert!(class_suites("CC-9").is_none());
+    // CC-4 is a superset of CC-3 and a verifier-only claim needs no signing op
+    let (cc3, cc4) = (class_suites("CC-3").unwrap(), class_suites("CC-4").unwrap());
+    assert!(cc3.iter().all(|id| cc4.contains(id)));
+    assert!(!cc3.contains(&"envelope-golden-sign") && !cc3.contains(&"envelope-sign-differential"));
+}
+
+#[test]
+fn manifest_verifies_every_vector_file() {
+    let store = VectorStore::open(&vectors_dir(), true).unwrap();
+    let n = store.verify_all().expect("every file matches the manifest");
+    assert_eq!(n, 15);
+    let manifest = store.manifest().unwrap();
+    // every suite's files are in the manifest
+    for def in SUITES {
+        for f in def.files {
+            assert!(
+                manifest.entry(f).is_some(),
+                "{} reads {f}, not in the manifest",
+                def.id
+            );
+        }
+    }
+}
+
+#[test]
+fn tampered_vector_is_refused_before_any_case_runs() {
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("tampered-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for rel in ["manifest.json", "federation/rfc8785.json"] {
+        let to = dir.join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(vectors_dir().join(rel), &to).unwrap();
+    }
+    // the copy verifies ...
+    let store = VectorStore::open(&dir, true).unwrap();
+    assert!(store.read("federation/rfc8785.json").is_ok());
+    // ... one flipped byte does not
+    let path = dir.join("federation/rfc8785.json");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let last = bytes.len() - 2;
+    bytes[last] ^= 0x01;
+    std::fs::write(&path, &bytes).unwrap();
+    let err = store
+        .read("federation/rfc8785.json")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("sha256"), "{err}");
+    // a suite over the tampered store reports the refusal instead of a verdict
+    let mut ctx = Context::new(store);
+    ctx.strict_annotations = true;
+    let sel = Selection {
+        suites: vec!["rfc8785".into()],
+        profile: None,
+    };
+    let summary = run(&ctx, &mut BuiltinAdapter, &sel, "test").unwrap();
+    assert!(!summary.ok());
+    assert!(summary.reports[0]
+        .aborted
+        .as_deref()
+        .is_some_and(|m| m.contains("sha256")));
+    // a file the manifest does not list is refused too
+    std::fs::write(dir.join("federation/extra.json"), b"{}").unwrap();
+    assert!(store_err(&dir, "federation/extra.json").contains("not listed"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn store_err(dir: &std::path::Path, rel: &str) -> String {
+    VectorStore::open(dir, true)
+        .unwrap()
+        .read(rel)
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn path_escapes_are_refused() {
+    let store = VectorStore::open(&vectors_dir(), true).unwrap();
+    for bad in [
+        "../manifest.json",
+        "/etc/passwd",
+        "federation//rfc8785.json",
+        "",
+    ] {
+        assert!(store.read(bad).is_err(), "{bad:?}");
+    }
+}
+
+// ---- negative controls ---------------------------------------------------------------------
+
+/// Answers every request with `f`, never consulting an implementation.
+struct Constant(fn(&Request) -> Answer);
+
+impl Adapter for Constant {
+    fn call(&mut self, r: &Request) -> Result<Answer, CallError> {
+        Ok(if r.op == "meta.hello" {
+            Answer::ok(json!({ "adapter": "constant" }))
+        } else {
+            (self.0)(r)
+        })
+    }
+}
+
+fn failing_suites(f: fn(&Request) -> Answer) -> Vec<(String, Report)> {
+    SUITES
+        .iter()
+        .filter(|d| !d.advisory)
+        .flat_map(|d| run_suite(d.id, &mut Constant(f), true).reports)
+        .map(|r| (r.suite.clone(), r))
+        .collect()
+}
+
+#[test]
+fn an_adapter_that_rejects_everything_fails_every_suite() {
+    let reports = failing_suites(|_| Answer::err("REJECT_EVERYTHING"));
+    assert!(!reports.is_empty());
+    for (id, r) in &reports {
+        assert!(
+            !r.ok() && r.failed > 0,
+            "{id} [{:?}] passed against an adapter that rejects all",
+            r.profile
+        );
+    }
+}
+
+#[test]
+fn an_adapter_that_accepts_everything_fails_every_suite() {
+    let reports = failing_suites(|_| Answer::ok(json!({})));
+    assert!(!reports.is_empty());
+    for (id, r) in &reports {
+        assert!(
+            !r.ok() && r.failed > 0,
+            "{id} [{:?}] passed against an adapter that accepts all",
+            r.profile
+        );
+    }
+}
+
+/// Delegates to the SDK but turns every n-th answer into its opposite (ok becomes an error, an
+/// error becomes success): a single wrong answer must be enough to fail a suite.
+struct Flaky {
+    inner: BuiltinAdapter,
+    calls: u64,
+    every: u64,
+}
+
+impl Adapter for Flaky {
+    fn call(&mut self, r: &Request) -> Result<Answer, CallError> {
+        let a = self.inner.call(r)?;
+        if r.op == "meta.hello" {
+            return Ok(a);
+        }
+        self.calls += 1;
+        if self.calls < self.every {
+            return Ok(a);
+        }
+        self.calls = 0;
+        Ok(match a {
+            Answer::Ok(_) => Answer::err("FLIPPED"),
+            Answer::Err(_) => Answer::ok(json!({})),
+        })
+    }
+}
+
+#[test]
+fn one_wrong_answer_in_ten_fails_the_suite() {
+    for id in [
+        "did-key",
+        "ed25519-strict",
+        "rfc8785",
+        "blindmatch-local-matcher",
+        "rfc9421-differential",
+    ] {
+        let mut flaky = Flaky {
+            inner: BuiltinAdapter,
+            calls: 0,
+            every: 10,
+        };
+        let s = run_suite(id, &mut flaky, true);
+        assert!(
+            !s.ok(),
+            "{id}: wrong answers went unnoticed\n{}",
+            s.to_text()
+        );
+        assert!(s.reports.iter().all(|r| r.failed > 0), "{id}");
+    }
+}
+
+#[test]
+fn unknown_suite_is_an_error_not_a_pass() {
+    let sel = Selection {
+        suites: vec!["no-such-suite".into()],
+        profile: None,
+    };
+    assert!(run(&context(true), &mut BuiltinAdapter, &sel, "test").is_err());
+}

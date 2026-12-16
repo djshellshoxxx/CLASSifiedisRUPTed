@@ -82,7 +82,7 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 
 ## OD-06 Crate names, publication, MSRV, trademark
 
-- **Question.** Final crate names (`classrupted-*`), crates.io publication, the MSRV policy (workspace currently declares 1.85) and use of the project name as a mark.
+- **Question.** Final crate names (`classrupted-*`), crates.io publication, the MSRV policy (workspace declares 1.88, verified with rustc 1.88.0; set by the `sha2` 0.11.3 dependency) and use of the project name as a mark.
 - **Options.** (A) Reserve names, publish after OD-01. (B) Rename before reservation. (C) Never publish; vendor only.
 - **Recommended default.** A. Keep `publish = false` until OD-01 closes.
 - **Blocks.** crates.io release; CRP-VER-043.

@@ -4,19 +4,36 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Facade: re-exports the portable crates behind features. Semver surface for application developers."
+description = "Facade: re-exports the portable ClassRupted protocol crates behind features. Semver surface for application developers."
 
 [lints]
 workspace = true
 
 [features]
-default = ["std"]
-std = []
+# Defaults suit hosted apps. For `no_std`+`alloc` targets use `default-features = false`
+# and pick what you need (`ed25519` is the only feature that pulls a third-party curve crate).
+default = ["std", "ed25519", "matching", "parser-api"]
+std = [
+    "classrupted-core/std",
+    "classrupted-matching?/std",
+    "classrupted-parser-api?/std",
+]
+# Strict Ed25519 sign/verify (ed25519-dalek + torsion-free check). Without it callers inject a `Verifier`/`Signer`.
+ed25519 = ["classrupted-crypto/ed25519", "classrupted-core/ed25519"]
+# Cycle discovery + local matcher.
+matching = ["dep:classrupted-matching"]
+# Unicode NFC normalization for the local matcher (adds `unicode-normalization`).
+nfc = ["matching", "classrupted-matching?/nfc"]
+# Parser/ingest trait contracts (traits + synthetic test parser only; no proprietary parsing).
+parser-api = ["dep:classrupted-parser-api"]
 
 [dependencies]
 classrupted-types.workspace = true
 classrupted-codec.workspace = true
 classrupted-crypto.workspace = true
 classrupted-core.workspace = true
-classrupted-matching.workspace = true
-classrupted-parser-api.workspace = true
+classrupted-matching = { workspace = true, optional = true }
+classrupted-parser-api = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

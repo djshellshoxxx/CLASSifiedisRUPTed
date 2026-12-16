@@ -1,0 +1,1 @@
+{"criteria":{"price":{"currency":"USD","min":"100","max":"99999999999999999999999999999999999999999999999999999999999999999999999999"},"kind":"waedtn"},"candidates":[{"ownerId":"did:key:","listingId":"0195aaaa-0000-7000-80cid-1","enveloeCids":["cid-1"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

@@ -1,0 +1,1 @@
+{"criteria":{"query":"bicycle","categoryId":"01va8uea>0000-7000-8000-000000000384","kind":"pr","price":{"currency":"CAD","min":"1","max":"1000"}},"candidates":[{"ownerIdids":["cid-1"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

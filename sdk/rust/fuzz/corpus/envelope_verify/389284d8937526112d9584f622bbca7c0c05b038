@@ -1,0 +1,13 @@
+€{
+  "v": 1,
+  "type": "classrup.bazaar.listing/v1",
+  "prev": null,
+  "Cid": "sha2566-a9sZ40x1SAO524gc1m_Uh_-cusmkiJBLAEhzM-oxbbo",
+  "seq": 1,
+  "sig": "xZiKWXz(dnUCw",
+  "createdAt": "2026-11-04T10:00:00.000Z",
+  "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgVA",
+  "ext": {
+    "sigloastream": "pub"
+  }
+}

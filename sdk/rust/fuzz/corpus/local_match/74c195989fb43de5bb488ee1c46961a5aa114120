@@ -1,0 +1,1 @@
+{"criteria":{"price":{"currency":"CAD","min":"10","max":"9"}},"candidates":[{"ownerId":"did:key:zA","listingId":"01900-800000000000+1","remoteRev":1,"cid":"cid-1","envelopes":[{"synthe*ic":true}],"projection":{"listingI.d":"019500-8000-000000Z"},"":["cid-1"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

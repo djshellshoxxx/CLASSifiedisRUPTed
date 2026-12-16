@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 publish = false # License/ownership is an OWNER DECISION (protocol/specifications/OWNER-DECISIONS.md); do not publish until resolved.
 repository = "https://github.com/djshellshoxxx/CLASSifiedisRUPTed"
 
@@ -14,8 +14,8 @@ classrupted-types = { path = "crates/classrupted-types", version = "0.1.0" }
 classrupted-codec = { path = "crates/classrupted-codec", version = "0.1.0" }
 classrupted-crypto = { path = "crates/classrupted-crypto", version = "0.1.0", default-features = false }
 classrupted-core = { path = "crates/classrupted-core", version = "0.1.0", default-features = false }
-classrupted-matching = { path = "crates/classrupted-matching", version = "0.1.0" }
-classrupted-parser-api = { path = "crates/classrupted-parser-api", version = "0.1.0" }
+classrupted-matching = { path = "crates/classrupted-matching", version = "0.1.0", default-features = false }
+classrupted-parser-api = { path = "crates/classrupted-parser-api", version = "0.1.0", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 ed25519-dalek = { version = "3.0.0", default-features = false }
 zeroize = { version = "1.9.2", default-features = false }
@@ -23,7 +23,7 @@ subtle = { version = "2.6.1", default-features = false }
 base64 = { version = "0.23.1", default-features = false }
 serde_json = "1.0.157"
 unicode-normalization = { version = "0.1.26", default-features = false }
-proptest = "1.12.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 criterion = { version = "0.8.2", default-features = false }
 
 [workspace.lints.rust]

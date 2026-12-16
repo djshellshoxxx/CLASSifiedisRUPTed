@@ -1,0 +1,229 @@
+name: Rust SDK and protocol
+# Fast per-push gate (one Linux job) plus slower qualification jobs that run only on main, nightly or by hand.
+# Scope: sdk/rust/** and protocol/**; app code is neither built nor tested here.
+on:
+  push:
+    branches: [main]
+    paths: ['sdk/rust/**', 'protocol/**', 'tests/fixtures/federation/**', '.github/workflows/rust-sdk.yml']
+  pull_request:
+    paths: ['sdk/rust/**', 'protocol/**', 'tests/fixtures/federation/**', '.github/workflows/rust-sdk.yml']
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  RUST_TOOLCHAIN: 1.97.0
+  # sha2 0.11 requires 1.88, so 1.88.0 is the workspace MSRV (verified, see sdk/rust/docs/COMPATIBILITY.md).
+  MSRV_TOOLCHAIN: 1.88.0
+defaults:
+  run:
+    shell: bash
+jobs:
+  gate:
+    name: Linux gate (fmt, clippy, test, doc, no_std builds, vector drift)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Install pinned toolchain and no_std targets
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c rustfmt -c clippy -t thumbv7em-none-eabi -t wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+      # Dependencies only (never the build tree): sources are keyed on the lock file.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-src-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock') }}
+          restore-keys: cargo-src-${{ runner.os }}-
+      - name: Format
+        working-directory: sdk/rust
+        run: cargo fmt --all --check
+      - name: Clippy (warnings are errors)
+        working-directory: sdk/rust
+        run: cargo clippy --locked --workspace --all-targets --all-features --jobs 4 -- -D warnings
+      - name: Tests
+        working-directory: sdk/rust
+        run: cargo test --locked --workspace --all-features --jobs 4
+      - name: Rustdoc (warnings are errors)
+        working-directory: sdk/rust
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --workspace --no-deps --all-features --jobs 4
+      - name: no_std builds (thumbv7em-none-eabi, wasm32-unknown-unknown)
+        working-directory: sdk/rust
+        run: |
+          for target in thumbv7em-none-eabi wasm32-unknown-unknown; do
+            cargo build --locked --jobs 4 --target "$target" --no-default-features \
+              -p classrupted-types -p classrupted-codec -p classrupted-crypto -p classrupted-core \
+              -p classrupted-matching -p classrupted-parser-api
+            cargo build --locked --jobs 4 --target "$target" -p classrupted-sdk --no-default-features --features ed25519,matching,parser-api,nfc
+          done
+      - name: Vector manifest and app-fixture drift
+        run: bash protocol/tools/check-vector-drift.sh
+
+  msrv:
+    name: MSRV 1.88 check
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - run: rustup toolchain install "$MSRV_TOOLCHAIN" --profile minimal
+      - name: cargo check on the MSRV toolchain
+        working-directory: sdk/rust
+        run: cargo "+$MSRV_TOOLCHAIN" check --workspace --all-targets --all-features --jobs 4
+
+  platforms:
+    name: Native tests on ${{ matrix.os }}
+    if: github.event_name != 'pull_request'
+    needs: gate
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Tests
+        working-directory: sdk/rust
+        run: cargo test --locked --workspace --all-features --jobs 3
+
+  cross-exec:
+    name: Execute tests on 32-bit, big-endian and WASI targets
+    if: github.event_name != 'pull_request'
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Toolchain, targets, cross linkers and emulator
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -t i686-unknown-linux-gnu -t s390x-unknown-linux-gnu -t wasm32-wasip1
+          rustup default "$RUST_TOOLCHAIN"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-multilib gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user
+          python3 -m venv "$RUNNER_TEMP/wt" && "$RUNNER_TEMP/wt/bin/pip" install -q wasmtime
+      - name: i686 (32-bit) native
+        working-directory: sdk/rust
+        run: |
+          for c in types codec crypto core matching parser-api; do
+            cargo test --locked --jobs 3 --target i686-unknown-linux-gnu -p "classrupted-$c" --all-features
+          done
+      - name: s390x (big-endian) under qemu-user
+        working-directory: sdk/rust
+        env:
+          CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER: s390x-linux-gnu-gcc
+          CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER: qemu-s390x -L /usr/s390x-linux-gnu
+          CC_s390x_unknown_linux_gnu: s390x-linux-gnu-gcc
+        run: |
+          for c in types codec crypto core matching parser-api; do
+            cargo test --locked --jobs 3 --target s390x-unknown-linux-gnu -p "classrupted-$c" --all-features
+          done
+      - name: wasm32-wasip1 under wasmtime
+        working-directory: sdk/rust
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: ${{ runner.temp }}/wt/bin/python ${{ github.workspace }}/protocol/tools/wasi-runner-wasmtime.py
+        run: |
+          for c in types codec crypto core matching parser-api; do
+            cargo test --locked --jobs 3 --target wasm32-wasip1 -p "classrupted-$c" --all-features
+          done
+      - name: Type-check mobile and desktop targets (not executed)
+        working-directory: sdk/rust
+        run: |
+          rustup target add aarch64-linux-android aarch64-apple-ios x86_64-pc-windows-msvc
+          for t in aarch64-linux-android aarch64-apple-ios x86_64-pc-windows-msvc; do
+            cargo check --locked --jobs 3 --target "$t" -p classrupted-sdk --all-features
+          done
+
+  oracle-drift:
+    name: Regenerate TypeScript-oracle vectors and compare
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.x
+      - run: corepack pnpm install --frozen-lockfile
+      - name: Generators in check mode (a drift means the TypeScript app changed behaviour)
+        env:
+          TZ: UTC
+        run: bash protocol/tools/check-vector-drift.sh --regen
+
+  supply-chain:
+    name: cargo-deny and cargo-audit
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cargo/bin
+          key: cargo-tools-${{ runner.os }}-deny-audit-v1
+      - name: Install tools when not cached
+        run: |
+          command -v cargo-deny >/dev/null || cargo install --locked cargo-deny
+          command -v cargo-audit >/dev/null || cargo install --locked cargo-audit
+      - name: Advisories, licences, bans, sources
+        working-directory: sdk/rust
+        run: |
+          cargo deny check
+          cargo audit
+
+  fuzz-smoke:
+    name: Fuzz smoke (60 s per target)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install --locked cargo-fuzz
+      - name: Run every target briefly
+        working-directory: sdk/rust/fuzz
+        run: |
+          for t in $(cargo +nightly fuzz list); do
+            cargo +nightly fuzz run "$t" -- -max_total_time=60 -rss_limit_mb=2048
+          done

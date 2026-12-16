@@ -1,0 +1,30 @@
+[package]
+name = "classrupted-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Criterion benchmarks and their shared, vector-derived fixtures for the ClassRupted Rust SDK. Not shipped; no other crate depends on it."
+
+[lints]
+workspace = true
+
+[lib]
+# The lib has no benches; this lets `cargo bench -p classrupted-bench -- <criterion flags>` reach only
+# the criterion target (libtest rejects criterion's flags).
+bench = false
+
+[dependencies]
+classrupted-types.workspace = true
+classrupted-codec.workspace = true
+classrupted-crypto = { workspace = true, features = ["ed25519"] }
+classrupted-core = { workspace = true, features = ["ed25519"] }
+classrupted-matching = { workspace = true, features = ["nfc"] }
+classrupted-parser-api.workspace = true
+# The workspace entry disables criterion's default features (plotters/rayon pull in many crates).
+# `cargo_bench_support` is the one `cargo bench` needs to accept its `--bench` flag.
+criterion = { workspace = true, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "sdk"
+harness = false

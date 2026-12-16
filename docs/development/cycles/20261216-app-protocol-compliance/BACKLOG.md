@@ -42,20 +42,35 @@ Open PR file lists were read at start (scratch: `pr-files.txt`). Directory-level
 
 ## Workstreams
 
+Status: `integrated` = merged into this branch after independent review and gates; `in review` = independent review running;
+`revising` = worker is fixing review findings; `held` = deliberately not applied. Updated 2026-12-16.
+
 | ID | Team | Task | Status |
 |---|---|---|---|
-| W1 | A | Commerce snapshot strict verify; `publicKeyFromDid` rejects small-order (IR-001, IR-010) | dispatched |
-| W2 | A | Conformance + differential tests for JCS/CID/base64url/money/did (DIV-03..08) | dispatched |
-| W3 | A/B | Deep-import fixes BV-01..04, app-boundary ratchet, UUIDv7 dedupe (T-10), did schemas (T-08) | dispatched |
-| W4 | B | App composition point for `ProtocolPort`; migrate free `verifyEnvelope` callers | dispatched |
-| W5 | C | One unstarted module end-to-end with TDD and self-audit | dispatched |
-| W6 | D | CLI + message usability, plain language, docs onboarding | dispatched |
-| E1 | E | Adversarial review of #208 strict-verify + protocol-port + gates | dispatched |
-| E2 | E | Independent review of each worker branch before integration | after W1-W6 |
+| W1 | A | Commerce snapshot strict verify (`ed25519VerifyStrict`) | integrated; `publicKeyFromDid` small-order rejection (IR-010) **held** (changes weak-author code, breaks 19 tests; see `handoffs/IR-010-HANDOFF.md`) |
+| W2 | A | Conformance + differential tests for JCS/CID/base64url/money/did (DIV-03..08, 12): 194 tests, fixed seed | integrated; review findings (A-key guard unpinned, exact-message pins, dead code) with follow-up worker W2-FIX |
+| W3 | A/B | Deep-import fixes BV-01..04 (app-boundary baseline 6 -> 0), UUIDv7 pins, comms did:key via `publicKeyFromDid` | integrated |
+| W9 | A/E | Scanner hardening from W3 review (side-effect/require/dynamic/export-from, shared `exports.mjs`), real-repo sanity test | integrated |
+| W4 | B | App composition point for `ProtocolPort` (`apps/pwa/src/protocol.ts`), live path unchanged | revising (bundle split, parity tests, port-wire size limits) |
+| W5 | C | New module F04.S02.M02 anti-sniping soft close (`packages/auctions`), 32 tests, 19/20 mutants killed | in review |
+| W6 | D | CLI + message usability (11 frictions, 10 fixed), docs onboarding | in review |
+| W7 | A | Async strict verify: engine capability probe (replaces per-verify R check) | in review; one federation test needs the 1-line "settle then count" fix |
+| W8 | A/E | Gate hardening (whole-token ids, `validateCoverage`, dup-protocol evasions), 3 strict-minus-one mutants, FED-2 matrix honesty | merged with sibling oracle rework; in review |
+| E1 | E | Adversarial review of #208 | done (no P0/P1; P2 async-R torsion -> W7; matrix self-declaration -> W8) |
+| E2 | E | Independent review of each worker branch (3 lenses + adversarial verifier) | running per branch |
+
+## CI findings (2026-12-16)
+
+- `domain` / `[webkit] tests/browser/blindmatch-device.spec.ts:11` fails on #208 head and on every head of this branch (206/207).
+  Reproduced locally on `main` `7cfcb9e`, `53aef2c` and `295e58a` (last CI-green head) with pinned Playwright 1.64.1 WebKit (rev 2370):
+  **pre-existing / host-or-race, not from #208 or #209**. Not skipped, not edited. Owner: BlindMatch mission (`codex/blindmatch-*`).
+  Hidden until now because earlier #208 heads failed at tooling/vitest before the browser stage.
 
 ## Blocked / owner decisions
 
 - IR-001..IR-005 (policy for strict verify, CID encoding, money bound, error codes, JCS domain).
-- Rust SDK location/ownership (SDK_INTEGRATION stage 3).
+- Weak-author did:key code (FED-2): `PORT_DID_UNSUPPORTED` vs `PORT_SIGNATURE_INVALID` (blocks IR-010).
+- Rust SDK location/ownership (SDK_INTEGRATION stage 3): no SDK exists in any reachable repo.
 - Callers in PR-owned files (barter.ts, barter-runtime.ts, main.ts): exact edits go to owners as handoffs.
 - Merge of #208 and of this stack: needs owner approval and green hosted CI; not attempted.
+- BlindMatch WebKit spec (above).

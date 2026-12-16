@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { canonicalJson, defineCommand, sha256Hex, z, type Actor } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
 import { decodeBase64url, didFromPublicKey, encodeBase64url, publicKeyFromDid, type StatementSigner } from '@classrup/security';
-import { consentDefinitions, consentRepo, consentSigningBytes, signConsentStatement, verifyConsentStatement, type ConsentPayload, type ConsentStatement, type ConsentSubject } from './index.ts';
+import { consentDefinitions, consentRepo, consentSigningBytes, payloadSchema, signConsentStatement, statementSchema, verifyConsentStatement, type ConsentPayload, type ConsentStatement, type ConsentSubject } from './index.ts';
 
 type Res = { ok: boolean; value?: unknown; error?: { code: string } };
 function val<T>(r: Res): T { if (!r.ok) throw new Error(r.error?.code); return (r.value as { value: T }).value; }
@@ -287,4 +287,41 @@ describe('Consent verification is strict Ed25519, independent of the WebCrypto e
       await expect(verifyConsentStatement(honest)).resolves.toEqual(honest);
     } finally { spy.mockRestore(); }
   });
+});
+
+// T-08 (DIV-06): did:key fields are decoded by the authoritative decoder (security publicKeyFromDid), not only prefix-checked.
+// Only ordinary valid keys and clearly malformed DIDs are used here; small-order key handling is the decoder's own contract.
+describe('did:key fields in consent statements and queries use the authoritative decoder', () => {
+  const MALFORMED: ReadonlyArray<readonly [string, string]> = [
+    ['not base58', 'did:key:z6MkNotBase58Because0OIlAreExcluded000000000000'],
+    ['too short', 'did:key:zabc'],
+    ['a plausible string that is not an Ed25519 multicodec key', `did:key:z6Mk${'a'.repeat(44)}`],
+    ['a secp256k1 did:key', 'did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme'],
+  ];
+
+  it('accepts statements and queries carrying ordinary generated did:key signers', async () => {
+    const e = await setup();
+    const honest = await e.make(e.bob);
+    expect(payloadSchema.safeParse(honest.payload).success).toBe(true);
+    expect(statementSchema.safeParse(honest).success).toBe(true);
+    expect(val(await e.ask('comms.consent.verify', { ...e.query, signerDid: e.bob.principal }))).toMatchObject({ result: 'missing' });
+  });
+
+  for (const [name, did] of MALFORMED) {
+    it(`rejects ${name} as signerDid and as signerKeyId`, async () => {
+      const e = await setup();
+      const honest = await e.make(e.bob);
+      for (const field of ['signerDid', 'signerKeyId'] as const) {
+        const parsed = payloadSchema.safeParse({ ...honest.payload, [field]: did });
+        expect(parsed.success).toBe(false);
+        expect(parsed.error?.issues.some(i => i.path[0] === field)).toBe(true);
+      }
+      expect(statementSchema.safeParse({ ...honest, payload: { ...honest.payload, signerDid: did } }).success).toBe(false);
+    });
+
+    it(`comms.consent.verify rejects ${name} as signerDid input`, async () => {
+      const e = await setup();
+      expect(code(await e.ask('comms.consent.verify', { ...e.query, signerDid: did }))).toBe('VALIDATION_FAILED');
+    });
+  }
 });

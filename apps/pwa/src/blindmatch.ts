@@ -1,4 +1,4 @@
-import { en as englishMessages } from '../../../packages/i18n/src/internationalization/languages/blindmatch/en.ts';
+import { blindMatchMessages as englishMessages } from '../../../packages/i18n/src/index.ts';
 import { mountBlindMatchLanguage, type BlindMatchMessage } from './blindmatch-language.ts';
 import { createLocalIntentStore, createLocalMatchSession, privateIntentCriteriaSchema, MAX_LOCAL_INTENTS,
   type LocalIntentStore, type LocalMatchSession, type LocalMatchSessionOptions,

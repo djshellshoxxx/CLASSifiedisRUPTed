@@ -1,8 +1,7 @@
 import {
-  createI18n, LANGUAGE_NAMES, PSEUDO_LOCALES, SHIPPED_LOCALES,
-  type Params,
-} from '../../../packages/i18n/src/internationalization/languages/index.ts';
-import { blindMatchEnglish, loadBlindMatchCatalog, type BlindMatchMessage } from '../../../packages/i18n/src/internationalization/languages/blindmatch/index.ts';
+  createI18n, LANGUAGE_NAMES, PSEUDO_LOCALES, SHIPPED_LOCALES, blindMatchEnglish, loadBlindMatchCatalog,
+  type BlindMatchMessage, type Params,
+} from '../../../packages/i18n/src/index.ts';
 
 export type { BlindMatchMessage };
 type Label = BlindMatchMessage | (() => string);

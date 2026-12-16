@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { BlindMatchDeviceResult } from '../qualification/blindmatch-device.ts';
 
 interface StorageEvents { opened: string[]; deleted: string[] }
-type ObservedWindow = Window & { storageEvents: StorageEvents };
+type ObservedWindow = Window & { storageEvents: StorageEvents; keepAlive: unknown[] };
 
 test('device qualification requires a click, preserves an existing vault and reports only bounded measurements', async ({ page, baseURL }) => {
   const folder = await mkdtemp(join(tmpdir(), 'blindmatch-device-'));
@@ -40,6 +40,11 @@ test('device qualification requires a click, preserves an existing vault and rep
       request.addEventListener('success', () => events.deleted.push(name));
       return request;
     };
+    // WebKit holds DOM wrappers weakly. `indexedDB`, the replacement methods and the bound originals form a cycle that nothing
+    // else references, so a garbage collection can drop the wrapper together with these expando properties and the page then
+    // silently calls the native methods (seen on WebKit 27.2: no event is recorded and the collision below never happens).
+    // Keep the whole cycle reachable from the window for the life of the page.
+    (window as unknown as ObservedWindow).keepAlive = [indexedDB, indexedDB.open, indexedDB.deleteDatabase, open, remove];
   });
   await page.goto(entry);
   const run = page.getByRole('button', { name: 'Run qualification', exact: true });
@@ -83,6 +88,8 @@ test('device qualification requires a click, preserves an existing vault and rep
       }
       return open(...args);
     };
+    // Same reason as in the init script: keep the patched wrapper and this hook reachable until it has fired.
+    (window as unknown as ObservedWindow).keepAlive.push(indexedDB.open, open);
   });
   await run.click();
   await expect(status).toContainText('failed');

@@ -67,6 +67,28 @@ pub fn ed25519_verify(data: &[u8]) {
     }
 }
 
+/// Ed25519 group order L (little-endian), used to verify S+L malleability is rejected.
+const L_LE: [u8; 32] = [
+    0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+];
+
+/// Returns `R || (S + L)` for a 64-byte signature when `S + L < 2^256` (always true for reduced S < L).
+fn malleate_add_l(sig: &[u8]) -> Option<[u8; 64]> {
+    if sig.len() != 64 {
+        return None;
+    }
+    let mut out = [0_u8; 64];
+    out.copy_from_slice(sig);
+    let mut carry = 0_u16;
+    for i in 0..32 {
+        let sum = u16::from(out[32 + i]) + u16::from(L_LE[i]) + carry;
+        out[32 + i] = (sum & 0xff) as u8;
+        carry = sum >> 8;
+    }
+    (carry == 0).then_some(out)
+}
+
 fn check_verify(sig: &[u8], msg: &[u8], pk: &[u8]) {
     let first = verify_strict(sig, msg, pk);
     assert_eq!(
@@ -89,6 +111,12 @@ fn check_verify(sig: &[u8], msg: &[u8], pk: &[u8]) {
         verify_strict(sig, &other, pk).is_err(),
         "signature verifies for a different message"
     );
+    if let Some(malleated) = malleate_add_l(sig) {
+        assert!(
+            verify_strict(&malleated, msg, pk).is_err(),
+            "malleable: S + L signature still verifies"
+        );
+    }
     for idx in [0_usize, 31, 32, 63] {
         let mut mutated = sig.to_vec();
         mutated[idx] ^= 1;
@@ -107,6 +135,11 @@ fn roundtrip(seed_bytes: [u8; 32], msg: &[u8]) {
         verify_strict(signature.as_bytes(), msg, pk.as_bytes()),
         Ok(()),
         "own signature does not verify"
+    );
+    let malleated = malleate_add_l(signature.as_bytes()).expect("S < L => S + L < 2^256");
+    assert!(
+        verify_strict(&malleated, msg, pk.as_bytes()).is_err(),
+        "malleable: S + L of own signature verified"
     );
     let signer = Ed25519Signer::from_seed(&seed);
     assert_eq!(signer.public_key(), pk);

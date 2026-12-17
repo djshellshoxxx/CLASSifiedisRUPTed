@@ -20,6 +20,8 @@ classrupted-codec.workspace = true
 classrupted-crypto = { workspace = true, features = ["ed25519"] }
 classrupted-core = { workspace = true, features = ["ed25519"] }
 classrupted-matching = { workspace = true, features = ["nfc"] }
+
+[dev-dependencies]
 classrupted-parser-api.workspace = true
 # The workspace entry disables criterion's default features (plotters/rayon pull in many crates).
 # `cargo_bench_support` is the one `cargo bench` needs to accept its `--bench` flag.

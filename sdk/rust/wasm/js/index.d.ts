@@ -89,6 +89,7 @@ export interface EnvelopeDraftInput {
 export interface SignEnvelopeOptions {
   profile?: EnvelopeProfile;
   signerKey?: string;
+  strictDidKeys?: boolean;
 }
 
 export interface SignedEnvelopeResult {
@@ -102,6 +103,7 @@ export interface VerifyEnvelopeOptions {
   profile?: EnvelopeProfile;
   understoodExt?: string[];
   maxSkewMs?: number;
+  strictDidKeys?: boolean;
 }
 
 export interface VerifiedEnvelopeResult {
@@ -226,6 +228,7 @@ export interface RawWasmBindings {
   base64url_decode(text: string, max_bytes: number): string;
   did_key_encode(public_key: Uint8Array): string;
   did_key_decode(did: string): string;
+  did_key_decode_strict(did: string): string;
   ed25519_public_key(seed: Uint8Array): string;
   ed25519_sign(seed: Uint8Array, message: Uint8Array): string;
   ed25519_verify_strict(public_key: Uint8Array, message: Uint8Array, signature: Uint8Array): string;
@@ -252,6 +255,7 @@ export interface ClassRuptedWasmSdk {
   base64urlDecode(text: string, maxBytes: number): SdkResult<DecodedBytes>;
   didKeyEncode(publicKey: Uint8Array): SdkResult<DidResult>;
   didKeyDecode(did: string): SdkResult<DecodedDidKey>;
+  didKeyDecodeStrict(did: string): SdkResult<DecodedDidKey>;
   ed25519PublicKey(seed: Uint8Array): SdkResult<DerivedPublicKey>;
   ed25519Sign(seed: Uint8Array, message: Uint8Array | string): SdkResult<SignatureResult>;
   ed25519VerifyStrict(

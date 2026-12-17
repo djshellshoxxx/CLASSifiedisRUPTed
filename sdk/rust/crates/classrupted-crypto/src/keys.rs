@@ -109,11 +109,14 @@ impl SecretSeed {
         Self(bytes)
     }
 
-    /// Copies a slice of exactly 32 bytes.
+    /// Copies a slice of exactly 32 bytes directly into a zeroizing [`SecretSeed`].
     pub fn from_slice(bytes: &[u8]) -> Result<Self, CryptoError> {
-        <[u8; ED25519_SEED_LEN]>::try_from(bytes)
-            .map(Self)
-            .map_err(|_| CryptoError::InvalidLength)
+        if bytes.len() != ED25519_SEED_LEN {
+            return Err(CryptoError::InvalidLength);
+        }
+        let mut seed = Self([0u8; ED25519_SEED_LEN]);
+        seed.0.copy_from_slice(bytes);
+        Ok(seed)
     }
 
     /// Draws a fresh seed from the **injected** random source. An RNG error is returned as is;
@@ -133,14 +136,12 @@ impl SecretSeed {
     /// key anybody can recompute. [`SecretSeed::from_bytes`] and [`SecretSeed::from_slice`] take
     /// caller-chosen bytes and are not affected.
     pub fn generate<R: Rng + ?Sized>(rng: &mut R) -> Result<Self, CryptoError> {
-        let mut bytes = [0u8; ED25519_SEED_LEN];
-        let filled = rng.fill_bytes(&mut bytes);
+        // Fill directly into `seed.0` so Drop zeroizes the only local buffer on every exit path,
+        // including RNG failure or all-zero rejection (AUD-01).
+        let mut seed = Self([0u8; ED25519_SEED_LEN]);
+        rng.fill_bytes(&mut seed.0)?;
         // Branch-free over every byte: no early exit that depends on secret bytes.
-        let all_zero = bytes.iter().fold(0u8, |acc, b| acc | b) == 0;
-        let seed = Self(bytes);
-        // Best effort: wipe the local copy that was moved into `seed` (arrays are `Copy`).
-        bytes.zeroize();
-        filled?;
+        let all_zero = seed.0.iter().fold(0u8, |acc, b| acc | b) == 0;
         if all_zero {
             return Err(CryptoError::Rng);
         }
@@ -164,6 +165,8 @@ impl Drop for SecretSeed {
         self.0.zeroize();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for SecretSeed {}
 
 impl fmt::Debug for SecretSeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

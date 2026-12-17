@@ -382,7 +382,7 @@ function extractInventoryRustEntries(doc) {
   };
   if (Array.isArray(doc)) collect(doc);
   else if (doc && typeof doc === 'object') {
-    for (const key of ['rust', 'crates', 'cargo', 'packages', 'dependencies', 'entries', 'items']) {
+    for (const key of ['rustCrates', 'rust', 'crates', 'cargo', 'packages', 'dependencies', 'entries', 'items']) {
       if (Array.isArray(doc[key])) collect(doc[key]);
       else if (doc[key] && typeof doc[key] === 'object') {
         for (const [name, val] of Object.entries(doc[key])) {

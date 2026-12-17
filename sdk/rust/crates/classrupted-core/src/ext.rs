@@ -3,7 +3,7 @@
 use crate::error::EnvelopeError;
 use alloc::string::String;
 use alloc::vec::Vec;
-use classrupted_codec::{canonicalize_bytes, CanonOptions, Value};
+use classrupted_codec::{canonicalize_bytes, CanonOptions, CodecError, Value};
 use classrupted_types::{ErrorCode, FieldErrorCode, Limits};
 
 fn invalid(path: &'static str, code: FieldErrorCode) -> EnvelopeError {
@@ -37,15 +37,14 @@ pub(crate) fn validate_ext(
         return Err(invalid("ext", FieldErrorCode::InvalidType));
     };
     let options = CanonOptions {
-        max_bytes: None,
+        max_bytes: Some(limits.max_ext_bytes),
         max_depth: limits.max_depth,
         reject_floats: false,
     };
-    let bytes = canonicalize_bytes(ext, &options)
-        .map_err(|_| invalid("ext", FieldErrorCode::NotCanonicalizable))?;
-    if bytes.len() > limits.max_ext_bytes {
-        return Err(invalid("ext", FieldErrorCode::MaxBytesExceeded));
-    }
+    canonicalize_bytes(ext, &options).map_err(|err| match err {
+        CodecError::CanonicalTooLarge => invalid("ext", FieldErrorCode::MaxBytesExceeded),
+        _ => invalid("ext", FieldErrorCode::NotCanonicalizable),
+    })?;
     let Some(crit) = members.get("crit") else {
         return Ok(());
     };

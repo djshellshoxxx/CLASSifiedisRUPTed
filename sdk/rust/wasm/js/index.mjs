@@ -179,6 +179,22 @@ export function createClassRuptedWasm(raw) {
       };
     },
 
+    didKeyDecodeStrict(did) {
+      if (typeof did !== 'string') {
+        return invalidArgument('did must be a string');
+      }
+      const res = callJson(() => raw.did_key_decode_strict(did));
+      if (!res.ok) return res;
+      return {
+        ok: true,
+        value: {
+          publicKey: Uint8Array.from(res.value.publicKey),
+          publicKeyHex: res.value.publicKeyHex,
+          publicKeyBase64url: res.value.publicKeyBase64url,
+        },
+      };
+    },
+
     ed25519PublicKey(seed) {
       const s = requireBytes(seed, 'seed');
       if (!s.ok) return s;

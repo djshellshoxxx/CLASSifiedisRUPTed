@@ -151,10 +151,18 @@ impl<'a> Request<'a> {
 
     /// The value of header `name` (case-insensitive), or `None` if absent or ambiguous.
     pub fn header(&self, name: &str) -> Option<&'a str> {
-        let target = name.to_lowercase();
+        let name_ascii = name.is_ascii();
+        let target_non_ascii = (!name_ascii).then(|| name.to_lowercase());
         let mut found: Option<&'a str> = None;
         for (k, v) in self.headers {
-            if k.to_lowercase() == target {
+            let matches = if name_ascii && k.is_ascii() {
+                k.eq_ignore_ascii_case(name)
+            } else if let Some(ref target) = target_non_ascii {
+                k.to_lowercase() == *target
+            } else {
+                k.to_lowercase() == name.to_lowercase()
+            };
+            if matches {
                 if found.is_some() {
                     return None;
                 }

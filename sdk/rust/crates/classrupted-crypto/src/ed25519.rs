@@ -167,21 +167,26 @@ pub fn sign(seed: &SecretSeed, message: &[u8]) -> Signature {
     Signature::from_bytes(signing.sign(message).to_bytes())
 }
 
-/// [`Signer`] holding an in-memory seed (zeroized on drop). `Debug` never shows key material.
+/// [`Signer`] holding an in-memory seed (heap-pinned and zeroized on drop). `Debug` never shows
+/// key material.
 pub struct Ed25519Signer {
-    signing: SigningKey,
+    signing: alloc::boxed::Box<SigningKey>,
     public: PublicKey,
 }
 
 impl Ed25519Signer {
-    /// Builds a signer from `seed` (the seed itself is not retained; the expanded key is,
-    /// zeroized on drop by `ed25519-dalek`).
+    /// Builds a signer from `seed`. `ed25519-dalek`'s [`SigningKey`] stores the 32-byte seed (not
+    /// the expanded scalar) and zeroizes it on drop via the enabled `zeroize` feature. Boxing the
+    /// [`SigningKey`] prevents moves of [`Ed25519Signer`] from leaving copies of key material on
+    /// the stack (AUD-01).
     pub fn from_seed(seed: &SecretSeed) -> Self {
-        let signing = SigningKey::from_bytes(seed.expose_secret());
+        let signing = alloc::boxed::Box::new(SigningKey::from_bytes(seed.expose_secret()));
         let public = PublicKey::from_bytes(signing.verifying_key().to_bytes());
         Self { signing, public }
     }
 }
+
+impl zeroize::ZeroizeOnDrop for Ed25519Signer {}
 
 impl fmt::Debug for Ed25519Signer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

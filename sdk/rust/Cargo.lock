@@ -181,6 +181,7 @@ dependencies = [
  "classrupted-crypto",
  "classrupted-types",
  "serde_json",
+ "subtle",
 ]
 
 [[package]]

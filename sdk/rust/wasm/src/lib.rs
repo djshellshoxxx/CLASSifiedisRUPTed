@@ -66,6 +66,13 @@ pub fn did_key_decode(did: &str) -> String {
     api::did_key_decode(did)
 }
 
+/// Strictly decodes an Ed25519 `did:key:z...` string, rejecting non-canonical, off-curve,
+/// small-order, and non-torsion-free public keys (N1 / IR-010).
+#[wasm_bindgen]
+pub fn did_key_decode_strict(did: &str) -> String {
+    api::did_key_decode_strict(did)
+}
+
 /// Derives the Ed25519 public key and `did:key` from a 32-byte seed.
 #[wasm_bindgen]
 pub fn ed25519_public_key(seed: &[u8]) -> String {

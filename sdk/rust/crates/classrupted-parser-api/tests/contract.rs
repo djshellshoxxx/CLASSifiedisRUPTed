@@ -1153,6 +1153,29 @@ fn bound_checks_run_after_the_size_check_and_before_the_time_check() {
     );
 }
 
+#[test]
+fn oversized_non_utf8_output_fails_with_output_too_large_before_utf8_scan() {
+    // AUD-08: max_output_bytes must be checked before scanning document.json() for UTF-8.
+    let bad = Scripted::new(|_: &ParseRequest<'_>, _: &mut ParseContext<'_>| {
+        Ok(UntrustedDocument::new("k", vec![0xff; 64]))
+    });
+    let limits = ParseLimits {
+        max_output_bytes: 16,
+        ..LIMITS
+    };
+    assert_eq!(
+        run_parser(
+            &bad,
+            &ParseRequest::new(b"x"),
+            &limits,
+            &mut StoppedClock,
+            &toy_digest
+        )
+        .unwrap_err(),
+        ParseError::OutputTooLarge
+    );
+}
+
 /// Every wire code a parse error can map to exists in the protocol's error catalogue
 /// (`protocol/schemas/error-codes.json`) with the HTTP status and retryability the types crate reports.
 #[test]

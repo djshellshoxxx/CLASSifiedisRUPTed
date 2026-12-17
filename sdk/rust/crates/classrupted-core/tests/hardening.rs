@@ -686,4 +686,47 @@ mod strict_did_keys_tests {
         let err_ext = sign_envelope(&d.ext(ext), &signer(), None, &strict_sign).unwrap_err();
         assert_eq!(err_ext.code(), ErrorCode::FederationDidUnsupported);
     }
+
+    #[test]
+    fn sign_envelope_rejects_oversized_ext_with_max_bytes_exceeded() {
+        // AUD-03: validate_ext must cap canonicalization bytes to limits.max_ext_bytes rather than
+        // canonicalizing unbounded ext payloads before checking length.
+        let mut ext = Object::new();
+        ext.insert("blob".into(), Value::String("a".repeat(20_000)));
+        let d = draft(Value::Null).ext(ext);
+        let err = sign_envelope(&d, &signer(), None, &SignOptions::new()).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::ValidationFailed);
+        assert_eq!(err.fields().len(), 1);
+        assert_eq!(err.fields()[0].path, "ext");
+        assert_eq!(
+            err.fields()[0].code,
+            classrupted_types::FieldErrorCode::MaxBytesExceeded
+        );
+    }
+
+    #[test]
+    fn verify_content_digest_rejects_oversized_header_and_header_lookup_matches_case_insensitively()
+    {
+        use classrupted_core::request::{compute_content_digest, verify_content_digest, Request};
+
+        // AUD-04: excessively long Content-Digest headers fail closed before comma-splitting.
+        let valid = compute_content_digest(b"hello");
+        assert!(verify_content_digest(&valid, b"hello"));
+        let padding = ",other=1".repeat(2500); // > 16 KiB
+        let huge = format!("{valid}{padding}");
+        assert!(
+            !verify_content_digest(&huge, b"hello"),
+            "oversized Content-Digest header must fail closed"
+        );
+
+        // Request::header matches ASCII case-insensitively without allocation and rejects duplicates.
+        let hdrs = [("Content-Digest", valid.as_str()), ("X-Custom", "v1")];
+        let req = Request::new("POST", "https://relay.example/v1/ingest").headers(&hdrs);
+        assert_eq!(req.header("content-digest"), Some(valid.as_str()));
+        assert_eq!(req.header("CONTENT-DIGEST"), Some(valid.as_str()));
+        assert_eq!(req.header("x-custom"), Some("v1"));
+        let dup_hdrs = [("X-Dup", "1"), ("x-dup", "2")];
+        let dup = Request::new("POST", "https://relay.example/v1/ingest").headers(&dup_hdrs);
+        assert_eq!(dup.header("x-dup"), None);
+    }
 }

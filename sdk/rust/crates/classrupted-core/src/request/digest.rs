@@ -4,6 +4,13 @@ use super::trim_js;
 use alloc::string::String;
 use classrupted_codec::base64;
 use classrupted_crypto::sha256;
+use subtle::ConstantTimeEq;
+
+/// Defensive ceiling on a `Content-Digest` header value in bytes (AUD-04).
+/// Real RFC 9530 `Content-Digest` headers carrying a SHA-256 digest (and even dozens of alternate
+/// algorithms) are well under 1 KiB; refusing > 16 KiB prevents CPU/DoS splitting of hostile
+/// headers.
+const MAX_CONTENT_DIGEST_HEADER_BYTES: usize = 16 * 1024;
 
 /// `sha-256=:<base64(SHA-256(body))>:` with standard padded base64.
 ///
@@ -35,6 +42,9 @@ pub fn compute_content_digest(body: &[u8]) -> String {
 /// assert!(!verify_content_digest(h, b"x"));
 /// ```
 pub fn verify_content_digest(header: &str, body: &[u8]) -> bool {
+    if header.len() > MAX_CONTENT_DIGEST_HEADER_BYTES {
+        return false;
+    }
     let expected = sha256(body);
     let mut matched: Option<alloc::vec::Vec<u8>> = None;
     for part in trim_js(header).split(',') {
@@ -44,9 +54,10 @@ pub fn verify_content_digest(header: &str, body: &[u8]) -> bool {
         if eq == 0 {
             return false;
         }
-        let alg = trim_js(part.get(..eq).unwrap_or_default()).to_lowercase();
+        let alg = trim_js(part.get(..eq).unwrap_or_default());
         let raw = trim_js(part.get(eq + 1..).unwrap_or_default());
-        if alg == "sha-256" {
+        // Zero-allocation ASCII match: no non-ASCII scalar lowercases to any char of "sha-256".
+        if alg.eq_ignore_ascii_case("sha-256") {
             if matched.is_some() {
                 return false;
             }
@@ -66,9 +77,5 @@ pub fn verify_content_digest(header: &str, body: &[u8]) -> bool {
     if got.len() != 32 {
         return false;
     }
-    let mut diff = 0_u8;
-    for (a, b) in got.iter().zip(expected.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
+    bool::from(got.as_slice().ct_eq(&expected))
 }

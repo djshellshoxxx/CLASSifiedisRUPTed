@@ -310,4 +310,53 @@ mod strict_did_key {
         }
         assert_eq!(mixed, 7);
     }
+
+    #[test]
+    fn did_key_strict_vector_file_matches_all_59_cases() {
+        const STRICT_DIDS: &str =
+            include_str!("../../../../../protocol/test-vectors/crypto/did-key-strict.json");
+        let v: J = serde_json::from_str(STRICT_DIDS).unwrap();
+        let cases = v["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 59);
+        for c in cases {
+            let id = c["id"].as_str().unwrap();
+            let did = c["did"].as_str().unwrap();
+            let expected_pk = pk(&unhex(c["pk_hex"].as_str().unwrap()));
+
+            // Legacy structural decode accepts every case in this file.
+            assert_eq!(c["expect_legacy"].as_str().unwrap(), "accept", "{id}");
+            assert_eq!(public_key_from_did(did), Ok(expected_pk), "legacy {id}");
+
+            match c["expect_strict"].as_str().unwrap() {
+                "accept" => {
+                    assert_eq!(
+                        public_key_from_did_strict(did),
+                        Ok(expected_pk),
+                        "strict accept {id}"
+                    );
+                }
+                "reject" => {
+                    let err = public_key_from_did_strict(did).unwrap_err();
+                    assert_eq!(
+                        err.error_code(),
+                        ErrorCode::FederationDidUnsupported,
+                        "strict code {id}"
+                    );
+                    let expected_reason = match c["strict_reason"].as_str().unwrap() {
+                        "small_order" => VerifyFailure::PublicKeySmallOrder,
+                        "non_canonical" => VerifyFailure::PublicKeyNonCanonical,
+                        "not_on_curve" => VerifyFailure::PublicKeyNotOnCurve,
+                        "not_torsion_free" => VerifyFailure::PublicKeyNotTorsionFree,
+                        other => panic!("unexpected strict_reason {other} in {id}"),
+                    };
+                    assert_eq!(
+                        err,
+                        CryptoError::DidInvalidPublicKey(expected_reason),
+                        "strict reason {id}"
+                    );
+                }
+                other => panic!("unexpected strict_expect {other} in {id}"),
+            }
+        }
+    }
 }

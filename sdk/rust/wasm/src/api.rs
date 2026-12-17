@@ -11,8 +11,8 @@ use classrupted_sdk::codec::{
 };
 use classrupted_sdk::crypto::ed25519::{self, Ed25519Signer, Ed25519Verifier};
 use classrupted_sdk::crypto::{
-    did_from_public_key, public_key_from_did, sha256_base64url as sdk_sha256_base64url,
-    CryptoError, PublicKey, SecretSeed,
+    did_from_public_key, public_key_from_did, public_key_from_did_strict,
+    sha256_base64url as sdk_sha256_base64url, CryptoError, PublicKey, SecretSeed,
 };
 use classrupted_sdk::envelope::request::{
     self, Request, RequestError, RequestProfile, SignRequestOptions,
@@ -368,6 +368,23 @@ pub fn did_key_decode(did: &str) -> String {
     }
 }
 
+/// Strictly decodes an Ed25519 `did:key:z...` string, rejecting non-canonical, off-curve,
+/// small-order, and non-torsion-free public keys (N1 / IR-010).
+pub fn did_key_decode_strict(did: &str) -> String {
+    match public_key_from_did_strict(did) {
+        Ok(pk) => {
+            let bytes = pk.as_bytes();
+            ok_json(PublicKeyValue {
+                public_key: bytes.to_vec(),
+                public_key_hex: hex_encode(bytes),
+                public_key_base64url: base64url::encode(bytes),
+                did: None,
+            })
+        }
+        Err(e) => err_crypto(e),
+    }
+}
+
 /// Derives the Ed25519 public key and `did:key` from a 32-byte seed.
 pub fn ed25519_public_key(seed: &[u8]) -> String {
     let secret = match SecretSeed::from_slice(seed) {
@@ -441,6 +458,8 @@ pub fn cid_of_envelope(envelope_json: &str) -> String {
 struct SignEnvelopeOptionsJson {
     profile: Option<String>,
     signer_key: Option<String>,
+    #[serde(default)]
+    strict_did_keys: bool,
 }
 
 #[derive(Serialize)]
@@ -527,7 +546,9 @@ pub fn sign_envelope(draft_json: &str, seed: &[u8], options_json: &str) -> Strin
         }
     }
 
-    let sign_opts = SignOptions::new().profile(profile);
+    let sign_opts = SignOptions::new()
+        .profile(profile)
+        .strict_did_keys(opts_in.strict_did_keys);
     let env = match sdk_sign_envelope(&draft, &signer, opts_in.signer_key.as_deref(), &sign_opts) {
         Ok(e) => e,
         Err(e) => return err_envelope(&e),
@@ -554,6 +575,8 @@ struct VerifyEnvelopeOptionsJson {
     #[serde(default)]
     understood_ext: Vec<String>,
     max_skew_ms: Option<u64>,
+    #[serde(default)]
+    strict_did_keys: bool,
 }
 
 #[derive(Serialize)]
@@ -574,7 +597,8 @@ fn build_verify_options(options_json: &str) -> Result<VerifyOptions, String> {
     let profile = parse_profile(opts_in.profile.as_deref())?;
     let mut opts = VerifyOptions::new(opts_in.now_ms)
         .profile(profile)
-        .understood_ext(opts_in.understood_ext);
+        .understood_ext(opts_in.understood_ext)
+        .strict_did_keys(opts_in.strict_did_keys);
     if let Some(max_skew_ms) = opts_in.max_skew_ms {
         opts = opts.created_at_check(CreatedAtCheck::ReportSkew { max_skew_ms });
     }
@@ -585,6 +609,7 @@ fn verified_to_json(v: VerifiedEnvelope) -> String {
     let payload = match v.payload {
         PayloadPresence::Present => "present",
         PayloadPresence::Absent => "absent",
+        _ => "unknown",
     };
     let (created_at_status, skew_delta_ms) = match v.created_at {
         CreatedAtStatus::NotChecked => ("not_checked", None),

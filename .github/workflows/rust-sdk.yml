@@ -46,23 +46,32 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: cargo-src-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock', 'sdk/rust/fuzz/Cargo.lock') }}
+          key: cargo-src-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock', 'sdk/rust/fuzz/Cargo.lock', 'sdk/rust/wasm/Cargo.lock') }}
           restore-keys: cargo-src-${{ runner.os }}-
       - name: Format
         working-directory: sdk/rust
-        run: cargo fmt --all --check
+        run: |
+          cargo fmt --all --check
+          (cd wasm && cargo fmt --all --check)
       - name: Clippy (warnings are errors)
         working-directory: sdk/rust
-        run: cargo clippy --locked --workspace --all-targets --all-features --jobs 4 -- -D warnings
-      - name: Tests
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features --jobs 4 -- -D warnings
+          (cd wasm && cargo clippy --locked --all-targets --jobs 4 -- -D warnings)
+      - name: Tests (workspace + examples + wasm native)
         working-directory: sdk/rust
-        run: cargo test --locked --workspace --all-features --jobs 4
+        run: |
+          cargo test --locked --workspace --all-features --jobs 4
+          cargo test --locked -p classrupted-sdk --examples --all-features --jobs 4
+          (cd wasm && cargo test --locked --jobs 4)
       - name: Rustdoc (warnings are errors)
         working-directory: sdk/rust
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --workspace --no-deps --all-features --jobs 4
-      - name: no_std builds (thumbv7em-none-eabi, wasm32-unknown-unknown)
+        run: |
+          cargo doc --locked --workspace --no-deps --all-features --jobs 4
+          (cd wasm && cargo doc --locked --no-deps --jobs 4)
+      - name: no_std and wasm32-unknown-unknown builds
         working-directory: sdk/rust
         run: |
           for target in thumbv7em-none-eabi wasm32-unknown-unknown; do
@@ -71,8 +80,11 @@ jobs:
               -p classrupted-matching -p classrupted-parser-api
             cargo build --locked --jobs 4 --target "$target" -p classrupted-sdk --no-default-features --features ed25519,matching,parser-api,nfc
           done
-      - name: Vector manifest and app-fixture drift
-        run: bash protocol/tools/check-vector-drift.sh
+          (cd wasm && cargo build --locked --jobs 4 --target wasm32-unknown-unknown --release)
+      - name: Vector manifest, app-fixture drift, and IP boundary
+        run: |
+          bash protocol/tools/check-vector-drift.sh
+          node protocol/tools/check-ip-boundary.mjs
       # Replays the committed fuzz corpus and regressions on stable without libFuzzer (about 2 s of test time).
       - name: Fuzz corpus replay
         working-directory: sdk/rust/fuzz

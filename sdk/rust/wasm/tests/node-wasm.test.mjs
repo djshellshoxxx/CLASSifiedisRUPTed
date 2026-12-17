@@ -453,3 +453,64 @@ test('wrapper never throws on bad JS arguments or malformed JSON', () => {
   assert.equal(direct.matchLocalCandidates('{broken json').ok, false);
   assert.equal(direct.signRequest('{broken json', new Uint8Array(32)).ok, false);
 });
+
+test('didKeyDecodeStrict matches all 59 did-key-strict.json vectors and strictDidKeys blocks weak author DIDs', () => {
+  const strictVectors = JSON.parse(
+    readFileSync(
+      resolve(repoRoot, 'protocol/test-vectors/crypto/did-key-strict.json'),
+      'utf8',
+    ),
+  );
+  assert.equal(strictVectors.cases.length, 59);
+  for (const c of strictVectors.cases) {
+    const legacy = sdk.didKeyDecode(c.did);
+    assert.equal(legacy.ok, true, `legacy ${c.id}`);
+    assert.equal(legacy.value.publicKeyHex, c.pk_hex, `legacy pk ${c.id}`);
+
+    const strict = sdk.didKeyDecodeStrict(c.did);
+    if (c.expect_strict === 'accept') {
+      assert.equal(strict.ok, true, `strict accept ${c.id}`);
+      assert.equal(strict.value.publicKeyHex, c.pk_hex, `strict pk ${c.id}`);
+    } else {
+      assert.equal(strict.ok, false, `strict reject ${c.id}`);
+      assert.equal(strict.error.code, 'FEDERATION_DID_UNSUPPORTED', `strict code ${c.id}`);
+    }
+  }
+
+  // Delegated envelope with weak small-order author + valid device signerKey:
+  // rejected when strictDidKeys: true.
+  const weakDid = strictVectors.cases[0].did;
+  const deviceSeed = hexToBytes(envelopeGolden.keys.device.seedHex);
+  const deviceDid = envelopeGolden.keys.device.did;
+  const draft = {
+    type: 'example/v1',
+    author: weakDid,
+    createdAt: '2026-11-04T10:00:00.000Z',
+    seq: 1,
+    prev: null,
+    payload: { note: 'delegated weak author test' },
+  };
+  const signedCompat = sdk.signEnvelope(draft, deviceSeed, {
+    profile: 'portable',
+    signerKey: deviceDid,
+  });
+  assert.equal(signedCompat.ok, true);
+
+  const rejectedSign = sdk.signEnvelope(draft, deviceSeed, {
+    profile: 'portable',
+    signerKey: deviceDid,
+    strictDidKeys: true,
+  });
+  assert.equal(rejectedSign.ok, false);
+  assert.equal(rejectedSign.error.code, 'FEDERATION_DID_UNSUPPORTED');
+
+  const rejectedVerify = sdk.verifyEnvelopeText(signedCompat.value.canonical, {
+    nowMs: 0,
+    profile: 'portable',
+    strictDidKeys: true,
+  });
+  assert.equal(rejectedVerify.ok, false);
+  assert.equal(rejectedVerify.error.code, 'FEDERATION_DID_UNSUPPORTED');
+  assert.equal(rejectedVerify.error.step, 'VS06');
+});
+

@@ -212,7 +212,11 @@ impl VectorStore {
 
     /// Reads and verifies the raw bytes of a vector file.
     pub fn read(&self, rel: &str) -> Result<Vec<u8>, VectorError> {
-        if rel.split('/').any(|c| c == ".." || c.is_empty()) || rel.starts_with('/') {
+        if rel.contains('\\')
+            || rel.contains(':')
+            || rel.split('/').any(|c| c == ".." || c.is_empty())
+            || rel.starts_with('/')
+        {
             return Err(VectorError::BadPath(rel.to_owned()));
         }
         let p = self.dir.join(rel);
@@ -313,7 +317,16 @@ mod tests {
             dir: PathBuf::from("."),
             manifest: None,
         };
-        for bad in ["../x.json", "a/../../x", "/etc/passwd", "a//b"] {
+        for bad in [
+            "../x.json",
+            "a/../../x",
+            "/etc/passwd",
+            "a//b",
+            r"..\x.json",
+            r"a\b.json",
+            r"C:\windows\win.ini",
+            "C:foo.json",
+        ] {
             assert!(matches!(s.read(bad), Err(VectorError::BadPath(_))), "{bad}");
         }
     }

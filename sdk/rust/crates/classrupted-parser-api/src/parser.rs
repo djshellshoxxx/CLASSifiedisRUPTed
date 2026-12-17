@@ -395,11 +395,14 @@ where
     let mut ctx = ParseContext::new(limits, clock);
     let document = parser.parse(request, &mut ctx)?;
 
-    if !is_label(document.kind(), 64, b"._/-") || core::str::from_utf8(document.json()).is_err() {
+    if !is_label(document.kind(), 64, b"._/-") {
         return Err(ParseError::InvalidOutput);
     }
     if document.json().len() > limits.max_output_bytes {
         return Err(ParseError::OutputTooLarge);
+    }
+    if core::str::from_utf8(document.json()).is_err() {
+        return Err(ParseError::InvalidOutput);
     }
     document.check_json_bounds(limits)?;
     ctx.check_time()?;

@@ -5,7 +5,7 @@
   "ruleRef": "CRP-IP-010",
   "generatedFrom": {
     "cargoLock": "sdk/rust/Cargo.lock",
-    "cargoLockSha256": "7828253967b6efb7b888360c596e4cb9bc3a14d099ec03556a9969235687700d",
+    "cargoLockSha256": "5fe81c94b1200d5d585f4370e4a13809866e55860b45e05ebd738cfbcecb302d",
     "denyPolicy": "sdk/rust/deny.toml",
     "unicodeVectors": "protocol/test-vectors/blindmatch/unicode-text.json"
   },
@@ -13,8 +13,8 @@
   "summary": {
     "totalEntries": 84,
     "rustCrates": 81,
-    "rustRuntimeDirect": 4,
-    "rustRuntimeTransitive": 19,
+    "rustRuntimeDirect": 5,
+    "rustRuntimeTransitive": 18,
     "rustBuildTransitive": 2,
     "rustDevBenchTest": 56,
     "datasets": 2,
@@ -575,7 +575,7 @@
       "name": "subtle",
       "version": "2.6.1",
       "license": "BSD-3-Clause",
-      "role": "runtime-transitive",
+      "role": "runtime-direct",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "checksum": "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292",
       "proprietary": false

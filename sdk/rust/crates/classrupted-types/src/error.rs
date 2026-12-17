@@ -11,6 +11,7 @@ use core::str::FromStr;
 
 /// Error returned when parsing an unknown error-code string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UnknownErrorCode;
 
 impl fmt::Display for UnknownErrorCode {

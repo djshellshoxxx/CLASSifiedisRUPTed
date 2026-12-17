@@ -25,6 +25,8 @@ mod keys;
 mod sha256;
 mod traits;
 
+#[cfg(feature = "ed25519")]
+pub use did_key::public_key_from_did_strict;
 pub use did_key::{did_from_public_key, public_key_from_did};
 pub use error::{CryptoError, VerifyFailure};
 pub use keys::{PublicKey, SecretSeed, Signature};

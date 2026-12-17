@@ -37,3 +37,20 @@ classrupted-parser-api = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[[example]]
+name = "generic_signed_document"
+required-features = ["std", "ed25519"]
+
+[[example]]
+name = "http_request_auth"
+required-features = ["std", "ed25519"]
+
+[[example]]
+name = "custom_parser_pipeline"
+required-features = ["std", "ed25519", "parser-api"]
+
+[[example]]
+name = "resource_exchange_matching"
+required-features = ["std", "matching"]
+

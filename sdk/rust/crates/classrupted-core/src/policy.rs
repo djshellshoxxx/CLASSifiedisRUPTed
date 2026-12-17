@@ -108,6 +108,16 @@ pub struct VerifyOptions {
     pub understood_ext: Vec<String>,
     /// Whether to report `createdAt` skew (default: off).
     pub created_at_check: CreatedAtCheck,
+    /// When `true`, validate `author` and `ext.signerKey` `did:key` values against the strict
+    /// Ed25519 point rules (canonical encoding, on-curve, non-small-order, torsion-free) at
+    /// VS06/VS07 using [`classrupted_crypto::public_key_from_did_strict`] (N1 / IR-010).
+    ///
+    /// Defaults to `false` to preserve compatibility with the committed differential test vectors
+    /// (which expect invalid-key `author` envelopes to fail at VS12 with `FED_SIGNATURE_INVALID`).
+    /// New integrators that accept delegated `ext.signerKey` envelopes SHOULD enable this so a
+    /// weak or non-canonical `author` DID is rejected at VS06 even when `ext.signerKey` is valid.
+    #[cfg(feature = "ed25519")]
+    pub strict_did_keys: bool,
 }
 
 impl VerifyOptions {
@@ -119,6 +129,8 @@ impl VerifyOptions {
             now_ms,
             understood_ext: Vec::new(),
             created_at_check: CreatedAtCheck::Off,
+            #[cfg(feature = "ed25519")]
+            strict_did_keys: false,
         }
     }
 
@@ -153,6 +165,26 @@ impl VerifyOptions {
         self.created_at_check = check;
         self
     }
+
+    /// Enables or disables strict Ed25519 curve-point validation on `author` and `ext.signerKey`
+    /// DIDs at VS06/VS07 (N1 / IR-010).
+    #[cfg(feature = "ed25519")]
+    #[must_use]
+    pub fn strict_did_keys(mut self, strict: bool) -> Self {
+        self.strict_did_keys = strict;
+        self
+    }
+
+    pub(crate) fn decode_did(
+        &self,
+        did: &str,
+    ) -> Result<classrupted_crypto::PublicKey, classrupted_crypto::CryptoError> {
+        #[cfg(feature = "ed25519")]
+        if self.strict_did_keys {
+            return classrupted_crypto::public_key_from_did_strict(did);
+        }
+        classrupted_crypto::public_key_from_did(did)
+    }
 }
 
 /// Options for [`crate::sign_envelope`].
@@ -164,6 +196,11 @@ pub struct SignOptions {
     /// Policy switch; defaults to [`Profile::Compat`] (legacy-TS parity); new integrators SHOULD
     /// set [`Profile::Portable`].
     pub profile: Profile,
+    /// When `true`, validate `draft.author`, `signer_key`, and any `ext.signerKey` against the
+    /// strict Ed25519 point rules via [`classrupted_crypto::public_key_from_did_strict`] before
+    /// signing (N1 / IR-010). Defaults to `false`.
+    #[cfg(feature = "ed25519")]
+    pub strict_did_keys: bool,
 }
 
 impl SignOptions {
@@ -184,5 +221,25 @@ impl SignOptions {
     pub fn limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self
+    }
+
+    /// Enables or disables strict Ed25519 curve-point validation on `author` and `signerKey` DIDs
+    /// before signing (N1 / IR-010).
+    #[cfg(feature = "ed25519")]
+    #[must_use]
+    pub fn strict_did_keys(mut self, strict: bool) -> Self {
+        self.strict_did_keys = strict;
+        self
+    }
+
+    pub(crate) fn decode_did(
+        &self,
+        did: &str,
+    ) -> Result<classrupted_crypto::PublicKey, classrupted_crypto::CryptoError> {
+        #[cfg(feature = "ed25519")]
+        if self.strict_did_keys {
+            return classrupted_crypto::public_key_from_did_strict(did);
+        }
+        classrupted_crypto::public_key_from_did(did)
     }
 }

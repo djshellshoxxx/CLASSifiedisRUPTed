@@ -6,7 +6,7 @@ use crate::ext::validate_ext;
 use crate::policy::{CreatedAtCheck, Profile, VerifyOptions};
 use alloc::string::String;
 use classrupted_codec::{base64url, canonicalize, Object, Value};
-use classrupted_crypto::{public_key_from_did, PublicKey, Signature, Verifier};
+use classrupted_crypto::{PublicKey, Signature, Verifier};
 use classrupted_types::limits::{CID_LEN, CID_PREFIX, ED25519_SIGNATURE_LEN};
 use classrupted_types::{ErrorCode, PROTOCOL_VERSION};
 
@@ -16,6 +16,7 @@ use classrupted_types::{ErrorCode, PROTOCOL_VERSION};
 /// verifier does not require one). The signature layer reports the fact instead of failing; the
 /// record layer decides whether a missing payload is acceptable for the `type`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PayloadPresence {
     /// A `payload` member is present (a JSON `null` payload counts as present).
     Present,
@@ -218,7 +219,9 @@ fn verify_from_vs04<V: Verifier + ?Sized>(
         Some(Value::String(s)) => s.as_str(),
         _ => return Err(not_canonicalizable(VerifyStep::Vs05, "author")),
     };
-    let author_key = public_key_from_did(author).map_err(|_| did_unsupported(VerifyStep::Vs06))?;
+    let author_key = options
+        .decode_did(author)
+        .map_err(|_| did_unsupported(VerifyStep::Vs06))?;
 
     // VS07: ext.signerKey.
     let mut signer_key = author;
@@ -227,8 +230,9 @@ fn verify_from_vs04<V: Verifier + ?Sized>(
         match ext.get("signerKey") {
             None => {}
             Some(Value::String(did)) => {
-                verify_key =
-                    public_key_from_did(did).map_err(|_| did_unsupported(VerifyStep::Vs07))?;
+                verify_key = options
+                    .decode_did(did)
+                    .map_err(|_| did_unsupported(VerifyStep::Vs07))?;
                 signer_key = did.as_str();
             }
             Some(_) => return Err(did_unsupported(VerifyStep::Vs07)),

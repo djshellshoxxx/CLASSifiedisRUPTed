@@ -64,6 +64,41 @@ fn is_canonical_point_encoding(bytes: &[u8; 32]) -> bool {
     true
 }
 
+/// Validates raw 32-byte Ed25519 public key bytes against strict rules R4-R7:
+/// canonical Edwards point encoding (`y < p`; no negative-zero `x`), on-curve decompression,
+/// non-small-order, and torsion-free membership (`[L]A` = identity).
+fn validate_verifying_key_strict(
+    pk: &[u8; 32],
+) -> Result<ed25519_dalek::VerifyingKey, VerifyFailure> {
+    if !is_canonical_point_encoding(pk) {
+        return Err(VerifyFailure::PublicKeyNonCanonical);
+    }
+    let key = ed25519_dalek::VerifyingKey::from_bytes(pk)
+        .map_err(|_| VerifyFailure::PublicKeyNotOnCurve)?;
+    if key.is_weak() {
+        return Err(VerifyFailure::PublicKeySmallOrder);
+    }
+    if !key.to_edwards().is_torsion_free() {
+        return Err(VerifyFailure::PublicKeyNotTorsionFree);
+    }
+    Ok(key)
+}
+
+/// Validates an Ed25519 [`PublicKey`] against the strict public-key rules (N1 / IR-010):
+///
+/// 1. Canonical Edwards point encoding (`y < 2^255 - 19`; no `x = 0` with sign bit set).
+/// 2. Decompresses to a point on the Ed25519 curve.
+/// 3. Not a small-order point (`!is_weak()`).
+/// 4. Torsion-free (`[L]A` is the identity; lies in the prime-order subgroup).
+///
+/// Reused by [`verify_strict`] and [`crate::public_key_from_did_strict`] so there is a single
+/// source of truth for public-key point validation.
+pub fn validate_public_key_strict(key: &PublicKey) -> Result<(), CryptoError> {
+    validate_verifying_key_strict(key.as_bytes())
+        .map(|_| ())
+        .map_err(fail)
+}
+
 /// Strict Ed25519 verification of `signature` over `message` under `public_key`, on raw slices
 /// (mirrors the TS function, which also takes arbitrary-length byte arrays and fails closed).
 ///
@@ -92,17 +127,7 @@ pub fn verify_strict(
     }
 
     // A
-    if !is_canonical_point_encoding(pk) {
-        return Err(fail(VerifyFailure::PublicKeyNonCanonical));
-    }
-    let key = ed25519_dalek::VerifyingKey::from_bytes(pk)
-        .map_err(|_| fail(VerifyFailure::PublicKeyNotOnCurve))?;
-    if key.is_weak() {
-        return Err(fail(VerifyFailure::PublicKeySmallOrder));
-    }
-    if !key.to_edwards().is_torsion_free() {
-        return Err(fail(VerifyFailure::PublicKeyNotTorsionFree));
-    }
+    let key = validate_verifying_key_strict(pk).map_err(fail)?;
 
     // R
     if !is_canonical_point_encoding(r_bytes) {

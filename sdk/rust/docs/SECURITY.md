@@ -150,8 +150,48 @@ to the shortest digits only if the exact output does not round-trip.
 fails closed in this order: shape (prefix, 46-48 base58 chars, alphabet) → `InvalidDid`; not
 exactly `ed01` + 32 bytes → `DidUnsupportedCodec` (secp256k1, x25519 and other multicodecs are
 reported this way, as in TS); re-encoding differs from the input → `DidNonCanonical`. All three
-map to `FEDERATION_DID_UNSUPPORTED`. The decoded key is not checked to be a curve point here;
-verification does that.
+map to `FEDERATION_DID_UNSUPPORTED`. For TypeScript-oracle parity (`did-key.json` and the 12
+weak-key cases in `envelope-differential.json`, which expect `FED_SIGNATURE_INVALID` at VS12),
+`public_key_from_did` does not validate the decoded bytes as a curve point.
+
+**Strict DID decoding (N1 / IR-010, feature `ed25519`):** `ed25519::validate_public_key_strict`
+factors out public-key rules R4–R7 (canonical encoding `y < 2^255 - 19` and no negative-zero `x`,
+on-curve decompression, non-small-order `!is_weak()`, and torsion-free `is_torsion_free()`) and is
+reused directly by `ed25519::verify_strict`. `public_key_from_did_strict` runs `public_key_from_did`
+followed by `validate_public_key_strict`, returning `CryptoError::DidInvalidPublicKey(VerifyFailure)`
+(mapped to `FEDERATION_DID_UNSUPPORTED`) for any weak, non-canonical, off-curve, or mixed-order
+point. In `classrupted-core`, `VerifyOptions::strict_did_keys(true)` and
+`SignOptions::strict_did_keys(true)` opt into strict DID validation at VS06 (`author`), VS07
+(`ext.signerKey`), and signing. Notably, without `strict_did_keys(true)`, a delegated envelope
+combining a weak/non-canonical `author` DID with a valid `ext.signerKey` passes verification because
+VS12 only checks `ext.signerKey`; enabling `strict_did_keys(true)` closes that gap at VS06.
+
+## Parser output validation bridge (CRP-IP-004)
+
+`classrupted-parser-api` deliberately has no dependency on `classrupted-codec`
+(`protocol/specifications/IP-BOUNDARY.md` §5). Its executor `run_parser` enforces parser identity,
+media type, input/output byte limits, kind label syntax, UTF-8, and `UntrustedDocument::check_json_bounds`
+(an allocation-free, non-validating depth/node scan). Because `check_json_bounds` is not a JSON
+validator, a buggy or hostile parser can return malformed JSON, duplicate object keys, lone
+surrogates, UTF-8 BOMs, or non-finite numbers and still obtain a `ParseOutcome`.
+
+The facade crate `classrupted-sdk` (behind feature `parser-api`) provides the host-side CRP-IP-004
+strict validation bridge under `classrupted_sdk::parser_api`:
+
+* `validate_parse_outcome(&ParseOutcome, &Limits) -> Result<ValidatedDocument, ParseValidationError>`
+  re-parses `UntrustedDocument::json()` with `classrupted_codec::parse_strict_bytes`
+  (`BomPolicy::Reject`) and canonicalizes the result via RFC 8785 `canonicalize` under `Limits`.
+* `run_and_validate_parser(...)` runs `run_parser` with `classrupted_crypto::sha256` for provenance
+  and immediately applies `validate_parse_outcome`.
+* `ValidatedDocument` holds private fields (`kind`, `Value`, canonical RFC 8785 JSON/bytes,
+  `Provenance`) so it can only be constructed by passing strict codec validation.
+* `ParseValidationError` is `Copy`, carries no input excerpts, and maps every failure to a stable
+  protocol `ErrorCode` (`PAYLOAD_TOO_LARGE` for size/depth bounds, `VALIDATION_FAILED` for malformed
+  JSON or invalid input, `NOT_FOUND` for unknown parser, `INTERNAL` for invalid limits or parser
+  contract violations).
+
+What this bridge does **not** replace: application-level schema validation of the claimed `kind`,
+and OS/process/Wasm isolation for untrusted parser implementations (CRP-IP-005, CRP-IP-006).
 
 ## Secret handling and randomness
 
@@ -279,6 +319,17 @@ therefore yours. Each is also in the rustdoc of the item concerned.
    lists what was not looked at: chain position, de-duplication and replay of envelopes,
    delegation of `ext.signerKey`, revocation. Do not show a verified envelope as "authentic" or
    "approved" without the record layer having established it.
+9. **Enable `strict_did_keys(true)` on new deployments (N1 / IR-010).** When `feature = "ed25519"`
+   is enabled, set `.strict_did_keys(true)` on `VerifyOptions` and `SignOptions` (alongside
+   `Profile::Portable`) so weak, non-canonical, off-curve, and mixed-order `author` and
+   `ext.signerKey` DIDs are rejected at VS06/VS07 rather than deferred to VS12 — closing the
+   delegated-envelope gap where a weak `author` DID would otherwise never be checked at VS12.
+   Leave it `false` only when exact parity with legacy TS `FED_SIGNATURE_INVALID` error codes on
+   weak `author` DIDs is required.
+10. **Validate every `ParseOutcome` through `validate_parse_outcome` (CRP-IP-004).** Never pass raw
+    `UntrustedDocument::json()` bytes to signing, hashing, storage, or transmission directly; always
+    cross the strict codec boundary via `classrupted_sdk::parser_api::validate_parse_outcome` (or
+    `run_and_validate_parser`) and then apply your application's schema for `doc.kind()`.
 
 ## Reproduce
 

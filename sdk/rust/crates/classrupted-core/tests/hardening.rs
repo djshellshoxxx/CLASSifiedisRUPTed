@@ -483,3 +483,207 @@ fn sign_request_signs_a_signature_input_its_own_verifier_refuses() {
     assert!(huge.signature_input.len() > MAX_SIGNATURE_INPUT_HEADER_BYTES);
     assert!(verify(&huge).is_err());
 }
+
+// ---- N1 / IR-010: strict did:key public-key validation in VerifyOptions & SignOptions ----------
+
+#[cfg(feature = "ed25519")]
+mod strict_did_keys_tests {
+    use super::*;
+    use classrupted_crypto::PublicKey;
+
+    const SMALL_ORDER_KEYS: [[u8; 32]; 8] = [
+        [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        ],
+        [
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        ],
+        [
+            0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef,
+            0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88,
+            0x6d, 0x53, 0xfc, 0x05,
+        ],
+        [
+            0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef,
+            0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88,
+            0x6d, 0x53, 0xfc, 0x85,
+        ],
+        [
+            0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10,
+            0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77,
+            0x92, 0xac, 0x03, 0x7a,
+        ],
+        [
+            0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10,
+            0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77,
+            0x92, 0xac, 0x03, 0xfa,
+        ],
+        [
+            0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x7f,
+        ],
+        [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x80,
+        ],
+    ];
+
+    // Mixed-order point (P + T1) from ed25519-strict.json.
+    const MIXED_ORDER_KEY: [u8; 32] = [
+        0xd8, 0x31, 0xa1, 0x6c, 0xea, 0x22, 0xe5, 0x3d, 0xa6, 0x51, 0x08, 0x2f, 0xe2, 0x2b, 0xfb,
+        0x67, 0xed, 0x2d, 0xcd, 0x4b, 0x3b, 0x9e, 0x18, 0xde, 0x39, 0xa3, 0xe3, 0xd5, 0x9f, 0xd3,
+        0xcf, 0xb9,
+    ];
+
+    // Off-curve point (y = 2) from ed25519-strict.json.
+    const OFF_CURVE_KEY: [u8; 32] = [
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+
+    #[test]
+    fn strict_did_keys_defaults_false_and_accepts_valid_prime_order_envelopes() {
+        assert!(!VerifyOptions::new(NOW).strict_did_keys);
+        assert!(!SignOptions::new().strict_did_keys);
+
+        let sign_opts = SignOptions::new()
+            .profile(Profile::Portable)
+            .strict_did_keys(true);
+        let verify_opts = VerifyOptions::new(NOW)
+            .profile(Profile::Portable)
+            .strict_did_keys(true);
+        let env = sign_envelope(&draft(Value::Null), &signer(), None, &sign_opts).unwrap();
+        let ok = verify_envelope(&env, &verify_opts, &Ed25519Verifier).unwrap();
+        assert_eq!(ok.author, author());
+    }
+
+    #[test]
+    fn strict_did_keys_rejects_bad_author_at_vs06_even_with_valid_delegated_signer_key() {
+        let device_signer = Ed25519Signer::from_seed(&SecretSeed::from_bytes([11; 32]));
+        let device_did = did_from_public_key(&device_signer.public_key());
+
+        let mut bad_keys: Vec<(&str, [u8; 32])> = SMALL_ORDER_KEYS
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let label = match i {
+                    0 => "small-order-0",
+                    1 => "small-order-1",
+                    2 => "small-order-2",
+                    3 => "small-order-3",
+                    4 => "small-order-4",
+                    5 => "small-order-5",
+                    6 => "small-order-6",
+                    _ => "small-order-7",
+                };
+                (label, *k)
+            })
+            .collect();
+        bad_keys.push(("mixed-order", MIXED_ORDER_KEY));
+        bad_keys.push(("off-curve", OFF_CURVE_KEY));
+        let mut y_eq_p = [0xffu8; 32];
+        y_eq_p[0] = 0xed;
+        y_eq_p[31] = 0x7f;
+        bad_keys.push(("y=p", y_eq_p));
+        let mut y1_sign = [0u8; 32];
+        y1_sign[0] = 0x01;
+        y1_sign[31] = 0x80;
+        bad_keys.push(("y=1-sign", y1_sign));
+
+        for (label, raw) in bad_keys {
+            let bad_author_did = did_from_public_key(&PublicKey::from_bytes(raw));
+            let d = EnvelopeDraft::new("example/v1", bad_author_did, CREATED_AT, 1, Value::Null);
+
+            // Without strict_did_keys, a delegated envelope with a valid device signerKey signs
+            // and verifies because VS12 only verifies ext.signerKey, never author.
+            let compat_sign = SignOptions::new().profile(Profile::Portable);
+            let env = sign_envelope(&d, &device_signer, Some(&device_did), &compat_sign).unwrap();
+            assert!(
+                verify_envelope(
+                    &env,
+                    &VerifyOptions::new(NOW).profile(Profile::Portable),
+                    &Ed25519Verifier
+                )
+                .is_ok(),
+                "{label}: baseline without strict_did_keys"
+            );
+
+            // With strict_did_keys(true), sign_envelope refuses the weak/invalid author DID.
+            let strict_sign = SignOptions::new()
+                .profile(Profile::Portable)
+                .strict_did_keys(true);
+            let sign_err =
+                sign_envelope(&d, &device_signer, Some(&device_did), &strict_sign).unwrap_err();
+            assert_eq!(
+                sign_err.code(),
+                ErrorCode::FederationDidUnsupported,
+                "{label}: sign"
+            );
+
+            // And verify_envelope rejects it early at VS06 with FEDERATION_DID_UNSUPPORTED.
+            let strict_verify = VerifyOptions::new(NOW)
+                .profile(Profile::Portable)
+                .strict_did_keys(true);
+            let verify_err = verify_envelope(&env, &strict_verify, &Ed25519Verifier).unwrap_err();
+            assert_eq!(
+                verify_err.code(),
+                ErrorCode::FederationDidUnsupported,
+                "{label}: verify code"
+            );
+            assert_eq!(
+                verify_err.step(),
+                Some(VerifyStep::Vs06),
+                "{label}: verify step"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_did_keys_rejects_bad_signer_key_at_vs07_and_at_sign() {
+        let bad_device_did = did_from_public_key(&PublicKey::from_bytes(MIXED_ORDER_KEY));
+        let d = draft(Value::Null);
+
+        // Build an envelope carrying the bad ext.signerKey under Compat (skipping KD-10 match).
+        let env = sign_envelope(&d, &signer(), Some(&bad_device_did), &SignOptions::new()).unwrap();
+
+        // Without strict_did_keys, verification reaches VS12 and fails with FED_SIGNATURE_INVALID.
+        let baseline = verify_envelope(
+            &env,
+            &VerifyOptions::new(NOW).profile(Profile::Portable),
+            &Ed25519Verifier,
+        )
+        .unwrap_err();
+        assert_eq!(baseline.code(), ErrorCode::FedSignatureInvalid);
+        assert_eq!(baseline.step(), Some(VerifyStep::Vs12));
+
+        // With strict_did_keys(true), verification rejects early at VS07 with FEDERATION_DID_UNSUPPORTED.
+        let strict = verify_envelope(
+            &env,
+            &VerifyOptions::new(NOW)
+                .profile(Profile::Portable)
+                .strict_did_keys(true),
+            &Ed25519Verifier,
+        )
+        .unwrap_err();
+        assert_eq!(strict.code(), ErrorCode::FederationDidUnsupported);
+        assert_eq!(strict.step(), Some(VerifyStep::Vs07));
+
+        // sign_envelope also refuses the bad signer_key param AND bad ext.signerKey.
+        let strict_sign = SignOptions::new().strict_did_keys(true);
+        let err_param =
+            sign_envelope(&d, &signer(), Some(&bad_device_did), &strict_sign).unwrap_err();
+        assert_eq!(err_param.code(), ErrorCode::FederationDidUnsupported);
+
+        let mut ext = Object::new();
+        ext.insert("signerKey".into(), Value::String(bad_device_did));
+        let err_ext = sign_envelope(&d.ext(ext), &signer(), None, &strict_sign).unwrap_err();
+        assert_eq!(err_ext.code(), ErrorCode::FederationDidUnsupported);
+    }
+}

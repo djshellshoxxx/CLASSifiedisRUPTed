@@ -55,3 +55,24 @@ pub fn public_key_from_did(did: &str) -> Result<PublicKey, CryptoError> {
     }
     Ok(key)
 }
+
+/// Strictly parses an Ed25519 `did:key` and validates that the decoded public key is a canonical,
+/// on-curve, non-small-order, torsion-free Ed25519 point (N1 / IR-010).
+///
+/// Runs [`public_key_from_did`] followed by [`crate::ed25519::validate_public_key_strict`].
+/// Point-validation failures are returned as [`CryptoError::DidInvalidPublicKey`], which maps to
+/// [`classrupted_types::ErrorCode::FederationDidUnsupported`] via [`CryptoError::error_code`].
+///
+/// Use [`public_key_from_did`] only when TypeScript-oracle compatibility is required (where point
+/// validation is deferred until signature verification).
+#[cfg(feature = "ed25519")]
+pub fn public_key_from_did_strict(did: &str) -> Result<PublicKey, CryptoError> {
+    let key = public_key_from_did(did)?;
+    match crate::ed25519::validate_public_key_strict(&key) {
+        Ok(()) => Ok(key),
+        Err(CryptoError::VerificationFailed(reason)) => {
+            Err(CryptoError::DidInvalidPublicKey(reason))
+        }
+        Err(other) => Err(other),
+    }
+}

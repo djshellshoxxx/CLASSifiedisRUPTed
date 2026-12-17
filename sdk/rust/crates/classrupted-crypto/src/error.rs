@@ -74,6 +74,9 @@ pub enum CryptoError {
     DidUnsupportedCodec,
     /// A `did:key` whose base58 text is not the canonical encoding of its bytes.
     DidNonCanonical,
+    /// A `did:key` whose decoded 32-byte Ed25519 public key fails strict point validation
+    /// (non-canonical encoding, off-curve, small-order, or has a torsion component).
+    DidInvalidPublicKey(VerifyFailure),
 }
 
 impl CryptoError {
@@ -84,7 +87,8 @@ impl CryptoError {
         match self {
             CryptoError::InvalidDid
             | CryptoError::DidUnsupportedCodec
-            | CryptoError::DidNonCanonical => ErrorCode::FederationDidUnsupported,
+            | CryptoError::DidNonCanonical
+            | CryptoError::DidInvalidPublicKey(_) => ErrorCode::FederationDidUnsupported,
             CryptoError::Rng => ErrorCode::Internal,
             _ => ErrorCode::FedSignatureInvalid,
         }
@@ -101,6 +105,7 @@ impl CryptoError {
             CryptoError::InvalidDid => "invalid_did",
             CryptoError::DidUnsupportedCodec => "did_unsupported_codec",
             CryptoError::DidNonCanonical => "did_non_canonical",
+            CryptoError::DidInvalidPublicKey(f) => f.as_str(),
         }
     }
 }

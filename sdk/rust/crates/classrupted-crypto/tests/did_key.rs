@@ -179,3 +179,135 @@ fn did_key_matches_typescript_oracle() {
         failures.join("\n")
     );
 }
+
+#[cfg(feature = "ed25519")]
+mod strict_did_key {
+    use super::*;
+    use classrupted_crypto::{public_key_from_did_strict, VerifyFailure};
+
+    const RFC8032: &str =
+        include_str!("../../../../../protocol/test-vectors/federation/rfc8032.json");
+    const STRICT: &str =
+        include_str!("../../../../../protocol/test-vectors/crypto/ed25519-strict.json");
+
+    #[test]
+    fn accepts_valid_prime_order_dids() {
+        let g: J = serde_json::from_str(GOLDEN).unwrap();
+        for who in ["root", "device", "relay"] {
+            let k = &g["keys"][who];
+            let raw =
+                classrupted_codec::base64url::decode(k["publicKeyBase64url"].as_str().unwrap(), 32)
+                    .unwrap();
+            let did = k["did"].as_str().unwrap();
+            assert_eq!(public_key_from_did_strict(did), Ok(pk(&raw)), "{who}");
+        }
+        let rfc_did = "did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw";
+        assert!(public_key_from_did_strict(rfc_did).is_ok());
+    }
+
+    #[test]
+    fn preserves_syntax_and_codec_errors_before_point_checks() {
+        assert_eq!(
+            public_key_from_did_strict("did:web:example.com"),
+            Err(CryptoError::InvalidDid)
+        );
+        assert_eq!(
+            public_key_from_did_strict("did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme"),
+            Err(CryptoError::DidUnsupportedCodec)
+        );
+    }
+
+    #[test]
+    fn rejects_all_8_small_order_keys_while_compat_decoder_accepts_them() {
+        let f: J = serde_json::from_str(RFC8032).unwrap();
+        let keys = f["smallOrderPublicKeys"].as_array().unwrap();
+        assert_eq!(keys.len(), 8);
+        for k in keys {
+            let key = pk(&unhex(k.as_str().unwrap()));
+            let did = did_from_public_key(&key);
+            // Compat decoder remains unchanged for TS-oracle parity.
+            assert_eq!(public_key_from_did(&did), Ok(key));
+            let err = public_key_from_did_strict(&did).unwrap_err();
+            assert_eq!(
+                err,
+                CryptoError::DidInvalidPublicKey(VerifyFailure::PublicKeySmallOrder),
+                "{k}"
+            );
+            assert_eq!(err.error_code(), ErrorCode::FederationDidUnsupported);
+        }
+    }
+
+    #[test]
+    fn rejects_non_canonical_y_and_negative_zero_x() {
+        let mut y_eq_p = [0xffu8; 32];
+        y_eq_p[0] = 0xed;
+        y_eq_p[31] = 0x7f;
+
+        let mut y_gt_p = y_eq_p;
+        y_gt_p[0] = 0xee;
+
+        let mut y1_sign = [0u8; 32];
+        y1_sign[0] = 0x01;
+        y1_sign[31] = 0x80;
+
+        let mut y_pm1_sign = [0xffu8; 32];
+        y_pm1_sign[0] = 0xec;
+        y_pm1_sign[31] = 0xff;
+
+        for (label, raw) in [
+            ("y == p", y_eq_p),
+            ("y == p + 1", y_gt_p),
+            ("y == 1 with sign bit", y1_sign),
+            ("y == p - 1 with sign bit", y_pm1_sign),
+        ] {
+            let key = PublicKey::from_bytes(raw);
+            let did = did_from_public_key(&key);
+            assert_eq!(public_key_from_did(&did), Ok(key), "compat {label}");
+            let err = public_key_from_did_strict(&did).unwrap_err();
+            assert_eq!(
+                err,
+                CryptoError::DidInvalidPublicKey(VerifyFailure::PublicKeyNonCanonical),
+                "{label}"
+            );
+            assert_eq!(err.error_code(), ErrorCode::FederationDidUnsupported);
+        }
+    }
+
+    #[test]
+    fn rejects_off_curve_and_all_7_mixed_order_torsion_points() {
+        let v: J = serde_json::from_str(STRICT).unwrap();
+        let cases = v["cases"].as_array().unwrap();
+
+        let off_curve = cases
+            .iter()
+            .find(|c| c["id"] == "A-not-on-curve")
+            .expect("A-not-on-curve");
+        let off_key = pk(&unhex(off_curve["pk_hex"].as_str().unwrap()));
+        let off_did = did_from_public_key(&off_key);
+        let err = public_key_from_did_strict(&off_did).unwrap_err();
+        assert_eq!(
+            err,
+            CryptoError::DidInvalidPublicKey(VerifyFailure::PublicKeyNotOnCurve)
+        );
+        assert_eq!(err.error_code(), ErrorCode::FederationDidUnsupported);
+
+        let mut mixed = 0;
+        for c in cases {
+            let id = c["id"].as_str().unwrap();
+            if id.starts_with("mixedA-") && id.ends_with("-equation-holds") {
+                let key = pk(&unhex(c["pk_hex"].as_str().unwrap()));
+                let did = did_from_public_key(&key);
+                assert_eq!(public_key_from_did(&did), Ok(key));
+                let err = public_key_from_did_strict(&did).unwrap_err();
+                assert_eq!(
+                    err,
+                    CryptoError::DidInvalidPublicKey(VerifyFailure::PublicKeyNotTorsionFree),
+                    "{id}"
+                );
+                assert_eq!(err.error_code(), ErrorCode::FederationDidUnsupported);
+                mixed += 1;
+            }
+        }
+        assert_eq!(mixed, 7);
+    }
+}

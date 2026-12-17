@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use classrupted_codec::{base64url, canonicalize_bytes, Object, Value};
-use classrupted_crypto::{public_key_from_did, Signer};
+use classrupted_crypto::Signer;
 use classrupted_types::limits::SIGNATURE_MEMBER_JSON_BYTES;
 use classrupted_types::ErrorCode;
 
@@ -133,7 +133,9 @@ pub fn sign_envelope<S: Signer + ?Sized>(
     if draft.seq < 1 || (draft.seq as f64) > MAX_SAFE_INTEGER {
         return Err(not_canonicalizable("seq"));
     }
-    let author_key = public_key_from_did(&draft.author).map_err(|_| did_unsupported())?;
+    let author_key = options
+        .decode_did(&draft.author)
+        .map_err(|_| did_unsupported())?;
 
     // ext, with the signerKey merged in. `draft.ext` is caller-built, so its nesting is bounded
     // (iteratively) before it is cloned; the failure is reported where validation would report
@@ -144,11 +146,11 @@ pub fn sign_envelope<S: Signer + ?Sized>(
         .is_some_and(|e| e.check_nesting().is_err());
     let mut verify_key = author_key;
     if let Some(did) = signer_key {
-        verify_key = public_key_from_did(did).map_err(|_| did_unsupported())?;
+        verify_key = options.decode_did(did).map_err(|_| did_unsupported())?;
     } else if let Some(existing) = draft.ext.as_ref().and_then(|e| e.get("signerKey")) {
         match existing {
             Value::String(did) => {
-                verify_key = public_key_from_did(did).map_err(|_| did_unsupported())?;
+                verify_key = options.decode_did(did).map_err(|_| did_unsupported())?;
             }
             _ => return Err(did_unsupported()),
         }

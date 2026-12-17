@@ -405,3 +405,117 @@ fn seed_zeroizes() {
     s.zeroize();
     assert_eq!(s.expose_secret(), &[0u8; 32]);
 }
+
+// ---- N1 / IR-010: strict public-key point validation ------------------------------------------
+
+#[test]
+fn validate_public_key_strict_accepts_valid_prime_order_keys() {
+    let f: J = serde_json::from_str(RFC8032).unwrap();
+    for v in f["vectors"].as_array().unwrap() {
+        let pk = PublicKey::from_slice(&unhex(v["publicKey"].as_str().unwrap())).unwrap();
+        assert_eq!(ed25519::validate_public_key_strict(&pk), Ok(()));
+    }
+    let golden = ed25519::public_key_from_seed(&seed(
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    ));
+    assert_eq!(ed25519::validate_public_key_strict(&golden), Ok(()));
+}
+
+#[test]
+fn validate_public_key_strict_rejects_all_8_small_order_keys() {
+    let f: J = serde_json::from_str(RFC8032).unwrap();
+    let keys = f["smallOrderPublicKeys"].as_array().unwrap();
+    assert_eq!(keys.len(), 8);
+    for k in keys {
+        let pk = PublicKey::from_slice(&unhex(k.as_str().unwrap())).unwrap();
+        let err = ed25519::validate_public_key_strict(&pk).unwrap_err();
+        assert_eq!(
+            err,
+            CryptoError::VerificationFailed(VerifyFailure::PublicKeySmallOrder),
+            "{k}"
+        );
+        assert_eq!(err.error_code(), ErrorCode::FedSignatureInvalid);
+    }
+}
+
+#[test]
+fn validate_public_key_strict_rejects_non_canonical_encodings() {
+    // y = p = 2^255 - 19 (with and without sign bit)
+    let mut y_eq_p = [0xffu8; 32];
+    y_eq_p[0] = 0xed;
+    y_eq_p[31] = 0x7f;
+    let mut y_eq_p_signed = y_eq_p;
+    y_eq_p_signed[31] = 0xff;
+
+    // y = p + 1
+    let mut y_gt_p = y_eq_p;
+    y_gt_p[0] = 0xee;
+
+    // y = 2^255 - 1
+    let mut y_max = [0xffu8; 32];
+    y_max[31] = 0x7f;
+
+    // y = 1 (identity, x = 0) with sign bit set
+    let mut y1_neg_zero = [0u8; 32];
+    y1_neg_zero[0] = 0x01;
+    y1_neg_zero[31] = 0x80;
+
+    // y = p - 1 (order-2 point, x = 0) with sign bit set
+    let mut y_pm1_neg_zero = [0xffu8; 32];
+    y_pm1_neg_zero[0] = 0xec;
+    y_pm1_neg_zero[31] = 0xff;
+
+    for (label, raw) in [
+        ("y == p", y_eq_p),
+        ("y == p (sign)", y_eq_p_signed),
+        ("y == p + 1", y_gt_p),
+        ("y == 2^255 - 1", y_max),
+        ("y == 1 (sign)", y1_neg_zero),
+        ("y == p - 1 (sign)", y_pm1_neg_zero),
+    ] {
+        let pk = PublicKey::from_bytes(raw);
+        let err = ed25519::validate_public_key_strict(&pk).unwrap_err();
+        assert_eq!(
+            err,
+            CryptoError::VerificationFailed(VerifyFailure::PublicKeyNonCanonical),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn validate_public_key_strict_rejects_off_curve_and_mixed_order_points() {
+    let v: J = serde_json::from_str(STRICT).unwrap();
+    let cases = v["cases"].as_array().unwrap();
+
+    // Off-curve point from corpus
+    let off_curve = cases
+        .iter()
+        .find(|c| c["id"] == "A-not-on-curve")
+        .expect("A-not-on-curve vector");
+    let pk = PublicKey::from_slice(&unhex(off_curve["pk_hex"].as_str().unwrap())).unwrap();
+    assert_eq!(
+        ed25519::validate_public_key_strict(&pk),
+        Err(CryptoError::VerificationFailed(
+            VerifyFailure::PublicKeyNotOnCurve
+        ))
+    );
+
+    // All 7 non-identity mixed-order torsion points (P + T_1..T_7)
+    let mut mixed_checked = 0;
+    for c in cases {
+        let id = c["id"].as_str().unwrap();
+        if id.starts_with("mixedA-") && id.ends_with("-equation-holds") {
+            let pk = PublicKey::from_slice(&unhex(c["pk_hex"].as_str().unwrap())).unwrap();
+            assert_eq!(
+                ed25519::validate_public_key_strict(&pk),
+                Err(CryptoError::VerificationFailed(
+                    VerifyFailure::PublicKeyNotTorsionFree
+                )),
+                "{id}"
+            );
+            mixed_checked += 1;
+        }
+    }
+    assert_eq!(mixed_checked, 7);
+}

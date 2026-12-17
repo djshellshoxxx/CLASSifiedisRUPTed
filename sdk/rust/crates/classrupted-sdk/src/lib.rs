@@ -10,7 +10,7 @@
 //! | [`crypto`] | `classrupted-crypto` | `Hasher`/`Verifier`/`Signer`/`Rng` traits, SHA-256, `did:key`, strict Ed25519 |
 //! | [`envelope`] | `classrupted-core` | signed protocol envelope: build, sign, verify (VS01..VS12), RFC 9421 request signatures |
 //! | [`matching`] | `classrupted-matching` (feature `matching`) | bounded cycle discovery, local filter matcher |
-//! | [`parser_api`] | `classrupted-parser-api` (feature `parser-api`) | parser/ingest trait contracts |
+//! | [`parser_api`] | `classrupted-parser-api` (feature `parser-api`) | parser/ingest trait contracts and CRP-IP-004 strict validation bridge |
 //!
 //! # Design contract
 //!
@@ -50,6 +50,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "parser-api")]
+extern crate alloc;
+
+#[cfg(feature = "parser-api")]
+mod validated_parse;
+
 /// Protocol limits, the stable error-code catalog and the protocol version.
 pub mod types {
     pub use classrupted_types::*;
@@ -76,9 +82,13 @@ pub mod matching {
     pub use classrupted_matching::*;
 }
 
-/// Parser/ingest trait contracts. No parsing algorithms are provided.
+/// Parser/ingest trait contracts and the CRP-IP-004 host-side strict validation bridge.
+/// No parsing algorithms are provided.
 #[cfg(feature = "parser-api")]
 pub mod parser_api {
+    pub use crate::validated_parse::{
+        run_and_validate_parser, validate_parse_outcome, ParseValidationError, ValidatedDocument,
+    };
     pub use classrupted_parser_api::*;
 }
 

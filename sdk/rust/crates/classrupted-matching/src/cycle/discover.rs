@@ -15,6 +15,7 @@ use classrupted_crypto::{Hasher, Sha256Hasher};
 
 /// Counters of one run.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MatchStats {
     /// Distinct parties (givers and receivers).
     pub nodes: u32,
@@ -32,6 +33,7 @@ pub struct MatchStats {
 
 /// The outcome of [`discover_cycles`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MatchResult {
     /// Selected disjoint cycles, best first.
     pub suggestions: Vec<CycleSuggestion>,

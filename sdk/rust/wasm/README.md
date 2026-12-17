@@ -1,0 +1,82 @@
+# `classrupted-wasm`
+
+Standalone, portable WebAssembly (`wasm-bindgen`) binding crate for [`classrupted-sdk`](../crates/classrupted-sdk).
+
+> **Standalone crate:** This directory carries its own `[workspace]` table and `Cargo.lock` so `wasm-bindgen` never enters native or `no_std` builds of the protocol crates under `sdk/rust/crates/*`. It is `publish = false` (see `protocol/specifications/OWNER-DECISIONS.md` OD-01 / OD-06).
+
+## Design Contract (IR-007 & `docs/protocol/SDK_INTEGRATION.md`)
+
+- **Zero exported struct handles:** No JS classes requiring manual `.free()`. Only plain JSON strings, primitive numbers, and `Uint8Array` slices cross the WASM boundary.
+- **Zero throws or panics for protocol failures:** Every exported function catches all errors and returns a JSON-encoded `Result` envelope:
+  - Success: `{"ok":true,"value":...}`
+  - Failure: `{"ok":false,"error":{"code":"...","reason":...,"message":"..."}}`
+  - Error messages never include input excerpts or secret/key material (CRP-SEC-071/075).
+- **Pure Rust core:** All business logic lives in `src/api.rs` (`#[forbid(unsafe_code)]`) and is tested natively via `cargo test`; `src/lib.rs` contains only thin `#[wasm_bindgen]` delegation wrappers.
+- **General-purpose protocol surface:** Not coupled to any specific application; usable in Node.js, browsers (`--target web`), bundlers (`--target bundler`), or Deno (`--target deno`).
+- **Default envelope profile:** `sign_envelope`, `verify_envelope_bytes`, and `verify_envelope_text` default to `"portable"` (spec-strict: rejects leading UTF-8 BOM, enforces RFC 3339 `createdAt`, enforces signer-key match at signing). Pass `{"profile":"compat"}` explicitly when legacy TypeScript parity is required.
+- **Browser CSP note (IR-009):** Instantiating WebAssembly in a browser page with a strict CSP requires `'wasm-unsafe-eval'` in `script-src` (never `'unsafe-eval'`).
+
+## Exported Surface
+
+| WASM Export | JS Wrapper (`js/index.mjs`) | Purpose |
+|---|---|---|
+| `sdk_info()` | `sdkInfo()` | Protocol version, SDK version, enabled features, Unicode table version |
+| `canonicalize_json(raw_utf8)` | `canonicalizeJson(rawUtf8)` | Strict RFC 8259 parse + RFC 8785 JCS canonicalization |
+| `parse_strict_json(raw_utf8, options_json)` | `parseStrictJson(rawUtf8, options?)` | Strict JSON parse with explicit depth/size/float/BOM options |
+| `sha256_base64url(bytes)` | `sha256Base64url(bytes)` | Unpadded base64url SHA-256 digest |
+| `base64url_encode(bytes)` | `base64urlEncode(bytes)` | Canonical unpadded base64url encode |
+| `base64url_decode(text, max_bytes)` | `base64urlDecode(text, maxBytes)` | Canonical unpadded base64url decode with size limit |
+| `did_key_encode(public_key)` | `didKeyEncode(publicKey)` | Encode 32-byte Ed25519 public key to `did:key:z...` |
+| `did_key_decode(did)` | `didKeyDecode(did)` | Decode canonical Ed25519 `did:key:z...` |
+| `ed25519_public_key(seed)` | `ed25519PublicKey(seed)` | Derive 32-byte Ed25519 public key + `did:key` from 32-byte seed |
+| `ed25519_sign(seed, message)` | `ed25519Sign(seed, message)` | Deterministic RFC 8032 Ed25519 signing |
+| `ed25519_verify_strict(pk, msg, sig)` | `ed25519VerifyStrict(pk, msg, sig)` | Strict Ed25519 verify (rejects small-order/torsion keys & malleable `S`) |
+| `cid_of_envelope(envelope_json)` | `cidOfEnvelope(envelope)` | Compute canonical `sha256-...` content id |
+| `sign_envelope(draft_json, seed, options_json)` | `signEnvelope(draft, seed, options?)` | Build & sign a canonical protocol envelope |
+| `verify_envelope_bytes(raw_bytes, options_json)` | `verifyEnvelopeBytes(rawBytes, options?)` | Verify envelope bytes through VS01..VS12 |
+| `verify_envelope_text(raw_text, options_json)` | `verifyEnvelopeText(rawText, options?)` | Verify envelope UTF-8 text through VS01..VS12 |
+| `compute_content_digest(body)` | `computeContentDigest(body)` | Compute RFC 9530 `Content-Digest` (`sha-256=:...:`) |
+| `verify_content_digest(header, body)` | `verifyContentDigest(header, body)` | Verify RFC 9530 `Content-Digest` |
+| `sign_request(input_json, seed)` | `signRequest(input, seed)` | Sign HTTP request headers per RFC 9421 (CR-PROTO-0008) |
+| `discover_cycles(input_json)` | `discoverCycles(input)` | Bounded elementary barter cycle discovery (CR-PROTO-0004) |
+| `match_local_candidates(input_json)` | `matchLocalCandidates(input)` | Deterministic BlindMatch local candidate matcher (CR-PROTO-0005) |
+
+## Building & Testing
+
+Keep build outputs (`CARGO_TARGET_DIR` and `wasm-bindgen --out-dir`) outside the git repository so `target/` and `pkg/` are never checked in:
+
+```bash
+export CARGO_TARGET_DIR=/tmp/classrupted-wasm-target
+
+# 1. Native Rust unit/integration tests and lints
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+# 2. Release WebAssembly build (wasm32-unknown-unknown)
+cargo build --target wasm32-unknown-unknown --release
+
+# 3. Generate Node.js bindings with wasm-bindgen (version must match Cargo.toml: 0.2.130)
+wasm-bindgen --target nodejs \
+  --out-dir "$CARGO_TARGET_DIR/wasm-pkg" \
+  "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/classrupted_wasm.wasm"
+
+# 4. Run end-to-end Node.js tests against the compiled .wasm binary
+WASM_PKG_DIR="$CARGO_TARGET_DIR/wasm-pkg" node --test tests/node-wasm.test.mjs
+```
+
+For browser ESM usage:
+
+```bash
+wasm-bindgen --target web \
+  --out-dir "$CARGO_TARGET_DIR/wasm-web" \
+  "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/classrupted_wasm.wasm"
+```
+
+```js
+import init, * as raw from './wasm-web/classrupted_wasm.js';
+import { createClassRuptedWasm } from './js/index.mjs';
+
+await init();
+const sdk = createClassRuptedWasm(raw);
+const info = sdk.sdkInfo();
+```

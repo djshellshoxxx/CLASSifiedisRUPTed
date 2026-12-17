@@ -8,6 +8,7 @@ use classrupted_types::limits::SHA256_LEN;
 
 /// What a registry reports about one parser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParserInfo<'a> {
     /// The parser's id.
     pub id: &'a str,

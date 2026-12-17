@@ -17,6 +17,7 @@ pub(crate) struct Keyed {
 
 /// One selected suggestion.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CycleSuggestion {
     /// Rotation-invariant identifier of the ring (base64url SHA-256, 43 characters).
     pub cycle_key: String,

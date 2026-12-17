@@ -1,0 +1,455 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createClassRuptedWasm, loadNodeWasm } from '../js/index.mjs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(__dirname, '../../../..');
+const pkgDir =
+  process.env.WASM_PKG_DIR ||
+  resolve('/home/antigravity/cr-target-w3/wasm-pkg');
+
+const require = createRequire(import.meta.url);
+const rawBindings = require(resolve(pkgDir, 'classrupted_wasm.js'));
+const sdk = await loadNodeWasm(pkgDir);
+
+const envelopeGolden = JSON.parse(
+  readFileSync(
+    resolve(repoRoot, 'tests/fixtures/federation/envelope-golden.json'),
+    'utf8',
+  ),
+);
+const rfc8032 = JSON.parse(
+  readFileSync(
+    resolve(repoRoot, 'tests/fixtures/federation/rfc8032.json'),
+    'utf8',
+  ),
+);
+
+function hexToBytes(hex) {
+  assert.equal(hex.length % 2, 0);
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+test('WASM boundary exports zero class handles requiring .free() and sdkInfo succeeds', () => {
+  for (const [name, exported] of Object.entries(rawBindings)) {
+    if (typeof exported === 'function' && exported.prototype) {
+      assert.equal(
+        typeof exported.prototype.free,
+        'undefined',
+        `unexpected wasm-bindgen class handle export with .free(): ${name}`,
+      );
+    }
+  }
+  const res = sdk.sdkInfo();
+  assert.equal(res.ok, true);
+  assert.equal(res.value.protocolVersion, 1);
+  assert.equal(res.value.sdkVersion, '0.1.0');
+  assert.equal(res.value.implementation, 'classrupted-rust-wasm');
+  assert.equal(res.value.unicodeVersion, '17.0.0');
+  for (const feat of ['ed25519', 'matching', 'parser-api', 'nfc']) {
+    assert.ok(res.value.features.includes(feat), `missing feature ${feat}`);
+  }
+});
+
+test('canonicalizeJson and parseStrictJson enforce RFC 8785 and strict limits', () => {
+  const c = sdk.canonicalizeJson(' { "b": -0.0, "a": [1.0, false, null] } ');
+  assert.deepEqual(c, {
+    ok: true,
+    value: { canonical: '{"a":[1,false,null],"b":0}' },
+  });
+
+  const dup = sdk.canonicalizeJson('{"k":1,"k":2}');
+  assert.equal(dup.ok, false);
+  assert.equal(dup.error.code, 'CODEC_REJECTED');
+  assert.equal(dup.error.reason, 'duplicate_key');
+
+  const badUtf8 = sdk.canonicalizeJson(new Uint8Array([0xff, 0xfe]));
+  assert.equal(badUtf8.ok, false);
+  assert.equal(badUtf8.error.code, 'CODEC_REJECTED');
+  assert.equal(badUtf8.error.reason, 'invalid_utf8');
+
+  const floatRejected = sdk.parseStrictJson('{"n":1.25}', { rejectFloats: true });
+  assert.equal(floatRejected.ok, false);
+  assert.equal(floatRejected.error.reason, 'float_not_allowed');
+
+  const bomBytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x7b, 0x7d]);
+  assert.equal(sdk.parseStrictJson(bomBytes).ok, false);
+  assert.deepEqual(sdk.parseStrictJson(bomBytes, { bom: 'strip' }), {
+    ok: true,
+    value: { canonical: '{}' },
+  });
+});
+
+test('sha256Base64url and base64url encode/decode roundtrip strictly', () => {
+  assert.deepEqual(sdk.sha256Base64url(''), {
+    ok: true,
+    value: '47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU',
+  });
+
+  const bytes = new Uint8Array([0, 1, 2, 253, 254, 255]);
+  const enc = sdk.base64urlEncode(bytes);
+  assert.deepEqual(enc, { ok: true, value: 'AAEC_f7_' });
+
+  const dec = sdk.base64urlDecode(enc.value, 64);
+  assert.equal(dec.ok, true);
+  assert.ok(dec.value.bytes instanceof Uint8Array);
+  assert.deepEqual(dec.value.bytes, bytes);
+  assert.equal(dec.value.length, 6);
+
+  const padded = sdk.base64urlDecode('AA==', 64);
+  assert.equal(padded.ok, false);
+  assert.equal(padded.error.code, 'CODEC_REJECTED');
+
+  const tooBig = sdk.base64urlDecode('AAEC_f7_', 2);
+  assert.equal(tooBig.ok, false);
+  assert.equal(tooBig.error.reason, 'base64_too_large');
+});
+
+test('did:key and strict Ed25519 pass all RFC 8032 vectors and reject small-order & malleable S+L', () => {
+  for (const vec of rfc8032.vectors) {
+    const seed = hexToBytes(vec.secretKey);
+    const expectedPk = hexToBytes(vec.publicKey);
+    const msg = hexToBytes(vec.messageHex);
+    const expectedSig = hexToBytes(vec.signature);
+
+    const derived = sdk.ed25519PublicKey(seed);
+    assert.equal(derived.ok, true, vec.name);
+    assert.deepEqual(derived.value.publicKey, expectedPk);
+    assert.equal(derived.value.publicKeyHex, vec.publicKey);
+
+    const encodedDid = sdk.didKeyEncode(expectedPk);
+    assert.deepEqual(encodedDid, { ok: true, value: { did: derived.value.did } });
+
+    const decodedDid = sdk.didKeyDecode(encodedDid.value.did);
+    assert.equal(decodedDid.ok, true);
+    assert.deepEqual(decodedDid.value.publicKey, expectedPk);
+
+    const signed = sdk.ed25519Sign(seed, msg);
+    assert.equal(signed.ok, true, vec.name);
+    assert.deepEqual(signed.value.signature, expectedSig);
+
+    const verified = sdk.ed25519VerifyStrict(expectedPk, msg, expectedSig);
+    assert.deepEqual(verified, { ok: true, value: { valid: true } });
+  }
+
+  for (const mal of rfc8032.malleableVectors) {
+    const pk = hexToBytes(mal.publicKey);
+    const msg = hexToBytes(mal.messageHex);
+    const sig = hexToBytes(mal.signature);
+    const res = sdk.ed25519VerifyStrict(pk, msg, sig);
+    assert.equal(res.ok, false, mal.name);
+    assert.equal(res.error.code, 'FED_SIGNATURE_INVALID');
+    assert.ok(
+      res.error.reason === 'scalar_not_reduced' ||
+        res.error.reason === 'scalar_high_bits',
+    );
+  }
+
+  const zeroSig = new Uint8Array(64);
+  const message = new TextEncoder().encode('small-order test');
+  for (const hexPk of rfc8032.smallOrderPublicKeys) {
+    const pk = hexToBytes(hexPk);
+    const res = sdk.ed25519VerifyStrict(pk, message, zeroSig);
+    assert.equal(res.ok, false, `must reject small-order key ${hexPk}`);
+    assert.equal(res.error.code, 'FED_SIGNATURE_INVALID');
+    assert.ok(
+      res.error.reason === 'public_key_small_order' ||
+        res.error.reason === 'public_key_non_canonical',
+      `unexpected reason for ${hexPk}: ${res.error.reason}`,
+    );
+  }
+});
+
+test('golden envelopes: cidOfEnvelope, signEnvelope, verifyEnvelopeBytes, verifyEnvelopeText', () => {
+  const rootSeed = hexToBytes(envelopeGolden.keys.root.seedHex);
+  const deviceSeed = hexToBytes(envelopeGolden.keys.device.seedHex);
+  const rootEnv = envelopeGolden.federationEnvelopes.rootSigned;
+  const deviceEnv = envelopeGolden.federationEnvelopes.deviceSigned;
+  const relayEnv = envelopeGolden.federationEnvelopes.relaySigned;
+
+  const rootText = JSON.stringify(rootEnv);
+  const rootBytes = new TextEncoder().encode(rootText);
+
+  assert.deepEqual(sdk.cidOfEnvelope(rootText), {
+    ok: true,
+    value: { cid: rootEnv.cid },
+  });
+
+  const vBytes = sdk.verifyEnvelopeBytes(rootBytes, {
+    nowMs: 1_793_786_400_000,
+    profile: 'portable',
+    maxSkewMs: 600_000,
+  });
+  assert.equal(vBytes.ok, true);
+  assert.equal(vBytes.value.cid, rootEnv.cid);
+  assert.equal(vBytes.value.author, rootEnv.author);
+  assert.equal(vBytes.value.signerKey, rootEnv.author);
+  assert.equal(vBytes.value.payload, 'present');
+  assert.equal(vBytes.value.createdAtStatus, 'within_skew');
+  assert.deepEqual(vBytes.value.notChecked, [
+    'chain_position',
+    'dedup',
+    'delegation',
+    'revocation',
+  ]);
+
+  const vDevice = sdk.verifyEnvelopeText(JSON.stringify(deviceEnv), {
+    nowMs: 1_793_786_400_000,
+    profile: 'portable',
+  });
+  assert.equal(vDevice.ok, true);
+  assert.equal(vDevice.value.cid, deviceEnv.cid);
+  assert.equal(vDevice.value.signerKey, envelopeGolden.keys.device.did);
+
+  const vRelay = sdk.verifyEnvelopeText(JSON.stringify(relayEnv), {
+    nowMs: 1_793_786_400_000,
+    profile: 'portable',
+  });
+  assert.equal(vRelay.ok, true);
+  assert.equal(vRelay.value.cid, relayEnv.cid);
+
+  // Re-sign root draft -> byte-identical CID & signature.
+  const signedRoot = sdk.signEnvelope(
+    {
+      type: rootEnv.type,
+      author: rootEnv.author,
+      createdAt: rootEnv.createdAt,
+      seq: rootEnv.seq,
+      prev: rootEnv.prev,
+      payload: rootEnv.payload,
+      ext: rootEnv.ext,
+    },
+    rootSeed,
+    { profile: 'portable' },
+  );
+  assert.equal(signedRoot.ok, true);
+  assert.equal(signedRoot.value.cid, rootEnv.cid);
+  assert.equal(signedRoot.value.sig, rootEnv.sig);
+
+  // Re-sign device draft with signerKey -> byte-identical CID & signature.
+  const signedDevice = sdk.signEnvelope(
+    {
+      type: deviceEnv.type,
+      author: deviceEnv.author,
+      createdAt: deviceEnv.createdAt,
+      seq: deviceEnv.seq,
+      prev: deviceEnv.prev,
+      payload: deviceEnv.payload,
+      ext: { stream: 'pub', audience: 'public' },
+    },
+    deviceSeed,
+    { profile: 'portable', signerKey: envelopeGolden.keys.device.did },
+  );
+  assert.equal(signedDevice.ok, true);
+  assert.equal(signedDevice.value.cid, deviceEnv.cid);
+  assert.equal(signedDevice.value.sig, deviceEnv.sig);
+
+  // BOM rejected in portable profile, accepted in compat profile.
+  const withBom = new Uint8Array(3 + rootBytes.length);
+  withBom.set([0xef, 0xbb, 0xbf], 0);
+  withBom.set(rootBytes, 3);
+  const bomPortable = sdk.verifyEnvelopeBytes(withBom);
+  assert.equal(bomPortable.ok, false);
+  assert.equal(bomPortable.error.code, 'FEDERATION_ENVELOPE_NOT_CANONICALIZABLE');
+  assert.equal(bomPortable.error.reason, 'bom');
+  const bomCompat = sdk.verifyEnvelopeBytes(withBom, { profile: 'compat' });
+  assert.equal(bomCompat.ok, true);
+  assert.equal(bomCompat.value.cid, rootEnv.cid);
+
+  // Tampered payload fails CID check.
+  const tampered = structuredClone(rootEnv);
+  tampered.payload.title = 'Stolen Bike';
+  const badCid = sdk.verifyEnvelopeText(JSON.stringify(tampered));
+  assert.equal(badCid.ok, false);
+  assert.equal(badCid.error.code, 'FEDERATION_CID_MISMATCH');
+  assert.equal(badCid.error.step, 'VS10');
+});
+
+test('RFC 9421 Content-Digest and signRequest work end-to-end', () => {
+  const body = '{"action":"ping"}';
+  const digest = sdk.computeContentDigest(body);
+  assert.equal(digest.ok, true);
+  assert.match(digest.value.header, /^sha-256=:[A-Za-z0-9+/=]+:$/);
+
+  assert.deepEqual(sdk.verifyContentDigest(digest.value.header, body), {
+    ok: true,
+    value: { valid: true },
+  });
+  assert.deepEqual(sdk.verifyContentDigest(digest.value.header, 'different'), {
+    ok: true,
+    value: { valid: false },
+  });
+
+  const seed = new Uint8Array(32).fill(7);
+  const signed = sdk.signRequest(
+    {
+      method: 'POST',
+      targetUri: 'https://relay.example/fed/v1/inbox',
+      headers: [['content-type', 'application/json']],
+      bodyUtf8: body,
+      keyid: 'dev-key-1',
+      nonce: 'unique-nonce-001',
+      nowMs: 1_793_786_400_000,
+      profile: 'device',
+      expiresInSec: 300,
+    },
+    seed,
+  );
+  assert.equal(signed.ok, true);
+  assert.equal(signed.value.contentDigest, digest.value.header);
+  assert.ok(signed.value.signatureInput.includes('tag="classrup/relay-request/v1"'));
+  assert.match(signed.value.signature, /^sig1=:[A-Za-z0-9+/=]+:$/);
+
+  const relaySigned = sdk.signRequest(
+    {
+      method: 'POST',
+      targetUri: 'https://peer.example/fed/v1/sync',
+      bodyBase64url: sdk.base64urlEncode(body).value,
+      keyid: 'relay-1',
+      nonce: 'nonce-r1',
+      nowMs: 1_793_786_400_000,
+      profile: 'relay',
+    },
+    seed,
+  );
+  assert.equal(relaySigned.ok, true);
+  assert.ok(!relaySigned.value.signatureInput.includes('tag='));
+});
+
+test('discoverCycles finds canonical cycles and reports typed errors', () => {
+  const res = sdk.discoverCycles({
+    now: 1_700_000_000_000,
+    edges: [
+      {
+        giverId: 'bob',
+        receiverId: 'alice',
+        inventoryItemId: 'item-b',
+        listingCid: 'cid-b',
+        wantCid: 'want-a',
+        valueMinor: '1000',
+        currency: 'CAD',
+        distanceBucket: 1,
+        wantCreatedAt: 1_699_900_000_000,
+      },
+      {
+        giverId: 'alice',
+        receiverId: 'bob',
+        inventoryItemId: 'item-a',
+        listingCid: 'cid-a',
+        wantCid: 'want-b',
+        valueMinor: '1000',
+        currency: 'CAD',
+        distanceBucket: 0,
+        wantCreatedAt: 1_699_900_000_000,
+      },
+    ],
+    options: { lmax: 5 },
+    clock: { kind: 'zero' },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.value.suggestions.length, 1);
+  // Canonical rotation puts smallest UTF-16 giver ("alice") first.
+  assert.equal(res.value.suggestions[0].legs[0].giverId, 'alice');
+  assert.equal(res.value.stats.truncated, 'none');
+  assert.equal(res.value.inputHash.length, 43);
+
+  const bad = sdk.discoverCycles({
+    now: 1000,
+    edges: [
+      {
+        giverId: 'a',
+        receiverId: 'b',
+        inventoryItemId: 'i',
+        listingCid: 'l',
+        wantCid: 'w',
+        valueMinor: 'not-a-number',
+        currency: 'CAD',
+        distanceBucket: 0,
+        wantCreatedAt: 0,
+      },
+    ],
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.code, 'MUTINY_INVALID_EDGE_MONEY');
+});
+
+test('matchLocalCandidates enforces Unicode 17.0 case-folding, code-point sort, 78-digit prices, and cancel', () => {
+  const makeCandidate = (ownerId, listingId, title, amount) => ({
+    ownerId,
+    listingId,
+    remoteRevision: 1,
+    cid: `sha256-${listingId}`,
+    envelopes: ['e'],
+    observedAt: '2026-11-25T00:00:00.000Z',
+    conflicted: false,
+    evidenceCids: [`sha256-${listingId}`],
+    projection: {
+      listingId,
+      ownerId,
+      revision: 1,
+      kind: 'sell',
+      title,
+      description: 'Valid ten-plus character listing description.',
+      categoryId: '019a0000-0000-7000-8000-000000000001',
+      condition: 'good',
+      tags: ['local'],
+      locale: 'en-CA',
+      regionCell: 'dpz83',
+      barterOptIn: true,
+      availability: 'available',
+      value: { amount, currency: 'CAD' },
+      expiresAt: '2027-01-01T00:00:00.000Z',
+    },
+  });
+
+  const bigLo = '100000000000000000000000000000000000000000000000000000000000000000000000000000';
+  const bigMid = '100000000000000000000000000000000000000000000000000000000000000000000000000001';
+  const bigHi = '100000000000000000000000000000000000000000000000000000000000000000000000000002';
+
+  const ownerBmp = 'did:key:\uE000bmp';
+  const ownerAstral = 'did:key:\u{10000}astral';
+  const res = sdk.matchLocalCandidates({
+    criteria: {
+      query: '\uA7CE', // Unicode 17.0 uppercase letter -> matches \uA7CF
+      price: { currency: 'CAD', min: bigLo, max: bigHi },
+    },
+    options: { ownerId: 'did:key:zSelf0001', now: 1_795_651_200_000 },
+    candidates: [
+      makeCandidate(ownerAstral, '019a0000-0000-7000-8000-000000000002', 'Item \uA7CF A', bigMid),
+      makeCandidate(ownerBmp, '019a0000-0000-7000-8000-000000000001', 'Item \uA7CF B', bigMid),
+    ],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.value.length, 2);
+  // Strict Unicode code-point order: U+E000 < U+10000 (opposite of UTF-16!).
+  assert.equal(res.value[0].ownerId, ownerBmp);
+  assert.equal(res.value[1].ownerId, ownerAstral);
+
+  // Cancellation returns PRECONDITION_FAILED.
+  const cancelled = sdk.matchLocalCandidates({
+    criteria: {},
+    candidates: [],
+    options: { ownerId: 'did:key:zSelf0001', now: 0 },
+    cancelled: true,
+  });
+  assert.equal(cancelled.ok, false);
+  assert.equal(cancelled.error.code, 'PRECONDITION_FAILED');
+});
+
+test('wrapper never throws on bad JS arguments or malformed JSON', () => {
+  const direct = createClassRuptedWasm(rawBindings);
+  assert.equal(direct.ed25519PublicKey('not-a-uint8array').ok, false);
+  assert.equal(direct.base64urlDecode('abc', -1).ok, false);
+  assert.equal(direct.verifyEnvelopeText(12345).ok, false);
+  assert.equal(direct.discoverCycles('{broken json').ok, false);
+  assert.equal(direct.matchLocalCandidates('{broken json').ok, false);
+  assert.equal(direct.signRequest('{broken json', new Uint8Array(32)).ok, false);
+});

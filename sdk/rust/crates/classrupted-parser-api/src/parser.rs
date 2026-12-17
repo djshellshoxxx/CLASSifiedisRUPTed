@@ -22,6 +22,7 @@ pub struct Capabilities {
 /// The input of one parse: bytes, optional media type, opaque configuration. The result must be a
 /// pure function of this and the limits (CRP-IP-003).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParseRequest<'a> {
     /// The external bytes to parse. Untrusted.
     pub bytes: &'a [u8],

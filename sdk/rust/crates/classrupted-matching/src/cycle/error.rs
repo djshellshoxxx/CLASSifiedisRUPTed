@@ -17,6 +17,7 @@ use core::fmt;
 
 /// JavaScript error class of the TypeScript engine's equivalent failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TsErrorKind {
     /// `TypeError` — invalid argument or malformed data.
     TypeError,

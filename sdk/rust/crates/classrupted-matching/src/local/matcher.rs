@@ -45,6 +45,7 @@ impl<F: Fn() -> bool> Cancellation for F {
 /// A minimal reference to a matching public listing. Never carries criteria, amounts, scores or
 /// reasons.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LocalMatchSuggestion {
     /// Owner (`did:key:`).
     pub owner_id: String,

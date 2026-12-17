@@ -150,6 +150,7 @@ fn is_clean_text(s: &str, min: usize, max: usize, text: &dyn TextNormalizer) -> 
 
 /// The listing kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Kind {
     /// `sell`
     Sell,
@@ -172,6 +173,7 @@ impl Kind {
 
 /// The item conditions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Condition {
     /// `new`
     New,

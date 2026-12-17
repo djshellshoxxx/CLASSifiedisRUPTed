@@ -37,14 +37,17 @@ pub(crate) fn validate_ext(
         return Err(invalid("ext", FieldErrorCode::InvalidType));
     };
     let options = CanonOptions {
-        max_bytes: Some(limits.max_ext_bytes),
+        max_bytes: Some(limits.max_ext_bytes.max(1)),
         max_depth: limits.max_depth,
         reject_floats: false,
     };
-    canonicalize_bytes(ext, &options).map_err(|err| match err {
+    let bytes = canonicalize_bytes(ext, &options).map_err(|err| match err {
         CodecError::CanonicalTooLarge => invalid("ext", FieldErrorCode::MaxBytesExceeded),
         _ => invalid("ext", FieldErrorCode::NotCanonicalizable),
     })?;
+    if bytes.len() > limits.max_ext_bytes {
+        return Err(invalid("ext", FieldErrorCode::MaxBytesExceeded));
+    }
     let Some(crit) = members.get("crit") else {
         return Ok(());
     };

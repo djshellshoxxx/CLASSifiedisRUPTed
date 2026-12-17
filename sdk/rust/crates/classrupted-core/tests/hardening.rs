@@ -702,6 +702,26 @@ mod strict_did_keys_tests {
             err.fields()[0].code,
             classrupted_types::FieldErrorCode::MaxBytesExceeded
         );
+
+        // Edge case: max_ext_bytes == 0 must still report MaxBytesExceeded, not NotCanonicalizable.
+        let mut zero_opts = SignOptions::new();
+        zero_opts.limits.max_ext_bytes = 0;
+        let mut small_ext = Object::new();
+        small_ext.insert("a".into(), Value::Number(1.0));
+        let err_zero = sign_envelope(
+            &draft(Value::Null).ext(small_ext),
+            &signer(),
+            None,
+            &zero_opts,
+        )
+        .unwrap_err();
+        assert_eq!(err_zero.code(), ErrorCode::ValidationFailed);
+        assert_eq!(err_zero.fields().len(), 1);
+        assert_eq!(err_zero.fields()[0].path, "ext");
+        assert_eq!(
+            err_zero.fields()[0].code,
+            classrupted_types::FieldErrorCode::MaxBytesExceeded
+        );
     }
 
     #[test]

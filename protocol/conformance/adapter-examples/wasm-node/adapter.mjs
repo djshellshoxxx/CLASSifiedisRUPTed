@@ -15,28 +15,25 @@ import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import { loadNodeWasm } from '../../../../sdk/rust/wasm/js/index.mjs';
 
-const pkgDir = process.env.WASM_PKG_DIR || resolve('/home/antigravity/cr-target-wasm/wasm-pkg');
+const rawPkgDir = process.env.WASM_PKG_DIR;
+if (!rawPkgDir) {
+  process.stderr.write(
+    'WASM_PKG_DIR must be set to the directory containing wasm-bindgen --target nodejs output.\n',
+  );
+  process.exit(2);
+}
+const pkgDir = resolve(rawPkgDir);
 const sdk = await loadNodeWasm(pkgDir);
 
 function fromHex(hex) {
-  if (typeof hex !== 'string' || hex.length % 2 !== 0) {
+  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) {
     throw new Error('invalid hex');
   }
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) {
-    const byte = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-    if (Number.isNaN(byte)) throw new Error('invalid hex digit');
-    out[i] = byte;
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
-}
-
-function toHex(bytes) {
-  let s = '';
-  for (let i = 0; i < bytes.length; i++) {
-    s += bytes[i].toString(16).padStart(2, '0');
-  }
-  return s;
 }
 
 function unsupported(id, op) {
@@ -44,7 +41,13 @@ function unsupported(id, op) {
 }
 
 function handleRequest(req) {
+  if (!req || typeof req !== 'object' || Array.isArray(req)) {
+    return { id: 0, ok: false, error: { code: 'ADAPTER_BAD_REQUEST', message: 'request must be a JSON object' } };
+  }
   const { id, op, profile, input } = req;
+  if (typeof op !== 'string') {
+    return { id: id ?? 0, ok: false, error: { code: 'ADAPTER_BAD_REQUEST', message: 'missing op string' } };
+  }
   try {
     switch (op) {
       case 'meta.hello': {
@@ -64,7 +67,7 @@ function handleRequest(req) {
       case 'json.parse_strict': {
         const raw = fromHex(input.input_hex);
         const opts = {};
-        if (input.options && typeof input.options === 'object') {
+        if (input.options && typeof input.options === 'object' && !Array.isArray(input.options)) {
           if (input.options.maxBytes !== undefined) opts.maxBytes = input.options.maxBytes;
           if (input.options.maxDepth !== undefined) opts.maxDepth = input.options.maxDepth;
           if (input.options.maxRawBytes !== undefined) opts.maxRawBytes = input.options.maxRawBytes;
@@ -181,7 +184,7 @@ function handleRequest(req) {
           wantCreatedAt: e.wantCreatedAt,
         }));
         const options = {};
-        if (input.options && typeof input.options === 'object') {
+        if (input.options && typeof input.options === 'object' && !Array.isArray(input.options)) {
           if (input.options.localPrincipal != null) options.localPrincipal = input.options.localPrincipal;
           if (input.options.lmax != null) options.lmax = input.options.lmax;
           if (input.options.expansionBudget != null) options.expansionBudget = input.options.expansionBudget;
@@ -208,9 +211,12 @@ function handleRequest(req) {
       }
 
       case 'local.match': {
-        const cancelled = Boolean(input.cancelled) || Boolean(input.options && input.options.signal === 'aborted');
-        const cleanOptions = input.options && typeof input.options === 'object' ? { ...input.options } : input.options;
-        if (cleanOptions && typeof cleanOptions === 'object') {
+        const optionsIsObj = Boolean(
+          input.options && typeof input.options === 'object' && !Array.isArray(input.options),
+        );
+        const cancelled = Boolean(input.cancelled) || Boolean(optionsIsObj && input.options.signal === 'aborted');
+        const cleanOptions = optionsIsObj ? { ...input.options } : input.options;
+        if (optionsIsObj) {
           delete cleanOptions.signal;
         }
         const res = sdk.matchLocalCandidates({

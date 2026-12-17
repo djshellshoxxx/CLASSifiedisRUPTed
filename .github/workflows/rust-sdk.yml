@@ -81,6 +81,9 @@ jobs:
             cargo build --locked --jobs 4 --target "$target" -p classrupted-sdk --no-default-features --features ed25519,matching,parser-api,nfc
           done
           (cd wasm && cargo build --locked --jobs 4 --target wasm32-unknown-unknown --release)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.x
       - name: Vector manifest, app-fixture drift, and IP boundary
         run: |
           bash protocol/tools/check-vector-drift.sh

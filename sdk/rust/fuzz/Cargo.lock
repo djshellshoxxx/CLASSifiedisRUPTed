@@ -49,6 +49,7 @@ dependencies = [
  "classrupted-codec",
  "classrupted-crypto",
  "classrupted-types",
+ "subtle",
 ]
 
 [[package]]

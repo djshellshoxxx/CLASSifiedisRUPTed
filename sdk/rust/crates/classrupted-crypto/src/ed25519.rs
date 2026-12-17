@@ -33,7 +33,8 @@ fn fail(reason: VerifyFailure) -> CryptoError {
     CryptoError::VerificationFailed(reason)
 }
 
-/// `S < L` for little-endian `s` (constant-structure scan from the most significant byte).
+/// `S < L` for little-endian public signature scalar `s` (early exit is on public wire bytes,
+/// never secret key material).
 fn scalar_is_reduced(s: &[u8; 32]) -> bool {
     for (a, b) in s.iter().rev().zip(L_LE.iter().rev()) {
         if a != b {

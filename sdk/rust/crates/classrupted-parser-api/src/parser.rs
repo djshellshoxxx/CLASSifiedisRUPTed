@@ -313,8 +313,8 @@ fn scan_json_bounds(bytes: &[u8], max_depth: usize, max_nodes: usize) -> Result<
 /// Order of checks: parser identity (`id()` and `version()` are each read **once**, and the validated
 /// copies are what [`Provenance`] publishes, so a stateful parser cannot present one identity to the
 /// validation and another to the provenance); media type; input length (`min(limits, capabilities)`);
-/// input digest (computed **before** the parser runs); the parser; output kind label, UTF-8 and size
-/// (`limits.max_output_bytes`); output nesting depth and node count
+/// input digest (computed **before** the parser runs); the parser; output kind label, size
+/// (`limits.max_output_bytes`), and UTF-8; output nesting depth and node count
 /// ([`UntrustedDocument::check_json_bounds`], `limits.max_depth` / `limits.max_nodes`); finally the
 /// time budget once more, so a parser that overran its budget without charging it still yields
 /// [`ParseError::TimeBudgetExceeded`] and no result.

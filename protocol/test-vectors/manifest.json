@@ -173,6 +173,7 @@
         "CRP-DID-003",
         "CRP-DID-004",
         "CRP-DID-005",
+        "CRP-DID-006",
         "CRP-SIG-003"
       ],
       "generator": [
@@ -199,7 +200,8 @@
         "CRP-DID-002",
         "CRP-DID-003",
         "CRP-DID-004",
-        "CRP-DID-005"
+        "CRP-DID-005",
+        "CRP-DID-006"
       ],
       "generator": [
         "protocol/test-vectors/crypto/gen/gen-did-key.mjs"

@@ -10,7 +10,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '../../../..');
 const pkgDir =
   process.env.WASM_PKG_DIR ||
-  resolve('/home/antigravity/cr-target-w3/wasm-pkg');
+  (process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR, 'wasm-pkg') : '');
+if (!pkgDir) {
+  throw new Error('Set WASM_PKG_DIR (or CARGO_TARGET_DIR) to the wasm-bindgen --target nodejs output directory');
+}
 
 const require = createRequire(import.meta.url);
 const rawBindings = require(resolve(pkgDir, 'classrupted_wasm.js'));

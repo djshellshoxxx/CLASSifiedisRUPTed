@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { ed25519GetPublicKey } from '@classrup/security';
 import { createIdentity, unlockIdentity, didFromPublicKey, publicKeyFromDid, encodeBase64url, decodeBase64url, IdentityCryptoError, type IdentityCryptoStage } from './identity.ts';
 
 const passphrase = 'example correct long passphrase';
@@ -160,5 +161,40 @@ describe('local identity key protection', () => {
     await expect(unlockIdentity(protectedIdentity, 'different long passphrase')).rejects.toThrow();
     await expect(unlockIdentity({ ...protectedIdentity, principal: didFromPublicKey(new Uint8Array(32).fill(4)) }, 'example correct long passphrase')).rejects.toThrow('mismatch');
     await expect(unlockIdentity({ ...protectedIdentity, secret: { ...protectedIdentity.secret, kdf: 'scrypt-2-1-1' } }, 'example correct long passphrase')).rejects.toThrow('Unsupported');
+  });
+});
+
+// P1: the unlock self-check ("sealed private key matches the principal did:key") used raw crypto.subtle.importKey/verify.
+// That outcome is engine dependent (small-order/non-canonical/mixed-order keys; verdicts differ per Node major, pinned only in
+// packages/federation/src/envelope.test.ts ENGINE-CANARY) and wrongly fails closed on engines without raw Ed25519 import.
+// The strict noble verifier from @classrup/security is the policy.
+describe('unlockIdentity key self-check is strict Ed25519, independent of the WebCrypto engine', () => {
+  let protectedIdentity: Awaited<ReturnType<typeof createIdentity>>['protectedIdentity'];
+  beforeAll(async () => { protectedIdentity = (await createIdentity(passphrase)).protectedIdentity; });
+  const otherValidKey = ed25519GetPublicKey(Uint8Array.from({ length: 32 }, (_, i) => i));
+  const identityPoint = Uint8Array.from({ length: 32 }, (_, i) => (i === 0 ? 1 : 0));
+
+  it.each([
+    ['a different valid key', otherValidKey],
+    ['the small-order identity point', identityPoint],
+  ] as const)('engine verify forced true: principal %s is still an Identity key mismatch', async (_name, key) => {
+    const spy = vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
+    try {
+      await expect(unlockIdentity({ ...protectedIdentity, principal: didFromPublicKey(key) }, passphrase)).rejects.toThrowError(new Error('Identity key mismatch'));
+    } finally { spy.mockRestore(); }
+  });
+
+  it('honest unlock still works on an engine without raw Ed25519 import or verify', async () => {
+    const nativeImport = crypto.subtle.importKey.bind(crypto.subtle) as (...a: unknown[]) => Promise<CryptoKey>;
+    const imported = vi.spyOn(crypto.subtle, 'importKey').mockImplementation(((format: unknown, ...rest: unknown[]) => {
+      if (format === 'raw') return Promise.reject(new DOMException(diagnostic, 'NotSupportedError'));
+      return nativeImport(format, ...rest);
+    }) as typeof crypto.subtle.importKey);
+    const verified = vi.spyOn(crypto.subtle, 'verify').mockRejectedValue(new DOMException(diagnostic, 'NotSupportedError'));
+    try {
+      const identity = await unlockIdentity(protectedIdentity, passphrase);
+      expect(identity.principal).toBe(protectedIdentity.principal);
+      identity.lock();
+    } finally { verified.mockRestore(); imported.mockRestore(); }
   });
 });

@@ -1,0 +1,41 @@
+# Standalone WebAssembly binding crate for the ClassRupted Rust SDK.
+# The empty [workspace] table keeps it OUT of the sdk/rust workspace so wasm-bindgen
+# never enters native/no_std builds of the protocol crates.
+[package]
+name = "classrupted-wasm"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+description = "Portable WebAssembly (wasm-bindgen) bindings for classrupted-sdk. Zero struct handles; JSON Result envelopes."
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+classrupted-sdk = { path = "../crates/classrupted-sdk", default-features = false, features = ["ed25519", "matching", "parser-api", "nfc"] }
+# Pinned to match the wasm-bindgen CLI toolchain version (0.2.130).
+wasm-bindgen = "=0.2.130"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[lints.rust]
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+todo = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"

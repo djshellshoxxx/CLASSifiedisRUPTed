@@ -59,6 +59,7 @@ const STATIC_REFS = {
   rfc8032: ['CRP-SIG-001..007'],
   'ed25519-strict': ['CRP-SIG-001..007'],
   'did-key': ['CRP-DID-*'],
+  'did-key-strict': ['CRP-DID-*', 'CRP-SIG-003'],
   'ts-constants': ['CRP-LIM-*', 'CRP-SIG-064'],
   'created-at-differential': ['CRP-ENV-005'],
   'envelope-golden': ['CRP-ENV-001..016'],
@@ -233,6 +234,7 @@ function build() {
       path: rel,
       suite,
       kind,
+      synthetic: true,
       sha256: sha256(bytes),
       bytes: bytes.length,
       caseCount,
@@ -272,6 +274,7 @@ function render(vectors) {
       suite: 'suite id, the `suite` member of the file or the pinned id of an RFC/golden file',
       kind:
         'oracle-derived: recorded from the TypeScript oracle by a generator; rfc: published reference values; app-fixture-mirror: byte copy of a fixture owned by the TypeScript application tests',
+      synthetic: 'true: all keys and fixtures are synthetic or public RFC test vectors (CRP-IP-009)',
       sha256: 'lower-case hex SHA-256 of the file bytes',
       bytes: 'file size in bytes',
       caseCount: 'number of cases by caseCountBasis',

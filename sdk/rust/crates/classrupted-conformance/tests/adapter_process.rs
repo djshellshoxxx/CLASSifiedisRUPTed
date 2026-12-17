@@ -340,8 +340,8 @@ fn python_reference_adapter_conforms_for_the_matching_suites() {
     assert_eq!(
         totals,
         vec![
-            ("mutiny-cycle-discovery".to_owned(), 804, 804),
-            ("blindmatch-local-matcher".to_owned(), 577, 577)
+            ("mutiny-cycle-discovery".to_owned(), 806, 806),
+            ("blindmatch-local-matcher".to_owned(), 579, 579)
         ]
     );
 }
@@ -361,4 +361,77 @@ fn python_reference_adapter_reports_the_other_suites_as_unsupported() {
     let r = &summary.reports[0];
     assert!(!r.ok());
     assert_eq!((r.failed, r.passed, r.unsupported), (0, 0, r.total));
+}
+
+// ---- the TypeScript reference adapter, end to end ---------------------------------------------
+
+fn node_ts_capable(root: &Path) -> bool {
+    if !root.join("node_modules").is_dir() {
+        return false;
+    }
+    let Some(out) = Command::new("node")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+    else {
+        return false;
+    };
+    let ver = String::from_utf8_lossy(&out.stdout);
+    let mut parts = ver.trim().trim_start_matches('v').split('.');
+    let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    major > 22 || (major == 22 && minor >= 18)
+}
+
+fn ts_adapter(root: &Path) -> Vec<String> {
+    let script = root.join("protocol/conformance/adapter-examples/ts-reference/adapter.mjs");
+    argv(&["env", "TZ=UTC", "node", script.to_str().unwrap()])
+}
+
+#[test]
+fn ts_reference_adapter_conforms_across_compat_classes() {
+    let root = repo_root();
+    if !node_ts_capable(&root) {
+        eprintln!("SKIPPED: node >= 22.18 or workspace node_modules not available");
+        return;
+    }
+    let mut a = ProcessAdapter::new(ts_adapter(&root), Duration::from_secs(60)).unwrap();
+    let sel = Selection {
+        suites: Vec::new(), // all 15 non-advisory suites (CC-1..CC-5, CC-6a, CC-6b)
+        profile: Some(classrupted_conformance::Profile::Compat),
+    };
+    let summary = run(&context(), &mut a, &sel, "adapter").unwrap();
+    assert!(summary.ok(), "{}", summary.to_text());
+    assert_eq!(
+        summary.implementation.as_deref(),
+        Some("ts-reference 0.1.0")
+    );
+    assert_eq!(summary.reports.len(), 15);
+    for r in &summary.reports {
+        assert!(r.ok(), "{}: {}", r.suite, summary.to_text());
+        assert_eq!((r.failed, r.unsupported), (0, 0), "{}", r.suite);
+    }
+    a.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn ts_reference_adapter_surfaces_genuine_portable_profile_divergences() {
+    let root = repo_root();
+    if !node_ts_capable(&root) {
+        eprintln!("SKIPPED: node >= 22.18 or workspace node_modules not available");
+        return;
+    }
+    let mut a = ProcessAdapter::new(ts_adapter(&root), Duration::from_secs(60)).unwrap();
+    let sel = Selection {
+        suites: vec!["created-at-differential".into()],
+        profile: Some(classrupted_conformance::Profile::Portable),
+    };
+    let summary = run(&context(), &mut a, &sel, "adapter").unwrap();
+    let r = &summary.reports[0];
+    // TS uses V8 `Date.parse` (KD-07) and has no portable-profile flag; it must fail the 305
+    // non-RFC3339 dates accepted by V8 rather than faking portable compliance in the adapter.
+    assert!(!r.ok());
+    assert_eq!(r.failed, 305, "{}", summary.to_text());
+    a.shutdown(Duration::from_secs(2));
 }

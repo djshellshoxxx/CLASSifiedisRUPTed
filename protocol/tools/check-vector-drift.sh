@@ -84,6 +84,7 @@ if ((regen)); then
       # crypto generators only write to stdout: compare with the committed file
       gen-codec-differential.mjs) target=crypto/codec-differential.json ;;
       gen-did-key.mjs) target=crypto/did-key.json ;;
+      gen-did-key-strict.mjs) target=crypto/did-key-strict.json ;;
       gen-ed25519-strict.mjs) target=crypto/ed25519-strict.json ;;
       gen-ts-constants.mjs) target=crypto/ts-constants.json ;;
       *)

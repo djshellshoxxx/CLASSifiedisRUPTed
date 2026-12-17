@@ -49,8 +49,8 @@ const FLOORS: &[(&str, usize)] = &[
     ("envelope-sign-differential", 364),
     ("rfc9421", 8),
     ("rfc9421-differential", 2086),
-    ("mutiny-cycle-discovery", 804),
-    ("blindmatch-local-matcher", 577),
+    ("mutiny-cycle-discovery", 806),
+    ("blindmatch-local-matcher", 579),
     ("envelope-reasons", 56),
 ];
 
@@ -137,7 +137,7 @@ fn every_class_names_existing_suites_and_every_suite_belongs_to_a_class() {
 fn manifest_verifies_every_vector_file() {
     let store = VectorStore::open(&vectors_dir(), true).unwrap();
     let n = store.verify_all().expect("every file matches the manifest");
-    assert_eq!(n, 15);
+    assert_eq!(n, 16);
     let manifest = store.manifest().unwrap();
     // every suite's files are in the manifest
     for def in SUITES {
@@ -149,6 +149,79 @@ fn manifest_verifies_every_vector_file() {
             );
         }
     }
+}
+
+#[test]
+fn did_key_strict_vectors_cross_check_legacy_decode_and_strict_verifier() {
+    use classrupted_crypto::ed25519;
+    use classrupted_crypto::{public_key_from_did, CryptoError, VerifyFailure};
+
+    let store = VectorStore::open(&vectors_dir(), true).unwrap();
+    let doc = store.load("crypto/did-key-strict.json").unwrap();
+    assert_eq!(doc["synthetic"], true);
+    let cases = doc["cases"].as_array().unwrap();
+    assert!(cases.len() >= 59, "unexpectedly few cases: {}", cases.len());
+
+    // Valid canonical reduced signature shape (R = base point B, S = 1) so verify_strict always
+    // reaches and reports the public-key validation step (A) before R or equation checks.
+    let valid_r =
+        ed25519::public_key_from_seed(&classrupted_crypto::SecretSeed::from_bytes([0u8; 32]));
+    let mut sig = [0u8; 64];
+    sig[..32].copy_from_slice(valid_r.as_bytes());
+    sig[32] = 1;
+
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for c in cases {
+        let id = c["id"].as_str().unwrap();
+        let cat = c["category"].as_str().unwrap();
+        let did = c["did"].as_str().unwrap();
+        let pk_hex = c["pk_hex"].as_str().unwrap();
+        *counts.entry(cat).or_default() += 1;
+
+        // Legacy decode (CRP-DID-002/003) accepts every vector and round-trips identically.
+        let decoded =
+            public_key_from_did(did).unwrap_or_else(|e| panic!("{id}: legacy decode failed: {e}"));
+        let got_hex: String = decoded
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(got_hex, pk_hex, "{id}: legacy pk mismatch");
+
+        // Strict public-key validation inside verify_strict classifies every case identically.
+        let res = ed25519::verify_strict(&sig, b"msg", decoded.as_bytes());
+        match c["expect_strict"].as_str().unwrap() {
+            "accept" => {
+                assert_eq!(
+                    res,
+                    Err(CryptoError::VerificationFailed(
+                        VerifyFailure::EquationMismatch
+                    )),
+                    "{id}: valid prime-order key should pass public-key validation"
+                );
+            }
+            "reject" => {
+                assert_eq!(c["strict_error_code"], "FEDERATION_DID_UNSUPPORTED", "{id}");
+                let want_reason = match c["strict_reason"].as_str().unwrap() {
+                    "small_order" => VerifyFailure::PublicKeySmallOrder,
+                    "non_canonical" => VerifyFailure::PublicKeyNonCanonical,
+                    "not_on_curve" => VerifyFailure::PublicKeyNotOnCurve,
+                    "not_torsion_free" => VerifyFailure::PublicKeyNotTorsionFree,
+                    other => panic!("{id}: unknown strict_reason {other}"),
+                };
+                assert_eq!(
+                    res,
+                    Err(CryptoError::VerificationFailed(want_reason)),
+                    "{id}: strict key classification mismatch"
+                );
+            }
+            other => panic!("{id}: unexpected expect_strict {other}"),
+        }
+    }
+    assert_eq!(counts.get("small_order").copied(), Some(8));
+    assert!(counts.get("non_canonical").copied().unwrap_or(0) >= 8);
+    assert!(counts.get("not_torsion_free").copied().unwrap_or(0) >= 7);
+    assert!(counts.get("valid").copied().unwrap_or(0) >= 8);
 }
 
 #[test]

@@ -28,10 +28,12 @@ pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
         return None;
     }
     bytes
-        .chunks_exact(2)
-        .map(|pair| {
-            let hi = nibble(*pair.first()?)?;
-            let lo = nibble(*pair.get(1)?)?;
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[h, l]| {
+            let hi = nibble(h)?;
+            let lo = nibble(l)?;
             Some((hi << 4) | lo)
         })
         .collect()

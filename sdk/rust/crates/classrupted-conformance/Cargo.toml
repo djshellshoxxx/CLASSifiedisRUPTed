@@ -23,6 +23,8 @@ classrupted-codec.workspace = true
 classrupted-crypto = { workspace = true, features = ["ed25519"] }
 classrupted-core = { workspace = true, features = ["ed25519"] }
 classrupted-matching = { workspace = true, features = ["nfc"] }
-classrupted-parser-api.workspace = true
 # `float_roundtrip`: vector numbers must reach the SDK bit-exactly.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[dev-dependencies]
+classrupted-parser-api.workspace = true

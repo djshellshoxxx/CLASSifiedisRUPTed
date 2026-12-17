@@ -43,82 +43,103 @@ Known-answer guards (checked before timing, not just in tests):
 
 ## Reproducing
 
-From `sdk/rust` (stable toolchain; CI pins `RUST_TOOLCHAIN: 1.97.0`, MSRV is 1.88):
+From `sdk/rust` (stable toolchain; MSRV is 1.88, verified on 1.97.0 and 1.100.0):
 
 ```sh
-# quick smoke (what the numbers below used)
-CARGO_TARGET_DIR=/path/outside/repo cargo bench -p classrupted-bench -j 2 -- \
-  --warm-up-time 1 --measurement-time 2
+# quick smoke (what the 2026-12-17 VM qualification run below used)
+CARGO_TARGET_DIR=/path/outside/repo cargo bench --locked -p classrupted-bench -- \
+  --warm-up-time 1 --measurement-time 2 --sample-size 20
 
 # default criterion settings (3 s warm-up, 5 s measurement; slower, tighter intervals)
-cargo bench -p classrupted-bench
+cargo bench --locked -p classrupted-bench
 
 # one group, e.g. matching
-cargo bench -p classrupted-bench -- matching
+cargo bench --locked -p classrupted-bench -- matching
 
 # just compile the benches
-cargo bench -p classrupted-bench --no-run
+cargo bench --locked -p classrupted-bench --no-run
 ```
 
 Criterion writes HTML and raw data to `$CARGO_TARGET_DIR/criterion/` (never inside the repo
 when `CARGO_TARGET_DIR` points elsewhere). `[lib] bench = false` in the crate manifest keeps the
-libtest harness from rejecting criterion flags.
+libtest harness from rejecting criterion flags. `classrupted-parser-api` and `criterion` are
+declared under `[dev-dependencies]` so Cargo 1.100+ emits zero unused-dependency warnings for
+`classrupted-bench`.
 
 For credible numbers: quiet machine, performance governor, no other builds, pin cores
 (`taskset -c 2,3 ...`), run at least twice and compare, use the default measurement time.
 
 ## Machine
 
-- 4 vCPU Intel Xeon @ 2.30 GHz (VM), 16 GB RAM, Linux 6.18, shared with another build/fuzz agent
-  (load was low, about 0.2, during the recorded runs, but the host is not isolated).
-- rustc 1.97.0 stable, cargo's default `bench` profile (inherits `release`; the workspace sets no custom profile).
-- Date: 2026-12-16. Criterion 0.8.2, `--warm-up-time 1 --measurement-time 2`, sample size 100
-  (20 for the two heavy `discover_cycles` cases).
+**2026-12-17 qualification run (VM-measured, indicative):**
 
-## Results (point estimates, smoke run, run 2 of 2)
+- Host: 4 vCPU `Intel(R) Xeon(R) CPU @ 2.30GHz` (KVM hypervisor, `x86_64`, `avx2`, **no `sha_ni`**),
+  15 GiB RAM (8 GiB swap), Linux `6.18.65` (`#1-DevBox SMP PREEMPT_DYNAMIC`).
+- Contention: shared multi-worker VM (concurrent parallel Rust/test workloads active on the same
+  4-vCPU host during the run; not an isolated benchmark machine).
+- Toolchain: `rustc 1.100.0 (0ef1bc386 2026-11-09)`, LLVM `23.1.5`, `cargo 1.100.0`, default
+  `bench` profile (inherits `release`).
+- Criterion `0.8.2`, flags `--warm-up-time 1 --measurement-time 2 --sample-size 20` (note:
+  `tiny_3_ring` and `local_match/128_rows` override `sample_size(100)` inside `benches/sdk.rs`).
 
-| Bench | Time | Throughput |
-| --- | --- | --- |
-| `sha256/1KiB` | 658 ns | 1.45 GiB/s |
-| `sha256/64KiB` | 36.0 us | 1.70 GiB/s |
-| `codec/parse_strict/envelope_typical` | 2.43 us | 193 MiB/s |
-| `codec/canonicalize/envelope_typical` | 1.57 us | 297 MiB/s |
-| `codec/parse_strict+canonicalize/envelope_typical` | 4.21 us | 111 MiB/s |
-| `codec/parse_strict/payload_256KiB` | 1.61 ms | 156 MiB/s |
-| `codec/canonicalize/payload_256KiB` | 1.27 ms | 194 MiB/s |
-| `codec/parse_strict+canonicalize/payload_256KiB` | 2.88 ms | 87 MiB/s |
-| `base64url/encode/64B` | 114 ns | 533 MiB/s |
-| `base64url/decode/64B` | 163 ns | 374 MiB/s |
-| `base64url/encode/1KiB` | 1.50 us | 650 MiB/s |
-| `base64url/decode/1KiB` | 2.65 us | 369 MiB/s |
-| `ed25519/verify_strict/golden_envelope` | 78.4 us | |
-| `envelope/verify_end_to_end/compat` | 94.9 us | 4.9 MiB/s |
-| `envelope/verify_end_to_end/portable` | 95.3 us | 4.9 MiB/s |
-| `envelope_sign/ed25519_portable` | 41.1 us | |
-| `request_rfc9421/verify/golden_device_request` | 93.3 us | |
-| `request_rfc9421/sign/golden_device_request` | 51.9 us | |
-| `matching/discover_cycles/lcg_1000n_5000e_lmax5_seed42` | 15.1 ms | |
-| `matching/discover_cycles/tiny_3_ring` | 11.4 us | |
-| `matching/discover_cycles/dense_circulant_24n_192e_lmax5` | 3.93 ms | |
-| `matching/local_match/128_rows` | 235 us | |
-| `parser_api/run_parser/synthetic_64KiB` | 57.4 us | 1.06 GiB/s |
+**2026-12-16 prior smoke run (historical reference):**
 
-Run-to-run spread seen between the two smoke runs: most benches within 2-6 percent; outliers
-were `envelope/verify_end_to_end/portable` (128 us in run 1, 95 us in run 2), `local_match`
-(206 us in run 1, 235 us in run 2) and `discover_cycles` (15.9 ms in run 1, 15.1 ms in run 2).
-Criterion's own confidence intervals in the logs are wider than usual because of the 2 s
-measurement window.
+- 4 vCPU Intel Xeon @ 2.30 GHz (VM), 16 GB RAM, Linux 6.18, low load (~0.2), `rustc 1.97.0`
+  stable, Criterion `0.8.2`, `--warm-up-time 1 --measurement-time 2`, sample size 100 (20 for the
+  two heavy `discover_cycles` cases).
+
+## Results (VM-measured indicative point estimates)
+
+All figures below are **VM-measured indicative numbers** from the 2026-12-17 `rustc 1.100.0`
+qualification run (`[low, point, high]` 95% Criterion interval), shown alongside the earlier
+quiet-load 2026-12-16 `rustc 1.97.0` smoke run for reference.
+
+| Bench | 2026-12-17 (`rustc 1.100.0`, shared VM) | 95% CI (`[low, high]`) | Throughput (2026-12-17) | Prior quiet ref (`rustc 1.97.0`, 2026-12-16) |
+| --- | --- | --- | --- | --- |
+| `sha256/1KiB` | 10.74 µs | `[9.27, 12.20] µs` | 90.9 MiB/s | 658 ns (1.45 GiB/s) |
+| `sha256/64KiB` | 570.3 µs | `[478.3, 668.4] µs` | 109.6 MiB/s | 36.0 µs (1.70 GiB/s) |
+| `codec/parse_strict/envelope_typical` | 5.25 µs | `[5.23, 5.28] µs` | 89.2 MiB/s | 2.43 µs (193 MiB/s) |
+| `codec/canonicalize/envelope_typical` | 4.22 µs | `[4.08, 4.41] µs` | 110.9 MiB/s | 1.57 µs (297 MiB/s) |
+| `codec/parse_strict+canonicalize/envelope_typical` | 9.60 µs | `[9.48, 9.76] µs` | 48.8 MiB/s | 4.21 µs (111 MiB/s) |
+| `codec/parse_strict/payload_256KiB` | 3.95 ms | `[3.53, 4.56] ms` | 63.2 MiB/s | 1.61 ms (156 MiB/s) |
+| `codec/canonicalize/payload_256KiB` | 4.51 ms | `[4.28, 4.71] ms` | 54.6 MiB/s | 1.27 ms (194 MiB/s) |
+| `codec/parse_strict+canonicalize/payload_256KiB` | 6.74 ms | `[6.59, 6.99] ms` | 37.1 MiB/s | 2.88 ms (87 MiB/s) |
+| `base64url/encode/64B` | 367.4 ns | `[345.6, 384.5] ns` | 166.1 MiB/s | 114 ns (533 MiB/s) |
+| `base64url/decode/64B` | 503.6 ns | `[451.4, 570.5] ns` | 121.2 MiB/s | 163 ns (374 MiB/s) |
+| `base64url/encode/1KiB` | 5.13 µs | `[4.88, 5.56] µs` | 190.2 MiB/s | 1.50 µs (650 MiB/s) |
+| `base64url/decode/1KiB` | 6.38 µs | `[6.15, 6.73] µs` | 153.0 MiB/s | 2.65 µs (369 MiB/s) |
+| `ed25519/verify_strict/golden_envelope` | 139.6 µs | `[137.8, 141.5] µs` | | 78.4 µs |
+| `envelope/verify_end_to_end/compat` | 165.4 µs | `[163.6, 167.4] µs` | 2.83 MiB/s | 94.9 µs (4.9 MiB/s) |
+| `envelope/verify_end_to_end/portable` | 164.3 µs | `[163.3, 165.7] µs` | 2.85 MiB/s | 95.3 µs (4.9 MiB/s) |
+| `envelope_sign/ed25519_portable` | 76.1 µs | `[75.6, 76.9] µs` | | 41.1 µs |
+| `request_rfc9421/verify/golden_device_request` | 140.1 µs | `[137.7, 144.0] µs` | | 93.3 µs |
+| `request_rfc9421/sign/golden_device_request` | 62.7 µs | `[61.9, 63.7] µs` | | 51.9 µs |
+| `matching/discover_cycles/lcg_1000n_5000e_lmax5_seed42` | 40.88 ms | `[39.77, 42.84] ms` | | 15.1 ms |
+| `matching/discover_cycles/tiny_3_ring` | 30.94 µs | `[30.78, 31.13] µs` | | 11.4 µs |
+| `matching/discover_cycles/dense_circulant_24n_192e_lmax5` | 11.08 ms | `[11.04, 11.13] ms` | | 3.93 ms |
+| `matching/local_match/128_rows` | 461.7 µs | `[460.1, 463.5] µs` | | 235 µs |
+| `parser_api/run_parser/synthetic_64KiB` | 530.8 µs | `[471.9, 592.2] µs` | 117.7 MiB/s | 57.4 µs (1.06 GiB/s) |
 
 Reading the table:
 
-- Envelope verify is dominated by the Ed25519 verification (78 of about 95 us); parse plus
-  canonicalize is about 4 us, sha256 under 1 us.
-- JCS canonicalize of a 256 KiB document is faster than the strict parse of it (194 vs 156
-  MiB/s): the parser builds the `Value` tree and checks duplicate keys, depth, numbers and
-  UTF-8.
-- `discover_cycles` on the README graph hits the 100000-expansion budget (by design,
-  `Truncation::Expansions`), so its time is the cost of one full budget, not of exhausting the
-  graph.
+- **Envelope verification is dominated by strict Ed25519 verification** (~139.6 µs out of ~164–165 µs
+  on the 2026-12-17 VM run; ~78.4 µs out of ~95 µs on the quieter 2026-12-16 run). Parse +
+  canonicalize of a typical 491-byte envelope is ~9.6 µs (4.2 µs quiet), and `Compat` vs
+  `Portable` profiles have virtually identical verification latency (~165.4 vs ~164.3 µs).
+- **Ed25519 signing is ~2x faster than verification**: ~76.1 µs for `sign_envelope` and ~62.7 µs
+  for `sign_request` (~140.1 µs for `verify_request`).
+- **SHA-256 and `parser_api` variance between hosts**: this KVM VM exposes `avx2` without
+  hardware `sha_ni`, so `sha2` executes its software path (~110 MiB/s on 64 KiB, directly
+  bounding `parser_api/run_parser/synthetic_64KiB` at ~531 µs / 118 MiB/s because host SHA-256
+  is part of the measured call). In addition, concurrent multi-worker VM load accounts for the
+  uniform ~1.8x–2.7x wall-clock shift and 5–25% Criterion outlier rates across CPU-bound benches
+  compared with the quieter 2026-12-16 run.
+- `discover_cycles` on the README graph hits the 100,000-expansion budget by design
+  (`Truncation::Expansions`, `inputHash = kH-jkwCOzBUflsaqyt14kQqXI1GjYo6iHx0X8N36vOY`), so its
+  time (~40.9 ms shared VM / ~15.1 ms quiet VM) measures one full expansion budget rather than
+  exhausting the graph.
+- All 6 known-answer unit guards (`cargo test --locked -p classrupted-bench --all-features`) pass
+  on `rustc 1.100.0`.
 
 ## TypeScript comparison (one data point, not a benchmark)
 

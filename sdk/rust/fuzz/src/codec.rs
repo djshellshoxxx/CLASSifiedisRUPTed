@@ -47,11 +47,23 @@ pub fn codec_parse(data: &[u8]) {
 
     if let Ok(text) = core::str::from_utf8(input) {
         if !input.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            assert_eq!(
-                parse_strict(text, &opts),
-                parsed,
-                "str and bytes entry points disagree"
-            );
+            let raw_limit = opts.max_raw_bytes.unwrap_or_else(|| match opts.max_bytes {
+                Some(m) => m.saturating_mul(2).max(m.saturating_add(4096)),
+                None => classrupted_types::limits::DEFAULT_MAX_RAW_JSON_BYTES,
+            });
+            if input.len() <= raw_limit {
+                assert_eq!(
+                    parse_strict(text, &opts),
+                    parsed,
+                    "str and bytes entry points disagree within raw_limit"
+                );
+            } else {
+                assert_eq!(
+                    parsed,
+                    Err(classrupted_codec::CodecError::RawInputTooLarge),
+                    "bytes entry point did not enforce byte raw_limit (KD-04)"
+                );
+            }
         }
     }
 

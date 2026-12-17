@@ -136,3 +136,468 @@ fn oversized_signature_input_signs_but_does_not_verify() {
     );
     let _ = RequestReason::BadSignature;
 }
+
+/// Strict Ed25519 regression invariants (CRP-SIG-003..005):
+/// - S + L malleability rejected;
+/// - all 8 canonical small-order points rejected as A and as R;
+/// - non-canonical point encodings rejected;
+/// - mixed-order (torsion) public key A = aB + T where cofactorless equation holds rejected
+///   with `PublicKeyNotTorsionFree`.
+#[test]
+fn ed25519_malleability_small_order_and_torsion_rejected() {
+    use classrupted_crypto::ed25519::{public_key_from_seed, sign, verify_strict};
+    use classrupted_crypto::{CryptoError, SecretSeed, VerifyFailure};
+
+    const L_LE: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10,
+    ];
+    // CRP-SIG-005: the 8 canonical small-order encodings.
+    const SMALL_ORDER: [[u8; 32]; 8] = [
+        [
+            0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0,
+        ],
+        [
+            0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x7f,
+        ],
+        [
+            0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0,
+        ],
+        [
+            0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0x80,
+        ],
+        [
+            0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10,
+            0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77,
+            0x92, 0xac, 0x03, 0x7a,
+        ],
+        [
+            0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10,
+            0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77,
+            0x92, 0xac, 0x03, 0xfa,
+        ],
+        [
+            0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef,
+            0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88,
+            0x6d, 0x53, 0xfc, 0x05,
+        ],
+        [
+            0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef,
+            0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88,
+            0x6d, 0x53, 0xfc, 0x85,
+        ],
+    ];
+
+    let seed = SecretSeed::from_bytes([7; 32]);
+    let pk = public_key_from_seed(&seed);
+    let msg = b"classrupted strict ed25519 regression";
+    let sig = sign(&seed, msg);
+    assert_eq!(verify_strict(sig.as_bytes(), msg, pk.as_bytes()), Ok(()));
+
+    // S + L malleability
+    let mut s_plus_l = *sig.as_bytes();
+    let mut carry = 0_u16;
+    for i in 0..32 {
+        let sum = u16::from(s_plus_l[32 + i]) + u16::from(L_LE[i]) + carry;
+        s_plus_l[32 + i] = (sum & 0xff) as u8;
+        carry = sum >> 8;
+    }
+    assert_eq!(carry, 0);
+    assert!(matches!(
+        verify_strict(&s_plus_l, msg, pk.as_bytes()),
+        Err(CryptoError::VerificationFailed(
+            VerifyFailure::ScalarHighBits | VerifyFailure::ScalarNotReduced
+        ))
+    ));
+
+    // All 8 small-order points rejected as A and as R
+    let mut r_sig = *sig.as_bytes();
+    for pt in &SMALL_ORDER {
+        assert_eq!(
+            verify_strict(sig.as_bytes(), msg, pt),
+            Err(CryptoError::VerificationFailed(
+                VerifyFailure::PublicKeySmallOrder
+            ))
+        );
+        r_sig[..32].copy_from_slice(pt);
+        assert_eq!(
+            verify_strict(&r_sig, msg, pk.as_bytes()),
+            Err(CryptoError::VerificationFailed(VerifyFailure::RSmallOrder))
+        );
+    }
+
+    // Non-canonical encodings (identity with sign bit; y = p)
+    let mut neg_zero_id = SMALL_ORDER[0];
+    neg_zero_id[31] |= 0x80;
+    assert_eq!(
+        verify_strict(sig.as_bytes(), msg, &neg_zero_id),
+        Err(CryptoError::VerificationFailed(
+            VerifyFailure::PublicKeyNonCanonical
+        ))
+    );
+    let mut y_eq_p = [0xff_u8; 32];
+    y_eq_p[0] = 0xed;
+    y_eq_p[31] = 0x7f;
+    assert_eq!(
+        verify_strict(sig.as_bytes(), msg, &y_eq_p),
+        Err(CryptoError::VerificationFailed(
+            VerifyFailure::PublicKeyNonCanonical
+        ))
+    );
+
+    // Mixed-order A = aB + T where cofactorless equation holds (vector mixedA-torsion1-equation-holds)
+    let hex_decode = |s: &str| -> Vec<u8> {
+        (0..s.len() / 2)
+            .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).expect("hex"))
+            .collect()
+    };
+    let mixed_pk = hex_decode("d831a16cea22e53da651082fe22bfb67ed2dcd4b3b9e18de39a3e3d59fd3cfb9");
+    let mixed_msg = hex_decode("6d697865642d6f726465720d00");
+    let mixed_sig = hex_decode(
+        "b0fb75c7942f43b6d9d02dc035b0aeb0d87f94c50556eb77b09eca28d95c419e8239db66aa721051992354ff5ab039e19cfe27803a3d255e7344ebed51d1f90b",
+    );
+    assert_eq!(
+        verify_strict(&mixed_sig, &mixed_msg, &mixed_pk),
+        Err(CryptoError::VerificationFailed(
+            VerifyFailure::PublicKeyNotTorsionFree
+        ))
+    );
+}
+
+/// Strict JSON codec regression invariants: lone surrogates, BOM policy, escape-normalized
+/// duplicate keys, iterative depth bounds, and KD-04 raw byte vs UTF-16 length check.
+#[test]
+fn codec_surrogates_bom_depth_dup_keys_and_kd04_raw_limit() {
+    use classrupted_codec::{
+        parse_strict, parse_strict_bytes, BomPolicy, CodecError, ParseOptions, Value,
+        ABSOLUTE_MAX_DEPTH,
+    };
+
+    let def = ParseOptions::default();
+
+    // Lone / reversed surrogates rejected; valid pair accepted
+    for bad in [
+        "\"\\uD800\"",
+        "\"\\uDC00\"",
+        "\"\\uDC00\\uD800\"",
+        "\"\\uD800\\u0041\"",
+    ] {
+        assert_eq!(parse_strict(bad, &def), Err(CodecError::LoneSurrogate));
+    }
+    assert_eq!(
+        parse_strict("\"\\uD83D\\uDE00\"", &def),
+        Ok(Value::String("\u{1F600}".to_owned()))
+    );
+
+    // UTF-8 BOM: Reject vs Strip; double BOM rejected even under Strip
+    let bom_obj = [0xEF, 0xBB, 0xBF, b'{', b'}'];
+    assert_eq!(
+        parse_strict_bytes(&bom_obj, &def),
+        Err(CodecError::ByteOrderMark)
+    );
+    let strip = ParseOptions {
+        bom: BomPolicy::Strip,
+        ..def
+    };
+    assert!(parse_strict_bytes(&bom_obj, &strip).is_ok());
+    let double_bom = [0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, b'{', b'}'];
+    assert_eq!(
+        parse_strict_bytes(&double_bom, &strip),
+        Err(CodecError::UnexpectedToken)
+    );
+
+    // Duplicate keys (including after \uXXXX unescaping)
+    assert_eq!(
+        parse_strict("{\"a\":1,\"\\u0061\":2}", &def),
+        Err(CodecError::DuplicateKey)
+    );
+
+    // Depth bounds: default 32, ABSOLUTE_MAX_DEPTH=256, >256 InvalidOption, hostile 10_000 iterative
+    let nested_33 = format!("{}0{}", "[".repeat(33), "]".repeat(33));
+    assert_eq!(
+        parse_strict(&nested_33, &def),
+        Err(CodecError::DepthExceeded)
+    );
+    let opts_256 = ParseOptions {
+        max_depth: ABSOLUTE_MAX_DEPTH,
+        ..def
+    };
+    let nested_256 = format!(
+        "{}0{}",
+        "[".repeat(ABSOLUTE_MAX_DEPTH),
+        "]".repeat(ABSOLUTE_MAX_DEPTH)
+    );
+    assert!(parse_strict(&nested_256, &opts_256).is_ok());
+    let opts_257 = ParseOptions {
+        max_depth: ABSOLUTE_MAX_DEPTH + 1,
+        ..def
+    };
+    assert_eq!(parse_strict("0", &opts_257), Err(CodecError::InvalidOption));
+    let hostile = "[".repeat(10_000);
+    assert_eq!(parse_strict(&hostile, &def), Err(CodecError::DepthExceeded));
+
+    // KD-04: byte entry point measures bytes, text entry point measures UTF-16 code units.
+    // 50 x '€' (3 UTF-8 bytes, 1 UTF-16 unit) + 2 quotes = 152 bytes, 52 UTF-16 units.
+    let euro = format!("\"{}\"", "\u{20AC}".repeat(50));
+    assert_eq!(euro.len(), 152);
+    let cap_128 = ParseOptions {
+        max_raw_bytes: Some(128),
+        ..def
+    };
+    assert_eq!(
+        parse_strict_bytes(euro.as_bytes(), &cap_128),
+        Err(CodecError::RawInputTooLarge)
+    );
+    assert!(parse_strict(&euro, &cap_128).is_ok());
+}
+
+/// Request signature regression invariants (CRP-SIG-043, CRP-SIG-060..062):
+/// - replay refused after first accept;
+/// - forged request does not burn the nonce;
+/// - `@target-uri` cross-relay binding rejects a different destination URI;
+/// - unavailable nonce store fails closed with `DEPENDENCY_UNAVAILABLE`;
+/// - duplicate header names are ambiguous and fail closed.
+#[test]
+fn request_verify_replay_uri_binding_and_fail_closed_store() {
+    use classrupted_core::request::{
+        sign_request, verify_request, KeyKind, NonceStore, NonceStoreError, Request, RequestReason,
+        ResolvedKey, SignRequestOptions, VerifyRequestOptions,
+    };
+    use classrupted_crypto::ed25519::{Ed25519Signer, Ed25519Verifier};
+    use classrupted_crypto::{SecretSeed, Signer};
+    use classrupted_types::ErrorCode;
+
+    #[derive(Default)]
+    struct PairStore {
+        seen: Vec<(String, String)>,
+        fail: bool,
+    }
+    impl NonceStore for PairStore {
+        fn check_and_insert(
+            &mut self,
+            keyid: &str,
+            nonce: &str,
+            _: i64,
+            _: i64,
+        ) -> Result<bool, NonceStoreError> {
+            if self.fail {
+                return Err(NonceStoreError);
+            }
+            let pair = (keyid.to_owned(), nonce.to_owned());
+            if self.seen.contains(&pair) {
+                return Ok(false);
+            }
+            self.seen.push(pair);
+            Ok(true)
+        }
+    }
+
+    let signer = Ed25519Signer::from_seed(&SecretSeed::from_bytes([9; 32]));
+    let now = 1_793_786_400_000;
+    let uri_a = "https://relay-a.example/fed/v1/inbox";
+    let uri_b = "https://relay-b.example/fed/v1/inbox";
+    let body = b"{\"hello\":\"world\"}";
+    let signed = sign_request(
+        &Request::new("POST", uri_a).body(body),
+        &signer,
+        "dev-1",
+        "nonce-abc",
+        now,
+        &SignRequestOptions::new(),
+    )
+    .expect("signs");
+
+    let headers = [
+        ("Signature-Input", signed.signature_input.as_str()),
+        ("Signature", signed.signature.as_str()),
+        ("Content-Digest", signed.content_digest.as_str()),
+    ];
+    let key = ResolvedKey::new(signer.public_key(), KeyKind::Device);
+    let resolver = move |_: &str| Ok(Some(key.clone()));
+    let opts = VerifyRequestOptions::new();
+
+    // 1. Cross-relay URI mismatch rejected without burning nonce
+    let mut store = PairStore::default();
+    let wrong_uri = Request::new("POST", uri_b).headers(&headers).body(body);
+    let err = verify_request(
+        &wrong_uri,
+        &resolver,
+        &mut store,
+        now,
+        &opts,
+        &Ed25519Verifier,
+    )
+    .expect_err("wrong target_uri must fail");
+    assert_eq!(err.reason(), Some(RequestReason::BadSignature));
+    assert!(
+        store.seen.is_empty(),
+        "forged/wrong-URI request burned nonce"
+    );
+
+    // 2. Duplicate Signature-Input header is ambiguous and rejected
+    let dup_headers = [
+        ("Signature-Input", signed.signature_input.as_str()),
+        ("signature-input", signed.signature_input.as_str()),
+        ("Signature", signed.signature.as_str()),
+        ("Content-Digest", signed.content_digest.as_str()),
+    ];
+    let dup_req = Request::new("POST", uri_a).headers(&dup_headers).body(body);
+    assert!(verify_request(
+        &dup_req,
+        &resolver,
+        &mut store,
+        now,
+        &opts,
+        &Ed25519Verifier
+    )
+    .is_err());
+    assert!(store.seen.is_empty());
+
+    // 3. Failing nonce store fails closed with DEPENDENCY_UNAVAILABLE
+    store.fail = true;
+    let good_req = Request::new("POST", uri_a).headers(&headers).body(body);
+    let dep_err = verify_request(
+        &good_req,
+        &resolver,
+        &mut store,
+        now,
+        &opts,
+        &Ed25519Verifier,
+    )
+    .expect_err("failing store must fail closed");
+    assert_eq!(dep_err.code(), ErrorCode::DependencyUnavailable);
+    store.fail = false;
+
+    // 4. Genuine request verifies once, then replay is rejected
+    assert!(verify_request(
+        &good_req,
+        &resolver,
+        &mut store,
+        now,
+        &opts,
+        &Ed25519Verifier
+    )
+    .is_ok());
+    assert_eq!(store.seen.len(), 1);
+    let replay_err = verify_request(
+        &good_req,
+        &resolver,
+        &mut store,
+        now,
+        &opts,
+        &Ed25519Verifier,
+    )
+    .expect_err("replay must be rejected");
+    assert_eq!(replay_err.reason(), Some(RequestReason::Replay));
+}
+
+/// Envelope security invariants: hand-built nesting >256 fails closed without stack overflow,
+/// BOM rejected in Portable / accepted in Compat, and appended unsigned `__proto__` fails at VS10.
+#[test]
+fn envelope_depth_bom_and_proto_security_invariants() {
+    use classrupted_codec::Value;
+    use classrupted_core::{
+        cid_of, sign_envelope, verify_envelope, verify_envelope_bytes, Envelope, EnvelopeDraft,
+        Profile, Reason, SignOptions, VerifyOptions, VerifyStep,
+    };
+    use classrupted_crypto::ed25519::{Ed25519Signer, Ed25519Verifier};
+    use classrupted_crypto::{did_from_public_key, SecretSeed, Signer};
+    use classrupted_types::{ErrorCode, Limits};
+
+    let signer = Ed25519Signer::from_seed(&SecretSeed::from_bytes([7; 32]));
+    let author = did_from_public_key(&signer.public_key());
+    let draft = EnvelopeDraft::new(
+        "example/v1",
+        author,
+        "2026-11-04T10:00:00.000Z",
+        1,
+        Value::Null,
+    );
+    let env = sign_envelope(
+        &draft,
+        &signer,
+        None,
+        &SignOptions::new().profile(Profile::Portable),
+    )
+    .expect("signs");
+    let canon = env
+        .to_canonical_json(&Limits::PROTOCOL_DEFAULT)
+        .expect("canonicalizes");
+
+    // 1. Leading UTF-8 BOM: rejected in Portable (Reason::Bom), accepted in Compat
+    let mut with_bom = vec![0xEF, 0xBB, 0xBF];
+    with_bom.extend_from_slice(canon.as_bytes());
+    let portable_err = verify_envelope_bytes(
+        &with_bom,
+        &VerifyOptions::new(0).profile(Profile::Portable),
+        &Ed25519Verifier,
+    )
+    .expect_err("Portable must reject BOM");
+    assert_eq!(portable_err.reason(), Some(Reason::Bom));
+    assert!(verify_envelope_bytes(
+        &with_bom,
+        &VerifyOptions::new(0).profile(Profile::Compat),
+        &Ed25519Verifier
+    )
+    .is_ok());
+
+    // 2. Unsigned top-level `__proto__` appended (TS KD-56 / IR-014): SDK rejects at VS10 (cid mismatch)
+    let mut tampered = canon.clone();
+    assert_eq!(tampered.pop(), Some('}'));
+    tampered.push_str(",\"__proto__\":\"injected\"}");
+    for profile in [Profile::Compat, Profile::Portable] {
+        let err = verify_envelope_bytes(
+            tampered.as_bytes(),
+            &VerifyOptions::new(0).profile(profile),
+            &Ed25519Verifier,
+        )
+        .expect_err("appended __proto__ must be rejected");
+        assert_eq!(err.code(), ErrorCode::FederationCidMismatch);
+        assert_eq!(err.step(), Some(VerifyStep::Vs10));
+    }
+
+    // 3. Hand-built >256 nesting rejected iteratively before cloning/recursion
+    let mut deep = Value::Null;
+    for _ in 0..300 {
+        deep = Value::Array(vec![deep]);
+    }
+    let deep_draft = EnvelopeDraft::new(
+        "example/v1",
+        did_from_public_key(&signer.public_key()),
+        "2026-11-04T10:00:00.000Z",
+        1,
+        deep.clone(),
+    );
+    let sign_err = sign_envelope(&deep_draft, &signer, None, &SignOptions::new())
+        .expect_err("over-deep draft rejected");
+    assert_eq!(sign_err.reason(), Some(Reason::DepthExceeded));
+
+    let mut obj = env.into_object();
+    obj.insert("payload".to_owned(), deep);
+    let deep_env = Envelope::from_object(obj);
+    assert_eq!(
+        cid_of(&deep_env, &Limits::PROTOCOL_DEFAULT)
+            .expect_err("deep cid_of rejected")
+            .reason(),
+        Some(Reason::DepthExceeded)
+    );
+    assert_eq!(
+        deep_env
+            .to_canonical_json(&Limits::PROTOCOL_DEFAULT)
+            .expect_err("deep to_canonical_json rejected")
+            .reason(),
+        Some(Reason::DepthExceeded)
+    );
+    assert_eq!(
+        verify_envelope(&deep_env, &VerifyOptions::new(0), &Ed25519Verifier)
+            .expect_err("deep verify_envelope rejected")
+            .reason(),
+        Some(Reason::DepthExceeded)
+    );
+}

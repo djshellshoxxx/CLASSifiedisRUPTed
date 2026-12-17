@@ -48,12 +48,16 @@ Notes:
 ### Stable replay (no nightly, no libFuzzer)
 
 `tests/replay.rs` re-runs every file in `corpus/<target>/` and `regressions/<target>/` through
-the target's invariant function, plus a few smoke inputs and the two pinned regression tests:
+the target's invariant function, plus smoke inputs, the two pinned corpus regression tests, and
+four explicit security invariant regression tests (Ed25519 `S+L` malleability / small-order /
+mixed-order torsion; codec lone surrogates / BOM / depth / duplicate keys / KD-04 raw byte cap;
+RFC 9421 cross-URI binding / duplicate header / fail-closed nonce store / replay; envelope depth /
+BOM / top-level `__proto__`):
 
 ```sh
 cd sdk/rust/fuzz
-cargo test --no-default-features --release     # about 1.5 s over about 5600 inputs
-cargo test --no-default-features               # debug profile: slower, same coverage
+cargo test --locked --no-default-features --release     # ~1.5–4 s over 5,635 inputs (8 tests)
+cargo test --locked --no-default-features               # debug profile: slower, same coverage
 ```
 
 `--no-default-features` drops the `libfuzzer` feature, so no libFuzzer runtime is linked and a
@@ -95,11 +99,14 @@ the corpus contract: changing it invalidates seeds (regenerate with `tools/gen-s
 Invariants asserted (each violation is a crash):
 
 - **`codec_parse`**: never panics under any bytes and option set (BOM strip, `reject_floats`,
-  depth, canonical size cap, raw size cap); the `&str` and `&[u8]` entry points agree; parse `Ok`
-  implies `canonicalize` `Ok` under the same limits; canonical text re-parses and canonicalizing it
-  again is byte-identical (idempotent); canonical output respects the cap and orders object
-  members by UTF-16 code units (RFC 8785); every number round-trips through its ECMAScript text;
-  `reject_floats` leaves only integers.
+  depth, canonical size cap, raw size cap); the `&str` and `&[u8]` entry points agree when the raw
+  input fits within `max_raw_bytes` (KD-04: byte entry points measure bytes while text entry points
+  measure UTF-16 code units, so multi-byte inputs whose byte length exceeds `max_raw_bytes` must
+  return `RawInputTooLarge` from `parse_strict_bytes`); parse `Ok` implies `canonicalize` `Ok`
+  under the same limits; canonical text re-parses and canonicalizing it again is byte-identical
+  (idempotent); canonical output respects the cap and orders object members by UTF-16 code units
+  (RFC 8785); every number round-trips through its ECMAScript text; `reject_floats` leaves only
+  integers.
 - **`base64url_roundtrip`**: `decode(encode(x)) == x`; output length equals `encoded_len` and
   uses the URL-safe alphabet without padding; the byte bound is enforced; for arbitrary text,
   `decode(s) == Ok(x)` implies `encode(x) == s` (only the canonical spelling is accepted) and agrees
@@ -109,8 +116,9 @@ Invariants asserted (each violation is a crash):
   text per key); every 32-byte key encodes to a `did:key:z6Mk...` that decodes back; never panics.
 - **`ed25519_verify`**: never panics, deterministic; accepted implies 32-byte key, 64-byte
   signature, `sig[63] <= 0x10` (S below the group order bound), the typed `Verifier` agrees, and the
-  signature fails for a different message, a flipped `R` byte or a flipped `S` byte (no
-  malleability); a seed taken from the input always signs a message that verifies.
+  signature fails for a different message, a flipped `R` byte, a flipped `S` byte, and the
+  canonical malleability vector `S' = S + L` (no malleability, R3/R9); a seed taken from the input
+  always signs a message that verifies and rejects `S + L`.
 - **`envelope_verify`** (both `Profile::Compat` and `Profile::Portable`): never panics; the
   verdict does not depend on the injected clock (CRP-ENV-005; only the error step may);
   `Portable` accept implies `Compat` accept with identical `cid`, author, signer key and
@@ -213,12 +221,27 @@ the 10 s smoke pass) and `request_verify` (F2, during the first 120 s run); `par
 tripped a wrong assertion of the harness's own (sleeper time budget with `max_output_bytes < 2`)
 in the smoke pass, fixed in `src/parser.rs`.
 
-Corpus after the final `cmin`: 5,633 files, 1,716,783 bytes in total (limit 2,000,000), largest file 8,089 bytes. Per target
-(files, bytes): `base64url_roundtrip` 174 / 4,576; `codec_parse` 1,483 / 287,441; `cycle_discover`
-515 / 104,680; `did_key` 219 / 10,197; `ed25519_verify` 187 / 59,251; `envelope_verify` 943 /
-217,263; `local_match` 1,404 / 793,523 (all at most 4,000 bytes); `parser_registry` 90 / 10,416;
-`request_verify` 618 / 229,436. Stable replay (`cargo test --no-default-features --release`): 4
-tests pass in 1.4 s.
+Corpus after the final `cmin`: 5,633 corpus files + 2 regression files = **5,635 replayed inputs**,
+1,716,783 bytes in `fuzz/corpus/` (limit 2,000,000), largest file 8,089 bytes. Per target
+(corpus files / bytes): `base64url_roundtrip` 174 / 4,576; `codec_parse` 1,483 / 287,441;
+`cycle_discover` 515 / 104,680; `did_key` 219 / 10,197; `ed25519_verify` 187 / 59,251;
+`envelope_verify` 943 / 217,263; `local_match` 1,404 / 793,523 (all at most 4,000 bytes);
+`parser_registry` 90 / 10,416; `request_verify` 618 / 229,436.
+
+### Stable replay verification (2026-12-17, `rustc 1.100.0`)
+
+Re-verified on 2026-12-17 (`rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo test --locked --no-default-features --release -- --nocapture`) after strengthening the fuzz harnesses (`S + L` malleability check in `src/crypto.rs`, KD-04 raw byte cap check in `src/codec.rs`) and adding four targeted security regression tests to `tests/replay.rs`:
+
+- **Total inputs replayed:** 5,635 (5,633 corpus + 2 regression), **0 crashes**.
+- **Test results:** 8 passed, 0 failed, 0 ignored (`4.03 s` release on shared 4-vCPU VM):
+  1. `corpus_and_regressions_replay` (5,635 inputs)
+  2. `smoke_inputs`
+  3. `reject_floats_canonical_text_quirk_is_pinned`
+  4. `oversized_signature_input_signs_but_does_not_verify`
+  5. `ed25519_malleability_small_order_and_torsion_rejected` (all 8 small-order points, non-canonical `y = p`, mixed-order torsion `A`, `S + L` malleability, `S = L`)
+  6. `codec_surrogates_bom_depth_dup_keys_and_kd04_raw_limit` (lone high/low/reversed surrogates, valid surrogate pair, UTF-8 BOM rejection/strip, depth 32 / `ABSOLUTE_MAX_DEPTH = 256` / 10,000 iterative stack-safety, duplicate keys including escaped forms, KD-04 byte vs UTF-16 raw limit)
+  7. `request_verify_replay_uri_binding_and_fail_closed_store` (cross-URI replay rejected without burning nonce, duplicate `Signature-Input` rejected, failing nonce store returns `DependencyUnavailable`, replay rejected with `RequestReason::Replay`)
+  8. `envelope_depth_bom_and_proto_security_invariants` (BOM accepted in `Compat` / rejected in `Portable`, nesting depth 33 rejected, top-level `__proto__` ordinary-member behavior pinned per `OD-34` / `IR-014`)
 
 Unit of work caveat: `envelope_verify`, `request_verify`, `cycle_discover` and `ed25519_verify` do
 heavy work per input (Ed25519 verification, both profiles, graph search), so low exec/s is
@@ -227,8 +250,8 @@ found in this budget", not as evidence of absence.
 
 ## Findings
 
-No SDK defect was found. Three crashes during development turned into observations or harness
-fixes:
+No SDK defect was found during fuzzing. Three crashes during development turned into observations or harness
+fixes (see `sdk/rust/docs/AUDIT_REPORT.md` for the independent Phase 5 security, constant-time, and zeroize audit):
 
 - **F1 (info/low, inherited)**: with `reject_floats` the parser accepts an integer literal larger than
   `2^53` (for example `1234567890123456789012`), but its JCS output is `1.2345678901234568e+21`,
@@ -243,7 +266,7 @@ fixes:
   checked on parse only). A caller-chosen nonce of about 4 KB therefore produces a request that
   its own verifier refuses. Harness consequence: nonces are capped at 40 characters. Pinned by test
   `oversized_signature_input_signs_but_does_not_verify`. Suggested follow-up (owner decision, not
-  made here): reject over-long nonces or inputs at signing time.
+  made here): reject over-long nonces or inputs at signing time (also tracked in `AUDIT_REPORT.md` `AUD-09`).
 - **Harness only**: the `parser_registry` sleeper time-budget assertion was wrong for
   `max_output_bytes < 2` (the output-size error comes first); fixed in the harness.
 
@@ -266,13 +289,15 @@ nightly and cargo-fuzz and runs each target in `sdk/rust/fuzz` for 60 s with
 `-rss_limit_mb=2048`. It does not run the stable replay; suggested addition for a regular PR job:
 
 ```sh
-cargo test --manifest-path sdk/rust/fuzz/Cargo.toml --no-default-features --release
+cargo test --manifest-path sdk/rust/fuzz/Cargo.toml --locked --no-default-features --release
 ```
 
-Licences: `libfuzzer-sys` is `(MIT OR Apache-2.0) AND NCSA` (the LLVM libFuzzer runtime; NCSA is a
-permissive OSI licence) and `arbitrary` is `MIT OR Apache-2.0`. The fuzz crate is outside the
-workspace and is not shipped. The workspace `deny.toml` does not allow NCSA, so
-`cargo deny --manifest-path sdk/rust/fuzz/Cargo.toml --config sdk/rust/deny.toml check licenses`
-fails on `libfuzzer-sys` only (checked 2026-12-16; `bans` and `sources` pass). The workspace run
-(`cargo deny check` in `sdk/rust`) does not see the fuzz graph and passes. If the fuzz graph is ever
-added to CI, allow NCSA via an `exceptions` entry for `libfuzzer-sys` instead of a global allow.
+Licences & advisories: `libfuzzer-sys` is `(MIT OR Apache-2.0) AND NCSA` (the LLVM libFuzzer
+runtime; NCSA is a permissive OSI licence) and `arbitrary` is `MIT OR Apache-2.0`. The fuzz crate
+is outside the workspace and is not shipped. Re-verified on 2026-12-17 with `cargo-deny 0.22.3`
+and `cargo-audit 0.23.0`: `cargo audit` in `sdk/rust/fuzz` scans 40 crates with 0 vulnerabilities;
+`cargo deny --manifest-path sdk/rust/fuzz/Cargo.toml --config sdk/rust/deny.toml check` passes
+`advisories`, `bans`, and `sources`, failing `licenses` on `libfuzzer-sys 0.4.13` (`NCSA`) only.
+The workspace run (`cargo deny check` in `sdk/rust`) does not see the fuzz graph and passes all
+four checks. If the fuzz graph is ever added to CI, allow NCSA via an `exceptions` entry for
+`libfuzzer-sys` instead of a global allow.

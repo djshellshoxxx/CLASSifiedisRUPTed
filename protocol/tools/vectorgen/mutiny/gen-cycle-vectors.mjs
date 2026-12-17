@@ -252,6 +252,14 @@ for (let s = 0; s < 60; s++) {
   await discover('id-513-units', ['limit:id-length', 'error'], ring('a'.repeat(513), 'b'));
   await discover('id-256-astral', ['limit:id-length', 'utf16-units'], ring('\u{1F600}'.repeat(256), 'b'));
   await discover('id-257-astral', ['limit:id-length', 'utf16-units', 'error'], ring('\u{1F600}'.repeat(257), 'b'));
+  await discover('id-512-units-accept', ['limit:id-length', 'accept-side'], [
+    edge('a'.repeat(512), 'b', { inventoryItemId: 'item-a', listingCid: 'l-a', wantCid: 'w-b' }),
+    edge('b', 'a'.repeat(512), { inventoryItemId: 'item-b', listingCid: 'l-b', wantCid: 'w-a' }),
+  ]);
+  await discover('id-256-astral-accept', ['limit:id-length', 'utf16-units', 'accept-side'], [
+    edge('\u{1F600}'.repeat(256), 'b', { inventoryItemId: 'item-a', listingCid: 'l-a', wantCid: 'w-b' }),
+    edge('b', '\u{1F600}'.repeat(256), { inventoryItemId: 'item-b', listingCid: 'l-b', wantCid: 'w-a' }),
+  ]);
   await discover('id-empty-giver', ['error', 'edge-identity'], [edge('', 'b')]);
   await discover('id-empty-item', ['error', 'edge-identity'], [edge('a', 'b', { inventoryItemId: '' })]);
   await discover('id-empty-listingCid', ['error', 'edge-identity'], [edge('a', 'b', { listingCid: '' })]);
@@ -416,6 +424,7 @@ const casesJson = cases.map((c) => JSON.stringify(c));
 const header = {
   suite: 'mutiny-cycle-discovery',
   version: 1,
+  synthetic: true,
   source: {
     files: sourceFiles.map((p) => ({ path: p, sha256: sha256(readFileSync(path.join(repoRoot, p))) })),
     gitCommit: gitCommit(sourceFiles),
@@ -428,10 +437,17 @@ const header = {
 const head = JSON.stringify(header).slice(0, -1);
 const output = `${head},"cases":[\n${casesJson.join(',\n')}\n]}\n`;
 
+// `source.gitCommit` is provenance only (depends on commit history); --check compares all content hashes & cases.
+const withoutGitCommit = (text) => {
+  const d = JSON.parse(text);
+  delete d.source.gitCommit;
+  return JSON.stringify(d);
+};
+
 const args = process.argv.slice(2);
 if (args[0] === '--out') writeFileSync(args[1], output);
 else if (args[0] === '--check') {
-  const same = readFileSync(args[1], 'utf8') === output;
+  const same = withoutGitCommit(readFileSync(args[1], 'utf8')) === withoutGitCommit(output);
   process.stderr.write(same ? `OK ${cases.length} cases identical\n` : 'DIFFERENT: regenerate with --out\n');
   process.exit(same ? 0 : 1);
 } else process.stdout.write(output);

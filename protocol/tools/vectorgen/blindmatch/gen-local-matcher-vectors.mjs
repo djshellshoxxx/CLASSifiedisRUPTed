@@ -255,6 +255,8 @@ const P = { currency: 'CAD' };
   add('duplicate-then-missing-projection-key', ['duplicate', 'precedence'], {}, [cand(1), without(cand(1), 'projection')]);
   add('duplicate-before-own-projection-check', ['duplicate', 'precedence'], {}, [cand(1), rawCand(1, { junk: true })]);
   add('dup-detected-before-projection-invalid', ['duplicate', 'precedence'], {}, [cand(1), cand(1, {}, { projection: { junk: true } })]);
+  add('duplicate-before-own-non-object-projection', ['duplicate', 'precedence'], {}, [cand(1), rawCand(1, 'not-an-object')]);
+  add('duplicate-before-own-array-projection', ['duplicate', 'precedence'], {}, [cand(1), rawCand(1, [])]);
   add('first-invalid-of-many', ['precedence'], {}, [cand(1), cand(2, {}, { cid: '' }), { junk: true }]);
   add('invalid-after-skips', ['precedence'], {}, [cand(1, { availability: 'unavailable' }), { junk: true }]);
   add('invalid-in-skipped-own', ['precedence'], {}, [cand(1, { ownerId: ME }, { cid: '' })]);
@@ -472,6 +474,7 @@ const casesJson = cases.map((c) => JSON.stringify(c));
 const header = {
   suite: 'blindmatch-local-matcher',
   version: 1,
+  synthetic: true,
   source: {
     files: sourceFiles.map((p) => ({ path: p, sha256: sha256(readFileSync(path.join(repoRoot, p))) })),
     gitCommit: gitCommit(sourceFiles),
@@ -484,10 +487,17 @@ const header = {
 const head = JSON.stringify(header).slice(0, -1);
 const output = `${head},"cases":[\n${casesJson.join(',\n')}\n]}\n`;
 
+// `source.gitCommit` is provenance only (depends on commit history); --check compares all content hashes & cases.
+const withoutGitCommit = (text) => {
+  const d = JSON.parse(text);
+  delete d.source.gitCommit;
+  return JSON.stringify(d);
+};
+
 const args = process.argv.slice(2);
 if (args[0] === '--out') writeFileSync(args[1], output);
 else if (args[0] === '--check') {
-  const same = readFileSync(args[1], 'utf8') === output;
+  const same = withoutGitCommit(readFileSync(args[1], 'utf8')) === withoutGitCommit(output);
   process.stderr.write(same ? `OK ${cases.length} cases identical\n` : 'DIFFERENT: regenerate with --out\n');
   process.exit(same ? 0 : 1);
 } else process.stdout.write(output);

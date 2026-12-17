@@ -6,13 +6,13 @@ This directory is how you find out whether an implementation of the ClassRupted 
 
 | part | where | what it is |
 | --- | --- | --- |
-| vectors | `protocol/test-vectors/` | 15 JSON files, 23655 recorded cases, pinned by `manifest.json` |
+| vectors | `protocol/test-vectors/` | 16 JSON files, 24378 recorded cases, pinned by `manifest.json` |
 | runner | `sdk/rust/crates/classrupted-conformance` (`cr-conformance`) | reads the vectors, drives an implementation, prints a verdict |
 | adapter protocol | [`ADAPTER-PROTOCOL.md`](ADAPTER-PROTOCOL.md) | the language-neutral contract that lets any implementation be driven |
 
 Other material in this directory: `reference-python/` (a clean-room Python reference of the
-matching engines and a vector harness, used as a cross-check) and `adapter-examples/` (a working
-adapter, section 5).
+matching engines and a vector harness, used as a cross-check) and `adapter-examples/` (working
+Python and TypeScript reference adapters, section 5).
 
 ## 1. Where the vectors come from
 
@@ -41,6 +41,7 @@ to the suites whose verdict differs, unless `--profile` picks one.
 | `federation/rfc8032.json` | `rfc8032` | 14 | CC-2 |
 | `crypto/ed25519-strict.json` | `ed25519-strict` | 354 | CC-2 |
 | `crypto/did-key.json` | `did-key` | 427 | CC-2 |
+| `crypto/did-key-strict.json` | strict `did:key` decode vectors (IR-010 / N1; cross-checked in Rust tests) | 59 | CC-2 |
 | `crypto/ts-constants.json` | `ts-constants` | 73 | CC-3 |
 | `federation/created-at-differential.json` | `created-at-differential` | 3387 | CC-3 |
 | `federation/envelope-golden.json` | `envelope-golden`, `envelope-golden-sign` | 6 | CC-3 / CC-4 |
@@ -48,9 +49,9 @@ to the suites whose verdict differs, unless `--profile` picks one.
 | `federation/envelope-sign-differential.json` | `envelope-sign-differential` | 361 | CC-4 |
 | `federation/rfc9421.json` | `rfc9421` | 3 | CC-5 |
 | `federation/rfc9421-differential.json` | `rfc9421-differential` | 2086 | CC-5 |
-| `matching/cycle-discovery.json` | `mutiny-cycle-discovery` | 804 | CC-6a |
-| `blindmatch/local-matcher.json` | `blindmatch-local-matcher` | 577 | CC-6b |
-| `blindmatch/unicode-text.json` | not run by `cr-conformance` (see 6) | 5107 | CC-6b |
+| `matching/cycle-discovery.json` | `mutiny-cycle-discovery` | 806 | CC-6a |
+| `blindmatch/local-matcher.json` | `blindmatch-local-matcher` | 579 | CC-6b |
+| `blindmatch/unicode-text.json` | not run by `cr-conformance` (see 6) | 5757 | CC-6b |
 
 The runner reports the number of **checks it executed**, which can differ from the manifest's
 `caseCount`: a vector file can hold several kinds of entry that become one request each (for
@@ -132,31 +133,39 @@ verdict, which is what the Rust SDK is held to. A claim should say which one it 
 The suite `envelope-reasons` (the *Proposed* diagnostic slugs) is advisory: it belongs to no class and
 runs only with `--suite envelope-reasons` or `--suite all`.
 
-## 5. Example adapter (Python)
+## 5. Example adapters (Python and TypeScript)
 
-`adapter-examples/python-reference/adapter.py` drives the clean-room Python references in
-`reference-python/` (imported read-only, standard library only). It implements CC-6a and CC-6b and
-answers `ADAPTER_UNSUPPORTED` for everything else. It shows the whole external path (spawn, line
-protocol, comparison, exit status) without any Rust in the implementation under test:
+* `adapter-examples/python-reference/adapter.py` drives the clean-room Python references in
+  `reference-python/` (imported read-only, standard library only). It implements CC-6a and CC-6b and
+  answers `ADAPTER_UNSUPPORTED` for everything else.
+* `adapter-examples/ts-reference/adapter.mjs` drives the repository's TypeScript packages
+  (`packages/kernel`, `security`, `federation`, `mutiny`, `blindmatch`, imported read-only on Node >= 22.18)
+  across all seven vector-backed classes (`CC-1`..`CC-5`, `CC-6a`, `CC-6b`). See its README for exact
+  `compat` vs `portable` counts and documented TS vs specification divergences.
 
 ```sh
 cr-conformance run --adapter --class CC-6a --class CC-6b \
   -- python3 -B protocol/conformance/adapter-examples/python-reference/adapter.py
-# mutiny-cycle-discovery   804/804 OK   blindmatch-local-matcher   577/577 OK   RESULT PASS   (exit 0)
+# mutiny-cycle-discovery   806/806 OK   blindmatch-local-matcher   579/579 OK   RESULT PASS   (exit 0)
+
+TZ=UTC cr-conformance run --adapter --profile compat \
+  -- node protocol/conformance/adapter-examples/ts-reference/adapter.mjs
+# 15/15 non-advisory suites OK (18554 pass, 201 annotated, 2 excluded)   RESULT PASS   (exit 0)
 ```
 
-`cargo test -p classrupted-conformance --test adapter_process` runs this end to end (it is skipped
-with a message when `python3` is missing) next to shell-script adapters that are broken on purpose
-(hangs, garbage lines, wrong ids, no handshake).
+`cargo test -p classrupted-conformance --test adapter_process` runs both reference adapters end to end
+(skipping cleanly when `python3` or Node + `node_modules` are absent) next to shell-script adapters that
+are broken on purpose (hangs, garbage lines, wrong ids, no handshake).
 
 ## 6. Keeping the vectors honest
 
 | tool | what it does |
 | --- | --- |
-| `node protocol/tools/gen-manifest.mjs` | writes `protocol/test-vectors/manifest.json`: for each vector file the sha256, size, case count, suite id, kind (`oracle-derived`, `rfc`, `app-fixture-mirror`), the rule ids it covers and the generator that makes it. Deterministic, no dependencies, Node 22.18 or later |
+| `node protocol/tools/gen-manifest.mjs` | writes `protocol/test-vectors/manifest.json`: for each vector file the sha256, size, case count, suite id, kind (`oracle-derived`, `rfc`, `app-fixture-mirror`), `synthetic: true`, the rule ids it covers and the generator that makes it. Deterministic, no dependencies, Node 22.18 or later |
 | `node protocol/tools/gen-manifest.mjs --check` | exits non-zero and names the file when the manifest is stale or a file changed |
 | `protocol/tools/check-vector-drift.sh` | the four mirrored goldens equal the application fixtures (`CR_APP_FIXTURES`, default `tests/fixtures/federation`) and the manifest is current |
 | `protocol/tools/check-vector-drift.sh --regen` | additionally re-runs every generator in check mode (`TZ=UTC`) and reports any vector that no longer matches its generator; about 9 s |
+| `node protocol/tools/check-ip-boundary.mjs` | enforces `IP-BOUNDARY.md` §§5–6: `classrupted-parser-api` dependency closure, portable crate isolation, `publish = false` (OD-01), approved registry/path sources, no tracked binaries, vector manifest SHA-256 & synthetic provenance, and `third-party-inventory.json` coverage when present |
 
 `cr-conformance` performs the same manifest check before it reads a vector. The runner has no
 operation for `unicode-text.json` (code point tables); that file is checked by

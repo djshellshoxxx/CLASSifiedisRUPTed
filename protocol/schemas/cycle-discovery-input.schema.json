@@ -3,7 +3,7 @@
   "$id": "urn:classrup:protocol:schema:cycle-discovery-input:1",
   "title": "discover_cycles input (CR-PROTO-0004 sections 2.1, 2.2)",
   "description": "Edges plus options. The injected clock and the harness fields of the test vectors (`op`, `clock`) are not part of the input.",
-  "$comment": "CRP-CYC-010..022, CRP-CYC-040. Status: Implemented-TS (engine), schema Proposed. Not expressible: every limit that depends on other values (CRP-CYC-082 graph size in distinct nodes, duplicate directed edges, wantCreatedAt <= now, giverId != receiverId, id length in UTF-16 units). Options: an explicit JSON null for lmax, expansionBudget, timeBudgetMs or maxSuggestions means \"default\" in TS and is accepted by this schema; a null localPrincipal is INVALID (CRP-CYC-020). Unknown option members are ignored by the engine and take no part in inputHash.",
+  "$comment": "CRP-CYC-010..022, CRP-CYC-040. Status: Implemented-TS (engine), schema Proposed. Not expressible: every limit that depends on other values (CRP-CYC-080 graph size in distinct nodes, duplicate directed edges, wantCreatedAt <= now, giverId != receiverId, id length in UTF-16 units). Options: an explicit JSON null for lmax, expansionBudget, timeBudgetMs or maxSuggestions means \"default\" in TS and is accepted by this schema; a null localPrincipal is INVALID (CRP-CYC-020). Unknown option members are ignored by the engine and take no part in inputHash (CRP-CYC-021).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -17,7 +17,7 @@
       "items": {
         "$ref": "urn:classrup:protocol:schema:match-edge:1"
       },
-      "$comment": "CRP-CYC-040: at most 20000 edges (MUTINY_GRAPH_TOO_LARGE above). Order is irrelevant (CRP-CYC-072)."
+      "$comment": "CRP-CYC-040: at most 20000 edges (MUTINY_GRAPH_TOO_LARGE above). Order is irrelevant (CRP-CYC-070)."
     },
     "options": {
       "type": "object",

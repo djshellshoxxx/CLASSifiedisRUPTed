@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:classrup:protocol:schema:did-key:1",
+  "title": "ClassRupted Ed25519 did:key identifier (CR-PROTO-0003 section 3)",
+  "description": "Structural profile of an Ed25519 did:key string (`did:key:z` + base58btc(`0xED 0x01` || 32-byte Ed25519 public key)) per CR-PROTO-0003 section 3, with reusable definitions for decoded public-key representations.",
+  "$comment": "Spec CR-PROTO-0003 section 3 (CRP-DID-001..006, CRP-LIM-007, CRP-SIG-003, CRP-SIG-005). Status: Implemented-TS for structural encode/decode (CRP-DID-001..005, profile `compat`); Proposed for strict curve-point/non-small-order/torsion-free decode (CRP-DID-006, profile `portable` and opt-in strict decoding, IR-010, KD-63); schema Proposed. Every valid Ed25519 did:key has exactly 56 characters and begins `did:key:z6Mk` (base58btc of 34 bytes `0xED 0x01` || pk). Not expressible in JSON Schema and therefore enforced only by the decoder/verifier: (1) base58btc decoding to exactly 34 bytes with multicodec prefix `0xED 0x01` (some 56-character `did:key:z6Mk...` strings decode to `0xED 0x00 0x01...` or exceed `0xED 0x01 ff...ff`, CRP-DID-002); (2) canonical re-encoding round-trip equality (CRP-DID-002); (3) under `portable` / opt-in strict decode (CRP-DID-006): canonical Edwards encoding (`y < 2^255 - 19`, no negative-zero `x = 0` with sign bit 1), curve decompression, rejection of the 8 small-order points (CRP-SIG-005), and torsion-free prime-order check (`[L]A = identity`). Any failure reports `FEDERATION_DID_UNSUPPORTED` (HTTP 422). Under `compat` (CRP-DID-003), curve checks occur at VS12 (`FED_SIGNATURE_INVALID`). Note: Python `re` allows `$` before a trailing newline; ECMA-262 validators reject trailing newlines.",
+  "type": "string",
+  "minLength": 56,
+  "maxLength": 56,
+  "pattern": "^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$",
+  "$defs": {
+    "didKeyString": {
+      "$comment": "CRP-DID-001, CRP-DID-002, CRP-LIM-007. Canonical 56-character Ed25519 did:key string (`did:key:z` + 47 base58btc characters starting `6Mk`).",
+      "type": "string",
+      "minLength": 56,
+      "maxLength": 56,
+      "pattern": "^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$"
+    },
+    "publicKeyHex": {
+      "$comment": "CRP-DID-001, CRP-DID-004. 32-byte Ed25519 public key rendered as 64 lower-case hexadecimal characters (used in test vectors and diagnostics).",
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "publicKeyBase64url": {
+      "$comment": "CRP-DID-001, CRP-SER-030..032. 32-byte Ed25519 public key rendered as 43 unpadded canonical base64url characters (last char carries 4 payload bits: AEIMQUYcgkosw048).",
+      "type": "string",
+      "minLength": 43,
+      "maxLength": 43,
+      "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
+    },
+    "decodedDidKey": {
+      "$comment": "CRP-DID-001..006. Optional structured representation pairing a did:key string with its decoded 32-byte Ed25519 public key and decode profile.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "did",
+        "multicodec",
+        "keyBytesLength"
+      ],
+      "properties": {
+        "did": {
+          "$ref": "#/$defs/didKeyString"
+        },
+        "multicodec": {
+          "$comment": "CRP-DID-001/002. Unsigned-varint multicodec `ed25519-pub` = `0xed 0x01`.",
+          "const": "ed25519-pub"
+        },
+        "keyBytesLength": {
+          "$comment": "CRP-DID-001/004. Exact decoded Ed25519 public key length in bytes.",
+          "const": 32
+        },
+        "publicKeyHex": {
+          "$ref": "#/$defs/publicKeyHex"
+        },
+        "publicKeyBase64url": {
+          "$ref": "#/$defs/publicKeyBase64url"
+        },
+        "decodeProfile": {
+          "$comment": "CRP-DID-003 (`compat`, structural only) vs CRP-DID-006 (`portable` / `strict`, validates canonical Edwards point, curve membership, non-small-order, and torsion-free prime-order subgroup).",
+          "enum": [
+            "portable",
+            "compat"
+          ]
+        }
+      }
+    }
+  },
+  "examples": [
+    "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+    "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+    "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2"
+  ]
+}

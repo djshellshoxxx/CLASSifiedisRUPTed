@@ -1,0 +1,59 @@
+%% implemented
+%% Protocol error classification, retryability, and fail-closed recovery flow across CR-PROTO-0002, CR-PROTO-0003, and CR-PROTO-0008 (plus CR-PROTO-0001 section 9 and CR-PROTO-0007 section 8).
+%% Catalogue: protocol/schemas/error-codes.json. Wire format: protocol/schemas/error-response.schema.json (RFC 9457 application/problem+json).
+%% App-level outbox backoff (500 ms..30 s, 8 attempts) and inbox Idempotency-Key replay are informative / Spec-only where noted.
+flowchart TD
+  START["Protocol error or failure observed<br/>(fail closed, no partial effects; CRP-SEC-070, CRP-SEC-071)"] --> LAYER{"Failure layer"}
+
+  LAYER -- "CR-PROTO-0002 / 0003<br/>Codec & Envelope (VS01..VS12)" --> ENV_ERR
+  subgraph ENV_GRP["Envelope & Codec Failures (deterministic)"]
+    direction TB
+    ENV_ERR{"First failing step (CRP-ENV-040)"}
+    ENV_ERR -- "VS01, VS02, VS04 missing v, VS05, VS10/11 size" --> E_NC["FEDERATION_ENVELOPE_NOT_CANONICALIZABLE (422)<br/>optional codecReasons / unparsed_object"]
+    ENV_ERR -- "VS03 ext / ext.crit" --> E_VF["VALIDATION_FAILED (422)<br/>+ fields path, code (extFieldCodes)"]
+    ENV_ERR -- "VS04 v != 1" --> E_VER["UNSUPPORTED_SCHEMA_VERSION (400)<br/>never downgrade v (CRP-VER-004/023)"]
+    ENV_ERR -- "VS06, VS07 did:key" --> E_DID["FEDERATION_DID_UNSUPPORTED (422)<br/>CRP-DID-002 (compat) / CRP-DID-006 (portable)"]
+    ENV_ERR -- "VS09, VS10 cid" --> E_CID["FEDERATION_CID_MISMATCH (422)"]
+    ENV_ERR -- "VS08, VS12 sig" --> E_SIG["FED_SIGNATURE_INVALID (400)<br/>strict Ed25519 (CRP-SIG-003)"]
+  end
+
+  LAYER -- "CR-PROTO-0008<br/>Request Signatures (RS01..RS12)" --> REQ_ERR
+  subgraph REQ_GRP["Request Signature Failures (CRP-SIG-060..063)"]
+    direction TB
+    REQ_ERR{"Code & outcome"}
+    REQ_ERR -- "401 outcome=stale<br/>(created_window, expired)" --> R_STALE["FEDERATION_REQUEST_SIGNATURE_INVALID (401)<br/>RS07 / RS08 clock or expiry window"]
+    REQ_ERR -- "401 outcome=replayed<br/>(replay at RS12)" --> R_REPLAY["FEDERATION_REQUEST_SIGNATURE_INVALID (401)<br/>duplicate (keyid, nonce) within 600 s"]
+    REQ_ERR -- "401 outcome=invalid<br/>(RS01..06, RS09..11)" --> R_INV["FEDERATION_REQUEST_SIGNATURE_INVALID (401)<br/>missing/bad headers, content_digest, key/profile/tag, bad_signature"]
+    REQ_ERR -- "503 NonceStore error<br/>at RS12" --> R_DEP["DEPENDENCY_UNAVAILABLE (503)<br/>verifier fails closed (CRP-SIG-062, CRP-SEC-031)"]
+  end
+
+  LAYER -- "Transport / Rate Limit /<br/>Unknown Peer Code" --> NET_ERR
+  subgraph NET_GRP["Transport, Quota & Unknown Peer Codes (CRP-VER-006)"]
+    direction TB
+    NET_ERR{"HTTP class / condition"}
+    NET_ERR -- "429 RATE_LIMITED" --> N_429["RATE_LIMITED (429, retryable: true)<br/>honour retryAfterMs"]
+    NET_ERR -- "Network unreachable / 5xx" --> N_5XX["Transport / Relay error (5xx)<br/>vault state unchanged (ADR-0016)"]
+    NET_ERR -- "Unknown peer code<br/>(CRP-VER-006)" --> N_UNK{"Classify by HTTP status"}
+    N_UNK -- "4xx except 429" --> N_UNK4["Treat as non-retryable failure<br/>never treat as success"]
+    N_UNK -- "429 or 5xx" --> N_UNK5["Treat as retryable transient failure"]
+  end
+
+  E_NC --> NO_RETRY
+  E_VF --> NO_RETRY
+  E_VER --> NO_RETRY
+  E_DID --> NO_RETRY
+  E_CID --> NO_RETRY
+  E_SIG --> NO_RETRY
+  R_INV --> NO_RETRY
+  N_UNK4 --> NO_RETRY
+
+  R_STALE --> ACT_RESIGN["Sender recovery: re-sync clock and re-sign request<br/>with fresh created timestamp and new nonce"]
+  R_REPLAY --> ACT_REPLAY["Receiver: return stored Idempotency-Key response if any (Spec-only, CRP-SIG-063)<br/>Sender: never replay same nonce; generate fresh nonce for new request"]
+
+  R_DEP --> RETRY
+  N_429 --> RETRY
+  N_5XX --> RETRY
+  N_UNK5 --> RETRY
+
+  NO_RETRY["Deterministic failure (retryable: false)<br/>Reject whole input, emit RFC 9457 problem+json,<br/>redact sig/payload/keys in logs (CRP-SEC-075).<br/>NEVER retry identical bytes; fix producer or input."]
+  RETRY["Retryable failure (retryable: true)<br/>Bounded exponential full-jitter backoff<br/>(app informative default: 500 ms..30 s, 8 attempts then dead letter).<br/>Re-sign HTTP request with fresh created + nonce on every attempt."]

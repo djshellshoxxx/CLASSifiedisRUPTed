@@ -49,7 +49,7 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Facts.** No LICENSE/COPYING/NOTICE exists; every `package.json` is private with no licence; `sdk/rust/Cargo.toml` has `publish = false`; no copyright holder is named (IP-BOUNDARY section 1). Hosted repository settings and other branches were not checked.
 - **Options.** (A) Apache-2.0 for code, a permissive documentation licence (CC BY 4.0 or Apache-2.0) for specs, CC0 for vectors. (B) MIT/Apache-2.0 dual for code. (C) Source-available or copyleft (AGPL) for code, open spec. (D) Keep everything unpublished.
 - **Recommended default.** A: an express patent grant matters for a protocol others implement; CC0 vectors remove friction for conformance suites; trademark policy separate from copyright.
-- **Blocks.** Publishing crates or specs; accepting external contributions (CRP-IP-011); the CRP-IP-010 licence inventory; any SPDX header.
+- **Blocks.** Publishing crates or specs; accepting external contributions (CRP-IP-011); licence-compatibility sign-off against the CRP-IP-010 inventory (`protocol/schemas/third-party-inventory.json`); any SPDX header.
 - **Affects.** IP-BOUNDARY, `Cargo.toml` metadata, README.
 
 ## OD-02 Alpha → canonical envelope boundary
@@ -120,8 +120,8 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Options.** (A) Bug-compatible. (B) Strict (portable) by default, documented divergences, TS fixed in a later change. (C) Both, selected by a public profile flag.
 - **Recommended default.** B, no compat flag in the public API; vectors for these inputs carry the strict expectation and a note naming the TS behaviour.
 - **Blocks.** Definition of CC-3; the TS/Rust differential test (must exclude exactly these categories, as in the 2906-case run).
-- **Affects.** CRP-SER-002, CRP-ENV-005/006/008, CRP-VER-025.
-- **Update 2026-12-16.** The profile model was implemented as option C without a public flag in the wire format: `Profile::Compat` (default in code) and `Profile::Portable`; see OD-29 for the default.
+- **Affects.** CRP-SER-002, CRP-ENV-005/006/008, CRP-DID-003/006, CRP-VER-025.
+- **Update 2026-12-16.** The profile model was implemented as option C without a public flag in the wire format: `Profile::Compat` (default in code) and `Profile::Portable` (including Proposed strict `did:key` decoding, `CRP-DID-006` / `KD-63` / IR-010); see OD-29 for the default.
 
 ## OD-11 Chain and dedup semantics
 
@@ -276,12 +276,12 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 
 ## OD-29 Default conformance profile of the SDK
 
-- **Question.** `Profile::Compat` (default in code) reproduces the TypeScript verdicts, including a leading BOM, `createdAt` in the ES5-ISO subset, `seq` above 2^53−1 on verify and no signer-key check. OD-10 recommended strict-by-default with no compat flag. The profile model now exists (CRP-PRF-001..003) and the default is still `Compat`.
+- **Question.** `Profile::Compat` (default in code) reproduces the TypeScript verdicts, including a leading BOM, `createdAt` in the ES5-ISO subset, `seq` above 2^53−1 on verify, no signer-key check, and structural-only `did:key` decoding (KD-63). OD-10 recommended strict-by-default with no compat flag. The profile model now exists (CRP-PRF-001..003, CRP-DID-006) and the default is still `Compat`.
 - **Facts.** The canonical envelope has no production consumer (OD-02), so changing the default breaks no deployed flow. `Portable` accepts a subset of what `Compat` accepts. SECURITY.md tells new integrators to choose `Portable`.
 - **Options.** (A) Keep `Compat` default, document. (B) `Portable` default, `Compat` opt-in. (C) No default: callers must choose.
 - **Recommended default.** B (or C) before the first release; the 0.x policy allows the change.
 - **Blocks.** Facade defaults, conformance claims (a claim must name its profile, CRP-PRF-003).
-- **Affects.** OD-10, CRP-PRF-001..003, CRP-SEC-070, CRP-SEC-077, KD-01/07/08/10.
+- **Affects.** OD-10, CRP-PRF-001..003, CRP-DID-003/006, CRP-SEC-070, CRP-SEC-077, KD-01/07/08/10/63.
 
 ## OD-30 NFC Unicode version of the `nfc` feature
 

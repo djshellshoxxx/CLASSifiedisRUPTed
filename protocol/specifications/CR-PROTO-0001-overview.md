@@ -1,6 +1,6 @@
 # CR-PROTO-0001 — ClassRupted protocol: overview, terminology, conformance
 
-Spec set: ClassRupted Protocol (CR-PROTO) `0.1.0-draft`, 2026-12-16. Document status: **Draft, normative** for sections 7 (conformance), 8 (unknown/extension policy); other sections are descriptive. Honest scope statement: of the protocol described by the repository's planning documents, **only the signature layer (strict codec, JCS, did:key, canonical envelope, RFC 9421 request signatures) is implemented**, and only as a TypeScript library with tests; the app uses a different legacy format (CR-PROTO-0003 Annex A). Everything else is Spec-only or Proposed and is labelled so.
+Spec set: ClassRupted Protocol (CR-PROTO) `0.1.0-draft`, 2026-12-16. Document status: **Draft, normative** for sections 7 (conformance), 8 (unknown/extension policy); other sections are descriptive. Honest scope statement: of the protocol described by the repository's planning documents, **only the signature layer (strict codec, JCS, did:key, canonical envelope, RFC 9421 request signatures; CR-PROTO-0002/0003/0008) and the matching engines (Mutiny cycle discovery and BlindMatch local matcher/intent/session; CR-PROTO-0004/0005, BlindMatch disabled by default) are implemented in TypeScript** (the app still signs the legacy alpha envelope of CR-PROTO-0003 Annex A); an unpublished Rust SDK workspace (`sdk/rust/`) targets CC-1..CC-6b. Everything else (relay, inbox transport, record layer, delegation, revocation, confidential matching) is Spec-only or Proposed and is labelled so.
 
 The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RECOMMENDED, NOT RECOMMENDED, MAY, OPTIONAL in this specification set are to be interpreted as described in BCP 14 [RFC 2119] [RFC 8174] when, and only when, they appear in all capitals, as shown here.
 
@@ -34,7 +34,7 @@ Status vocabulary used in every document: **Implemented-TS** (behaviour present 
 | Vault | The user's local encrypted store; authoritative for the user's records |
 | Relay | Optional self-hostable service: indexes public projections, forwards sealed mailboxes, federates; never authoritative (`apps/relay` does not exist yet) |
 | Wire version | The envelope member `v` |
-| Profile | A named parameter set (limits, key kinds) such as the envelope profile or `device`/`relay` request profiles |
+| Profile | Used in three distinct senses: (1) envelope conformance profile `portable` or `compat` (`CRP-PRF-001`); (2) serialization limit triple `(maxRawBytes, maxBytes, maxDepth)` (`CR-PROTO-0002 §1`); (3) request-signature profile `device` or `relay` (`CR-PROTO-0008 §4`) |
 | KD / OD | Known divergence / owner decision identifiers |
 
 ## 3. Participants and roles
@@ -53,7 +53,7 @@ Status vocabulary used in every document: **Implemented-TS** (behaviour present 
 | Operation | Status | Specification |
 |---|---|---|
 | Strict-parse JSON, canonicalize (JCS), base64url | Implemented-TS | CR-PROTO-0002 |
-| did:key encode/decode (Ed25519) | Implemented-TS | CR-PROTO-0003 §3 |
+| did:key encode/decode (Ed25519) | Implemented-TS (`compat`); Proposed strict (`portable`, CRP-DID-006) | CR-PROTO-0003 §3 |
 | Compute `cid`; sign envelope; verify envelope → `{cid, author, signerKey}` | Implemented-TS | CR-PROTO-0003 §4-8 |
 | Sign/verify HTTP request (RFC 9421 + RFC 9530), nonce store | Implemented-TS (library only) | CR-PROTO-0008 |
 | Security envelope with domain-separated header (`ctx`) | Implemented-TS (library, unwired) | CR-PROTO-0003 Annex B |
@@ -62,7 +62,7 @@ Status vocabulary used in every document: **Implemented-TS** (behaviour present 
 | Cycle discovery (Mutiny) | Implemented-TS in apps' packages | CR-PROTO-0004 |
 | Local candidate matching, private intent lifecycle and matching session (BlindMatch); Mutiny trade-proposal machine | Implemented-TS in apps' packages (proposal machine: alpha, informative); confidential matching modes: Spec-only | CR-PROTO-0005 |
 
-## 5. Trust boundaries (summary; diagram `protocol/diagrams/trust-boundaries.mmd`, normative text CR-PROTO-0007 §3)
+## 5. Trust boundaries (summary; diagram `protocol/diagrams/trust-boundaries.mmd`, normative text CR-PROTO-0007 §2)
 
 B1 untrusted bytes → codec/verifier (everything received is hostile until VS01..VS12 pass). B2 verified envelope → record layer (a valid signature is not authorization, freshness, uniqueness or delegation). B3 vault ↔ relay (relay is trusted for availability only). B4 relay ↔ peer relay (allowlisted peers, signed requests, per-peer quotas; Spec-only transport). B5 SDK ↔ host (clock, RNG, storage, transport injected; no ambient authority). B6 SDK ↔ parser plug-in (output of a parser is untrusted data and is re-validated by the SDK; IP-BOUNDARY).
 
@@ -74,15 +74,15 @@ Three independent axes: **wire version** (`v`, an integer; 1 today; fixed semant
 
 ## 7. Conformance
 
-- **CRP-VER-001** An implementation claims conformance per *class*; a claim names the spec version, wire version and class, e.g. `CR-PROTO/0.1 wire=1 class=CC-3`. A class is satisfied only if **every** rule listed for it is implemented and every vector whose `covers` field cites those rules passes.
+- **CRP-VER-001** An implementation claims conformance per *class*; a claim names the spec version, wire version, class and — for envelope-layer classes CC-1, CC-3 and CC-4 (CR-PROTO-0003 CRP-PRF-003) — the conformance profile (`profile=portable` or `profile=compat`), e.g. `CR-PROTO/0.1 wire=1 class=CC-3 profile=portable` or `CR-PROTO/0.1 wire=1 class=CC-5`. A class is satisfied only if **every** rule listed for it is implemented and every vector whose `covers` field cites those rules passes under the claimed profile.
 
 | Class | Name | Rules |
 |---|---|---|
 | CC-1 | Codec | CRP-SER-* |
 | CC-2 | Crypto | CRP-DID-*, CRP-SIG-001..007, SHA-256 (FIPS 180-4) |
-| CC-3 | Envelope verifier | CC-1, CC-2, CRP-ENV-001..016, 030..043, CRP-LIM-* |
-| CC-4 | Envelope producer | CC-3, CRP-ENV-020..024 |
-| CC-5 | Request signer/verifier | CC-2, CRP-SIG-040..064 |
+| CC-3 | Envelope verifier | CC-1, CC-2, CRP-ENV-001..016, 030..043, CRP-LIM-*, CRP-PRF-001..003 |
+| CC-4 | Envelope producer | CC-3, CRP-ENV-020..027 |
+| CC-5 | Request signer/verifier | CC-2, CRP-SIG-040..075 |
 | CC-6a | Cycle engine (`discover_cycles`, `canonical_ring`, `cycle_key`) | CRP-CYC-* (CR-PROTO-0004) |
 | CC-6b | Local matcher (`match_local_candidates`) | CRP-LOC-001..089 (CR-PROTO-0005) |
 | CC-6c | Intent lifecycle and matching-session admission | CRP-STM-001..019, CRP-LOC-100..107 (CR-PROTO-0005; model-checked, no vectors) |
@@ -101,14 +101,21 @@ Three independent axes: **wire version** (`v`, an integer; 1 today; fixed semant
 
 ## 9. Failure and recovery summary
 
-| Failure | Behaviour | Retry |
-|---|---|---|
-| Malformed/oversize/duplicate-key input; bad did; bad signature; cid mismatch; unsupported `v`; bad `ext` | Reject whole input, one stable code (error-codes.json), no partial effects, count per peer | Never (deterministic) |
-| Request stale, replayed, wrong key kind | `FEDERATION_REQUEST_SIGNATURE_INVALID` + reason | Sender may re-sign with fresh `created`/`nonce` |
-| Transport/relay unreachable | Local state unchanged; delivery status "unknown/pending" (ADR-0016) | Outbox with exponential full-jitter backoff, base 500 ms, cap 30 s, 8 attempts then dead letter (app-level, Implemented-TS in `kernel/src/outbox/{backoff,dispatcher}.ts`; informative) |
-| Verifier restart / nonce-store loss | Stateless verification unaffected; replay of a request is possible only inside the ±300 s `created` window (CRP-SEC-031) | - |
-| Valid signature, unauthorized/unknown semantics | Record layer rejects or stores opaque; signature layer reports `not-checked` for chain/delegation/revocation | Per record-layer rule |
-| Resource exhaustion | Limits are checked before crypto (CRP-SER-014, CRP-ENV-040) | Sender must shrink input |
+Structured HTTP error responses use RFC 9457 `application/problem+json` (`protocol/schemas/error-response.schema.json`) backed by the single catalogue `protocol/schemas/error-codes.json` and MUST redact secrets, signatures, payload bytes and attacker-controlled strings longer than 64 characters (CRP-SEC-071). Full classification and recovery flow: `protocol/diagrams/error-recovery-flowchart.mmd`.
+
+| Failure | Wire code / outcome | Behaviour | Retry / recovery |
+|---|---|---|---|
+| Malformed/oversize/duplicate-key input (VS01–VS02, VS05); bad `did:key` (VS06–VS07); bad `sig` (VS08, VS12); `cid` mismatch (VS09–VS10); unsupported `v` (VS04); bad `ext` / `ext.crit` (VS03) | `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` (422), `FEDERATION_DID_UNSUPPORTED` (422), `FED_SIGNATURE_INVALID` (400), `FEDERATION_CID_MISMATCH` (422), `UNSUPPORTED_SCHEMA_VERSION` (400), `VALIDATION_FAILED` + `fields` (422) | Fail closed; reject whole input with one stable code, no partial effects, count per peer, never downgrade `v` | Never retry identical bytes (`retryable: false`); fix producer/input |
+| Request signature stale (`created_window`, `expired`) | `FEDERATION_REQUEST_SIGNATURE_INVALID` (401), `outcome: "stale"` | Reject request before nonce insertion (RS07–RS08) | Re-sync clock and re-sign with fresh `created` and new `nonce` |
+| Request signature replayed (`replay`) | `FEDERATION_REQUEST_SIGNATURE_INVALID` (401), `outcome: "replayed"` | Reject duplicate `(keyid, nonce)` at RS12; inbox receiver may answer from Idempotency-Key store (Spec-only, CRP-SIG-063) | Never replay same nonce; generate a fresh nonce for a new request |
+| Request signature invalid (missing headers, malformed `Signature-Input`/`Signature`, `content_digest`, key/profile/tag mismatch, `bad_signature`) | `FEDERATION_REQUEST_SIGNATURE_INVALID` (401), `outcome: "invalid"` | Reject whole request at RS01–RS11 before nonce insertion (CRP-SIG-061) | Never retry unchanged (`retryable: false`); fix sender headers, key role, or target URI |
+| Nonce store or downstream dependency unavailable; rate limited | `DEPENDENCY_UNAVAILABLE` (503, `retryable: true`); `RATE_LIMITED` (429, `retryable: true`, `retryAfterMs`) | Verifier fails closed (never accepts when nonce store fails: CRP-SIG-062, CRP-SEC-031) | Retry with bounded backoff (honour `retryAfterMs`); re-sign HTTP request on each attempt |
+| Transport / relay unreachable | Network error / 5xx | Local vault state unchanged; delivery status "unknown/pending" (ADR-0016) | Outbox with exponential full-jitter backoff, base 500 ms, cap 30 s, 8 attempts then dead letter (app-level, Implemented-TS in `kernel/src/outbox/{backoff,dispatcher}.ts`; informative) |
+| Unknown error code from peer | Uncatalogued code (CRP-VER-006) | Never treat as success; classify by HTTP status class | 4xx (except 429): do not retry; 429 or 5xx: retry with bounded backoff |
+| Matching engine validation / graph size / duplicate snapshot / cancellation | `MUTINY_*` (CR-PROTO-0004 §12), `VALIDATION_FAILED` (422), `PAYLOAD_TOO_LARGE` (413), `CONFLICT_REVISION` (409), `PRECONDITION_FAILED` (412) | Fail closed; no partial suggestions (`CRP-CYC-140`, `CRP-LOC-070`) | Never retry unchanged; prune invalid admitted edges (`CRP-CYC-161`), rebuild candidate snapshot (`CRP-LOC-071`), or supply a fresh cancellation token (`CRP-LOC-072`); never tight-loop `MUTINY_INTERNAL` (500) |
+| Verifier restart / nonce-store loss | n/a | Stateless envelope verification unaffected; request replay possible only inside the ±300 s `created` window unless store is durable (CRP-SEC-031) | Use durable shared nonce store in production |
+| Valid signature, unauthorized/unknown semantics | Record-layer code (Spec-only) | Record layer rejects or stores opaque; signature layer reports `not-checked` for chain/delegation/revocation (CRP-ENV-043) | Per record-layer rule |
+| Resource exhaustion | `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` (422), `PAYLOAD_TOO_LARGE` (413), `MUTINY_GRAPH_TOO_LARGE` (422/413) | Limits are checked before crypto or search (CRP-SER-014, CRP-ENV-040, CRP-CYC-040, CRP-LOC-033) | Sender must shrink input |
 
 ## 10. Document map and rule-ID allocation
 
@@ -118,16 +125,16 @@ Three independent axes: **wire version** (`v`, an integer; 1 today; fixed semant
 |---|---|---|
 | CR-PROTO-0001 | This overview | CRP-VER-001..009 |
 | CR-PROTO-0002 | Canonical serialization | CRP-SER-001..052 |
-| CR-PROTO-0003 (+ annex) | Signed envelope; did:key; Ed25519; limits; legacy and related formats | CRP-ENV-001..079, CRP-DID-001..005, CRP-SIG-001..007, CRP-LIM-001..008 |
+| CR-PROTO-0003 (+ annex) | Signed envelope; did:key; Ed25519; limits; profiles; legacy and related formats | CRP-ENV-001..079, CRP-DID-001..006, CRP-SIG-001..007, CRP-LIM-001..008, CRP-PRF-001..003 |
 | CR-PROTO-0004 | Cycle matching (Mutiny `discoverCycles`) | CRP-CYC-001..189 |
 | CR-PROTO-0005 | Local matching (BlindMatch matcher, intent lifecycle, session, Mutiny proposal machine) | CRP-LOC-001..107, CRP-STM-001..029 |
 | CR-PROTO-0006 | Versioning and compatibility | CRP-VER-020..049 |
 | CR-PROTO-0007 | Security and privacy | CRP-SEC-001..099 |
-| CR-PROTO-0008 | Request signatures | CRP-SIG-040..064 |
+| CR-PROTO-0008 | Request signatures | CRP-SIG-040..075 |
 | IP-BOUNDARY | Proprietary-component boundary | CRP-IP-001..012 |
-| OWNER-DECISIONS | Open owner decisions OD-01.. | - |
+| OWNER-DECISIONS | Open owner decisions OD-01..34 | - |
 
-Companions: `protocol/schemas/envelope.schema.json`, `error-codes.json`, `protocol/diagrams/*.mmd` (matching: `matching-flowchart`, `matching-data-flow`, `blindmatch-intent-state`, `mutiny-proposal-state`), `protocol/state-machines/` (`blindmatch-intent.json`, `mutiny-proposal.json`, `check_state_machine.py`), the matching schemas (`match-edge`, `cycle-discovery-input`, `cycle-discovery-output`, `local-match-input`, `local-match-output`), `protocol/test-vectors/` and `protocol/conformance/` (including `reference-python/`, the clean-room Python references for CR-PROTO-0004 and 0005). Tests and vectors cite rules in a `covers` field using these IDs. IDs are never renumbered or reused; a withdrawn rule is marked `WITHDRAWN`.
+Companions: `protocol/schemas/` (`envelope`, `did-key`, `request-signature`, `error-response`, `match-edge`, `cycle-discovery-input`, `cycle-discovery-output`, `local-match-input`, `local-match-output` `*.schema.json`, plus `error-codes.json` and `third-party-inventory.json`), `protocol/diagrams/*.mmd` (`envelope-sign-verify-sequence`, `envelope-verification-flowchart`, `request-signature-sequence`, `error-recovery-flowchart`, `trust-boundaries`, `sdk-integration`, `sdk-module-dependencies`, `matching-flowchart`, `matching-data-flow`, `blindmatch-intent-state`, `mutiny-proposal-state`), `protocol/state-machines/` (`blindmatch-intent.json`, `mutiny-proposal.json`, `check_state_machine.py`, `check_intent_trace.py`), `protocol/test-vectors/` and `protocol/conformance/` (including `reference-python/`, the clean-room Python references, and `blind/`, the spec-only reimplementations). Tests and vectors cite rules in a `covers` field using these IDs. IDs are never renumbered or reused; a withdrawn rule is marked `WITHDRAWN`.
 
 ## 11. References
 

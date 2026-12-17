@@ -3,7 +3,7 @@
   "$id": "urn:classrup:protocol:schema:cycle-discovery-output:1",
   "title": "discover_cycles result (CR-PROTO-0004 section 2.3)",
   "description": "The successful result. Failures are errors (error-codes.json section `matching`), never a partial result.",
-  "$comment": "CRP-CYC-030..031, CRP-CYC-110..122, CRP-CYC-130..134. Status: Implemented-TS (engine), schema Proposed. Not expressible: that suggestions are pairwise disjoint (CRP-CYC-120), their ranking order (CRP-CYC-112), that cycleKey and inputHash equal the digests of CRP-CYC-130..134, and the arithmetic relations between score and legs. stats.durationMs is a wall-clock figure of the injected clock and is null when the clock returned a non-finite value after the start (CRP-CYC-062); it is not part of the deterministic output.",
+  "$comment": "CRP-CYC-030..031, CRP-CYC-110..122, CRP-CYC-130..134. Status: Implemented-TS (engine), schema Proposed. Not expressible: that suggestions are pairwise disjoint (CRP-CYC-121), their ranking order (CRP-CYC-120), that cycleKey and inputHash equal the digests of CRP-CYC-130..134, and the arithmetic relations between score and legs. stats.durationMs is a wall-clock figure of the injected clock and is null when the clock returned a non-finite value after the start (CRP-CYC-063); it is not part of the deterministic output.",
   "type": "object",
   "additionalProperties": false,
   "required": [

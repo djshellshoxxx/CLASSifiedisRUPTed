@@ -3,7 +3,7 @@
   "$id": "urn:classrup:protocol:schema:match-edge:1",
   "title": "Mutiny match edge (CR-PROTO-0004 section 2.1)",
   "description": "One admitted directed edge \"giver gives an item to receiver\" as consumed by discover_cycles. A document that validates here is not thereby accepted: see the root $comment.",
-  "$comment": "CRP-CYC-010..014. Status: Implemented-TS (engine), schema Proposed. Closed object (additionalProperties false) is the PROPOSED strictness of CRP-CYC-012; the TS engine accepts unknown members and copies them into legs and hashes (KD-30). Not expressible in JSON Schema: id length in UTF-16 units (CRP-CYC-011), giverId != receiverId, wantCreatedAt <= now, uniqueness of (giverId, receiverId), node-count limits (CRP-CYC-040/082), receiverOfferingListingCid equality with the next leg (CRP-CYC-103). Note: validators built on Python `re` let `$` match before a final newline, so a value with a trailing newline can validate there although the protocol rejects it; ECMA-262 validators reject it.",
+  "$comment": "CRP-CYC-010..015. Status: Implemented-TS (engine), schema Proposed. Closed object (additionalProperties false) is the PROPOSED strictness of CRP-CYC-012; the TS engine accepts unknown members and copies them into legs and hashes (KD-30). Not expressible in JSON Schema: id length in UTF-16 units (CRP-CYC-011), lone surrogate rejection (CRP-CYC-015), giverId != receiverId, wantCreatedAt <= now, uniqueness of (giverId, receiverId), node-count limits (CRP-CYC-040/080), receiverOfferingListingCid equality with the next leg (CRP-CYC-090/100). Note: validators built on Python `re` let `$` match before a final newline, so a value with a trailing newline can validate there although the protocol rejects it; ECMA-262 validators reject it.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,13 +22,13 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "$comment": "CRP-CYC-010/011. CRP-CYC-011. The protocol limit is 512 UTF-16 code units; JSON Schema maxLength counts code points, so this schema accepts ids of 257..512 supplementary characters that the protocol rejects. Not expressible here."
+      "$comment": "CRP-CYC-010/011. The protocol limit is 512 UTF-16 code units; JSON Schema maxLength counts code points, so this schema accepts ids of 257..512 supplementary characters that the protocol rejects. Not expressible here."
     },
     "receiverId": {
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "$comment": "CRP-CYC-010/011. Must differ from giverId (not expressible). CRP-CYC-011. The protocol limit is 512 UTF-16 code units; JSON Schema maxLength counts code points, so this schema accepts ids of 257..512 supplementary characters that the protocol rejects. Not expressible here."
+      "$comment": "CRP-CYC-010/011. Must differ from giverId (not expressible). The protocol limit is 512 UTF-16 code units; JSON Schema maxLength counts code points, so this schema accepts ids of 257..512 supplementary characters that the protocol rejects. Not expressible here."
     },
     "inventoryItemId": {
       "type": "string",
@@ -50,7 +50,7 @@
     },
     "receiverOfferingListingCid": {
       "type": "string",
-      "$comment": "CRP-CYC-013. Optional. The reference accepts any string (KD-31); a value that is not the next leg listingCid drops the ring. Proposed: same Id domain as the other ids."
+      "$comment": "CRP-CYC-013, CRP-CYC-015. Optional. The reference accepts any string (empty or >512 units allowed; a value unequal to the next leg listingCid drops the ring). Proposed: MUST be a JSON string with no lone surrogates (non-strings rejected as MUTINY_INVALID_EDGE_IDENTITY, KD-31, KD-62)."
     },
     "valueMinor": {
       "type": "string",

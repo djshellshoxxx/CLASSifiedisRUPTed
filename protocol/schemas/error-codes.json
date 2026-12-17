@@ -226,8 +226,8 @@
       "category": "unsupported",
       "retryable": false,
       "status": "Implemented-TS",
-      "specRef": "packages/federation/src/protocol/signatures/envelope.ts:38-42; 11_Federation/01_protocol/mod_signatures/module.spec.yaml:100-104; CRP-DID-002, CRP-ENV-014",
-      "description": "`author` or `ext.signerKey` is not a did:key with the Ed25519 multicodec 0xED 0x01."
+      "specRef": "packages/federation/src/protocol/signatures/envelope.ts:38-42; 11_Federation/01_protocol/mod_signatures/module.spec.yaml:100-104; CRP-DID-002, CRP-DID-006, CRP-ENV-014",
+      "description": "`author` or `ext.signerKey` is not a valid Ed25519 did:key (multicodec 0xED 0x01; under profile `portable` or opt-in strict decode, also rejects non-canonical, off-curve, small-order and non-torsion-free points per CRP-DID-006)."
     }
   ],
   "security-envelope": [
@@ -980,7 +980,7 @@
       "wireCode": "FEDERATION_REQUEST_SIGNATURE_INVALID",
       "httpStatus": 401,
       "status": "Implemented-TS",
-      "description": "Device profile without the required `tag`."
+      "description": "Resolved device key without the required `tag` (unspecified profile; explicit `device` profile without `tag` fails earlier at RS06 without a reason)."
     },
     {
       "slug": "bad_signature",

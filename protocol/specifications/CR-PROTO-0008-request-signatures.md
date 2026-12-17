@@ -6,6 +6,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 This document has **no** `portable`/`compat` switch: every rule applies unchanged under both envelope profiles (CR-PROTO-0003 CRP-PRF-001). The `device` and `relay` request profiles of section 4 are a different concept. Where TS and the Rust SDK differ, the difference is a numbered divergence in section 7. Evidence (2026-12-16, not a substitute for the repo test suite): a blind Python implementation written from an earlier revision of this text (`protocol/conformance/blind/envelope`) reproduced the vectors of `rfc9421-differential.json` only after consulting them for gaps SG-02, SG-05 to SG-11 and SG-15 of `SPEC-GAPS.md`; this revision closes or marks each of them (CRP-SIG-043, 044, 046, 049, 053, 054, 060, 062, 065, 070..075).
 
+Machine-readable companions: `protocol/schemas/request-signature.schema.json`, `protocol/schemas/error-codes.json` (section `requestReasons`), `protocol/schemas/error-response.schema.json`, `protocol/diagrams/request-signature-sequence.mmd`, `protocol/diagrams/error-recovery-flowchart.mmd`, and `protocol/test-vectors/federation/{rfc9421,rfc9421-differential}.json`.
+
 ## 1. Purpose and non-goals
 
 **Status: informative.**

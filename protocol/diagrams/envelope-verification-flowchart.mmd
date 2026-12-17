@@ -20,10 +20,10 @@ flowchart TD
   VS05{"VS05 type, author, createdAt, seq, prev have valid shape"}
   VS05 -- fail --> E_NC
   VS05 -- ok --> VS06
-  VS06{"VS06 author decodes as Ed25519 did:key"}
+  VS06{"VS06 author decodes as Ed25519 did:key (compat: shape; portable: strict curve/torsion, CRP-DID-006)"}
   VS06 -- fail --> E_DID["FEDERATION_DID_UNSUPPORTED 422"]
   VS06 -- ok --> VS07
-  VS07{"VS07 ext.signerKey absent, or decodes as Ed25519 did:key"}
+  VS07{"VS07 ext.signerKey absent, or decodes as Ed25519 did:key (same profile rule as VS06)"}
   VS07 -- fail --> E_DID
   VS07 -- ok --> VS08
   VS08{"VS08 sig is canonical unpadded base64url, exactly 64 bytes"}

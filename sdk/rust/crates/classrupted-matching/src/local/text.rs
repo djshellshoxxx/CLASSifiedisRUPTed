@@ -337,4 +337,52 @@ mod tests {
         assert_eq!(lowercase("\u{130}"), "i\u{307}");
         assert_eq!(lowercase(""), "");
     }
+
+    use super::{code_points, utf16_len};
+    use alloc::vec;
+    use proptest::prelude::*;
+
+    fn unicode_text_strategy() -> impl Strategy<Value = String> {
+        let interesting = prop_oneof![
+            Just('\u{0391}'),  // Greek capital Alpha
+            Just('\u{03A3}'),  // Greek capital Sigma
+            Just('\u{03C2}'),  // Greek final sigma
+            Just('\u{03C3}'),  // Greek small sigma
+            Just('\u{02B0}'),  // Cased + Case_Ignorable modifier letter
+            Just('\u{0130}'),  // Latin capital I with dot above -> i + U+0307
+            Just('\u{0307}'),  // Combining dot above
+            Just('\u{A7CE}'),  // Unicode 17.0 addition
+            Just('\u{16EA0}'), // Astral Unicode 17.0 addition
+            Just('\u{E000}'),  // BMP private use (UTF-16 > surrogate)
+            Just('\u{10000}'), // Astral char (len_utf16 == 2)
+            Just('\u{1F600}'), // Emoji (len_utf16 == 2)
+            any::<char>(),
+        ];
+        prop_oneof![
+            any::<String>(),
+            proptest::collection::vec(interesting, 0..32)
+                .prop_map(|chars| chars.into_iter().collect::<String>()),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 400, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn lowercase_is_idempotent_for_arbitrary_unicode(s in unicode_text_strategy()) {
+            let once = lowercase(&s);
+            let twice = lowercase(&once);
+            prop_assert_eq!(twice, once);
+        }
+
+        #[test]
+        fn utf16_len_and_code_points_match_std_invariants(s in unicode_text_strategy()) {
+            let units = utf16_len(&s);
+            let cps = code_points(&s);
+            prop_assert_eq!(units, s.encode_utf16().count());
+            prop_assert_eq!(cps, s.chars().count());
+            prop_assert!(cps <= units);
+            prop_assert!(units <= cps.saturating_mul(2));
+        }
+    }
 }

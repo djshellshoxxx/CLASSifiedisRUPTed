@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 /// Why the search stopped early. First cause wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Truncation {
     /// The enumeration ran to completion (see the false-truncation quirk in the README).
     None,

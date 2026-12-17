@@ -22,6 +22,7 @@ use classrupted_types::Limits;
 
 /// What [`parse_strict_bytes`] does with a leading UTF-8 byte-order mark (`EF BB BF`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BomPolicy {
     /// Reject with [`CodecError::ByteOrderMark`]. RFC 8259 section 8.1: implementations MUST NOT
     /// add a BOM; a strict protocol parser must not tolerate one (it would give two byte strings

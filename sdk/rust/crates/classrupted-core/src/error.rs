@@ -172,6 +172,7 @@ impl fmt::Display for Reason {
 
 /// One entry of `VALIDATION_FAILED.fields` (`{path, code}`) raised by `ext` validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct FieldIssue {
     /// `"ext"` or `"ext.crit"`.
     pub path: &'static str,

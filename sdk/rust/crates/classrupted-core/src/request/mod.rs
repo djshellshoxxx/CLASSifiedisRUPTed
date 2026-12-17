@@ -219,6 +219,14 @@ impl ResolvedKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolveError;
 
+impl fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("key resolution failed")
+    }
+}
+
+impl core::error::Error for ResolveError {}
+
 /// Maps a `keyid` to a verification key. Injected by the caller; the library holds no key store.
 pub trait KeyResolver {
     /// `Ok(Some(key))` if known, `Ok(None)` if unknown, `Err` if the lookup itself failed.
@@ -238,6 +246,14 @@ where
 /// [`ErrorCode::DependencyUnavailable`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NonceStoreError;
+
+impl fmt::Display for NonceStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("nonce store unavailable")
+    }
+}
+
+impl core::error::Error for NonceStoreError {}
 
 /// Replay memory for `(keyid, nonce)` pairs (CRP-SIG-061, CRP-SIG-062). Injected by the caller;
 /// the library keeps no global state.

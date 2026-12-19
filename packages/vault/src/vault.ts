@@ -76,6 +76,8 @@ export interface UnlockedVault {
   readonly storage: Storage;
   /** Closes this connection and revokes this session; reopen before unlocking again. */
   lock(): Promise<void>;
+  /** Rotate vault passphrase and storage encryption/addressing keys atomically. */
+  rotatePassphrase?(currentPassphrase: string, nextPassphrase: string): Promise<void>;
   /** Inspect current-principal record coverage without exporting payloads or keys. */
   backupCoverage(): Promise<BackupCoverage>;
   /** Inspect this unlocked principal's blob-holder references; never returns refs or bytes. */
@@ -175,7 +177,7 @@ export async function openVault(options: VaultOptions): Promise<Vault> {
   // Codec registration can reject a malformed registry after opening IndexedDB.
   // Dispose the newly acquired connection and writer lease before propagating it.
   try {
-    return vaultFromStorage(protectedStorage.storage, preparedCodecs, protectedStorage.unlock, backoff);
+    return vaultFromStorage(protectedStorage.storage, preparedCodecs, protectedStorage.unlock, backoff, protectedStorage.rotate);
   } catch (error) {
     try { await protectedStorage.storage.close(); } catch { /* Preserve the original registration failure. */ }
     throw error;
@@ -183,7 +185,13 @@ export async function openVault(options: VaultOptions): Promise<Vault> {
 }
 
 /** Composition seam for contract tests; production callers use openVault's IndexedDB adapter. */
-export function vaultFromStorage(raw: Storage, codecs: readonly BackupCodec[] = [], unlockStorage?: (passphrase: string, required: boolean, replacement?: object) => Promise<void>, backoff = createUnlockBackoff()): Vault {
+export function vaultFromStorage(
+  raw: Storage,
+  codecs: readonly BackupCodec[] = [],
+  unlockStorage?: (passphrase: string, required: boolean, replacement?: object) => Promise<void>,
+  backoff = createUnlockBackoff(),
+  rotateStorage?: (currentPassphrase: string, nextPassphrase: string, buildIdentityRow?: (nextPassphrase: string) => Promise<object>) => Promise<void>,
+): Vault {
   const registeredCodecs = snapshotBackupCodecs(codecs);
   const byType = new Map(registeredCodecs.map(codec => [codec.type, codec]));
   const registeredRecordTypes = Object.freeze([...byType.keys()].sort());
@@ -278,8 +286,9 @@ export function vaultFromStorage(raw: Storage, codecs: readonly BackupCodec[] = 
     }
     return records;
   }
-  function activate(identity: UnlockedIdentity, protectedIdentity: ProtectedIdentity): UnlockedVault {
+  function activate(identity: UnlockedIdentity, initialProtectedIdentity: ProtectedIdentity): UnlockedVault {
     if (closed || raw.invalidation?.aborted) { identity.lock(); throw new Error('Vault closed'); }
+    let protectedIdentity = initialProtectedIdentity;
     let active = true;
     const guard = (): void => { check(); if (!active) throw new Error('Vault locked'); };
     const storage: Storage = {
@@ -323,6 +332,42 @@ export function vaultFromStorage(raw: Storage, codecs: readonly BackupCodec[] = 
     const unlocked: UnlockedVault = {
       principal: identity.principal, identity, storage,
       async lock() { active = false; identity.lock(); await close(); },
+      async rotatePassphrase(currentPassphrase, nextPassphrase) {
+        guard();
+        const verified = await unlockIdentity(protectedIdentity, currentPassphrase);
+        verified.lock();
+        guard();
+        const rewrapProtectedIdentity = async (next: string): Promise<ProtectedIdentity> => {
+          const privateBytes = await unseal(protectedIdentity.secret, currentPassphrase);
+          try {
+            const secret = await seal(privateBytes, next);
+            return Object.freeze({ format: 'classrup.identity-key/v1' as const, principal: protectedIdentity.principal, secret });
+          } finally {
+            privateBytes.fill(0);
+          }
+        };
+        let nextProtectedIdentity: ProtectedIdentity | undefined;
+        if (rotateStorage) {
+          await rotateStorage(currentPassphrase, nextPassphrase, async next => {
+            nextProtectedIdentity = await rewrapProtectedIdentity(next);
+            guard();
+            return wrapIdentity(nextProtectedIdentity, next);
+          });
+          guard();
+          if (nextProtectedIdentity) protectedIdentity = nextProtectedIdentity;
+          return;
+        }
+        nextProtectedIdentity = await rewrapProtectedIdentity(nextPassphrase);
+        guard();
+        const persistedIdentity = await wrapIdentity(nextProtectedIdentity, nextPassphrase);
+        const currentRow = await raw.read(tx => tx.records.get(KEY_TENANT, KEY_TYPE, KEY_ID));
+        if (!currentRow) throw new Error('Vault does not exist');
+        const saved = await raw.transaction(tx =>
+          tx.records.put({ tenant: KEY_TENANT, type: KEY_TYPE, id: KEY_ID, data: persistedIdentity, idx: [null, null, null, null], expectedRevision: currentRow.revision, now: Date.now() }),
+        );
+        if (!saved.ok) throw new Error('Vault passphrase rotation conflict');
+        protectedIdentity = nextProtectedIdentity;
+      },
       async backupCoverage() {
         guard();
         const result = await storage.read(tx => coverage(tx, identity.principal));

@@ -32,14 +32,18 @@ function decodeRow(table: TableName, bytes: Uint8Array): { key: string; row: obj
   return { key: value.key, row };
 }
 
-export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{ storage: Storage; unlock(passphrase: string, required: boolean, replacement?: object): Promise<void> }> {
+export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
+  storage: Storage;
+  unlock(passphrase: string, required: boolean, replacement?: object): Promise<void>;
+  rotate(currentPassphrase: string, nextPassphrase: string, buildIdentityRow?: (nextPassphrase: string) => Promise<object>): Promise<void>;
+}> {
   const connection = await openIndexedDbConnection(options);
   const { invalidation } = connection;
   let current: Storage | undefined;
   let candidate: Storage | undefined;
   let key: CryptoKey | undefined;
   let addressKey: CryptoKey | undefined;
-  let state: 'root-only' | 'opening' | 'ready' | 'closed' = 'root-only';
+  let state: 'root-only' | 'opening' | 'ready' | 'rotating' | 'closed' = 'root-only';
   let closeSettlement: Promise<void> | undefined;
   let preparedHeader: object | undefined;
   let inventory = new Map<string, string>();
@@ -103,7 +107,7 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
   const storage: Storage = {
     kind: 'indexeddb',
     invalidation,
-    transaction(fn, opts) { check(); if (state !== 'ready') throw new Error('Vault storage locked'); return current!.transaction(fn, opts); },
+    transaction(fn, opts) { check(); if (state === 'rotating') throw new Error('Vault storage rotating'); if (state !== 'ready') throw new Error('Vault storage locked'); return current!.transaction(fn, opts); },
     read(fn) { check(); return current!.read(fn); },
     ping() { if (invalidation.aborted) return Promise.resolve(false); check(); return state === 'ready' ? current!.ping() : Promise.resolve(false); },
     close() {
@@ -281,5 +285,119 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
         throw error;
       }
     },
+    async rotate(currentPassphrase, nextPassphrase, buildIdentityRow) {
+      check();
+      if (state !== 'ready' || !key || !addressKey || !preparedHeader) throw new Error('Vault storage locked');
+      state = 'rotating';
+      const oldKey = key;
+      const oldAddressKey = addressKey;
+      const oldHeader = preparedHeader;
+      try {
+        // Confirm current passphrase unlocks existing storage header before generating new keys.
+        const currentMaterial = await unseal(oldHeader, currentPassphrase);
+        currentMaterial.fill(0);
+        check();
+
+        // Generate fresh 32-byte storage root key and seal under nextPassphrase (validates passphrase strength).
+        const nextMaterial = crypto.getRandomValues(new Uint8Array(32));
+        let nextHeader: object;
+        let nextKey: CryptoKey;
+        let nextAddressKey: CryptoKey;
+        try {
+          nextHeader = await seal(nextMaterial, nextPassphrase);
+          check();
+          const derivation = await crypto.subtle.importKey('raw', nextMaterial.slice(), 'HKDF', false, ['deriveKey']);
+          const parameters = { name: 'HKDF', hash: 'SHA-256', salt: encoder.encode('classrup.storage/v1') };
+          nextKey = await crypto.subtle.deriveKey({ ...parameters, info: encoder.encode('row encryption') }, derivation, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+          nextAddressKey = await crypto.subtle.deriveKey({ ...parameters, info: encoder.encode('row addressing') }, derivation, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign']);
+        } finally {
+          nextMaterial.fill(0);
+        }
+        check();
+
+        const deriveAddress = async (k: CryptoKey, table: TableName, id: string): Promise<string> =>
+          encodeBase64url(new Uint8Array(await crypto.subtle.sign('HMAC', k, aad(options.name, table, id))));
+        const encryptWith = async (k: CryptoKey, table: TableName, id: string, durableId: string, row: object): Promise<EncryptedRow> => {
+          const nonce = crypto.getRandomValues(new Uint8Array(12));
+          const bytes = encodeRow(table, id, row);
+          try {
+            const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad(options.name, table, durableId) }, k, bytes);
+            check();
+            return { format: FORMAT, nonce: encodeBase64url(nonce), ciphertext: encodeBase64url(new Uint8Array(ciphertext)) };
+          } finally { bytes.fill(0); }
+        };
+
+        const persisted = await connection.snapshot();
+        check();
+
+        const nextIdentityData = buildIdentityRow ? await buildIdentityRow(nextPassphrase) : undefined;
+        check();
+
+        const changes: Change[] = [];
+        const nextInventory = new Map<string, string>();
+        let seenCount = 0;
+
+        for (const table of TABLES) {
+          for (const [id, stored] of persisted[table] ?? []) {
+            if (table === 'meta' && (id === HEADER || id === INVENTORY)) continue;
+            seenCount++;
+            const actualDigest = await digest(stored);
+            check();
+            if (inventory.get(inventoryId(table, id)) !== actualDigest) {
+              throw new Error('Encrypted storage inventory mismatch');
+            }
+            if (identityRow(table, id)) {
+              const nextRow = nextIdentityData ? { ...stored, data: JSON.stringify(nextIdentityData) } : stored;
+              changes.push({ table, key: id, row: nextRow });
+              nextInventory.set(inventoryId(table, id), await digest(nextRow));
+              continue;
+            }
+            const encRow = stored as EncryptedRow;
+            if (!encRow || Object.keys(encRow).sort().join(',') !== 'ciphertext,format,nonce' || encRow.format !== FORMAT) {
+              throw new Error('Invalid encrypted storage row');
+            }
+            const nonce = decodeBase64url(encRow.nonce, 12);
+            const ciphertext = decodeBase64url(encRow.ciphertext, MAX_ROW_BYTES + 16);
+            if (nonce.length !== 12 || ciphertext.length < 16) throw new Error('Invalid encrypted storage row');
+            const plaintext = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad(options.name, table, id) }, oldKey, ciphertext));
+            try {
+              const decoded = decodeRow(table, plaintext);
+              if (await deriveAddress(oldAddressKey, table, decoded.key) !== id) {
+                throw new Error('Invalid encrypted storage address');
+              }
+              const nextDurableId = await deriveAddress(nextAddressKey, table, decoded.key);
+              const reencrypted = await encryptWith(nextKey, table, decoded.key, nextDurableId, decoded.row);
+              changes.push({ table, key: id, row: undefined });
+              changes.push({ table, key: nextDurableId, row: reencrypted });
+              nextInventory.set(inventoryId(table, nextDurableId), await digest(reencrypted));
+            } finally {
+              plaintext.fill(0);
+            }
+          }
+        }
+        if (seenCount !== inventory.size) throw new Error('Encrypted storage inventory mismatch');
+
+        const nextManifest = await encryptWith(nextKey, 'meta', INVENTORY, INVENTORY, {
+          entries: [...nextInventory].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+        });
+        changes.push({ table: 'meta', key: HEADER, row: nextHeader });
+        changes.push({ table: 'meta', key: INVENTORY, row: nextManifest });
+        check();
+
+        // Single atomic IndexedDB transaction: old keys survive any failure or crash.
+        await connection.persist(changes);
+        if (state === 'rotating') {
+          key = nextKey;
+          addressKey = nextAddressKey;
+          preparedHeader = nextHeader;
+          inventory = nextInventory;
+          state = 'ready';
+        }
+      } catch (error) {
+        if (state === 'rotating') state = 'ready';
+        throw error;
+      }
+    },
   };
 }
+

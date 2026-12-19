@@ -470,6 +470,9 @@ export function sortMessagesForDisplay<T extends { readonly createdAtClaim: stri
     if (a.senderDeviceId !== b.senderDeviceId) {
       return a.senderDeviceId < b.senderDeviceId ? -1 : 1;
     }
-    return a.seq - b.seq;
+    if (a.seq !== b.seq) {
+      return a.seq - b.seq;
+    }
+    return a.createdAtClaim < b.createdAtClaim ? -1 : a.createdAtClaim > b.createdAtClaim ? 1 : 0;
   });
 }

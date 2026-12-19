@@ -6,7 +6,7 @@
   "oracle": "packages/federation/src/protocol/signatures/http-sig.ts (computeContentDigest, verifyContentDigest, buildRfc9421SignatureBase, signRequest, verifyRequest + createInMemoryNonceStore); verdict, `params.reason` and metric outcome recorded verbatim",
   "oracle_sha256": {
    "packages/federation/src/protocol/signatures/http-sig.ts": "18b033a027f5cec345259dd29a8f5be2054a1fad43b8335c9417bdb6e49e0a9b",
-   "packages/federation/src/protocol/signatures/envelope.ts": "05ee8b0792de6ed75818110665e158b02053db8fc9dc4b11225875f75187d65d",
+   "packages/federation/src/protocol/signatures/envelope.ts": "293d432514b9a495def5a4403424009ed7a1570188acc5a8d0a459df57cbb817",
    "packages/security/src/cryptography/primitives.ts": "7178763468bf5c02c66a8333ff607c4de8e638dfbf9798d568bd319d92253018"
   },
   "keys": "repo golden seeds (protocol/test-vectors/federation/envelope-golden.json); all keys synthetic",

@@ -5,7 +5,7 @@
   "generator": "protocol/tools/vectorgen/federation/gen-envelope-differential.mjs",
   "oracle": "packages/federation/src/protocol/signatures/envelope.ts verifyProtocolEnvelope (sync); verdict + ext field codes recorded verbatim",
   "oracle_sha256": {
-   "packages/federation/src/protocol/signatures/envelope.ts": "05ee8b0792de6ed75818110665e158b02053db8fc9dc4b11225875f75187d65d",
+   "packages/federation/src/protocol/signatures/envelope.ts": "293d432514b9a495def5a4403424009ed7a1570188acc5a8d0a459df57cbb817",
    "packages/security/src/cryptography/primitives.ts": "7178763468bf5c02c66a8333ff607c4de8e638dfbf9798d568bd319d92253018"
   },
   "keys": "repo golden seeds (protocol/test-vectors/federation/envelope-golden.json); all keys synthetic",
@@ -286,19 +286,19 @@
     "understood_ext": []
    },
    "expect": {
-    "ok": true,
-    "cid": "sha256-PWVjmT72IKPUPf7Dl-7R1vfUQNKCqkZuQXsjre9rGeY",
-    "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
-    "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+    "ok": false,
+    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+    "reason": "reserved_member"
    },
    "rust": {
     "ok": false,
     "error_code": "FEDERATION_CID_MISMATCH"
    },
    "divergence": [
-    "TS-PROTO-01"
+    "KD-56",
+    "OD-34"
    ],
-   "rust_basis": "CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes"
+   "rust_basis": "KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification"
   },
   {
    "id": "proto-top-level-appended-null",
@@ -314,19 +314,19 @@
     "understood_ext": []
    },
    "expect": {
-    "ok": true,
-    "cid": "sha256-PWVjmT72IKPUPf7Dl-7R1vfUQNKCqkZuQXsjre9rGeY",
-    "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
-    "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+    "ok": false,
+    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+    "reason": "reserved_member"
    },
    "rust": {
     "ok": false,
     "error_code": "FEDERATION_CID_MISMATCH"
    },
    "divergence": [
-    "TS-PROTO-01"
+    "KD-56",
+    "OD-34"
    ],
-   "rust_basis": "CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes"
+   "rust_basis": "KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification"
   },
   {
    "id": "proto-top-level-appended-string",
@@ -342,19 +342,19 @@
     "understood_ext": []
    },
    "expect": {
-    "ok": true,
-    "cid": "sha256-PWVjmT72IKPUPf7Dl-7R1vfUQNKCqkZuQXsjre9rGeY",
-    "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
-    "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+    "ok": false,
+    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+    "reason": "reserved_member"
    },
    "rust": {
     "ok": false,
     "error_code": "FEDERATION_CID_MISMATCH"
    },
    "divergence": [
-    "TS-PROTO-01"
+    "KD-56",
+    "OD-34"
    ],
-   "rust_basis": "CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes"
+   "rust_basis": "KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification"
   },
   {
    "id": "proto-top-level-appended-true",
@@ -370,19 +370,19 @@
     "understood_ext": []
    },
    "expect": {
-    "ok": true,
-    "cid": "sha256-PWVjmT72IKPUPf7Dl-7R1vfUQNKCqkZuQXsjre9rGeY",
-    "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
-    "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+    "ok": false,
+    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+    "reason": "reserved_member"
    },
    "rust": {
     "ok": false,
     "error_code": "FEDERATION_CID_MISMATCH"
    },
    "divergence": [
-    "TS-PROTO-01"
+    "KD-56",
+    "OD-34"
    ],
-   "rust_basis": "CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes"
+   "rust_basis": "KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification"
   },
   {
    "id": "proto-top-level-appended-array",
@@ -399,16 +399,18 @@
    },
    "expect": {
     "ok": false,
-    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE"
+    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+    "reason": "reserved_member"
    },
    "rust": {
     "ok": false,
     "error_code": "FEDERATION_CID_MISMATCH"
    },
    "divergence": [
-    "TS-PROTO-01"
+    "KD-56",
+    "OD-34"
    ],
-   "rust_basis": "CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes"
+   "rust_basis": "KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification"
   },
   {
    "id": "proto-top-level-appended-object",
@@ -425,16 +427,18 @@
    },
    "expect": {
     "ok": false,
-    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE"
+    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+    "reason": "reserved_member"
    },
    "rust": {
     "ok": false,
     "error_code": "FEDERATION_CID_MISMATCH"
    },
    "divergence": [
-    "TS-PROTO-01"
+    "KD-56",
+    "OD-34"
    ],
-   "rust_basis": "CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes"
+   "rust_basis": "KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification"
   },
   {
    "id": "proto-top-level-signed-number",
@@ -451,7 +455,8 @@
    },
    "expect": {
     "ok": false,
-    "error_code": "FEDERATION_CID_MISMATCH"
+    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+    "reason": "reserved_member"
    },
    "rust": {
     "ok": true,
@@ -460,9 +465,10 @@
     "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
    },
    "divergence": [
-    "TS-PROTO-01"
+    "KD-56",
+    "OD-34"
    ],
-   "rust_basis": "CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes"
+   "rust_basis": "KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification"
   },
   {
    "id": "proto-top-level-signed-string",
@@ -479,7 +485,8 @@
    },
    "expect": {
     "ok": false,
-    "error_code": "FEDERATION_CID_MISMATCH"
+    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+    "reason": "reserved_member"
    },
    "rust": {
     "ok": true,
@@ -488,9 +495,10 @@
     "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
    },
    "divergence": [
-    "TS-PROTO-01"
+    "KD-56",
+    "OD-34"
    ],
-   "rust_basis": "CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes"
+   "rust_basis": "KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification"
   },
   {
    "id": "proto-top-level-signed-object",
@@ -507,7 +515,8 @@
    },
    "expect": {
     "ok": false,
-    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE"
+    "error_code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+    "reason": "reserved_member"
    },
    "rust": {
     "ok": true,
@@ -516,9 +525,10 @@
     "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
    },
    "divergence": [
-    "TS-PROTO-01"
+    "KD-56",
+    "OD-34"
    ],
-   "rust_basis": "CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes"
+   "rust_basis": "KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification"
   }
  ],
  "cases": [

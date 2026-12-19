@@ -59,7 +59,7 @@ Licence and copyright holder (`OD-01`, blocks publication; all crates remain `pu
 | 011 no mutable global crypto | **By design.** Hasher, Verifier, Signer, Rng, clock, NonceStore, KeyResolver injected; zero global state in all 7 portable crates. | `ARCHITECTURE.md`, `AUDIT_REPORT.md` §5 |
 | 012 async verify not engine independent | Not applicable: pure strict verifier; mixed-order `R` mathematically proved impossible under R7 + R9 (`AUDIT_REPORT.md` §4). | `CRP-SIG-003`, `AUDIT_REPORT.md` §4 |
 | 013 commerce raw WebCrypto verify | App-side change; SDK + WASM provide the strict verifier. | `sdk/rust/docs/MIGRATION.md` |
-| 014 `__proto__` unsigned member | Confirmed (`KD-56`). Rust SDK covers `__proto__` in `cid`/`sig` and rejects unsigned tampering (`fuzz/tests/replay.rs`). **`ProtocolPort` pins rejecting any own top-level `__proto__`**: awaits owner decision **`OD-34`** (recommend Option B: reserve top-level `__proto__` everywhere). | `KD-56`, `OD-34`, `AUDIT_REPORT.md` `AUD-06` |
+| 014 `__proto__` unsigned member | Confirmed (`KD-56`). **TS `main` adopted `OD-34` Option B (PR #215)**, rejecting top-level own `__proto__` with `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` (`reason: 'reserved_member'`). Rust SDK default still treats `__proto__` as an ordinary member covered by `cid`/`sig` (`fuzz/tests/replay.rs`) pending `OD-34` owner ratification; the 9 `proto-top-level-*` vector cases remain annotated as `non_reproducible` (`KD-56`, `OD-34`). | `KD-56`, `OD-34`, `AUDIT_REPORT.md` `AUD-06` |
 | 015 layering of contract types | App-side decision (`docs/protocol/SDK_INTEGRATION.md` aligned with `classrupted-wasm`). | `sdk/rust/docs/MIGRATION.md` |
 | 016–018 | App-side. | - |
 | 019 BOM and number lexemes | **Decided in spec text.** BOM: `Profile::Portable` rejects, `Profile::Compat` accepts (`KD-01`, `OD-29`). Lexemes `1.0`/`1e0`: accepted, `cid`/`sig` cover canonical form (`CRP-SER-008`). | `CR-PROTO-0002`, `CRP-PRF-001..003` |
@@ -67,7 +67,7 @@ Licence and copyright holder (`OD-01`, blocks publication; all crates remain `pu
 ## 6. Needs from the app side
 
 1. Fix the pre-existing `Alpha verification / domain` wall-clock flake `TEST-PS-085-09.T12` (`packages/federation/src/protocol/signatures/signatures.test.ts:541`, `<= 2 ms` budget on shared GitHub runners — currently red on `main` as well as PRs).
-2. Fix the TS `__proto__` verify gap (`IR-014` / `KD-56`) and ratify `OD-34`.
+2. TS `__proto__` verify gap fixed on `main` via PR #215 (`IR-014` / `KD-56`, `OD-34` Option B); ratify `OD-34` for the Rust SDK default.
 3. Decide `OD-01` (licence/publication), `OD-02` (alpha to canonical envelope migration), `OD-29` (`Profile::Portable` + strict `did:key` default), and `OD-30` (`unicode-normalization = "=0.1.25"` Unicode 17 NFC pin).
 4. Add `paths-ignore: ['sdk/**', 'protocol/**']` to app workflows (or exclude `sdk/` & `protocol/` from full app matrix) and skip `target/` in `tools/trace` & `tools/lib/walk.mjs`.
 

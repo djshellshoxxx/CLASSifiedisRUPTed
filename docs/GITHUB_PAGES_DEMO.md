@@ -2,6 +2,8 @@
 
 Demo entry: <https://djshellshoxxx.github.io/CLASSifiedisRUPTed/>
 
+To look at the demo, open the link above; nothing needs installing. The rest of this guide is for people who build, preview or publish it themselves.
+
 The landing page introduces the implemented development alpha and links to the
 real app at `app/`. It includes a short walkthrough with fictional data. Its
 illustrative listing is an example; visitors start with their own empty vault.
@@ -33,16 +35,16 @@ a separate browser-origin security boundary.
 
 ## Build and preview
 
-Use Node >=22.18.0 and the pinned pnpm 10.28.0. From the repository root:
+You need Git, Node >=22.18.0 and the pinned pnpm 10.28.0; the [CLI setup guide](CLI_SETUP.md) shows how to install them. From the repository root:
 
 ```sh
-corepack pnpm install --frozen-lockfile
-corepack pnpm run setup --non-interactive
-corepack pnpm run build:pages
-corepack pnpm run preview:pages
+corepack pnpm install --frozen-lockfile    # install the exact packages the project pins
+corepack pnpm run setup --non-interactive  # save local settings (safe to repeat)
+corepack pnpm run build:pages              # build the app and the demo landing page into dist-pages/
+corepack pnpm run preview:pages            # serve it on this computer until you press Ctrl+C
 ```
 
-Open `http://127.0.0.1:4187/CLASSifiedisRUPTed/`. This preview serves the actual
+Open `http://127.0.0.1:4187/CLASSifiedisRUPTed/` (the preview prints this address). If the preview reports that the port is already in use, stop the other program, or choose another port before starting it: `CLASSRUP_PAGES_PREVIEW_PORT=4188 corepack pnpm run preview:pages` in a macOS or Linux shell, or `$env:CLASSRUP_PAGES_PREVIEW_PORT = '4188'` first in PowerShell. If `build:pages` or `preview:pages` runs before the packages are installed, it prints `Packages are not installed` and the install command to run; a preview with no build yet says to run `corepack pnpm run build:pages`; a taken port is reported with the command above. `corepack pnpm run doctor` re-checks your setup. This preview serves the actual
 project subpath, including the app at `/CLASSifiedisRUPTed/app/`, so missing
 relative assets cannot hide behind a root-only preview. The preview is a local
 development server, not a production hosting service. The preview test harness

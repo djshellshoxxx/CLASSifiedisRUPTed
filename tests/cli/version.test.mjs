@@ -143,7 +143,7 @@ test('help documents version and preserves its precedence without metadata', asy
   await fs.rm(path.join(selected.checkout, 'package.json'));
   for (const args of [
     ['--help'], ['--version', '--help'], ['--version', '--json', '--help'],
-    ['--version', canary, '--help'], ['record', 'verify', '--help'], ['unknown', '--help'],
+    ['--version', canary, '--help'], ['unknown', '--help'],
   ]) {
     const result = run(selected.script, args, selected.cwd);
     assert.equal(result.status, 0, result.stderr);
@@ -152,6 +152,12 @@ test('help documents version and preserves its precedence without metadata', asy
     assert.match(result.stdout, /record verify --file FILE \[--json\]/);
     assert.ok(!result.stdout.includes('private-version-fixture'));
   }
+  // A command's own help is focused, and needs no metadata or installed packages either.
+  const focused = run(selected.script, ['record', 'verify', '--help'], selected.cwd);
+  assert.equal(focused.status, 0, focused.stderr);
+  assert.equal(focused.stderr, '');
+  assert.match(focused.stdout, /^Usage: node tools\/cli\/classrup\.mjs record verify --file FILE \[--json\]/);
+  assert.ok(!focused.stdout.includes('private-version-fixture'));
 });
 
 test('version performs no network, child process, key or persistent-write operations', async t => {

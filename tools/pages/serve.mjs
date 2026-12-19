@@ -19,8 +19,16 @@ async function realDirectory(directory) {
 }
 const allowed = new Set(PAGES_ASSETS);
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
-await realDirectory(root);
-await fs.access(path.join(root, 'index.html'));
+try {
+  await realDirectory(root);
+  await fs.access(path.join(root, 'index.html'));
+} catch (error) {
+  // Say what to run next instead of printing a stack trace that contains the checkout location.
+  console.error(error?.code === 'ENOENT'
+    ? 'ClassRup: No Pages build yet. Run: corepack pnpm run build:pages'
+    : 'ClassRup: dist-pages must be a normal folder with an index.html (not a link or a file). Delete it, then run: corepack pnpm run build:pages');
+  process.exit(1);
+}
 const server = createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!['GET', 'HEAD'].includes(req.method)) { res.writeHead(405, { Allow: 'GET, HEAD' }); res.end(); return; }
@@ -41,5 +49,12 @@ const server = createServer(async (req, res) => {
     res.end(req.method === 'HEAD' ? undefined : data);
   } catch (error) { res.writeHead(error instanceof URIError ? 400 : 404); res.end(); }
 });
-server.on('error', error => { console.error(error.message); process.exitCode = 1; });
+server.on('error', error => {
+  if (error.code === 'EADDRINUSE' || error.code === 'EACCES') {
+    const other = port === 4188 ? 4189 : 4188;
+    const reason = error.code === 'EACCES' ? 'needs permissions this account does not have' : 'is already in use by another program';
+    console.error(`ClassRup: Port ${port} on 127.0.0.1 ${reason}. ${error.code === 'EACCES' ? 'Choose' : 'Stop it, or choose'} another port: CLASSRUP_PAGES_PREVIEW_PORT=${other} corepack pnpm run preview:pages (PowerShell: $env:CLASSRUP_PAGES_PREVIEW_PORT = '${other}' first)`);
+  } else console.error(error.message);
+  process.exitCode = 1;
+});
 server.listen(port, '127.0.0.1', () => console.log(`ClassRup Pages preview: http://127.0.0.1:${server.address().port}${base}`));

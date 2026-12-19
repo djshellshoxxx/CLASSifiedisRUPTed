@@ -8,12 +8,12 @@ const savedListingSchema = z.object({ id: z.string(), revision: z.int().positive
 export function listingEditInput(row: EditableListing, data: FormData) {
   const amount = String(data.get('amount') ?? '');
   const removeValue = data.get('remove-value') === 'on';
-  if (!removeValue && row.data.value && !amount) throw new Error('Enter the declared value in minor units, or select Remove declared value.');
-  if (!removeValue && amount && !/^(0|[1-9][0-9]*)$/.test(amount)) throw new Error('Use whole, non-negative minor units without separators.');
+  if (!removeValue && row.data.value && !amount) throw new Error('Enter the declared value as a whole number in the smallest currency unit (such as cents), or check Remove declared value to delete it.');
+  if (!removeValue && amount && !/^(0|[1-9][0-9]*)$/.test(amount)) throw new Error('Enter the declared value using digits only: no commas, spaces, decimal point, minus sign or leading zeros. Use the smallest currency unit, for example 1250 for 12.50.');
   const condition = String(data.get('condition') ?? '');
   if (!condition && (row.data.condition || row.data.kind !== 'wanted')) throw new Error('Choose a condition for this listing.');
   const region = String(data.get('region') ?? '');
-  if (!region && row.data.regionCell) throw new Error('Enter the coarse area for this listing.');
+  if (!region && row.data.regionCell) throw new Error('Enter the coarse area for this listing: 4 or 5 lowercase letters and digits, except the letters a, i, l and o (a geohash, for example c2b2).');
   return {
     listingId: row.id, expectedRevision: row.revision, title: String(data.get('title') ?? ''), description: String(data.get('description') ?? ''),
     categoryId: row.data.categoryId, tags: [...row.data.tags], locale: row.data.locale,
@@ -101,7 +101,7 @@ export function mountListingEditor(ports: EditorPorts) {
       if (!active || editing !== edit) return;
       const saved = savedListingSchema.parse(response);
       if (saved.id !== row.id || saved.revision !== row.revision + 1 || saved.data.ownerId !== row.data.ownerId
-        || saved.data.kind !== row.data.kind || saved.data.status !== row.data.status) throw new Error('Saved listing does not match the submitted edit.');
+        || saved.data.kind !== row.data.kind || saved.data.status !== row.data.status) throw new Error('The saved listing does not match what you submitted, so the change was not confirmed. Reload your listings and check this listing before trying again.');
       edit.row = saved; edit.hadValue ||= !!saved.data.value; updateValueControls();
       await ports.saved();
       if (!active || editing !== edit) return;
@@ -121,7 +121,7 @@ export function mountListingEditor(ports: EditorPorts) {
     open(row: EditableListing) {
       if (!active) return;
       if (row.data.status !== 'draft' && row.data.status !== 'unpublished' && row.data.status !== 'published') {
-        throw new Error('This listing cannot be edited in its current state.');
+        throw new Error('This listing cannot be edited now. Only draft, unpublished and published listings can be edited.');
       }
       editing = { row: structuredClone(row), currency: row.data.value?.currency ?? 'CAD', hadValue: !!row.data.value, latestSubmission: 0 };
       title.textContent = row.data.status === 'published' ? 'Edit published listing (local changes)' : 'Edit local listing';

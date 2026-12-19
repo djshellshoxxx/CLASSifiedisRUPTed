@@ -1,0 +1,2014 @@
+diff --git a/docs/compliance/COMPLIANCE_REPORT.md b/docs/compliance/COMPLIANCE_REPORT.md
+index 7fbe124b..f84d320f 100644
+--- a/docs/compliance/COMPLIANCE_REPORT.md
++++ b/docs/compliance/COMPLIANCE_REPORT.md
+@@ -86,7 +86,7 @@ Severity is a heuristic: it is assigned from family tables, not measured, and is
+ | CTR-PRV-001:PRV-6 | partially_compliant | P1 | privacy | packages/bazaar/src/listings/lifecycle.ts | scout-grep-unverified |
+ | CTR-PRV-001:PRV-7 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/metadata/image.ts:87 | scout-grep-unverified |
+ | CTR-PRV-001:PRV-8 | not_implemented | P1 | privacy | planning/contracts/CTR-PRV-001.md:48 | scout-grep-unverified |
+-| DIV-01 | partially_compliant | P1 | protocol-team | packages/federation/src/envelope.ts:136 | test-run |
++| DIV-01 | partially_compliant | P1 | protocol-team | packages/federation/src/envelope.ts:153 | test-run |
+ | DIV-02 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts | scout-grep-unverified |
+ | DIV-03 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts:6 | test-run |
+ 
+@@ -94,7 +94,7 @@ Severity is a heuristic: it is assigned from family tables, not measured, and is
+ 
+ | id | severity | owner | summary |
+ | --- | --- | --- | --- |
+-| DIV-01 | P1 | protocol-team | Legacy federation path is fixed: packages/federation/src/envelope.ts verifyEnvelope (L118) now runs the strict check (ed25519VerifyStrict, then ed25519VerifyStrictAsync, L136), with no raw crypto.subtle.verify. Verified by tests: packages/federation/src/envelope.test.ts and tests/compat/protocol-divergence.test.ts test id "DIV-01-ed25519-strictness identity-key forgery is rejected by legacy verifyEnvelope and by protocol verify". Engine leg: packages/security/src/cryptography/primitives.ts ed25519VerifyStrictAsync (L616) rejects a non-canonical S (L628), a non-canonical or small-order R (L630) and a non-canonical, small-order or non-torsion-free A through getValidatedPublicKeyEntry (L633, defined L528-551) before it reaches WebCrypto (importKey L646, verify L653). So the engine leg's safety rests on those S/R prechecks and getValidatedPublicKeyEntry, not on publicKeyFromDid (L87-109), which does no point check and is not a guard on this path. Gap in the prechecks: a mixed-order R is not rejected there, so ed25519VerifyStrictAsync alone is not engine independent (IR-012). Still open: packages/commerce/src/valuation/currency/snapshot.ts:67-69 uses raw crypto.subtle.importKey and verify for the trusted currency snapshot (PR #205 area, IR-013). comms consent statement.ts and identity identity.ts now use ed25519VerifyStrict. |
++| DIV-01 | P1 | protocol-team | Legacy federation path is fixed: packages/federation/src/envelope.ts verifyEnvelope (L133) now runs the strict check (ed25519VerifyStrict, then ed25519VerifyStrictAsync, L152-153), with no raw crypto.subtle.verify. Verified by tests: packages/federation/src/envelope.test.ts and tests/compat/protocol-divergence.test.ts test id "DIV-01-ed25519-strictness identity-key forgery is rejected by legacy verifyEnvelope and by protocol verify". Engine leg: packages/security/src/cryptography/primitives.ts ed25519VerifyStrictAsync (L616) rejects a non-canonical S (L628), a non-canonical or small-order R (L630) and a non-canonical, small-order or non-torsion-free A through getValidatedPublicKeyEntry (L633, defined L528-551) before it reaches WebCrypto (importKey L646, verify L653). So the engine leg's safety rests on those S/R prechecks and getValidatedPublicKeyEntry, not on publicKeyFromDid (L87-109), which does no point check and is not a guard on this path. Gap in the prechecks: a mixed-order R is not rejected there, so ed25519VerifyStrictAsync alone is not engine independent (IR-012). Still open: packages/commerce/src/valuation/currency/snapshot.ts:67-69 uses raw crypto.subtle.importKey and verify for the trusted currency snapshot (PR #205 area, IR-013). comms consent statement.ts and identity identity.ts now use ed25519VerifyStrict. |
+ | DIV-02 | P1 | protocol-team | Three competing signed-envelope formats in packages, plus a fourth signing scheme. Locations: packages/federation/src/envelope.ts: signEnvelope:140, verifyEnvelope:118, strictCanonicalJson:42 (type classrup.*/v1, cid hex, sig over JCS minus sig); packages/federation/src/protocol/signatures/envelope.ts: signProtocolEnvelope:288, verifyProtocolEnvelope:601, cidOf:262 (different field set and CID encoding); packages/security/src/cryptography/signatures/envelope.ts: sign:299, verify:494, ENVELOPE_FORMAT 'classrup.security.envelope/v1' (payloadHash + header/payload split); packages/comms/src/negotiation/consent/statement.ts:20 consentSigningBytes ('classrup.consent.v1\0' + kernel canonicalJson). Relation: divergent. Four different signing-bytes constructions. federation/envelope.ts is consumed by apps/pwa (barter.ts:2, main.ts:21). The protocol envelope lives in federation but is not exported from federation/src/index.ts as signEnvelope. Verify that the pwa path never accepts a protocol-envelope cid as a federation cid. |
+ | DIV-03 | P1 | protocol-team | CID format: same 'sha256-' prefix, two encodings. Locations: packages/federation/src/envelope.ts:6 CID regex hex 64; cid built with kernel sha256Hex (hex) at :127, :146; packages/comms/src/negotiation/consent/statement.ts:7 cidSchema hex; cid = sha256-hex built at :27 (signConsentStatement); packages/federation/src/protocol/signatures/envelope.ts:262 cidOf -> sha256Base64url (43 chars); packages/security/src/cryptography/signatures/envelope.ts:32 CID_RE base64url 43 (used at :652); :284 payloadHashOf base64url. Relation: divergent. Strings with identical prefix are not interchangeable. A hex CID will fail the base64url CID regex and vice versa. Pinned by the characterisation tests DIV-03-cid-encoding in tests/compat/protocol-divergence.test.ts (legacy-signed envelope is rejected by protocol verify with FEDERATION_CID_MISMATCH and the reverse). |
+ | DIV-04 | P2 | protocol-team | Canonical JSON (JCS) implemented twice, plus wrappers. Locations: packages/kernel/src/hash/canonical.ts:36 canonicalJson (own recursive impl, no npm dep); packages/security/src/cryptography/primitives.ts:3 imports npm 'canonicalize' 5.1.0; :192 jcs; :208 canonicalizeBytes (adds domain validation: validateJsonDomain, optional rejectFloats, lone-surrogate and accessor checks); packages/federation/src/envelope.ts:42 strictCanonicalJson: own validation then calls kernel canonicalJson (wrap + extra checks); packages/federation/src/protocol/signatures/envelope.ts:189 canonicalize -> security canonicalizeBytes (wrap); Wrappers of kernel canonicalJson: comms/src/negotiation/consent/statement.ts:20, mutiny/src/cycle_matching/index.ts:61 ringKeyInput, apps/pwa/src/barter-runtime.ts:63,72, apps/pwa/src/blindmatch-candidates.ts:73. Relation: divergent. Kernel (layer 0) cannot import security (layer 1), so the duplication is structural. Edge behavior differs: kernel silently drops undefined object members, honours toJSON, and throws on bigint; security rejects non-JSON domain and lone surrogates. Byte-identical only for plain JSON with finite numbers. Not fuzzed; this is a reading-based judgment. Pinned by the characterisation tests DIV-04-canonical-json in tests/compat/protocol-divergence.test.ts (they pass at HEAD). |
+diff --git a/docs/protocol/INTERFACE_REQUESTS.md b/docs/protocol/INTERFACE_REQUESTS.md
+index d8f11972..6a61db3f 100644
+--- a/docs/protocol/INTERFACE_REQUESTS.md
++++ b/docs/protocol/INTERFACE_REQUESTS.md
+@@ -12,7 +12,7 @@ Priorities: **P1** blocks SDK or protocol work or is security-relevant; **P2** c
+ 
+ - **Need.** One verify policy for every signed envelope. Today the policy differs by path, and it is changing during this run.
+   - IMPLEMENTED at `7cfcb9e` (pre-fix): `packages/federation/src/envelope.ts:130-131` imported the key with `crypto.subtle.importKey('raw', ..., 'Ed25519', ...)` and called `crypto.subtle.verify`. This is the WebCrypto path, which varies per engine on small-order and non-canonical inputs.
+-  - IMPLEMENTED at `ca5ac47` (HEAD): the same function (`packages/federation/src/envelope.ts:136`) calls `ed25519VerifyStrict` (sync, `@classrup/security`) and then `ed25519VerifyStrictAsync`. The comment block is at L130-132. The `7cfcb9e` line numbers no longer apply.
++  - IMPLEMENTED at `ca5ac47` (HEAD): the same function (`packages/federation/src/envelope.ts`, `verifyEnvelope` L133) calls `ed25519VerifyStrict` (sync, `@classrup/security`) at L152 and then `ed25519VerifyStrictAsync` at L153. The comment block is at L145-147. Line numbers are re-checked against the current tree (they were L136 and L130-132 at `ca5ac47`); the `7cfcb9e` line numbers no longer apply.
+   - IMPLEMENTED: `packages/federation/src/protocol/signatures/envelope.ts:618` and `:644` (`verifyProtocolEnvelope`, through `federationCryptoOps`) and `packages/security/src/cryptography/signatures/envelope.ts:804` (`ed25519VerifyStrictAsync`) use the strict verifier. The pure-JS implementation is `packages/security/src/cryptography/primitives.ts:578`.
+   - OPEN: `packages/commerce/src/valuation/currency/snapshot.ts:67` and `:69` still call `crypto.subtle.importKey` and `crypto.subtle.verify` directly. This file is in the PR #205 area and was not edited here.
+   - Root cause, OPEN (see IR-010): `publicKeyFromDid` accepts small-order keys, so the strict verifier is the only guard on that path.
+@@ -20,13 +20,13 @@ Priorities: **P1** blocks SDK or protocol work or is security-relevant; **P2** c
+ - **Affected app behaviour.** Any PWA path that calls `verifyEnvelope` (`apps/pwa/src/barter.ts`, `publication-backup.ts`, `barter-runtime.ts`, `blindmatch-candidates.ts`, `main.ts`, `retained-backup.ts`; grep, IMPLEMENTED) can accept a signature another path rejects, depending on the browser engine (pre-fix). Protocol-port pins strict behaviour: malleable `S+L` is `PORT_SIGNATURE_INVALID` (IMPLEMENTED: `packages/protocol-port/README.md` L80-83).
+ - **Proposed resolution (PROPOSED).** Normative: RFC 8032 verify with malleability rejection (canonical `S < L`, reject small-order and mixed-order keys and `R`, reject non-canonical point encodings). The SDK and all TS paths use one pure implementation. WebCrypto is not used for verification. Add the RFC 8032 vector file (`tests/fixtures/federation/rfc8032.json`, IMPLEMENTED) plus malleability and small-order negatives to the vector corpus (IR-006).
+ - **Open detail (UNVERIFIED).** The exact cofactor algorithm of `ed25519VerifyStrict` was not read. The doc comment at `primitives.ts:572-577` states the intended behaviour (cofactorless equation, rejects `S >= L`, small-order and mixed-order `A` and `R`); the body was not checked against it.
+-- **Contract refs.** CTR-FED-001 FED-2; ADR-0016 §4 (signed statements). Compliance DIV-01 (the matrix row cites `envelope.ts:136` and describes the fix; see COORDINATION section 8).
++- **Contract refs.** CTR-FED-001 FED-2; ADR-0016 §4 (signed statements). Compliance DIV-01 (the matrix row cites `envelope.ts:153` and describes the fix; see COORDINATION section 8).
+ - **Priority.** P1 (security-relevant).
+ 
+ ## IR-002: One normative CID encoding (hex vs base64url) and a migration for existing records
+ 
+ - **Need.** Two encodings share the `sha256-` prefix.
+-  - IMPLEMENTED: legacy `packages/federation/src/envelope.ts:6` regex `^sha256-[a-f0-9]{64}$` (hex). The CID is built with `sha256Hex` at `envelope.ts:127` (verify) and `envelope.ts:146` (sign), at `ca5ac47`. At `7cfcb9e` the sign call was at L141.
++  - IMPLEMENTED: legacy `packages/federation/src/envelope.ts:6` regex `^sha256-[a-f0-9]{64}$` (hex). The CID is built with `sha256Hex` at `envelope.ts:142` (verify) and `envelope.ts:164` (sign) on the current tree (L127 and L146 at `ca5ac47`). At `7cfcb9e` the sign call was at L141.
+   - IMPLEMENTED: `packages/comms/src/negotiation/consent/statement.ts:7` (`cidSchema`, hex), `:16` (`statementSchema` field `cid: cidSchema`), and `:27` (CID built with `sha256Hex`, hex).
+   - IMPLEMENTED: `packages/federation/src/protocol/signatures/envelope.ts:262` `cidOf` builds the CID through `federationCryptoOps.sha256Base64url` (L285, base64url, 43 chars). `packages/security/src/cryptography/signatures/envelope.ts:32` `CID_RE` is base64url. (L19 of that file is an import line.)
+   - ADR-0016 / CTR-FED-001 FED-7 and ID-9 say base64url.
+@@ -51,7 +51,7 @@ Priorities: **P1** blocks SDK or protocol work or is security-relevant; **P2** c
+ - **Need.** Two codes for the same failure.
+   - IMPLEMENTED: `FED_SIGNATURE_INVALID` in `packages/federation/src/protocol/signatures/envelope.ts:37` (`federationSignatureErrors`), the code CTR-FED-001 FED-2 names.
+   - IMPLEMENTED: `SECURITY_SIGNATURE_INVALID` in `packages/security/src/cryptography/signatures/envelope.ts:36` (`securitySignatureErrors`).
+-  - IMPLEMENTED: the legacy `packages/federation/src/envelope.ts:136` throws plain `Error('Invalid signature')` with no code. The strict verify change (IR-001) did not add a code.
++  - IMPLEMENTED: the legacy `packages/federation/src/envelope.ts:153` throws plain `Error('Invalid signature')` with no code. The strict verify change (IR-001) did not add a code.
+   - IMPLEMENTED: `packages/protocol-port/src/errors.ts` maps codes to `PORT_SIGNATURE_INVALID` through `LEGACY_CODE_MAP`.
+ - **Affected app behaviour.** UI and retry logic branch on codes. With plain `Error` strings, the PWA cannot tell a bad signature from a bad CID or a bad window (the errors are free text).
+ - **Proposed resolution (PROPOSED).** One code per failure, from the protocol namespace (`FED_SIGNATURE_INVALID`). Security keeps its own code only as an alias documented in the table. The legacy path returns a coded error instead of `Error` text. Codes are stable forever (CTR-ERR-001).
+@@ -136,7 +136,7 @@ These come from the scout's `contracts.rules`, status `not_implemented`. Grep fo
+ - **Need.** The async strict verifier must give the same verdict on every JS engine, as the sync one does.
+   - IMPLEMENTED (read): `packages/security/src/cryptography/primitives.ts:616` `ed25519VerifyStrictAsync` rejects a non-canonical S (`:628`), a non-canonical or small-order R (`:630`) and a non-canonical, small-order or non-torsion-free key through `getValidatedPublicKeyEntry` (`:633`, defined `:528-551`). It then hands the verdict to WebCrypto (`importKey` `:646`, `verify` `:653`). A mixed-order R (R with a torsion component that is not small order) passes every precheck, so an engine that checks the cofactored equation can accept what the sync strict verifier (`:599` and the cofactorless equation) rejects.
+   - UNVERIFIED by G1 (reviewer scratch run): with an honest prime-order key and R = rB + T8, Node 22 returned false; with `crypto.subtle.verify` forced true to simulate a cofactored engine, `ed25519VerifyStrict` returned false and `ed25519VerifyStrictAsync` returned true.
+-  - Callers that use the async verifier alone: `packages/federation/src/protocol/signatures/envelope.ts:644`, `packages/federation/src/protocol/signatures/http-sig.ts:542`, `packages/security/src/cryptography/signatures/envelope.ts:804`. The legacy `packages/federation/src/envelope.ts:136` also requires the sync result, for this reason.
++  - Callers that use the async verifier alone: `packages/federation/src/protocol/signatures/envelope.ts:644`, `packages/federation/src/protocol/signatures/http-sig.ts:542`, `packages/security/src/cryptography/signatures/envelope.ts:804`. The legacy `packages/federation/src/envelope.ts:152-153` also requires the sync result, for this reason.
+ - **Affected app behaviour.** Signature uniqueness and malleability across engines. Impact is low: forging needs the signer's own secret, because k depends on R.
+ - **Proposed resolution (PROPOSED).** In `ed25519VerifyStrictAsync`, return false unless `ed25519VerifyStrict(sig, msg, pub)` is true, then consult the engine (this also removes the double validation of the key). Add a mixed-order-R vector to the corpus (IR-006). Owner: security team (PR #203 area: do not edit `packages/security/**` while #203 is open). Related: IR-001, IR-010; matrix DIV-01. Cost note (measured in this repo): running the pure-JS strict leg on every call roughly doubled `verifyEnvelope` re-verification time (`tests/integration/mutiny-persistence.test.ts` 26 s -> 57-60 s, over its 60 s timeout) and the protocol-path T12 budget (p50 <= 2 ms) is already tight, so the owner should pair this change with a verified-signature memo (federation's `verifyEnvelope` keeps one keyed by author, cid and signature) or a cheaper torsion test for R.
+ - **Contract refs.** CTR-FED-001 FED-2.
+diff --git a/docs/protocol/TEMP_ADAPTERS.md b/docs/protocol/TEMP_ADAPTERS.md
+index e36af522..17cacac4 100644
+--- a/docs/protocol/TEMP_ADAPTERS.md
++++ b/docs/protocol/TEMP_ADAPTERS.md
+@@ -9,7 +9,7 @@ Status: IMPLEMENTED means checked in this repo on 2026-12-16. DIV-nn refers to `
+ | ID | Item | Location (IMPLEMENTED) | Why it is temporary | Replacement condition | Owner | DIV |
+ |---|---|---|---|---|---|---|
+ | T-01 | `legacy-ts` ProtocolPort adapter | `packages/protocol-port/src/adapters/legacy-ts.ts` (`TEMPORARY_ADAPTER.notSdkCompliance = true`, `info().sdkVersion = null`) | Wraps TS, not an SDK | A WASM or Rust adapter passes `runConformance` and `diffPorts` with zero differences on the full corpus, and shadow mode is clean for one release window (SDK_INTEGRATION.md stages 4 to 7). | B | - |
+-| T-02 | Legacy federation envelope path | `packages/federation/src/envelope.ts` (`signEnvelope`, `verifyEnvelope`, `strictCanonicalJson`; exported from `packages/federation/src/index.ts`) | Hex CID (`:6`), free-text errors (`Error('Invalid signature')` at `:136`), and a verify policy that differed from the protocol path until the strict change. Pre-fix `7cfcb9e` used WebCrypto at L130-131; HEAD `ca5ac47` uses `ed25519VerifyStrict` (sync) and `ed25519VerifyStrictAsync` at L136. The protocol path is strict; `packages/commerce/src/valuation/currency/snapshot.ts:67,69` still uses WebCrypto (OPEN, PR #205 area). | All consumers call `ProtocolPort`, IR-001 and IR-002 are decided, stored hex-CID records are migrated (IR-002), and IR-004 codes replace the plain `Error` strings. | C | DIV-01, DIV-02, DIV-03, DIV-12 |
++| T-02 | Legacy federation envelope path | `packages/federation/src/envelope.ts` (`signEnvelope`, `verifyEnvelope`, `strictCanonicalJson`; exported from `packages/federation/src/index.ts`) | Hex CID (`:6`), free-text errors (`Error('Invalid signature')` at `:153`), and a verify policy that differed from the protocol path until the strict change. Pre-fix `7cfcb9e` used WebCrypto at L130-131; HEAD `ca5ac47` used `ed25519VerifyStrict` (sync) and `ed25519VerifyStrictAsync` (now L152-153; L136 at `ca5ac47`). The protocol path is strict; `packages/commerce/src/valuation/currency/snapshot.ts:67,69` still uses WebCrypto (OPEN, PR #205 area). | All consumers call `ProtocolPort`, IR-001 and IR-002 are decided, stored hex-CID records are migrated (IR-002), and IR-004 codes replace the plain `Error` strings. | C | DIV-01, DIV-02, DIV-03, DIV-12 |
+ | T-03 | Protocol envelope exports under the federation index | `packages/federation/src/protocol/signatures/envelope.ts` exported as `signProtocolEnvelope`, `verifyProtocolEnvelope`, `cidOf` (IMPLEMENTED via `packages/federation/src/index.ts`) | Two envelope formats coexist in one package; the protocol form is the candidate, but it is reached only through the port | The protocol form is the single envelope implementation behind the port. Legacy T-02 is removed. | C | DIV-02 |
+ | T-04 | Duplicate JCS (kernel `canonicalJson` vs security `canonicalizeBytes`) | `packages/kernel/src/hash/canonical.ts:36`; `packages/security/src/cryptography/primitives.ts:208` | Kernel is layer 0 and cannot import security (layer 1). One must move or be wrapped. | One authoritative JCS behind the port, with the IR-005 domain rules; kernel keeps a value-level helper only if layering allows. | Protocol owner + B | DIV-04 |
+ | T-05 | Duplicate SHA-256 and inline digest | `packages/kernel/src/hash/canonical.ts:42` (`sha256Hex`, WebCrypto hex); `packages/security/src/cryptography/primitives.ts:441,446` (noble); `packages/mutiny/src/cycle_matching/index.ts:78-81` (inline WebCrypto digest + `btoa` base64url at `:80`; `cycleKey` at `:83-85` delegates to it) | Three copies, two encodings | Mutiny's cycle key uses one exported digest function (CID-compatible base64url) from an allowed layer. | Mutiny owner (PR #194 area; avoid `packages/mutiny/**` edits while #194 is open) | DIV-05 |
+diff --git a/packages/protocol-port/README.md b/packages/protocol-port/README.md
+index 4f6b6089..1aba3bfb 100644
+--- a/packages/protocol-port/README.md
++++ b/packages/protocol-port/README.md
+@@ -20,7 +20,7 @@ swaps from today's TypeScript (`packages/{federation,security}`) to the Rust SDK
+ | `src/adapters/snapshot.ts` | The one-pass own-descriptor snapshot the adapter validates AND serialises from (see "One snapshot"). |
+ | `src/conformance.ts` | `runConformance(port, corpus, options?)`: 318 cases against the committed corpus, returns data (incl. `corpusDigest`), never throws. `options.only` = case-name prefixes (mutation tests only; a gate passes no options), `options.expectedCorpusDigest` pins the corpus. |
+ | `src/differential.ts` | `diffPorts(a, b, corpus, options?)` / `diffPortsReport`: identical inputs, compare outputs (319 comparisons). `options.ops` / `options.only` narrow the set (harness tests only; a gate passes no options). |
+-| `src/mutants.ts` | `PORT_MUTANTS`: 50 deliberately broken ports (10 `visibleToDiff:false`); prove the suite bites. Non-strict-verify mutants use the pure-JS textbook oracle, never the host engine. |
++| `src/mutants.ts` | `PORT_MUTANTS`: 53 deliberately broken ports (10 `visibleToDiff:false`; the count is pinned exactly in `conformance.test.ts`); prove the suite bites. Non-strict-verify mutants use the pure-JS textbook oracle (or the strict-minus-one oracle built on it), never the host engine. `EQUIVALENT_PORT_MUTANTS`: relaxations proven undetectable on purpose. |
+ | `src/vectors.ts`, `vectors-base.ts`, `vectors-forgery.ts`, `vectors-boundary.ts` | One vector source for conformance (asserts) and diff (compares). Forged-signature vectors, ext/size/did-syntax/impersonation pins. |
+ | `src/unpinned.ts` | `UNPINNED_LEGACY_BEHAVIOURS`: legacy laxness that is deliberately NOT contract (data, not hidden). |
+ | `src/corpus.ts` | `ConformanceCorpus` shape. Caller loads JSON (no fs here: ADR-0016 isomorphic core). |
+@@ -214,6 +214,35 @@ on honest/tampered signatures, its own curve algebra (`[L]B = identity`, orders
+ | `verify-nonstrict-cofactored` | ZIP-215 `[8][S]B == [8]R + [8][k]A` | the 12 above plus `mixed-order/r-pinned-wire` (13) |
+ | `verify-accepts-identity-key-forgery` | none (byte compare, no point math) | only the canonical identity-key vector `small-order-key/01000000..00000000` |
+ 
++#### Strict-minus-one mutants: one verification property at a time
++
++The two textbook mutants above drop every strictness property at once, so they cannot say which single check a suite needs. The oracle
++`src/oracles/ed25519-variants.ts` (validated in `ed25519-variants.test.ts`) is built ON the textbook oracle (no second copy of the point math):
++it rejects S >= L, small-order keys and R, mixed-order keys and R and non-canonical encodings, and a `VerifyRelaxation` switches off ONE of those
++(or switches to the cofactored equation). Small-order keys and R are never relaxed, so these mutants stay vulnerable to one forgery shape only:
++
++| Mutant | Relaxation | Accepts (so conformance must fail) |
++|---|---|---|
++| `verify-cofactored-accepts-mixed-order-r` | cofactored equation + mixed-order R tolerated | only `tamper/mixed-order/r-pinned-wire` |
++| `verify-no-scalar-bound-check` | S >= L accepted (reduced mod L) | only `tamper/sig-malleable-S-plus-L` (the textbook mutants keep S < L, so they are blind to it) |
++| `verify-no-torsion-check` | no mixed-order check on key or R, cofactorless | only `tamper/mixed-order/key-pinned-wire` (its torsion-cancelling R is itself mixed-order, so key AND R must be tolerated) |
++
++`ed25519-variants.test.ts` pins the oracle three ways. (1) With no relaxation it agrees with `ed25519VerifyStrict` on honest, bit-flipped,
++wrong-key and wrong-message inputs. (2) Small-order rejection is exercised by real forgeries that the textbook oracle ACCEPTS: for each of the 10
++small-order keys (8 canonical + 2 non-canonical identity) `R = [a]B`, `S = a`, and a message ground until the challenge `k % 8 == 0` makes
++`[k]A` the identity; and, for each of the 7 non-identity small-order points as R under an honest key, `S = k*a mod L` under the cofactored equation.
++The variant oracle rejects all of them with no relaxation, with each single relaxation and with all relaxations on. (3) With the torsion and
++canonical checks off, it agrees exactly with the textbook oracle (cofactorless and cofactored) on every input that contains no small-order point.
++
++#### Equivalent mutant: lenient point decoding
++
++`verify-lenient-point-decoding` (`EQUIVALENT_PORT_MUTANTS`, not in `PORT_MUTANTS`) relaxes the canonical-encoding property alone. It survives the whole
++conformance suite and every diff on purpose: every non-canonical alias of a point (`y + p < 2^255`, i.e. y in 0..18, or the x = 0 sign-bit twin) decodes to a
++small-order or mixed-order point, never a prime-order one, so a verifier that keeps the small-order and mixed-order checks rejects every alias anyway
++(`ed25519-variants.test.ts` enumerates them). The argument assumes the small-order check runs on the DECODED point. A verifier that blocklists the 8
++canonical byte strings instead would accept the two non-canonical identity keys; `tamper/small-order-key/noncanonical-*` catch that, and the test asserts
++those two encodings are not in the 8-string list, so the note cannot go stale.
++
+ `oracles.test.ts` ends with ONE informational engine probe (`console.info`): which forged vectors this host's WebCrypto accepts, next to the
+ textbook / cofactored / strict columns. It documents the Node build the suite ran on (visible with `vitest run --silent=false`); its only assertion is that the probe ran.
+ 
+@@ -314,6 +343,7 @@ defines none: base64url comes from `@classrup/security` (`encodeBase64url`/`deco
+ `// independent test oracle: intentionally not shared with production code`: `stable-stringify.ts`, `did-key.ts`
+ (`didKeyFromMulticodec`), `jcs-codepoint-order.ts` (the wrong-on-purpose key sort of a mutant), `ed25519.ts` (BigInt/SHA-512 forgery math),
+ `ed25519-textbook.ts` (pure-JS non-strict verifier: the reference of the non-strict mutants and of the forgery vectors),
++`ed25519-variants.ts` (strict-minus-one verifier built on the textbook oracle: the reference of the single-property mutants),
+ `engine-verify.ts` (raw `crypto.subtle` verify, used ONLY by the informational engine probe, never for a verdict or a mutant).
+ `src/layout.test.ts` guards this layout; oracles are validated against independent implementations in `src/oracles.test.ts`.
+ 
+diff --git a/packages/protocol-port/src/conformance.test.ts b/packages/protocol-port/src/conformance.test.ts
+index c733b23e..0ed99703 100644
+--- a/packages/protocol-port/src/conformance.test.ts
++++ b/packages/protocol-port/src/conformance.test.ts
+@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
+ import { join } from 'node:path';
+ import { describe, expect, it } from 'vitest';
+ import { createLegacyTsPort, type ProtocolPort } from './index.ts';
+-import { AREA_MIN_CASES, COMMITTED_CORPUS_DIGEST, PORT_MUTANTS, runConformance, type ConformanceCorpus, type ConformanceReport } from './testing.ts';
++import { AREA_MIN_CASES, COMMITTED_CORPUS_DIGEST, EQUIVALENT_PORT_MUTANTS, PORT_MUTANTS, diffPorts, runConformance, type ConformanceCorpus, type ConformanceReport } from './testing.ts';
+ import { buildVerifyVectors } from './vectors.ts';
+ 
+ const FIXTURES = join(import.meta.dirname, '..', '..', '..', 'tests', 'fixtures', 'federation');
+@@ -276,6 +276,9 @@ describe('contract pins: ext rules, wire verdicts, input mutation, aliasing', ()
+ const REQUIRED_DETECTION: Record<string, readonly string[]> = {
+   'verify-nonstrict-textbook': ['tamper/small-order-key/', 'tamper/small-order-r/', 'tamper/mixed-order/key-pinned-wire'],
+   'verify-nonstrict-cofactored': ['tamper/small-order-key/', 'tamper/small-order-r/', 'tamper/mixed-order/key-pinned-wire', 'tamper/mixed-order/r-pinned-wire'],
++  'verify-cofactored-accepts-mixed-order-r': ['tamper/mixed-order/r-pinned-wire'],
++  'verify-no-scalar-bound-check': ['tamper/sig-malleable-S-plus-L'],
++  'verify-no-torsion-check': ['tamper/mixed-order/key-pinned-wire'],
+   'verify-accepts-identity-key-forgery': ['tamper/small-order-key/'],
+   'verify-signer-is-author-always-true': ['verify/impersonation/'],
+   'ext-rejection-mislabelled-invalid-input': ['verify/ext-'],
+@@ -318,9 +321,11 @@ const REQUIRED_DETECTION: Record<string, readonly string[]> = {
+ };
+ 
+ describe('mutation proof: the suite bites', () => {
+-  it('ships at least 20 distinct mutants with unique ids', () => {
+-    expect(PORT_MUTANTS.length).toBeGreaterThanOrEqual(20);
++  // Pinned EXACTLY (not a floor): deleting a mutant must be a deliberate, reviewed edit of this number, never a silent shrink.
++  it('ships exactly 53 distinct mutants with unique ids (10 visibleToDiff:false)', () => {
++    expect(PORT_MUTANTS.length).toBe(53);
+     expect(new Set(PORT_MUTANTS.map((m) => m.id)).size).toBe(PORT_MUTANTS.length);
++    expect(PORT_MUTANTS.filter((m) => !m.visibleToDiff)).toHaveLength(10);
+   });
+ 
+   it('every review-driven mutant exists and declares (at least) the detection it must have', () => {
+@@ -385,6 +390,55 @@ describe('mutation proof: the suite bites', () => {
+     expect((await run('verify-nonstrict-cofactored')).sort()).toEqual(['tamper/mixed-order/key-pinned-wire', 'tamper/mixed-order/r-pinned-wire']);
+   });
+ 
++  it('the strict-minus-one mutants each accept exactly ONE forged vector (their detectedBy case) and no other wire-side forgery', async () => {
++    const vectors = (await buildVerifyVectors(loadCorpus(), legacy)).filter((v) => v.expect === 'PORT_SIGNATURE_INVALID');
++    expect(vectors.length).toBeGreaterThan(20);
++    const ids = ['verify-cofactored-accepts-mixed-order-r', 'verify-no-scalar-bound-check', 'verify-no-torsion-check'] as const;
++    for (const id of ids) {
++      const m = PORT_MUTANTS.find((x) => x.id === id);
++      expect(m, id).toBeDefined();
++      if (!m) return;
++      const broken = m.mutate(legacy);
++      const accepted: string[] = [];
++      for (const v of vectors) if ((await broken.verifyEnvelope(await v.wire())).ok) accepted.push(v.name);
++      expect(accepted, `${id} accepts exactly its own forgery`).toEqual([...m.detectedBy]);
++      expect(failing(await runConformance(broken, loadCorpus(), { only: ['tamper/'] })), `${id} failing cases`).toEqual([...m.detectedBy]);
++    }
++  });
++
++  it('the strict-minus-one mutants are not stood in for by the textbook mutants: no textbook mutant is caught by the S >= L case, and the cofactorless one misses the mixed-order R wire', async () => {
++    // verify-nonstrict-textbook / -cofactored (engine free) keep the RFC-mandated S < L, so the S+L twin is invisible to them and
++    // only verify-no-scalar-bound-check exposes a missing bound check. Non-vacuous: the case must have run for each mutant.
++    const sPlusL = 'tamper/sig-malleable-S-plus-L';
++    for (const id of ['verify-nonstrict-textbook', 'verify-nonstrict-cofactored']) {
++      const m = PORT_MUTANTS.find((x) => x.id === id);
++      expect(m, id).toBeDefined();
++      if (!m) return;
++      const report = await runConformance(m.mutate(legacy), loadCorpus(), { only: ['tamper/'] });
++      expect(report.results.map((r) => r.name), `${id}: the S+L case ran`).toContain(sPlusL);
++      expect(report.results.find((r) => r.name === sPlusL)?.ok, `${id} passes (is blind to) the S+L case`).toBe(true);
++      const names = failing(report);
++      expect(names.length, `${id} still fails its own forged cases`).toBeGreaterThan(0);
++      expect(names).not.toContain(sPlusL);
++    }
++    const textbook = PORT_MUTANTS.find((m) => m.id === 'verify-nonstrict-textbook');
++    const textbookNames = failing(await runConformance(textbook!.mutate(legacy), loadCorpus(), { only: ['tamper/'] }));
++    expect(textbookNames).not.toContain('tamper/mixed-order/r-pinned-wire');
++    expect(textbookNames).toContain('tamper/mixed-order/key-pinned-wire');
++  });
++
++  it('equivalent mutants: lenient point decoding survives the whole suite and every diff, by design (not forgeable)', async () => {
++    expect(EQUIVALENT_PORT_MUTANTS.map((m) => m.id)).toEqual(['verify-lenient-point-decoding']);
++    for (const m of EQUIVALENT_PORT_MUTANTS) {
++      expect(PORT_MUTANTS.some((x) => x.id === m.id), `${m.id} must not be listed as detectable`).toBe(false);
++      expect(m.whyEquivalent, m.id).toMatch(/small-order or mixed-order/);
++      expect(m.whyEquivalent, m.id).toMatch(/DECODED point/);
++      const broken = m.mutate(legacy);
++      expect(failing(await runConformance(broken, loadCorpus())), m.id).toEqual([]);
++      expect(await diffPorts(legacy, broken, loadCorpus()), m.id).toEqual([]);
++    }
++  });
++
+   it('a port that throws on every method fails every case and the runner itself does not reject', async () => {
+     const boom = (): never => {
+       throw new Error('boom');
+diff --git a/packages/protocol-port/src/ed25519-variants.test.ts b/packages/protocol-port/src/ed25519-variants.test.ts
+new file mode 100644
+index 00000000..96074133
+--- /dev/null
++++ b/packages/protocol-port/src/ed25519-variants.test.ts
+@@ -0,0 +1,324 @@
++// The strict-minus-one verifier oracle feeds the mutants that isolate one strict-verify property each (cofactored R, no S < L,
++// no torsion check) and the documented equivalent mutant (lenient decoding). A wrong oracle would make those mutants prove
++// nothing, so it is validated here: against the production strict verifier, against the textbook oracle it is built on, and
++// against forgeries that only a missing small-order / torsion / canonical check would let through. Engine-free throughout.
++import {
++  decodeBase64url,
++  ed25519GetPublicKey,
++  ed25519Sign,
++  ed25519VerifyStrict,
++  encodeBase64url,
++  publicKeyFromDid,
++} from '@classrup/security';
++import { describe, expect, it } from 'vitest';
++import { bytesToHex, hexToBytes } from './bytes.ts';
++import { createLegacyTsPort } from './index.ts';
++import {
++  ED25519_GROUP_ORDER,
++  SMALL_ORDER_POINT_ORDER,
++  bigIntToLeBytes,
++  challengeScalar,
++  leBytesToBigInt,
++  malleableSig,
++  sha512Bytes,
++} from './oracles/ed25519.ts';
++import { decodePointLenient, textbookBasePoint, textbookEd25519Verify, textbookPointsEqual } from './oracles/ed25519-textbook.ts';
++import { classifyPointEncoding, ed25519VerifyVariant, type VerifyRelaxation } from './oracles/ed25519-variants.ts';
++import { NON_CANONICAL_IDENTITY_KEYS, PINNED_MIXED_ORDER_WIRES, SMALL_ORDER_KEYS_HEX } from './vectors-forgery.ts';
++
++const legacy = createLegacyTsPort();
++const msg = (i: number): Uint8Array => new TextEncoder().encode(`variant-message-${i}`);
++const seedOf = (i: number): Uint8Array => Uint8Array.from({ length: 32 }, (_, j) => (i * 17 + j * 3 + 1) & 0xff);
++const BASE_POINT_ENCODING = '5866666666666666666666666666666666666666666666666666666666666666'; // RFC 8032 section 5.1
++const L = ED25519_GROUP_ORDER;
++const P = 2n ** 255n - 19n;
++
++const SINGLE_RELAXATIONS: readonly VerifyRelaxation[] = [
++  { acceptScalarAtOrAboveOrder: true },
++  { acceptMixedOrderKey: true },
++  { acceptMixedOrderR: true },
++  { cofactored: true },
++  { acceptNonCanonicalEncodings: true },
++];
++const EVERY_RELAXATION_AT_ONCE: VerifyRelaxation = {
++  acceptScalarAtOrAboveOrder: true,
++  acceptMixedOrderKey: true,
++  acceptMixedOrderR: true,
++  cofactored: true,
++  acceptNonCanonicalEncodings: true,
++};
++const ALL_VARIANTS: readonly VerifyRelaxation[] = [{}, ...SINGLE_RELAXATIONS, { acceptMixedOrderKey: true, acceptMixedOrderR: true }, { cofactored: true, acceptMixedOrderR: true }, EVERY_RELAXATION_AT_ONCE];
++
++interface Pinned {
++  readonly key: Uint8Array;
++  readonly sig: Uint8Array;
++  readonly message: Uint8Array;
++}
++
++async function pinned(wire: string): Promise<Pinned> {
++  const { sig, ...rest } = JSON.parse(wire) as Record<string, unknown> & { author: string; sig: string };
++  const message = await legacy.canonicalize(rest);
++  if (!message.ok) throw new Error(`canonicalize failed: ${message.error.code}`);
++  return { key: publicKeyFromDid(rest.author), sig: decodeBase64url(String(sig), 64), message: message.value };
++}
++
++const verify = (p: Pinned, relax?: VerifyRelaxation): Promise<boolean> => ed25519VerifyVariant(p.sig, p.message, p.key, relax);
++
++/** Clamped secret scalar of a seed (RFC 8032 section 5.1.5): [a]B is the key ed25519GetPublicKey(seed). */
++async function secretScalar(seed: Uint8Array): Promise<bigint> {
++  const h = await sha512Bytes(seed);
++  return leBytesToBigInt(h.subarray(0, 32).map((b, i) => (i === 0 ? b & 0xf8 : i === 31 ? (b & 0x7f) | 0x40 : b)));
++}
++
++describe('point classification built on the textbook oracle', () => {
++  it('the RFC 8032 base point encoding decodes to the textbook base point and is prime-order', () => {
++    const decoded = decodePointLenient(hexToBytes(BASE_POINT_ENCODING));
++    expect(decoded !== null && textbookPointsEqual(decoded, textbookBasePoint())).toBe(true);
++    expect(classifyPointEncoding(hexToBytes(BASE_POINT_ENCODING))?.kind).toBe('prime-order');
++  });
++
++  it('classifies the 8 canonical small-order encodings: identity (order 1) or small-order, canonical, none prime-order', () => {
++    for (const hex of SMALL_ORDER_KEYS_HEX) {
++      const c = classifyPointEncoding(hexToBytes(hex));
++      expect(c, hex).not.toBeNull();
++      expect(c?.canonical, hex).toBe(true);
++      expect(c?.kind, hex).toBe(SMALL_ORDER_POINT_ORDER[hex] === 1 ? 'identity' : 'small-order');
++    }
++  });
++
++  it('a real public key is prime-order; the pinned mixed-order key and R are mixed-order (neither small-order nor torsion-free)', async () => {
++    expect(classifyPointEncoding(ed25519GetPublicKey(seedOf(3)))?.kind).toBe('prime-order');
++    const key = await pinned(PINNED_MIXED_ORDER_WIRES.key);
++    const r = await pinned(PINNED_MIXED_ORDER_WIRES.r);
++    expect(classifyPointEncoding(key.key)?.kind).toBe('mixed-order');
++    expect(classifyPointEncoding(r.sig.subarray(0, 32))?.kind).toBe('mixed-order');
++    expect(classifyPointEncoding(r.key)?.kind).toBe('prime-order');
++  });
++
++  it('strict decode refuses non-canonical encodings; lenient decode accepts them and reports canonical:false', () => {
++    for (const k of NON_CANONICAL_IDENTITY_KEYS) {
++      expect(classifyPointEncoding(hexToBytes(k.hex)), k.name).toBeNull();
++      const lenient = classifyPointEncoding(hexToBytes(k.hex), { lenient: true });
++      expect(lenient?.canonical, k.name).toBe(false);
++      expect(lenient?.kind, k.name).toBe('identity');
++    }
++    expect(classifyPointEncoding(new Uint8Array(31))).toBeNull();
++    expect(classifyPointEncoding(hexToBytes('02'.padEnd(64, '0'))), 'y = 2 is not on the curve').toBeNull();
++  });
++});
++
++describe('ed25519VerifyVariant with no relaxation is the strict verifier', () => {
++  it('agrees with @classrup/security ed25519VerifyStrict on honest signatures, bit-flips, wrong keys and wrong messages', async () => {
++    for (let i = 0; i < 6; i++) {
++      const seed = seedOf(i);
++      const pk = ed25519GetPublicKey(seed);
++      const sig = ed25519Sign(msg(i), seed);
++      expect(ed25519VerifyStrict(sig, msg(i), pk), `honest ${i}`).toBe(true);
++      expect(await ed25519VerifyVariant(sig, msg(i), pk), `variant honest ${i}`).toBe(true);
++      const flipped = sig.slice();
++      flipped[40] = (flipped[40] ?? 0) ^ 1;
++      expect(await ed25519VerifyVariant(flipped, msg(i), pk), `flip ${i}`).toBe(ed25519VerifyStrict(flipped, msg(i), pk));
++      expect(await ed25519VerifyVariant(sig, msg(i + 100), pk), `message ${i}`).toBe(false);
++      expect(await ed25519VerifyVariant(sig, msg(i), ed25519GetPublicKey(seedOf(i + 50))), `key ${i}`).toBe(false);
++    }
++  });
++
++  it('rejects every pinned forgery: mixed-order key, mixed-order R, and the (identity R, S=0) shape under each small-order key', async () => {
++    expect(await verify(await pinned(PINNED_MIXED_ORDER_WIRES.key))).toBe(false);
++    expect(await verify(await pinned(PINNED_MIXED_ORDER_WIRES.r))).toBe(false);
++    const sig = new Uint8Array(64);
++    sig[0] = 1;
++    for (const hex of [...SMALL_ORDER_KEYS_HEX, ...NON_CANONICAL_IDENTITY_KEYS.map((k) => k.hex)]) {
++      for (let i = 0; i < 4; i++) expect(await ed25519VerifyVariant(sig, msg(i), hexToBytes(hex)), hex).toBe(false);
++    }
++  });
++
++  it('rejects wrong lengths instead of throwing', async () => {
++    const pk = ed25519GetPublicKey(seedOf(1));
++    expect(await ed25519VerifyVariant(new Uint8Array(63), msg(1), pk)).toBe(false);
++    expect(await ed25519VerifyVariant(new Uint8Array(64), msg(1), pk.subarray(0, 31))).toBe(false);
++  });
++});
++
++// Small-order rejection is what keeps every relaxation from re-opening the universal forgeries. These cases make the
++// textbook equation hold for a small-order KEY with an honest prime-order R (S = a mod L, message ground until the
++// challenge k is a multiple of 8, so [k]A = identity for any small-order A), and for a small-order non-identity R under an
++// honest key (cofactored equation only). They are real forgeries (the textbook oracle accepts them); the variant oracle
++// must reject them under the strict policy AND under every single relaxation AND under all relaxations at once.
++describe('small-order rejection is pinned: forgeries only a missing small-order check would accept', () => {
++  async function groundedSmallOrderKeyForgery(keyHex: string): Promise<Pinned> {
++    const key = hexToBytes(keyHex);
++    const seed = seedOf(77);
++    const r = ed25519GetPublicKey(seed); // R = [a]B
++    const s = (await secretScalar(seed)) % L; // [S]B = [a]B = R, so the equation reduces to [k]A = identity
++    for (let nonce = 0; nonce < 4096; nonce++) {
++      const message = new TextEncoder().encode(`small-order-key-forgery-${keyHex.slice(0, 8)}-${nonce}`);
++      if ((await challengeScalar(r, key, message)) % 8n === 0n) {
++        return { key, message, sig: Uint8Array.from([...r, ...bigIntToLeBytes(s, 32)]) };
++      }
++    }
++    throw new Error(`no message with k % 8 == 0 for ${keyHex}`);
++  }
++
++  const KEYS = [...SMALL_ORDER_KEYS_HEX, ...NON_CANONICAL_IDENTITY_KEYS.map((k) => k.hex)];
++
++  it('small-order key (R = [a]B, S = a, k % 8 == 0): the textbook oracle accepts, the variant oracle rejects under every relaxation', async () => {
++    expect(KEYS).toHaveLength(10);
++    for (const hex of KEYS) {
++      const f = await groundedSmallOrderKeyForgery(hex);
++      expect(await textbookEd25519Verify(f.sig, f.message, f.key), `${hex} is a real forgery for the textbook equation`).toBe(true);
++      expect(ed25519VerifyStrict(f.sig, f.message, f.key), `${hex} strict`).toBe(false);
++      for (const relax of ALL_VARIANTS) expect(await verify(f, relax), `${hex} ${JSON.stringify(relax)}`).toBe(false);
++    }
++  });
++
++  it('small-order non-identity R under an honest key (S = k*a mod L, cofactored equation): accepted by textbook-cofactored, rejected by every variant', async () => {
++    const seed = seedOf(78);
++    const pk = ed25519GetPublicKey(seed);
++    const a = await secretScalar(seed);
++    const nonIdentity = SMALL_ORDER_KEYS_HEX.filter((hex) => SMALL_ORDER_POINT_ORDER[hex] !== 1);
++    expect(nonIdentity).toHaveLength(7); // orders 2, 4, 4, 8, 8, 8, 8
++    for (const hex of nonIdentity) {
++      const r = hexToBytes(hex);
++      const message = msg(5);
++      const k = await challengeScalar(r, pk, message);
++      const sig = Uint8Array.from([...r, ...bigIntToLeBytes((k * a) % L, 32)]);
++      expect(await textbookEd25519Verify(sig, message, pk, { cofactored: true }), `${hex} cofactored forgery is real`).toBe(true);
++      expect(await textbookEd25519Verify(sig, message, pk), `${hex} cofactorless equation fails`).toBe(false);
++      expect(ed25519VerifyStrict(sig, message, pk), `${hex} strict`).toBe(false);
++      for (const relax of ALL_VARIANTS) expect(await ed25519VerifyVariant(sig, message, pk, relax), `${hex} ${JSON.stringify(relax)}`).toBe(false);
++    }
++  });
++});
++
++describe('each relaxation accepts exactly the shape it names and nothing else', () => {
++  it('acceptScalarAtOrAboveOrder accepts the S+L twin of an honest signature; strict and the other relaxations reject it', async () => {
++    const seed = seedOf(9);
++    const pk = ed25519GetPublicKey(seed);
++    const sig = ed25519Sign(msg(9), seed);
++    const twin = decodeBase64url(malleableSig(encodeBase64url(sig)), 64);
++    expect(bytesToHex(twin.subarray(0, 32))).toBe(bytesToHex(sig.subarray(0, 32)));
++    expect(bytesToHex(twin.subarray(32))).not.toBe(bytesToHex(sig.subarray(32)));
++    expect(ed25519VerifyStrict(twin, msg(9), pk)).toBe(false);
++    expect(await ed25519VerifyVariant(twin, msg(9), pk)).toBe(false);
++    expect(await ed25519VerifyVariant(twin, msg(9), pk, { acceptScalarAtOrAboveOrder: true })).toBe(true);
++    for (const other of [{ acceptMixedOrderKey: true, acceptMixedOrderR: true }, { acceptMixedOrderR: true, cofactored: true }, { acceptNonCanonicalEncodings: true }, { cofactored: true }] as const) {
++      expect(await ed25519VerifyVariant(twin, msg(9), pk, other), JSON.stringify(other)).toBe(false);
++    }
++  });
++
++  it('no torsion check at all (acceptMixedOrderKey + acceptMixedOrderR, cofactorless) accepts the pinned A=P+T8 wire and not the mixed-order R wire', async () => {
++    const keyWire = await pinned(PINNED_MIXED_ORDER_WIRES.key);
++    const rWire = await pinned(PINNED_MIXED_ORDER_WIRES.r);
++    const noTorsionCheck: VerifyRelaxation = { acceptMixedOrderKey: true, acceptMixedOrderR: true };
++    expect(await verify(keyWire, noTorsionCheck)).toBe(true);
++    expect(await verify(rWire, noTorsionCheck), 'the cofactorless equation fails for R=rB+T8').toBe(false);
++    // The pinned key wire's torsion-cancelling R is itself mixed-order, so tolerating only the key (or only R) is not enough.
++    expect(await verify(keyWire, { acceptMixedOrderKey: true })).toBe(false);
++    expect(await verify(keyWire, { acceptMixedOrderR: true })).toBe(false);
++    expect(await verify(keyWire, { acceptMixedOrderR: true, cofactored: true }), 'key torsion check still on').toBe(false);
++    expect(await verify(keyWire, { acceptScalarAtOrAboveOrder: true })).toBe(false);
++  });
++
++  it('cofactored + acceptMixedOrderR accepts the pinned R=rB+T8 wire; each half alone does not, and the key wire stays rejected', async () => {
++    const keyWire = await pinned(PINNED_MIXED_ORDER_WIRES.key);
++    const rWire = await pinned(PINNED_MIXED_ORDER_WIRES.r);
++    expect(await verify(rWire, { acceptMixedOrderR: true, cofactored: true })).toBe(true);
++    expect(await verify(rWire, { acceptMixedOrderR: true }), 'cofactorless equation fails for R=rB+T8').toBe(false);
++    expect(await verify(rWire, { cofactored: true }), 'R torsion check still on').toBe(false);
++    expect(await verify(keyWire, { acceptMixedOrderR: true, cofactored: true })).toBe(false);
++  });
++
++  it('every relaxation still accepts every honest signature (relaxations only widen acceptance)', async () => {
++    for (let i = 0; i < 3; i++) {
++      const seed = seedOf(20 + i);
++      const pk = ed25519GetPublicKey(seed);
++      const sig = ed25519Sign(msg(i), seed);
++      for (const relax of ALL_VARIANTS) expect(await ed25519VerifyVariant(sig, msg(i), pk, relax), `${i} ${JSON.stringify(relax)}`).toBe(true);
++    }
++  });
++});
++
++describe('cross-check against the textbook oracle it is built on', () => {
++  // With the torsion checks and the canonical-encoding check off, the variant oracle may reject only what the textbook
++  // oracle also rejects, plus small-order A or R (the one property that is never relaxed). On inputs with no small-order
++  // point the two must therefore agree exactly, cofactorless and cofactored.
++  it('agrees with textbookEd25519Verify on every non-small-order input once the torsion and canonical checks are off', async () => {
++    const inputs: { sig: Uint8Array; message: Uint8Array; key: Uint8Array; label: string }[] = [];
++    for (let i = 0; i < 5; i++) {
++      const seed = seedOf(30 + i);
++      const key = ed25519GetPublicKey(seed);
++      const sig = ed25519Sign(msg(i), seed);
++      inputs.push({ sig, message: msg(i), key, label: `honest ${i}` });
++      const flipped = sig.slice();
++      flipped[3] = (flipped[3] ?? 0) ^ 0x10;
++      inputs.push({ sig: flipped, message: msg(i), key, label: `flipped R ${i}` });
++      inputs.push({ sig, message: msg(i + 9), key, label: `wrong message ${i}` });
++      inputs.push({ sig, message: msg(i), key: ed25519GetPublicKey(seedOf(60 + i)), label: `wrong key ${i}` });
++    }
++    for (const [label, wire] of Object.entries(PINNED_MIXED_ORDER_WIRES)) {
++      const p = await pinned(wire);
++      inputs.push({ sig: p.sig, message: p.message, key: p.key, label: `pinned ${label}` });
++    }
++    for (const cofactored of [false, true]) {
++      const relax: VerifyRelaxation = { acceptMixedOrderKey: true, acceptMixedOrderR: true, acceptNonCanonicalEncodings: true, cofactored };
++      let accepted = 0;
++      for (const x of inputs) {
++        const variant = await ed25519VerifyVariant(x.sig, x.message, x.key, relax);
++        const textbook = await textbookEd25519Verify(x.sig, x.message, x.key, { cofactored });
++        expect(variant, `${x.label} cofactored=${cofactored}`).toBe(textbook);
++        if (variant) accepted++;
++      }
++      expect(accepted, `some inputs verify (cofactored=${cofactored}), so agreement is not vacuous`).toBeGreaterThanOrEqual(cofactored ? 7 : 6);
++    }
++  });
++});
++
++describe('acceptNonCanonicalEncodings is an equivalent relaxation for forgery purposes', () => {
++  // A non-canonical encoding of a point is y + p < 2^255, so y is in 0..18, or the x = 0 sign-bit twin. Lenient decoding
++  // therefore only widens acceptance to those (at most 19 * 2) encodings. EVERY one that decodes is small-order or
++  // mixed-order, never prime-order, and the verifier keeps rejecting both: the equivalence holds because the small-order
++  // rule is applied to the DECODED point (a verifier that blocklists the 8 canonical byte strings instead would accept the
++  // two non-canonical identity keys, which tamper/small-order-key/noncanonical-* exist to catch).
++  const encodeLe = (y: bigint, signBit: boolean): Uint8Array => {
++    const out = bigIntToLeBytes(y, 32);
++    if (signBit) out[31] = (out[31] ?? 0) | 0x80;
++    return out;
++  };
++
++  it('every non-canonical alias that decodes is identity, small-order or mixed-order; none is prime-order', () => {
++    const kinds = new Map<string, number>();
++    for (let y = 0n; y < 19n; y++) {
++      for (const signBit of [false, true]) {
++        const lenient = classifyPointEncoding(encodeLe(y + P, signBit), { lenient: true });
++        if (lenient === null) continue; // y+p is not on the curve
++        expect(lenient.canonical, `y=${y}`).toBe(false);
++        expect(classifyPointEncoding(encodeLe(y + P, signBit)), 'strict decode refuses it').toBeNull();
++        kinds.set(lenient.kind, (kinds.get(lenient.kind) ?? 0) + 1);
++      }
++    }
++    expect(kinds.size).toBeGreaterThan(0);
++    expect(kinds.has('identity') || kinds.has('small-order')).toBe(true);
++    expect(kinds.has('prime-order'), `alias kinds: ${JSON.stringify([...kinds])}`).toBe(false);
++  });
++
++  it('the non-canonical identity keys are NOT in the 8-string canonical blocklist (so a bytes blocklist would miss them)', () => {
++    for (const k of NON_CANONICAL_IDENTITY_KEYS) expect(SMALL_ORDER_KEYS_HEX, k.name).not.toContain(k.hex);
++  });
++
++  it('lenient-decode variant gives the same verdict as strict on every small-order, non-canonical identity and pinned forgery shape', async () => {
++    const sig = new Uint8Array(64);
++    sig[0] = 1;
++    for (const hex of [...SMALL_ORDER_KEYS_HEX, ...NON_CANONICAL_IDENTITY_KEYS.map((k) => k.hex)]) {
++      for (let i = 0; i < 4; i++) {
++        const strict = await ed25519VerifyVariant(sig, msg(i), hexToBytes(hex));
++        const lenient = await ed25519VerifyVariant(sig, msg(i), hexToBytes(hex), { acceptNonCanonicalEncodings: true });
++        expect(lenient, `${hex} ${i}`).toBe(strict);
++      }
++    }
++    for (const wire of Object.values(PINNED_MIXED_ORDER_WIRES)) {
++      const p = await pinned(wire);
++      expect(await verify(p, { acceptNonCanonicalEncodings: true })).toBe(await verify(p));
++    }
++  });
++});
+diff --git a/packages/protocol-port/src/layout.test.ts b/packages/protocol-port/src/layout.test.ts
+index e88ed1fa..22b5c325 100644
+--- a/packages/protocol-port/src/layout.test.ts
++++ b/packages/protocol-port/src/layout.test.ts
+@@ -69,11 +69,30 @@ describe('package layout vs dup-protocol ratchet', () => {
+ 
+   it('the known deliberately-independent oracles moved there', () => {
+     const text = oracles.map((f) => readFileSync(f, 'utf8')).join('\n');
+-    for (const name of ['stableStringify', 'didKeyFromMulticodec', 'jcsCodePointOrder', 'textbookEd25519Verify']) {
++    for (const name of ['stableStringify', 'didKeyFromMulticodec', 'jcsCodePointOrder', 'textbookEd25519Verify', 'ed25519VerifyVariant', 'classifyPointEncoding']) {
+       expect(text, name).toMatch(new RegExp(`function ${name}\\b`));
+     }
+   });
+ 
++  it('every oracle file is exactly the pinned set (adding or removing one is a reviewed edit of this list)', () => {
++    expect(oracles.map((f) => relative(SRC, f).split('\\').join('/')).sort()).toEqual([
++      'oracles/did-key.ts',
++      'oracles/ed25519-textbook.ts',
++      'oracles/ed25519-variants.ts',
++      'oracles/ed25519.ts',
++      'oracles/engine-verify.ts',
++      'oracles/jcs-codepoint-order.ts',
++      'oracles/stable-stringify.ts',
++    ]);
++  });
++
++  it('only harness files import src/oracles/**: the adapter, the contract and the port never do (production code shares nothing with its oracles)', () => {
++    const importsOracle = (f: string): boolean => /from\s*'(?:\.{1,2}\/)+oracles\//.test(readFileSync(f, 'utf8'));
++    const importers = production.filter(importsOracle).map((f) => relative(SRC, f).split('\\').join('/')).sort();
++    expect(importers).toEqual(['conformance.ts', 'differential.ts', 'mutants.ts', 'vectors-base.ts', 'vectors-boundary.ts', 'vectors-forgery.ts', 'vectors.ts']);
++    for (const f of production.filter((x) => /(^|[\\/])(adapters|index|port|errors)(\.ts|[\\/])/.test(relative(SRC, x)))) expect(importsOracle(f), relative(SRC, f)).toBe(false);
++  });
++
+   it('production code imports base64url from @classrup/security, never a local codec', () => {
+     const bytes = readFileSync(join(SRC, 'bytes.ts'), 'utf8');
+     expect(bytes).not.toMatch(/b64url/i);
+diff --git a/packages/protocol-port/src/mutants.ts b/packages/protocol-port/src/mutants.ts
+index a418e9a3..cd1577b1 100644
+--- a/packages/protocol-port/src/mutants.ts
++++ b/packages/protocol-port/src/mutants.ts
+@@ -9,6 +9,7 @@ import { decodeBase64url } from '@classrup/security';
+ import { bytesToHex, utf8 } from './bytes.ts';
+ import { IDENTITY_POINT_ENCODING } from './oracles/ed25519.ts';
+ import { textbookEd25519Verify, type TextbookOptions } from './oracles/ed25519-textbook.ts';
++import { ed25519VerifyVariant, type VerifyRelaxation } from './oracles/ed25519-variants.ts';
+ import { jcsCodePointOrder } from './oracles/jcs-codepoint-order.ts';
+ import type { EnvelopeDraft, PortResult, PortVerifiedEnvelope, ProtocolPort, SignedEnvelope } from './port.ts';
+ import { portErr, portOk } from './port.ts';
+@@ -125,6 +126,19 @@ const withNonStrictFallback = (base: ProtocolPort, opts: TextbookOptions): Proto
+     return input !== null && (await textbookEd25519Verify(input.sig, input.message, input.key, opts)) ? (trustWire(raw) ?? r) : r;
+   });
+ 
++/**
++ * Like withNonStrictFallback, but the fallback verifier is the strict one MINUS exactly the one verification property named by
++ * `relax` (src/oracles/ed25519-variants.ts, built on the textbook oracle). Small-order keys and R stay rejected, so each such
++ * mutant is vulnerable to one forgery shape only and the conformance case that catches it can be named exactly.
++ */
++const strictMinusOne = (base: ProtocolPort, relax: VerifyRelaxation): ProtocolPort =>
++  withVerify(base, async (raw, o) => {
++    const r = await base.verifyEnvelope(raw, o);
++    if (r.ok || r.error.code !== 'PORT_SIGNATURE_INVALID') return r;
++    const input = await signatureInputs(base, raw);
++    return input !== null && (await ed25519VerifyVariant(input.sig, input.message, input.key, relax)) ? (trustWire(raw) ?? r) : r;
++  });
++
+ const KNOWN_DRAFT_KEYS = ['v', 'type', 'author', 'createdAt', 'seq', 'prev', 'payload', 'ext'] as const;
+ 
+ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
+@@ -162,6 +176,30 @@ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
+     visibleToDiff: true,
+     mutate: (base) => withNonStrictFallback(base, { cofactored: true }),
+   },
++  {
++    id: 'verify-cofactored-accepts-mixed-order-r',
++    description:
++      'signature step falls back to strict-minus-one: the cofactored equation [8][S]B == [8]R + [8][k]A with a mixed-order R tolerated (small-order keys and R, mixed-order keys and S >= L stay rejected): accepts only the mixed-order R wire',
++    detectedBy: ['tamper/mixed-order/r-pinned-wire'],
++    visibleToDiff: true,
++    mutate: (base) => strictMinusOne(base, { cofactored: true, acceptMixedOrderR: true }),
++  },
++  {
++    id: 'verify-no-scalar-bound-check',
++    description:
++      'signature step falls back to strict-minus-one: S >= L is accepted (S is reduced mod L), everything else strict: accepts the malleable S+L twin of a valid signature and nothing else',
++    detectedBy: ['tamper/sig-malleable-S-plus-L'],
++    visibleToDiff: true,
++    mutate: (base) => strictMinusOne(base, { acceptScalarAtOrAboveOrder: true }),
++  },
++  {
++    id: 'verify-no-torsion-check',
++    description:
++      'signature step falls back to strict-minus-one: no mixed-order (torsion) check on the key or on R, cofactorless equation, small-order points still rejected: accepts only the mixed-order key wire',
++    detectedBy: ['tamper/mixed-order/key-pinned-wire'],
++    visibleToDiff: true,
++    mutate: (base) => strictMinusOne(base, { acceptMixedOrderKey: true, acceptMixedOrderR: true }),
++  },
+   {
+     id: 'verify-accepts-identity-key-forgery',
+     description:
+@@ -673,3 +711,29 @@ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
+     mutate: (base) => wrapPort(base, { didKeyEncode: (k) => base.didKeyEncode(asBytes(k) as Uint8Array) }),
+   },
+ ]);
++
++/**
++ * Mutants that are provably NOT detectable by any conformance case or differential, and say why. They are listed so a reader
++ * does not mistake the absence of a detecting case for a gap: each relaxes one verification property whose relaxation cannot
++ * change a verdict while the remaining checks are in place. They are not in PORT_MUTANTS (that list asserts "every entry is
++ * killed"); conformance.test.ts asserts the opposite for these (the whole suite and every diff stay green).
++ */
++export interface EquivalentPortMutant {
++  readonly id: string;
++  readonly description: string;
++  /** Why no signature can distinguish it, including the assumption the argument rests on. */
++  readonly whyEquivalent: string;
++  mutate(base: ProtocolPort): ProtocolPort;
++}
++
++export const EQUIVALENT_PORT_MUTANTS: readonly EquivalentPortMutant[] = Object.freeze([
++  {
++    id: 'verify-lenient-point-decoding',
++    description: 'signature step falls back to strict-minus-one with non-canonical point encodings (y >= p, x = 0 with the sign bit set) accepted when decoding the key and R',
++    whyEquivalent:
++      'Relaxing the canonical-encoding property alone is not forgeable: every non-canonical alias of a point (y + p < 2^255, so y in 0..18, or the x = 0 sign-bit twin) decodes to a small-order or mixed-order point, never a prime-order one ' +
++      '(ed25519-variants.test.ts enumerates all of them), and the retained small-order and mixed-order checks reject those. The argument assumes the small-order rejection is applied to the DECODED point: ' +
++      'a verifier that blocklists the 8 canonical byte strings instead would accept the two non-canonical identity keys, and tamper/small-order-key/noncanonical-* exist to catch exactly that (a different mutant, not this one).',
++    mutate: (base) => strictMinusOne(base, { acceptNonCanonicalEncodings: true }),
++  },
++]);
+diff --git a/packages/protocol-port/src/oracles/ed25519-variants.ts b/packages/protocol-port/src/oracles/ed25519-variants.ts
+new file mode 100644
+index 00000000..fedd8264
+--- /dev/null
++++ b/packages/protocol-port/src/oracles/ed25519-variants.ts
+@@ -0,0 +1,78 @@
++// independent test oracle: intentionally not shared with production code
++// STRICT Ed25519 verification minus ONE verification property, for mutants that prove each property is pinned by a vector.
++// It is built on the pure-JS textbook oracle (./ed25519-textbook.ts: lenient point decoding, no torsion policy, S < L,
++// cofactorless or cofactored equation) and adds back, as pre-checks, the properties a strict verifier enforces:
++//   canonical point encodings, S < L (kept by textbook), no small-order A or R, no mixed-order (torsion) A or R.
++// Each flag of VerifyRelaxation turns exactly one of those properties off; with no flag the oracle is the strict verifier
++// (validated against @classrup/security ed25519VerifyStrict in src/ed25519-variants.test.ts). It decides no real verdict.
++import { ED25519_GROUP_ORDER, bigIntToLeBytes, leBytesToBigInt } from './ed25519.ts';
++import { decodePointLenient, scalarMulPoint, smallOrderOf, textbookEd25519Verify, textbookIsIdentity } from './ed25519-textbook.ts';
++
++const FIELD_PRIME = 2n ** 255n - 19n;
++const L = ED25519_GROUP_ORDER;
++
++export type PointKind = 'identity' | 'small-order' | 'prime-order' | 'mixed-order';
++
++export interface PointClass {
++  readonly kind: PointKind;
++  readonly canonical: boolean;
++}
++
++/**
++ * Classifies a 32-byte point encoding by the DECODED point. Strict (default): null for a wrong length, an off-curve y or a
++ * non-canonical encoding (y >= p, or x = 0 with the sign bit set). Lenient: non-canonical encodings decode, canonical:false.
++ */
++export function classifyPointEncoding(bytes: Uint8Array, options: { readonly lenient?: boolean } = {}): PointClass | null {
++  const point = decodePointLenient(bytes);
++  if (point === null) return null;
++  const signBit = (bytes[31] ?? 0) >> 7;
++  const yRaw = leBytesToBigInt(bytes.map((b, i) => (i === 31 ? b & 0x7f : b)));
++  const canonical = yRaw < FIELD_PRIME && !(point.x === 0n && signBit === 1);
++  if (!canonical && options.lenient !== true) return null;
++  const order = smallOrderOf(bytes);
++  if (order === 1) return { kind: 'identity', canonical };
++  if (order !== null) return { kind: 'small-order', canonical };
++  return { kind: textbookIsIdentity(scalarMulPoint(L, point)) ? 'prime-order' : 'mixed-order', canonical };
++}
++
++/** Each flag removes exactly one verification property from the strict verifier; with no flag the oracle IS the strict verifier. */
++export interface VerifyRelaxation {
++  /** Accept S >= L (a verifier without the S < L malleability bound): (R, S + L) of a valid signature verifies. */
++  readonly acceptScalarAtOrAboveOrder?: boolean;
++  /** Accept a key with a torsion component (A = P + T8). Small-order keys stay rejected. */
++  readonly acceptMixedOrderKey?: boolean;
++  /**
++   * Accept an R with a torsion component. Alone it is not enough for the pinned forgeries: the pinned mixed-order-key wire
++   * needs BOTH torsion flags (its torsion-cancelling R is mixed-order too, the textbook equation holds), and R = rB + T8 needs
++   * `cofactored` (the cofactorless equation fails for it).
++   */
++  readonly acceptMixedOrderR?: boolean;
++  /** Check [8][S]B == [8]R + [8][k]A instead of [S]B == R + [k]A. */
++  readonly cofactored?: boolean;
++  /** Decode non-canonical point encodings instead of rejecting them. Small-order points (by decoded point) stay rejected. */
++  readonly acceptNonCanonicalEncodings?: boolean;
++}
++
++/**
++ * Strict Ed25519 verification (RFC 8032 equation, S < L, canonical encodings, no small-order and no mixed-order A or R) minus
++ * whichever single property `relax` turns off. Small-order A and R are ALWAYS rejected by decoded point, so a relaxation never
++ * re-opens the universal (identity R, S = 0) forgery that the small-order vectors pin.
++ */
++export async function ed25519VerifyVariant(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array, relax: VerifyRelaxation = {}): Promise<boolean> {
++  if (signature.length !== 64 || publicKey.length !== 32) return false;
++  const rBytes = signature.subarray(0, 32);
++  const s = leBytesToBigInt(signature.subarray(32, 64));
++  if (s >= L && relax.acceptScalarAtOrAboveOrder !== true) return false;
++  const lenient = relax.acceptNonCanonicalEncodings === true;
++  const a = classifyPointEncoding(publicKey, { lenient });
++  const r = classifyPointEncoding(rBytes, { lenient });
++  if (a === null || r === null) return false;
++  if (a.kind === 'identity' || a.kind === 'small-order' || r.kind === 'identity' || r.kind === 'small-order') return false;
++  if (a.kind === 'mixed-order' && relax.acceptMixedOrderKey !== true) return false;
++  if (r.kind === 'mixed-order' && relax.acceptMixedOrderR !== true) return false;
++  // The challenge k hashes R and A as sent and does not depend on S, and [S]B = [S mod L]B, so S >= L is reduced for the textbook check.
++  const reduced = new Uint8Array(64);
++  reduced.set(rBytes, 0);
++  reduced.set(bigIntToLeBytes(s % L, 32), 32);
++  return textbookEd25519Verify(reduced, message, publicKey, { cofactored: relax.cofactored === true });
++}
+diff --git a/planning/compliance/compliance-matrix.json b/planning/compliance/compliance-matrix.json
+index 7c5c60a5..c35ae86d 100644
+--- a/planning/compliance/compliance-matrix.json
++++ b/planning/compliance/compliance-matrix.json
+@@ -1673,8 +1673,8 @@
+       "sdk_interface": "ProtocolPort.verifyEnvelope",
+       "compliance_status": "partially_compliant",
+       "severity": "P1",
+-      "evidence": "packages/federation/src/envelope.ts:136",
+-      "current_behavior": "Legacy federation path is fixed: packages/federation/src/envelope.ts verifyEnvelope (L118) now runs the strict check (ed25519VerifyStrict, then ed25519VerifyStrictAsync, L136), with no raw crypto.subtle.verify. Verified by tests: packages/federation/src/envelope.test.ts and tests/compat/protocol-divergence.test.ts test id \"DIV-01-ed25519-strictness identity-key forgery is rejected by legacy verifyEnvelope and by protocol verify\". Engine leg: packages/security/src/cryptography/primitives.ts ed25519VerifyStrictAsync (L616) rejects a non-canonical S (L628), a non-canonical or small-order R (L630) and a non-canonical, small-order or non-torsion-free A through getValidatedPublicKeyEntry (L633, defined L528-551) before it reaches WebCrypto (importKey L646, verify L653). So the engine leg's safety rests on those S/R prechecks and getValidatedPublicKeyEntry, not on publicKeyFromDid (L87-109), which does no point check and is not a guard on this path. Gap in the prechecks: a mixed-order R is not rejected there, so ed25519VerifyStrictAsync alone is not engine independent (IR-012). Still open: packages/commerce/src/valuation/currency/snapshot.ts:67-69 uses raw crypto.subtle.importKey and verify for the trusted currency snapshot (PR #205 area, IR-013). comms consent statement.ts and identity identity.ts now use ed25519VerifyStrict.",
++      "evidence": "packages/federation/src/envelope.ts:153",
++      "current_behavior": "Legacy federation path is fixed: packages/federation/src/envelope.ts verifyEnvelope (L133) now runs the strict check (ed25519VerifyStrict, then ed25519VerifyStrictAsync, L152-153), with no raw crypto.subtle.verify. Verified by tests: packages/federation/src/envelope.test.ts and tests/compat/protocol-divergence.test.ts test id \"DIV-01-ed25519-strictness identity-key forgery is rejected by legacy verifyEnvelope and by protocol verify\". Engine leg: packages/security/src/cryptography/primitives.ts ed25519VerifyStrictAsync (L616) rejects a non-canonical S (L628), a non-canonical or small-order R (L630) and a non-canonical, small-order or non-torsion-free A through getValidatedPublicKeyEntry (L633, defined L528-551) before it reaches WebCrypto (importKey L646, verify L653). So the engine leg's safety rests on those S/R prechecks and getValidatedPublicKeyEntry, not on publicKeyFromDid (L87-109), which does no point check and is not a guard on this path. Gap in the prechecks: a mixed-order R is not rejected there, so ed25519VerifyStrictAsync alone is not engine independent (IR-012). Still open: packages/commerce/src/valuation/currency/snapshot.ts:67-69 uses raw crypto.subtle.importKey and verify for the trusted currency snapshot (PR #205 area, IR-013). comms consent statement.ts and identity identity.ts now use ed25519VerifyStrict.",
+       "expected_behavior": "Every Ed25519 verification of a protocol signature uses one strict policy (no small-order or mixed-order acceptance), independent of the JS engine.",
+       "remediation": "Route commerce snapshot.ts through the sync ed25519VerifyStrict (IR-013). Decide whether ed25519VerifyStrictAsync rejects mixed-order R itself or defers to the sync verifier (IR-012). Keep one strict policy.",
+       "owner": "protocol-team",
+diff --git a/tests/tooling/contracts-dup-protocol.test.mjs b/tests/tooling/contracts-dup-protocol.test.mjs
+index 7a859c16..293439d9 100644
+--- a/tests/tooling/contracts-dup-protocol.test.mjs
++++ b/tests/tooling/contracts-dup-protocol.test.mjs
+@@ -1,10 +1,10 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, unlinkSync, symlinkSync } from 'node:fs';
++import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, existsSync, unlinkSync, symlinkSync } from 'node:fs';
+ import { join, dirname } from 'node:path';
+ import { tmpdir } from 'node:os';
+ import { fileURLToPath } from 'node:url';
+-import { scanDuplicates, scanText, runDupProtocol, BASELINE_PATH, EXCLUDED_PATHS } from '../../tools/contracts/dup-protocol.mjs';
++import { scanDuplicates, scanText, stripComments, runDupProtocol, BASELINE_PATH, EXCLUDED_PATHS, ORACLE_HEADER } from '../../tools/contracts/dup-protocol.mjs';
+ 
+ const REPO = fileURLToPath(new URL('../../', import.meta.url));
+ 
+@@ -115,8 +115,8 @@ test('scanDuplicates: .tsx, .mts, .js and .mjs sources are scanned; test files a
+ test('exclusion: packages/protocol-port/src/oracles/ is excluded, but sibling paths and new port definitions are still scanned', () => {
+   const root = mkdtempSync(join(tmpdir(), 'contracts-dup-excl-'));
+   try {
+-    put(root, 'packages/protocol-port/src/oracles/independent.ts', 'export function canonicalJson(v: unknown) { return ""; }\n');
+-    put(root, 'packages/protocol-port/src/oracles/deep/nested.ts', 'export function sha256Hex(v: unknown) { return ""; }\n');
++    put(root, 'packages/protocol-port/src/oracles/independent.ts', `${ORACLE_HEADER}\nexport function canonicalJson(v: unknown) { return ""; }\n`);
++    put(root, 'packages/protocol-port/src/oracles/deep/nested.ts', `${ORACLE_HEADER}\nexport function sha256Hex(v: unknown) { return ""; }\n`);
+     put(root, 'packages/protocol-port/src/oracles-extra/x.ts', 'export function canonicalJson(v: unknown) { return ""; }\n');
+     put(root, 'packages/protocol-port/src/bytes.ts', 'export function encodeBase64url(v: unknown) { return ""; }\n');
+     const f = scanDuplicates(root).map((x) => x.file);
+@@ -126,6 +126,68 @@ test('exclusion: packages/protocol-port/src/oracles/ is excluded, but sibling pa
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++test('an oracles/ file is exempt only with the exact independent-oracle header on line 1: missing, late and near-miss headers are scanned', () => {
++  const root = mkdtempSync(join(tmpdir(), 'contracts-dup-hdr-'));
++  try {
++    const def = 'export function canonicalJson(v: unknown) { return ""; }\n';
++    const files = {
++      'sneaky.ts': def,
++      'late-header.ts': `export const x = 1;\n${ORACLE_HEADER}\n${def}`,
++      'blank-first.ts': `\n${ORACLE_HEADER}\n${def}`,
++      'no-space.ts': `${ORACLE_HEADER.replace('// ', '//')}\n${def}`,
++      'upper.ts': `${ORACLE_HEADER.toUpperCase()}\n${def}`,
++      'block-comment.ts': `/* ${ORACLE_HEADER.slice(3)} */\n${def}`,
++      'prefix.ts': `${ORACLE_HEADER} (ok)\n${def}`,
++      'bom.ts': `﻿${ORACLE_HEADER}\n${def}`,
++      'leading-space.ts': ` ${ORACLE_HEADER}\n${def}`,
++      'crlf.ts': `${ORACLE_HEADER}\r\n${def}`,
++      'trailing-space.ts': `${ORACLE_HEADER}  \n${def}`,
++      'exact.ts': `${ORACLE_HEADER}\n${def}`,
++    };
++    for (const [name, text] of Object.entries(files)) put(root, `packages/protocol-port/src/oracles/${name}`, text);
++    const scanned = new Set(scanDuplicates(root).map((x) => x.file.split('/').pop()));
++    for (const name of Object.keys(files)) {
++      const exempt = ['crlf.ts', 'trailing-space.ts', 'exact.ts'].includes(name);
++      assert.equal(!scanned.has(name), exempt, `${name} should be ${exempt ? 'exempt' : 'scanned'}; scanned = ${[...scanned].join(',')}`);
++    }
++    assert.equal(ORACLE_HEADER, '// independent test oracle: intentionally not shared with production code');
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test('every committed oracle starts with the exact header, so the exemption in the committed tree is the header and not a path', () => {
++  const dir = join(REPO, 'packages/protocol-port/src/oracles');
++  const names = readdirSync(dir).filter((n) => n.endsWith('.ts'));
++  assert.ok(names.length >= 6, names.join(','));
++  for (const n of names) assert.equal(readFileSync(join(dir, n), 'utf8').split('\n', 1)[0].trimEnd(), ORACLE_HEADER, n);
++});
++
++test('the gate fails when the baseline excluded_paths differ from EXCLUDED_PATHS (a widened or narrowed exclusion list needs a baseline change)', () => {
++  const root = tmpRoot();
++  try {
++    runDupProtocol(root, { update: true });
++    assert.equal(runDupProtocol(root).ok, true);
++    const path = join(root, BASELINE_PATH);
++    const base = JSON.parse(readFileSync(path, 'utf8'));
++    const write = (excluded) => writeFileSync(path, JSON.stringify({ ...base, excluded_paths: excluded }));
++    for (const [name, excluded] of [
++      ['removed', []],
++      ['extra entry', [...EXCLUDED_PATHS, { path: 'packages/a/src/', reason: 'hides everything under packages/a' }]],
++      ['changed path', [{ ...EXCLUDED_PATHS[0], path: 'packages/protocol-port/src/oracle/' }]],
++      ['changed reason', [{ ...EXCLUDED_PATHS[0], reason: `${EXCLUDED_PATHS[0].reason} (edited)` }]],
++      ['missing key', undefined],
++    ]) {
++      write(excluded);
++      const res = runDupProtocol(root);
++      assert.equal(res.ok, false, name);
++      assert.equal(res.excludedMismatch, true, name);
++      assert.deepEqual(res.added, [], name);
++      assert.deepEqual(res.vanished, [], name);
++    }
++    write(EXCLUDED_PATHS.map((e) => ({ reason: e.reason, path: e.path }))); // key order does not matter
++    assert.equal(runDupProtocol(root).ok, true);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test('baseline records excluded_paths with a reason; the code and the baseline agree', () => {
+   const root = mkdtempSync(join(tmpdir(), 'contracts-dup-base-'));
+   try {
+@@ -134,6 +196,7 @@ test('baseline records excluded_paths with a reason; the code and the baseline a
+     assert.deepEqual(base.excluded_paths, EXCLUDED_PATHS);
+     assert.deepEqual(EXCLUDED_PATHS.map((e) => e.path), ['packages/protocol-port/src/oracles/']);
+     assert.ok(EXCLUDED_PATHS.every((e) => typeof e.reason === 'string' && e.reason.length > 20));
++    assert.deepEqual(JSON.parse(readFileSync(join(REPO, BASELINE_PATH), 'utf8')).excluded_paths, EXCLUDED_PATHS, 'the committed baseline records the same list');
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+@@ -209,3 +272,324 @@ test('EXPORT_LIST still finds multi-line export lists and ignores re-exports', (
+   const f = scanText('packages/a/src/e.ts', 'function impl() {}\nexport {\n  impl as sha256Hex,\n  other,\n};\nexport { x as canonicalJson } from "./y.ts";\n');
+   assert.deepEqual(f.map((x) => `${x.kind}:${x.symbol}`), ['sha256-helper:sha256Hex']);
+ });
++
++// --- evasions of the WebCrypto / library Ed25519 verify scan and of the definition shapes. ---
++const SUBTLE_EVASIONS = {
++  'optional chaining on verify': 'const alg = "ed25519";\nexport async function f(k) { return await crypto.subtle?.verify("Ed25519", k, s, m); }\n',
++  'optional chaining on crypto and subtle': 'const alg = "ed25519";\nexport async function f(k) { return await crypto?.subtle?.verify(alg, k, s, m); }\n',
++  'optional call': 'const alg = "ed25519";\nexport async function f(k) { return await crypto.subtle.verify?.(alg, k, s, m); }\n',
++  'bracket subtle': 'const alg = "ed25519";\nexport async function f(k) { return await crypto["subtle"].verify(alg, k, s, m); }\n',
++  'bracket subtle and verify': 'const alg = "ed25519";\nexport async function f(k) { return await crypto["subtle"]["verify"](alg, k, s, m); }\n',
++  'bracket through globalThis with optional chaining': "const alg = 'ed25519';\nexport async function f(k) { return await globalThis['crypto']?.['subtle']?.['verify'](alg, k, s, m); }\n",
++  'const alias of crypto.subtle': 'const alg = "ed25519";\nexport async function f(k) { const s = crypto.subtle; return s.verify(alg, k, sig, m); }\n',
++  'typed alias with cast': 'const alg = "ed25519";\nexport async function f(k) { const s: SubtleCrypto = globalThis.crypto.subtle as SubtleCrypto; return s.verify(alg, k, sig, m); }\n',
++  'alias through a nullish fallback': 'const alg = "ed25519";\nexport async function f(k) { const s = custom ?? globalThis.crypto?.subtle; return s.verify(alg, k, sig, m); }\n',
++  'alias through a conditional': 'const alg = "ed25519";\nexport async function f(k) { const s = useShim ? shim : crypto.subtle; return s.verify(alg, k, sig, m); }\n',
++  'alias of an alias': 'const alg = "ed25519";\nexport async function f(k) { const a = crypto.subtle; const b = a; return b.verify(alg, k, sig, m); }\n',
++  'destructured rename of subtle': 'const alg = "ed25519";\nexport async function f(k) { const { subtle: s } = globalThis.crypto; return s.verify(alg, k, sig, m); }\n',
++  'destructured verify': 'const alg = "ed25519";\nexport async function f(k) { const { verify } = crypto.subtle; return verify(alg, k, sig, m); }\n',
++  'verify detached from its receiver': 'const alg = "ed25519";\nexport async function f(k) { const v = crypto.subtle.verify.bind(crypto.subtle); return v(alg, k, sig, m); }\n',
++  'SubtleCrypto-typed parameter': 'const alg = "ed25519";\nexport async function f(s: SubtleCrypto, k) { return s.verify(alg, k, sig, m); }\n',
++  'file never says ed25519 (algorithm is a variable)': 'export async function f(k) { return await crypto.subtle.verify(ALG, k, sig, m); }\n',
++  'file never says ed25519 (algorithm is built)': "export async function f(k) { return await crypto.subtle.verify('Ed' + '25519', k, sig, m); }\n",
++};
++for (const [name, text] of Object.entries(SUBTLE_EVASIONS)) {
++  test(`webcrypto verify is detected: ${name}`, () => {
++    const f = scanText('packages/a/src/v.ts', text);
++    assert.ok(kinds(f).includes('ed25519-webcrypto-verify:f'), JSON.stringify(f));
++  });
++}
++
++test('webcrypto verify controls: other algorithms, other methods and comments are not findings', () => {
++  const clean = {
++    hmac: "export async function f(k) { return await crypto.subtle.verify('HMAC', k, sig, m); }\n",
++    ecdsa: "export async function f(k) { return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, k, sig, m); }\n",
++    digest: 'const alg = "ed25519";\nexport async function f(b) { return await crypto.subtle.digest("SHA-256", b); }\n',
++    comment: 'const alg = "ed25519";\n// crypto.subtle.verify(alg, k, s, m) is engine dependent\n/* subtle.verify( */\nexport function f() { return 1; }\n',
++    unrelatedAlias: 'const alg = "ed25519";\nexport function f(signer) { return signer.verify(alg, k, s, m); }\n',
++    arrayOfNames: "export const names = ['subtle', 'verify'];\n",
++  };
++  for (const [name, text] of Object.entries(clean)) assert.deepEqual(scanText('packages/a/src/c.ts', text), [], name);
++});
++
++test('results of other subtle calls are not aliases of subtle', () => {
++  const f = scanText('packages/a/src/o.ts', 'const alg = "ed25519";\nexport async function f(k, b) { const key = await crypto.subtle.importKey("raw", b, alg, false, ["verify"]); const d = await crypto.subtle.digest("SHA-256", b); return key.verify(d); }\n');
++  assert.equal(f.length, 0, JSON.stringify(f));
++});
++
++test('an unrelated verify on an object that is not subtle stays clean even when the file mentions ed25519', () => {
++  const f = scanText('packages/a/src/o.ts', 'const alg = "ed25519";\nexport function f(registry) { const s = registry.get(); return s.verify(alg); }\n');
++  assert.equal(f.length, 0, JSON.stringify(f));
++});
++
++const LIBRARY_EVASIONS = {
++  'noble ed25519 namespace import': "import * as ed from '@noble/ed25519';\nexport function f(s, m, k) { return ed.verify(s, m, k); }\n",
++  'noble ed25519 async': "import * as ed from '@noble/ed25519';\nexport async function f(s, m, k) { return await ed.verifyAsync(s, m, k); }\n",
++  'noble ed25519 named import': "import { verify } from '@noble/ed25519';\nexport function f(s, m, k) { return verify(s, m, k); }\n",
++  'noble ed25519 renamed named import': "import { verifyAsync as check } from '@noble/ed25519';\nexport function f(s, m, k) { return check(s, m, k); }\n",
++  'noble curves ed25519 object': "import { ed25519 } from '@noble/curves/ed25519.js';\nexport function f(s, m, k) { return ed25519.verify(s, m, k); }\n",
++  'noble curves without extension': "import { ed25519 as curve } from '@noble/curves/ed25519';\nexport function f(s, m, k) { return curve.verify(s, m, k); }\n",
++  'noble alias': "import { ed25519 } from '@noble/curves/ed25519.js';\nconst e = ed25519;\nexport function f(s, m, k) { return e.verify(s, m, k); }\n",
++  'noble optional chaining and bracket': "import { ed25519 } from '@noble/curves/ed25519.js';\nexport function f(s, m, k) { return ed25519?.['verify'](s, m, k); }\n",
++  'tweetnacl default import': "import nacl from 'tweetnacl';\nexport function f(s, m, k) { return nacl.sign.detached.verify(m, s, k); }\n",
++  'tweetnacl namespace import': "import * as nacl from 'tweetnacl';\nexport function f(s, m, k) { return nacl.sign.detached.verify(m, s, k); }\n",
++  'tweetnacl sign.open': "import nacl from 'tweetnacl';\nexport function f(sm, k) { return nacl.sign.open(sm, k); }\n",
++  'tweetnacl named sign': "import { sign } from 'tweetnacl';\nexport function f(s, m, k) { return sign.detached.verify(m, s, k); }\n",
++  'tweetnacl require': "const nacl = require('tweetnacl');\nexport function f(s, m, k) { return nacl.sign.detached.verify(m, s, k); }\n",
++  'stablelib ed25519': "import { verify } from '@stablelib/ed25519';\nexport function f(k, m, s) { return verify(k, m, s); }\n",
++};
++for (const [name, text] of Object.entries(LIBRARY_EVASIONS)) {
++  test(`library Ed25519 verify is detected: ${name}`, () => {
++    const f = scanText('packages/a/src/l.ts', text);
++    assert.ok(f.some((x) => x.kind === 'ed25519-library-verify'), JSON.stringify(f));
++  });
++}
++
++test('library controls: noble point math, signing and key derivation are not verify; unrelated imports are ignored', () => {
++  const strictImpl = "import { ed25519 } from '@noble/curves/ed25519.js';\nexport function f(k) { return ed25519.Point.fromBytes(k, false).multiplyUnsafe(1n); }\nexport const pub = (s) => ed25519.getPublicKey(s);\nexport const sig = (m, s) => ed25519.sign(m, s);\n";
++  assert.deepEqual(scanText('packages/a/src/n.ts', strictImpl), []);
++  assert.deepEqual(scanText('packages/a/src/h.ts', "import { sha256 } from '@noble/hashes/sha2.js';\nexport function f(b) { return sha256(b); }\n").map((x) => x.kind), []);
++  assert.deepEqual(scanText('packages/a/src/u.ts', "import { verify } from './local-verify.ts';\nexport function f(a) { return verify(a); }\n"), []);
++  assert.deepEqual(scanText('packages/a/src/c.ts', "// import { verify } from '@noble/ed25519';\nexport const x = 1;\n"), []);
++});
++
++test('static, accessor and modifier-prefixed methods and class-property arrows are definitions', () => {
++  const cases = {
++    'static canonicalJson(v: unknown): string { return ""; }': 'canonical-json:canonicalJson',
++    'public static async sha256Hex(v: unknown): Promise<string> { return ""; }': 'sha256-helper:sha256Hex',
++    'private static encodeBase64url(b: Uint8Array): string { return ""; }': 'base64url-codec:encodeBase64url',
++    'get didKeyEncode(): number { return 1; }': 'did-key-codec:didKeyEncode',
++    'canonicalJson = (v: unknown): string => "";': 'canonical-json:canonicalJson',
++    'static readonly sha256Hex = async (b: Uint8Array): Promise<string> => "";': 'sha256-helper:sha256Hex',
++    'protected encodeBase64url = function (b: Uint8Array) { return ""; };': 'base64url-codec:encodeBase64url',
++  };
++  for (const [member, expected] of Object.entries(cases)) {
++    const f = scanText('packages/a/src/k.ts', `export class V {\n  ${member}\n}\n`);
++    assert.ok(kinds(f).includes(expected), `${member} -> ${JSON.stringify(f)}`);
++  }
++});
++
++test('stripComments blanks comments in place, keeps strings, regexes and template text, and preserves offsets and newlines', () => {
++  const src = [
++    '// line comment crypto.subtle.verify(',
++    'const url = "https://example.com/a//b"; /* block',
++    'comment */ const re = /\\/\\/[/]x/; const t = `a // ${1 /* inner */ + 2} b`;',
++    "const q = 'it\\'s // not a comment'; // real comment",
++    '',
++  ].join('\n');
++  const out = stripComments(src);
++  assert.equal(out.length, src.length);
++  assert.equal(out.split('\n').length, src.split('\n').length);
++  assert.ok(!out.includes('crypto.subtle'), out);
++  assert.ok(!out.includes('block') && !out.includes('real comment') && !out.includes('inner'), out);
++  assert.ok(out.includes('"https://example.com/a//b"'), out);
++  assert.ok(out.includes('`a // ${1'), out);
++  assert.ok(out.includes("'it\\'s // not a comment'"), out);
++  assert.ok(out.includes('const re = /\\/\\/[/]x/;'), out);
++});
++
++test('a real code line after a string containing // is still scanned', () => {
++  const f = scanText('packages/a/src/s.ts', 'const alg = "ed25519";\nexport async function f(k) { const u = "a//b"; return crypto.subtle.verify(alg, k, s, m); }\n');
++  assert.ok(kinds(f).includes('ed25519-webcrypto-verify:f'), JSON.stringify(f));
++});
++
++
++// --- Review round: evasions found by the independent review of the W8 scanner, and false positives it fixed. ---
++test('stripComments: a regex literal after ) ] } cannot hide real code; scanText reports the union of both readings', () => {
++  // Read as division, `/[/*]/` exposes a `/*` that blanks everything up to the next `*/`: real code disappears.
++  const hidden = "if (ok) /[/*]/.test(s);\nexport function canonicalJson(v) { return ''; }\n/* note */\n";
++  assert.ok(!stripComments(hidden).includes('canonicalJson'), 'the division reading really does blank the code (this is what the union guards against)');
++  assert.ok(stripComments(hidden, { regexAfterCloser: true }).includes('canonicalJson'));
++  assert.ok(kinds(scanText('packages/a/src/r.ts', hidden)).includes('canonical-json:canonicalJson'));
++  // The same-line form: `//` inside the regex read as a comment would hide the verify call that follows on the line.
++  const sameLine = "const alg = 'ed25519';\nexport async function f(k) { if (x) /\\/\\//.test(y); return crypto.subtle.verify(alg, k, s, m); }\n";
++  assert.ok(kinds(scanText('packages/a/src/r.ts', sameLine)).includes('ed25519-webcrypto-verify:f'));
++  for (const closer of [')', ']', '}']) {
++    const t = `const a = ${closer === ')' ? '(1)' : closer === ']' ? '[1]' : '{ b: 1 }'}\n/[/*]/.test(s);\nfunction canonicalJson() {}\n/* c */\n`;
++    assert.ok(kinds(scanText('packages/a/src/r.ts', t)).includes('canonical-json:canonicalJson'), closer);
++  }
++});
++
++test('stripComments: division and comments after ) ] } are unchanged, and the extra reading adds no finding to ordinary code', () => {
++  const ordinary = "const half = (a + b) / 2; // function canonicalJson(v) {}\nconst arr = [1, 2][0] / 3; /* sha256Hex */\nconst o = { a: 1 }.a / 4;\n";
++  assert.deepEqual(scanText('packages/a/src/d.ts', ordinary), []);
++  assert.ok(!stripComments(ordinary).includes('canonicalJson'));
++  assert.equal(stripComments(ordinary).length, ordinary.length);
++});
++
++test('hand-rolled Ed25519: the Curve25519 field prime in any spelling is a finding (ed25519-curve-math); similar numbers and the group order are not', () => {
++  const spellings = {
++    power: 'const P = 2n ** 255n - 19n;\n',
++    'power no spaces': 'const P = 2n**255n-19n;\n',
++    'parenthesised power': 'const P = (2n ** 255n) - 19n;\n',
++    shift: 'const P = (1n << 255n) - 19n;\n',
++    BigInt: 'const P = BigInt(2) ** BigInt(255) - BigInt(19);\n',
++    decimal: 'const P = 57896044618658097711785492504343953926634992332820282019728792003956564819949n;\n',
++    hex: 'const P = 0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffedn;\n',
++    'hex string': "const P = BigInt('0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed');\n",
++    'hex with numeric separators': 'const P = 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffedn;\n',
++  };
++  for (const [name, text] of Object.entries(spellings)) {
++    const f = scanText('packages/a/src/curve.ts', `${text}export function addPoints(a, b) { return (a + b) % P; }\n`);
++    assert.ok(f.some((x) => x.kind === 'ed25519-curve-math'), `${name}: ${JSON.stringify(f)}`);
++  }
++  const inFn = scanText('packages/a/src/curve.ts', 'export function mod(a) {\n  const p = 2n ** 255n - 19n;\n  return a % p;\n}\n');
++  assert.deepEqual(kinds(inFn), ['ed25519-curve-math:mod']);
++  const clean = {
++    'group order': 'export const ED25519_ORDER = 2n ** 252n + 27742317777372353535851937790883648493n;\n',
++    'other exponent': 'const x = 2n ** 256n - 189n; const y = 2n ** 254n - 19n;\n',
++    'other offset': 'const y = 2n ** 255n - 190n; const z = 2n ** 255n - 1n;\n',
++    'larger base': 'const z = 12n ** 255n - 19n; const w = a.2n ** 255n - 19n;\n',
++    'longer decimal': 'const z = 578960446186580977117854925043439539266349923328202820197287920039565648199490n;\n',
++    comment: '// P = 2n ** 255n - 19n\nexport const x = 1;\n',
++  };
++  for (const [name, text] of Object.entries(clean)) assert.deepEqual(scanText('packages/a/src/curve.ts', text).filter((x) => x.kind === 'ed25519-curve-math'), [], name);
++});
++
++test('methods whose parameter list spans several lines (or holds a call) are definitions', () => {
++  const cases = {
++    'multi-line parameters': 'export class V {\n  canonicalJson(\n    v: unknown,\n    opts: Opts,\n  ): string {\n    return "";\n  }\n}\n',
++    'multi-line with modifiers': 'export class V {\n  public static async sha256Hex(\n    b: Uint8Array,\n  ): Promise<string> {\n    return "";\n  }\n}\n',
++    'call in a default value': 'export class V {\n  encodeBase64url(b: Uint8Array, n = clamp(1, 2)): string {\n    return "";\n  }\n}\n',
++    'allman brace': 'export class V {\n  didKeyEncode(\n    k: Uint8Array,\n  )\n  {\n    return "";\n  }\n}\n',
++    'object method': 'export const o = {\n  stableStringify(\n    v: unknown,\n  ): string {\n    return "";\n  },\n};\n',
++    'multi-line property arrow': 'export class V {\n  private readonly canonicalJson = (\n    v: unknown,\n  ): string => "";\n}\n',
++    'property arrow with return type on the next line': 'export class V {\n  sha256Hex = async (b: Uint8Array)\n    : Promise<string> => "";\n}\n',
++  };
++  for (const [name, text] of Object.entries(cases)) assert.ok(scanText('packages/a/src/m.ts', text).some((x) => x.kind !== 'ed25519-curve-math'), `${name}: ${JSON.stringify(scanText('packages/a/src/m.ts', text))}`);
++  assert.ok(kinds(scanText('packages/a/src/m.ts', cases['multi-line parameters'])).includes('canonical-json:canonicalJson'));
++  assert.ok(kinds(scanText('packages/a/src/m.ts', cases['allman brace'])).includes('did-key-codec:didKeyEncode'));
++});
++
++test('an indented assignment is a definition only when the right side is a function: parenthesised expressions, calls and reassignments are not', () => {
++  const clean = {
++    'parenthesised expression': 'function f(a, b) {\n  sha256Total = (a + b) * 2;\n}\n',
++    'parenthesised then call': 'function f(a) {\n  canonicalJson = (a || fallback)(1);\n}\n',
++    'call on the right': 'function f(a) {\n  canonicalJson = wrap(a);\n}\n',
++    reassignment: 'function f(a) {\n  base64urlCodec = other;\n}\n',
++    'conditional on the right': 'function f(a) {\n  sha256Hex = (cond) ? a : b;\n}\n',
++  };
++  for (const [name, text] of Object.entries(clean)) assert.deepEqual(scanText('packages/a/src/p.ts', text), [], name);
++  for (const text of [
++    'class V {\n  canonicalJson = (v) => "";\n}\n',
++    'class V {\n  canonicalJson = async (v): Promise<string> => "";\n}\n',
++    'class V {\n  canonicalJson = <T,>(v: T) => "";\n}\n',
++    'class V {\n  canonicalJson = v => "";\n}\n',
++    'class V {\n  canonicalJson = function (v) { return ""; };\n}\n',
++    'function f() {\n  canonicalJson = (v) => "";\n}\n',
++  ]) assert.ok(kinds(scanText('packages/a/src/p.ts', text)).includes('canonical-json:canonicalJson'), text);
++});
++
++test('the other-algorithm skip needs the literal closed and the argument ended there: an expression that merely starts with HMAC is still a finding', () => {
++  const finds = [
++    "export async function f(k) { return crypto.subtle.verify('HMAC' + suffix, k, s, m); }\n",
++    "export async function f(k) { return crypto.subtle.verify(`HMAC${suffix}`, k, s, m); }\n",
++    "export async function f(k) { return crypto.subtle.verify('HMAC' || 'Ed25519', k, s, m); }\n",
++    "export async function f(k) { return crypto.subtle.verify({ name: 'ECDSA' + x }, k, s, m); }\n",
++    "export async function f(k) { return crypto.subtle.verify('HMACX', k, s, m); }\n",
++    "export async function f(k) { return crypto.subtle.verify('RSA-PSSX', k, s, m); }\n",
++  ];
++  for (const text of finds) assert.ok(kinds(scanText('packages/a/src/h.ts', text)).includes('ed25519-webcrypto-verify:f'), text);
++  const skips = [
++    "export async function f(k) { return crypto.subtle.verify('HMAC', k, s, m); }\n",
++    'export async function f(k) { return crypto.subtle.verify("hmac" , k, s, m); }\n',
++    "export async function f(k) { return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, k, s, m); }\n",
++    "export async function f(k) { return crypto.subtle.verify({ name: 'RSA-PSS', saltLength: 32 }, k, s, m); }\n",
++    "export async function f(k) { return crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, k, s, m); }\n",
++  ];
++  for (const text of skips) assert.deepEqual(scanText('packages/a/src/h.ts', text), [], text);
++  assert.ok(kinds(scanText('packages/a/src/h.ts', `const alg = 'ed25519';\n${skips[0]}`)).includes('ed25519-webcrypto-verify:f'), 'a file that mentions ed25519 never skips');
++});
++
++test('TypeScript non-null assertions and parenthesised or cast receivers do not hide crypto.subtle.verify', () => {
++  const cases = {
++    'non-null crypto and subtle': "export async function f(k) { return await crypto!.subtle!.verify('Ed25519', k, s, m); }\n",
++    'non-null on a call result is not needed': "export async function f(k) { return await globalThis.crypto!.subtle.verify('Ed25519', k, s, m); }\n",
++    'parenthesised receiver': "export async function f(k) { return await (crypto.subtle).verify('Ed25519', k, s, m); }\n",
++    'parenthesised with as any': "export async function f(k) { return await (crypto as any).subtle.verify('Ed25519', k, s, m); }\n",
++    'cast of subtle': "export async function f(k) { return await (globalThis.crypto.subtle as SubtleCrypto).verify('Ed25519', k, s, m); }\n",
++    'satisfies': "export async function f(k) { return await (crypto.subtle satisfies SubtleCrypto).verify('Ed25519', k, s, m); }\n",
++    'alias with non-null': "export async function f(k) { const s = crypto!.subtle!; return s.verify('Ed25519', k, sig, m); }\n",
++    'non-null alias use': "export async function f(k) { const s = crypto.subtle; return s!.verify('Ed25519', k, sig, m); }\n",
++    'optional and non-null': "export async function f(k) { return await crypto?.subtle!?.verify('Ed25519', k, s, m); }\n",
++  };
++  for (const [name, text] of Object.entries(cases)) assert.ok(kinds(scanText('packages/a/src/n.ts', text)).includes('ed25519-webcrypto-verify:f'), `${name}: ${JSON.stringify(scanText('packages/a/src/n.ts', text))}`);
++  assert.deepEqual(scanText('packages/a/src/n.ts', 'export function f(a, b) { return a != b && (a !== b) && !(a) && a!.x; }\n'), [], 'negation and inequality are untouched');
++});
++
++test('a member field or class property that holds crypto.subtle is an alias (this.field.verify, private x = crypto.subtle)', () => {
++  const cases = {
++    'class property initialiser': "class A {\n  private readonly engine = crypto.subtle;\n  async chk(k, s, m) { return this.engine.verify('Ed25519', k, s, m); }\n}\n",
++    'constructor assignment': "class A {\n  constructor() { this.engine = crypto.subtle; }\n  async chk(k, s, m) { return this.engine.verify('Ed25519', k, s, m); }\n}\n",
++    'typed property': "class A {\n  engine: SubtleCrypto = globalThis.crypto.subtle;\n  async chk(k, s, m) { return this.engine.verify('Ed25519', k, s, m); }\n}\n",
++    'field typed SubtleCrypto': "class A {\n  constructor(private readonly engine: SubtleCrypto) {}\n  async chk(k, s, m) { return this.engine.verify('Ed25519', k, s, m); }\n}\n",
++  };
++  for (const [name, text] of Object.entries(cases)) {
++    const f = scanText('packages/a/src/field.ts', text);
++    assert.ok(f.some((x) => x.kind === 'ed25519-webcrypto-verify'), `${name}: ${JSON.stringify(f)}`);
++  }
++  assert.deepEqual(scanText('packages/a/src/field.ts', "class A {\n  engine = makeEngine();\n  async chk(k, s, m) { return this.engine.verify('Ed25519', k, s, m); }\n}\n"), [], 'a field that does not hold crypto.subtle');
++});
++
++test('node:crypto verify is a finding (null algorithm = Ed25519); RSA/ECDSA digest calls and createVerify are not', () => {
++  const finds = {
++    'named import': "import { verify } from 'node:crypto';\nexport function chk(k, s, m) { return verify(null, m, k, s); }\n",
++    'named import with alias': "import { verify as check } from 'node:crypto';\nexport function chk(k, s, m) { return check(null, m, k, s); }\n",
++    'default import': "import crypto from 'node:crypto';\nexport function chk(k, s, m) { return crypto.verify(null, m, k, s); }\n",
++    'namespace import without the node: prefix': "import * as nc from 'crypto';\nexport function chk(k, s, m) { return nc.verify(undefined, m, k, s); }\n",
++    require: "const crypto = require('node:crypto');\nexport function chk(k, s, m) { return crypto.verify(null, m, k, s); }\n",
++    'destructured require': "const { verify } = require('crypto');\nexport function chk(k, s, m) { return verify(null, m, k, s); }\n",
++    'alias of the module': "import crypto from 'node:crypto';\nconst c = crypto;\nexport function chk(k, s, m) { return c.verify(null, m, k, s); }\n",
++    'digest literal but the file is about Ed25519': "import crypto from 'node:crypto';\nconst alg = 'Ed25519';\nexport function chk(k, s, m) { return crypto.verify('sha256', m, k, s); }\n",
++  };
++  for (const [name, text] of Object.entries(finds)) assert.ok(kinds(scanText('packages/a/src/nc.ts', text)).includes('ed25519-node-crypto-verify:chk'), `${name}: ${JSON.stringify(scanText('packages/a/src/nc.ts', text))}`);
++  const clean = {
++    'rsa digest': "import crypto from 'node:crypto';\nexport function chk(k, s, m) { return crypto.verify('sha256', m, k, s); }\n",
++    'rsa digest named': "import { verify, createHash } from 'node:crypto';\nexport function chk(k, s, m) { return verify('sha256', m, k, s); }\n",
++    createVerify: "import { createVerify } from 'node:crypto';\nexport function chk(k, s) { return createVerify('sha256').verify(k, s); }\n",
++    'hash only': "import { createHash, randomBytes } from 'node:crypto';\nexport function h(b) { return createHash('sha256').update(b).digest(); }\n",
++    'unrelated verify on a different object': "import crypto from 'node:crypto';\nexport function chk(s) { return s.verify(null); }\nexport const r = crypto.randomBytes(4);\n",
++    'verify only mentioned in the import list text': "import { verifyThing } from 'node:crypto';\nexport const x = verifyThing;\n",
++    'comment': "// import { verify } from 'node:crypto';\nexport const x = 1;\n",
++  };
++  for (const [name, text] of Object.entries(clean)) assert.deepEqual(scanText('packages/a/src/nc.ts', text).filter((x) => x.kind === 'ed25519-node-crypto-verify'), [], name);
++});
++
++test('known limits stay documented: what the scan does not see is listed in the file header, not claimed away', () => {
++  const header = readFileSync(join(REPO, 'tools/contracts/dup-protocol.mjs'), 'utf8').split('\nimport ', 1)[0];
++  for (const phrase of ['Known limits', 'regex literals', 'name-based kind', 'callback or promise parameter', 'two levels of parentheses', 'BOTH readings', 'ORACLE_HEADER', 'ed25519-curve-math', 'ed25519-node-crypto-verify']) {
++    assert.ok(header.includes(phrase), `header must mention: ${phrase}`);
++  }
++  assert.ok(!/never blanks code/.test(header), 'the false claim "misjudging never blanks code" must not come back');
++  // Not detected, on purpose and documented: a name-based verifier and a promise-callback alias.
++  assert.deepEqual(scanText('packages/a/src/limit.ts', 'export function ed25519VerifyFast(a, b, c) { return a === b; }\n'), []);
++  assert.deepEqual(scanText('packages/a/src/limit.ts', "export function f(p) { return p.then((s) => s.verify('Ed25519', k, sig, m)); }\n"), []);
++});
++
++test('the new detectors run in linear time on hostile 200k-character inputs', () => {
++  const hostile = {
++    'nested parens in method heads': `class A {\n${'  m((((((((((\n'.repeat(18000)}`,
++    'unterminated parameter lists': `class A {\n${'  canonicalJson('.repeat(15000)}`,
++    'property arrows': `${'  x = ('.repeat(30000)}`,
++    'chained access': `${'(a.a.a.a.a.a.a.a.a.'.repeat(10000)}`,
++    'parenthesised casts': `${'(a as b as c '.repeat(14000)}`,
++    'non-null runs': `${'a!'.repeat(100000)}`,
++    'prime prefixes': `${'2n ** 255n - 1'.repeat(14000)}`,
++    'digit runs': `${'5789604461865809771178549250434395392663499233282028201972879200395656481994'.repeat(2600)}`,
++    'hex runs': `0x7f${'f'.repeat(190000)}`,
++    'node crypto imports': `${"import { a, b } from 'node:crypto';\n".repeat(5000)}`,
++    'unterminated node crypto import': `import ${'a, '.repeat(60000)}`,
++    'bare import keywords': `${'import '.repeat(30000)}`,
++    'bare require braces': `${'const { '.repeat(25000)}`,
++    'alias assignments without a terminator': `${'  x = a '.repeat(25000)}`,
++    'type imports': `${'import type '.repeat(16000)}`,
++    'ambiguous slashes': `${') / ] / } / '.repeat(25000)}`,
++    'regex brackets': `${') /[['.repeat(40000)}`,
++  };
++  for (const [name, text] of Object.entries(hostile)) {
++    const t0 = performance.now();
++    scanText('packages/a/src/hostile.ts', text);
++    const ms = performance.now() - t0;
++    assert.ok(ms < 6000, `${name}: scan took ${ms.toFixed(0)} ms (budget 6000; quadratic behaviour took 10 s and more, a loaded CI worker needs headroom)`);
++  }
++});
+diff --git a/tests/tooling/contracts-matrix.test.mjs b/tests/tooling/contracts-matrix.test.mjs
+index c5f99f60..25dcbe23 100644
+--- a/tests/tooling/contracts-matrix.test.mjs
++++ b/tests/tooling/contracts-matrix.test.mjs
+@@ -1,6 +1,6 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
++import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+ import { join, dirname } from 'node:path';
+ import { tmpdir } from 'node:os';
+ import { fileURLToPath } from 'node:url';
+@@ -212,6 +212,14 @@ test('ruleIdToken matches only whole tokens', () => {
+   assert.ok(ruleIdToken('DIV-03').test('DIV-03-cid-encoding legacy cid'));
+ });
+ 
++test('ruleIdToken is symmetric: neither a -digit nor a .digit suffix extends the id into another rule (FED-2 vs FED-2-1, FED-2.1)', () => {
++  const re = ruleIdToken('FED-2');
++  for (const bad of ['FED-2-1', 'FED-2-1 sub-rule', 'FED-2.1', 'FED-2.10 x', '(FED-2.3)']) assert.ok(!re.test(bad), bad);
++  for (const ok of ['FED-2.', 'FED-2. Next sentence', 'FED-2, FED-3', 'FED-2-x', 'FED-2-x1', 'FED-2 .1']) assert.ok(re.test(ok), ok);
++  assert.ok(ruleIdToken('DIV-03').test('DIV-03.'), 'a trailing dot is punctuation');
++  assert.ok(!ruleIdToken('DIV-03').test('DIV-03.4'));
++});
++
+ test('testTitles extracts it/test/describe titles (quotes, modifiers, multi-line) and ignores comments and bodies', () => {
+   const text = [
+     "describe('A-1 suite', () => {",
+@@ -231,10 +239,69 @@ test('testTitles extracts it/test/describe titles (quotes, modifiers, multi-line
+     '',
+   ].join('\n');
+   const titles = testTitles(text, 'x.test.ts');
+-  assert.deepEqual(titles, ['A-1 suite', 'B-2 double quoted', 'C-3 template', 'D-4 skipped', 'E-5 on the next line', "F-6 it\\'s escaped"]);
++  assert.deepEqual(titles, ['A-1 suite', 'B-2 double quoted', 'C-3 template', 'E-5 on the next line', "F-6 it\\'s escaped"]); // D-4 is skipped, so it is not a title
+   assert.deepEqual(testTitles("def test_x():\n    pass\n@pytest.mark.rule('FED-2')\ndef test_y():\n    pass\n", 'a.py'), ['def test_x():', "@pytest.mark.rule('FED-2')", 'def test_y():']);
+ });
+ 
++test('testTitles drops tests that never run: .skip, .todo, .skipIf, .fails, .fixme, xit/xtest/xdescribe, and everything inside a skipped describe', () => {
++  const text = [
++    "it.skip('S-1 skipped', () => {});",
++    "test.todo('S-2 todo');",
++    "it.skipIf(process.env.CI)('S-3 conditionally skipped', () => {});",
++    "it.fails('S-4 expected to fail', () => {});",
++    "it.fixme('S-5 fixme', () => {});",
++    "xit('S-6 jest xit', () => {});",
++    "xtest('S-7 jest xtest', () => {});",
++    "xdescribe('S-8 jest xdescribe', () => { it('S-9 inside xdescribe', () => {}); });",
++    "describe.skip('S-10 skipped block', () => {",
++    "  it('S-11 inside the skipped block (also (parens) and \")\" strings)', () => { expect(f(')')).toBe(1); });",
++    "  describe('S-12 nested', () => { it('S-13 deep', () => {}); });",
++    '});',
++    "describe.concurrent.skip('S-14 chained modifiers', () => { it('S-15 inside', () => {}); });",
++    "it.only('R-1 only still runs', () => {});",
++    "it.each([[1, 2]])('R-2 each runs %s', () => {});",
++    "describe.runIf(true)('R-3 runIf runs', () => { it('R-4 inside', () => {}); });",
++    "it('R-5 after the skipped blocks', () => {});",
++    '',
++  ].join('\n');
++  assert.deepEqual(testTitles(text, 'x.test.ts'), ['R-1 only still runs', 'R-2 each runs %s', 'R-3 runIf runs', 'R-4 inside', 'R-5 after the skipped blocks']);
++  // An unterminated skipped call hides the rest of the file: fewer titles, never more (fail closed).
++  assert.deepEqual(testTitles("describe.skip('S-1', () => {\n it('S-2', () => {});\n", 'x.test.ts'), []);
++});
++
++test('testTitles: a regex literal holding a backtick or quote cannot turn a commented-out title into a live one', () => {
++  const hostile = [
++    "const r = /`/;\n// it('FED-2 fake', () => {});\nconst s = `x`;\n",
++    "const r = /'/;\n/* it('FED-2 fake', () => {}); */\n",
++    "if (ok) /`/.test(s);\n// it('FED-2 fake', () => {});\nconst s = `x`;\n",
++    "const f = (a) => a / 2; const r = /\\/\\//;\n// it('FED-2 fake', () => {});\n",
++  ];
++  for (const text of hostile) assert.deepEqual(testTitles(text, 'x.test.ts'), [], text);
++  // Real titles around the same constructs still count.
++  assert.deepEqual(testTitles("const r = /`/;\nit('FED-2 real', () => {});\nconst s = `x`;\n", 'x.test.ts'), ['FED-2 real']);
++  assert.deepEqual(testTitles("const a = (x + y) / 2;\nit('FED-2 real', () => { const b = (a) / 3; });\n", 'x.test.ts'), ['FED-2 real']);
++});
++
++test('a compliant row cannot be proven by a skipped or todo test (only a title of a test that runs counts)', () => {
++  const root = tmpRoot();
++  try {
++    const q = { requirement_id: 'CTR-Q-001:Q-1', verification: 'tests/a.test.ts' };
++    for (const body of [
++      "it.skip('Q-1 works', () => {});",
++      "test.todo('Q-1 works');",
++      "describe.skip('Q-1 suite', () => { it('works', () => {}); });",
++      "xit('Q-1 works', () => {});",
++      "it.skipIf(true)('Q-1 works', () => {});",
++    ]) {
++      put(root, 'tests/a.test.ts', `${body}\n`);
++      const errs = validateMatrix(matrix([entry(q)]), { root, titleExempt: new Map() });
++      assert.ok(errs.some((e) => /names no test or describe title with rule Q-1/.test(e)), `${body}: ${errs.join('\n')}`);
++    }
++    put(root, 'tests/a.test.ts', "it.skip('Q-1 skipped', () => {});\nit('Q-1 runs', () => {});\n");
++    assert.deepEqual(validateMatrix(matrix([entry(q)]), { root, titleExempt: new Map() }), []);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test('legacy untitled rows pass by cited symbol or comment; the exemption is explicit, reasoned, and goes stale', () => {
+   const root = tmpRoot();
+   try {
+@@ -314,6 +381,18 @@ test('coverage: every contract bullet has a row and every CTR row has a bullet (
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++test('coverage does not crash on an entry whose requirement_id is missing or not a string (validateMatrix reports it instead)', () => {
++  const root = tmpRoot();
++  try {
++    put(root, 'planning/contracts/CTR-X-001.md', '- **X-1** first rule.\n');
++    const bad = matrix([entry({ requirement_id: 'CTR-X-001:X-1' }), entry({ requirement_id: 42 }), entry({ requirement_id: undefined }), null]);
++    let cov;
++    assert.doesNotThrow(() => { cov = validateCoverage(bad, { root }); });
++    assert.deepEqual(cov.errors, []);
++    assert.ok(validateMatrix(bad, { root }).some((e) => /requirement_id/.test(e)));
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test('committed matrix: coverage is complete (0 missing rows, 0 missing bullets) and the 5 FED aliases resolve', () => {
+   const cov = validateCoverage(loadMatrix(REPO), { root: REPO });
+   assert.deepEqual(cov.errors, []);
+@@ -321,6 +400,21 @@ test('committed matrix: coverage is complete (0 missing rows, 0 missing bullets)
+   assert.ok(cov.aliases.every((a) => /^CTR-FED-001:FED-(7|8|9|10|11)$/.test(a.bullet)), JSON.stringify(cov.aliases));
+ });
+ 
++test('DIV-01 line citations point at the code they name (verifyEnvelope declaration, strict check, Invalid signature throw)', () => {
++  const row = loadMatrix(REPO).entries.find((e) => e.requirement_id === 'DIV-01');
++  assert.ok(row, 'DIV-01 row missing');
++  const lines = readFileSync(join(REPO, 'packages/federation/src/envelope.ts'), 'utf8').split('\n');
++  const at = (n) => lines[n - 1] ?? '';
++  const { path, line } = { path: row.evidence.replace(/:\d+$/, ''), line: Number(/:(\d+)$/.exec(row.evidence)?.[1]) };
++  assert.equal(path, 'packages/federation/src/envelope.ts');
++  assert.match(at(line), /Invalid signature/, `evidence line ${line} must be the throw`);
++  const decl = Number(/verifyEnvelope \(L(\d+)\)/.exec(row.current_behavior)?.[1]);
++  assert.match(at(decl), /export async function verifyEnvelope\b/, `verifyEnvelope declaration is not at L${decl}`);
++  const [a, b] = /ed25519VerifyStrictAsync, L(\d+)-(\d+)\)/.exec(row.current_behavior)?.slice(1).map(Number) ?? [];
++  assert.match(at(a), /ed25519VerifyStrict\(/, `L${a} must call ed25519VerifyStrict`);
++  assert.match(at(b), /ed25519VerifyStrictAsync\(/, `L${b} must call ed25519VerifyStrictAsync`);
++});
++
+ test('testTitles and stripComments run in linear time on hostile 200k-character inputs', () => {
+   const hostile = [
+     ['dotted modifiers', `${'it.'.repeat(70000)}x`],
+diff --git a/tools/contracts/dup-protocol.mjs b/tools/contracts/dup-protocol.mjs
+index d72c773f..93339054 100644
+--- a/tools/contracts/dup-protocol.mjs
++++ b/tools/contracts/dup-protocol.mjs
+@@ -1,30 +1,82 @@
+ #!/usr/bin/env node
+-// Ratchet: flags DEFINITIONS of protocol primitives (canonical JSON, Ed25519 WebCrypto verify,
+-// base64url codecs, sha256 helpers, did:key codecs, minor-unit money grammar) in non-test sources.
++// Ratchet: flags DEFINITIONS of protocol primitives (canonical JSON, Ed25519 verification, base64url codecs,
++// sha256 helpers, did:key codecs, minor-unit money grammar) in non-test sources.
+ // Existing findings live in planning/compliance/baselines/dup-protocol.json. New findings fail;
+ // baseline entries whose definition vanished also fail, so the baseline only shrinks.
+-// Detected shapes: function declarations (incl. export default, async, generator), const arrow and
+-// generic-arrow functions, pure alias assignments of a protocol name, object/class method shorthand,
+-// `export { local as name }`, and subtle.verify calls in files that mention Ed25519 (case-insensitive,
+-// tolerant of whitespace and bracket access). Scanned: .ts .tsx .mts .js .mjs under packages/*/src and
+-// apps/pwa/src, excluding test and spec files and .d.ts.
+-// Excluded: EXCLUDED_PATHS (independent test oracles), recorded in the baseline with a reason.
+-// Known gap: inline regex literals are not seen (for example zod .regex(/.../) in the money grammar),
+-// so minor-unit grammar only yields findings for a named const regex. Tracked as DIV-07 in
+-// planning/compliance/compliance-matrix.json. Name-based heuristic: it cannot prove two definitions
+-// are semantically equal and cannot see indirect re-implementations under unrelated names.
++//
++// Detected shapes (all on text with comments blanked out and `a?.b` / `a['b']` / `a!.b` / `(a as T).b` access normalised to `a.b`):
++//  - function declarations (incl. export default, async, generator), const arrow and generic-arrow functions,
++//    class members with modifiers (static, public, private, protected, readonly, override, get, set, async; the
++//    parameter list may span lines), class-property and indented assignments of an ARROW or `function` value
++//    (`canonicalJson = (v) => ...`; a parenthesised expression or a call on the right is not a function),
++//    pure alias assignments of a protocol name, object/class method shorthand, `export { local as name }`;
++//  - kind ed25519-webcrypto-verify: any `.verify` reached through `subtle`, through a name bound to
++//    `crypto.subtle` (const/let/assignment, `as` cast, `{ subtle: s } = crypto`, a parameter typed SubtleCrypto,
++//    alias of alias, a `this.field` or class property holding it), a destructured `{ verify } = subtle`, or
++//    `subtle.verify` detached with bind/call/apply. The call is skipped only when its first argument is a literal
++//    naming another algorithm (HMAC, ECDSA, RSASSA-PKCS1-v1_5, RSA-PSS), closed and followed by `,` `)` or `}`,
++//    AND the file never mentions Ed25519. A variable, built or unknown algorithm is treated as Ed25519, so a file
++//    that never spells the word `ed25519` no longer evades the scan;
++//  - kind ed25519-library-verify: `verify`, `verifyAsync` (and tweetnacl `sign.open`) reached through a binding
++//    imported/required from @noble/ed25519, @noble/curves/ed25519, @stablelib/ed25519 or tweetnacl, including
++//    named imports of verify/verifyAsync and aliases of the imported object. Point math, sign and key derivation
++//    are not verification and are not flagged (the strict implementation in @classrup/security uses them);
++//  - kind ed25519-node-crypto-verify: `verify(...)` of node:crypto (`crypto.verify(null, data, key, sig)` is the
++//    one-shot Ed25519 verification), by namespace/default import or named import, unless its first argument is a
++//    digest-name literal and the file never mentions Ed25519. `createVerify` cannot verify Ed25519 and is ignored;
++//  - kind ed25519-curve-math: the Curve25519 field prime (2^255 - 19) spelled as `2n ** 255n - 19n`,
++//    `(1n << 255n) - 19n`, `BigInt(2) ** BigInt(255) - BigInt(19)`, the decimal or the 0x7fff...ffed literal. A hand-rolled
++//    verifier needs the prime for its own point math even when it never calls a function with a protocol name.
++//    The group order is not a signature: @classrup/security exports ED25519_ORDER and uses a vetted library for the
++//    curve, so it stays out of the baseline. Both new kinds add ZERO findings to the committed baseline.
++// Scanned: .ts .tsx .mts .js .mjs under packages/*/src and apps/pwa/src, excluding test and spec files and .d.ts.
++// Excluded: EXCLUDED_PATHS, recorded in the baseline with a reason; the gate fails when the baseline's list differs from
++// the code's. A file under an excluded path is exempt ONLY when its first line is exactly ORACLE_HEADER (trailing
++// whitespace and CR ignored); a headerless or near-miss file there is scanned like any other.
++// Comments are blanked by stripComments, a scanner and not a parser. After `)` `]` `}` the character `/` is division or
++// the start of a regex literal and only a parser can tell, so the text is scanned under BOTH readings and the findings are
++// unioned: a misreading can blank real code under one reading, never under both. The price is a possible extra finding
++// from comment text that one reading keeps (a false positive fails closed).
++//
++// Known limits (heuristic, name-based; the gate cannot prove two definitions are semantically equal):
++//  - Inline regex literals are not seen (for example zod .regex(/.../) in the money grammar), so minor-unit
++//    grammar only yields findings for a named const regex. Tracked as DIV-07 in the compliance matrix.
++//  - Indirect re-implementations under unrelated names are invisible, including a verifier that implements Ed25519
++//    without the field prime spelled as above (a prime taken from an import or computed some other way) and a
++//    name-based kind for verifiers (an `ed25519Verify*` name is NOT flagged: the vetted ed25519VerifyStrict in
++//    @classrup/security would need a baseline entry, and baselines only shrink); so are object-literal property
++//    functions (`{ canonicalJson: (v) => ... }`, too noisy because ProtocolPort adapters legitimately expose such
++//    members), computed or dynamically built property names (`crypto['sub' + 'tle']`, `Reflect.get(crypto, 'subtle')`),
++//    `eval`/`new Function`, a verify function reached only through a parameter, a callback or promise parameter
++//    (`getSubtle().verify(...)`, `p.then((s) => s.verify(...))`) or a function return value, nested destructuring
++//    (`{ subtle: { verify } }`), WebCrypto reached through another module's export, a verifier imported from an
++//    Ed25519 library other than the four above (WASM bundles, libsodium, elliptic), and default values containing
++//    two levels of parentheses in a method's parameter list.
++//  - Alias detection is by NAME across the whole file (no scope analysis), so an unrelated variable that reuses
++//    a name bound to crypto.subtle elsewhere in the file can be a false positive.
++//  - Text inside string literals is scanned as code (a string holding `crypto.subtle.verify(` is a false positive).
++//  - Files outside packages/*/src and apps/pwa/src (tools, scripts, tests) are out of scope by design.
+ // Usage: node tools/contracts/dup-protocol.mjs [--update-baseline] [--root <dir>]
+ import { readFileSync } from 'node:fs';
+ import { join, relative, sep } from 'node:path';
+ import { pathToFileURL } from 'node:url';
+ import { parseArgs, runMain } from './args.mjs';
+ import { walkFiles, findSymlinks } from './walk.mjs';
++import { stripComments, strippedReadings } from './strip-comments.mjs';
++export { stripComments };
+ import { ROOT } from './matrix.mjs';
+ import { readBaseline, writeBaseline, ratchet } from './baseline.mjs';
+ 
+ export const BASELINE_PATH = 'planning/compliance/baselines/dup-protocol.json';
+ 
+-/** Source paths the scan deliberately skips. Matched as a path prefix (directory with trailing slash). */
++/** First line every independent oracle must carry (also guarded by packages/protocol-port/src/layout.test.ts). */
++export const ORACLE_HEADER = '// independent test oracle: intentionally not shared with production code';
++
++/**
++ * Source paths the scan deliberately skips. Matched as a path prefix (directory with trailing slash). A file under
++ * the prefix is exempt only when its first line equals ORACLE_HEADER, so a production helper cannot hide there. The list is
++ * recorded in the baseline and the gate fails when the two differ (an added exclusion blinds the gate: it must be reviewed).
++ */
+ export const EXCLUDED_PATHS = [{
+   path: 'packages/protocol-port/src/oracles/',
+   reason: 'Independent test oracles: they re-implement protocol primitives on purpose so the port conformance suite is not circular. Must not be ratcheted as duplicates.',
+@@ -38,23 +90,52 @@ const NAME_KINDS = [
+ ];
+ const FUNCTION_DECL = /(?:^|\n)[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/g;
+ const CONST_FN_DECL = /(?:^|\n)[ \t]*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*(?:async\s+)?(?:function\b|<[^>\n]*>\s*\(|\(|[A-Za-z_$][\w$]*\s*=>)/g;
+-const METHOD_DECL = /(?:^|\n)[ \t]+(?:async\s+)?(?!(?:if|for|while|switch|catch|return|function|with)\b)([A-Za-z_$][\w$]*)\s*(?:<[^>\n]*>)?\s*\([^)\n]*\)\s*(?::[^{\n]+)?\{/g;
++const MEMBER_MODIFIERS = '(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\\s+)*';
++// A parameter list may span lines and hold one level of nested parentheses (`(a = f(), b)`); the bound keeps each attempt linear.
++const PARAMS = String.raw`\((?:[^()]|\([^()]*\)){0,600}\)`;
++const METHOD_DECL = new RegExp(`(?:^|\\n)[ \\t]+${MEMBER_MODIFIERS}(?!(?:if|for|while|switch|catch|return|function|with)\\b)([A-Za-z_$][\\w$]*)\\s*(?:<[^>\\n]*>)?\\s*${PARAMS}\\s*(?::[^{\\n]+)?\\{`, 'g');
++// Class-property and indented assignments of a function value: `canonicalJson = (v) => ...`, `static x = function () {}`.
++// The right side must be a function: `function`, or an arrow (`(params) =>`, `<T>(params) =>`, `x =>`, optional return type).
++// A bare `(` is NOT enough: `total = (a + b) * 2` is an expression, not a definition.
++const PROPERTY_FN_DECL = new RegExp(`(?:^|\\n)[ \\t]+${MEMBER_MODIFIERS}([A-Za-z_$][\\w$]*)\\s*(?::[^=\\n]+)?=\\s*(?:async\\s+)?(?:function\\b|(?:<[^>\\n]*>\\s*)?${PARAMS}\\s*(?::[^;=]{0,160})?=>|[A-Za-z_$][\\w$]*\\s*=>)`, 'g');
+ const ALIAS_DECL = /(?:^|\n)[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*([A-Za-z_$][\w$]*)\s*;/g;
+ // Only local renames count: `export { impl as name }` without `from`. Plain re-exports are not definitions.
+ // `[^{}]*` (not `[^}]*`): an export list holds no braces, and the narrower class keeps the scan linear when a file
+ // has many unterminated `export {` lines (each attempt used to run to end of file).
+ const EXPORT_LIST = /(?:^|\n)[ \t]*export\s*\{([^{}]*)\}(?!\s*from\b)/g;
+ const CONST_REGEX_DECL = /(?:^|\n)[ \t]*(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*\/[^\n]+\//g;
+-const WEBCRYPTO_ED25519_VERIFY = /subtle\s*\.\s*verify\s*\(|subtle\s*\[\s*['"]verify['"]\s*\]\s*\(/g;
++const IDENT = '[A-Za-z_$][\\w$]*';
++// Anchored on both sides: the literal must be exactly one of these names and the argument must end there (`'HMAC' + x` is not).
++const NON_ED25519_ALGORITHM = /^\s*\(\s*(?:\{\s*name\s*:\s*)?(['"`])(?:HMAC|ECDSA|RSASSA-PKCS1-v1_5|RSA-PSS)\1\s*[,)}]/i;
++// Modules whose verify is an Ed25519 verification. `open` (tweetnacl sign.open) verifies too, but only for nacl.
++const ED25519_LIBRARIES = String.raw`@noble/ed25519|@noble/curves/ed25519(?:\.js)?|@stablelib/ed25519|tweetnacl`;
++const LIBRARY_IMPORT = new RegExp(String.raw`import\s+(?:type\s+)?([^;'"]{1,1500}?)\s+from\s*['"](${ED25519_LIBRARIES})['"]`, 'g');
++const LIBRARY_REQUIRE = new RegExp(String.raw`(?:const|let|var)\s+(${IDENT}|\{[^{}]{0,1500}\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['"](${ED25519_LIBRARIES})['"]\s*\)`, 'g');
++const NODE_CRYPTO = String.raw`(?:node:)?crypto`;
++const NODE_CRYPTO_IMPORT = new RegExp(String.raw`import\s+(?:type\s+)?([^;'"]{1,1500}?)\s+from\s*['"](${NODE_CRYPTO})['"]`, 'g');
++const NODE_CRYPTO_REQUIRE = new RegExp(String.raw`(?:const|let|var)\s+(${IDENT}|\{[^{}]{0,1500}\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['"](${NODE_CRYPTO})['"]\s*\)`, 'g');
++// A digest-name literal as first argument: RSA/ECDSA verification, not Ed25519 (which uses `null`).
++const NODE_DIGEST_ARGUMENT = /^\s*\(\s*(['"`])[A-Za-z0-9_-]+\1\s*,/;
++// The Curve25519 field prime 2^255 - 19, in the spellings a hand-rolled verifier uses. Numeric separators are removed first.
++const FIELD_PRIME = [
++  /(?<![\w$.])(?:\(\s*)?2n?\s*\*\*\s*255n?\s*\)?\s*-\s*19n?(?![\w$])/g,
++  /\(\s*1n\s*<<\s*255n\s*\)\s*-\s*19n?(?![\w$])/g,
++  /BigInt\(\s*2\s*\)\s*\*\*\s*BigInt\(\s*255\s*\)\s*-\s*BigInt\(\s*19\s*\)/g,
++  /(?<![\w$])57896044618658097711785492504343953926634992332820282019728792003956564819949n?(?![\w$])/g,
++  /(?<![\w$])0x7f[fF]{60}[eE][dD]n?(?![\w$])/g,
++];
+ 
+ const SOURCE_EXT = /\.(ts|tsx|mts|js|mjs)$/;
+-const isExcluded = (rel) => EXCLUDED_PATHS.some((e) => rel.startsWith(e.path));
++const isExcluded = (rel) => EXCLUDED_PATHS.find((e) => rel.startsWith(e.path));
++/** A file under an excluded path is exempt only when its first line is the independent-oracle header. */
++function isExempt(rel, text) {
++  return isExcluded(rel) !== undefined && text.split('\n', 1)[0].trimEnd() === ORACLE_HEADER;
++}
+ const isInScope = (rel) => (
+   (/^packages\/[^/]+\/src\/.+$/.test(rel) || /^apps\/pwa\/src\/.+$/.test(rel))
+   && SOURCE_EXT.test(rel)
+   && !/\.(test|spec)\.(ts|tsx|mts|js|mjs)$|\.d\.ts$/.test(rel)
+   && !/(^|\/)(test|__tests__)\//.test(rel)
+-  && !isExcluded(rel)
+ );
+ 
+ /** Lists non-test .ts sources that the scan covers, as repo-relative POSIX paths. */
+@@ -66,10 +147,197 @@ function scopedFiles(root) {
+     .sort();
+ }
+ 
+-/** Returns the findings for one file's text: { file, kind, symbol }. */
+-export function scanText(file, text) {
++/**
++ * Rewrites `a?.b`, `a?.(`, `a['b']`, `a?.['b']`, the TypeScript non-null `a!.b` and a parenthesised/cast chain
++ * `(a.b as T).c` to `a.b.c` / `a(` so one regex family covers every access form.
++ */
++function normalizeAccess(text) {
++  return text
++    .replace(/(?<=[\w$)\]])!(?=\s*(?:\.|\[|\(|\?\.))/g, '')
++    .replace(new RegExp(String.raw`\(\s*((?:${IDENT}\s*\.\s*)*${IDENT})(?:\s+(?:as|satisfies)\s+[^()]+?)?\s*\)(?=\s*\.)`, 'g'), '$1')
++    .replace(new RegExp(String.raw`(?<=[\w$)\]])(?:\?\.)?\[\s*(['"\`])(${IDENT})\1\s*\]`, 'g'), '.$2')
++    .replace(/\?\.(?!\d)/g, '.')
++    .replace(/\.\s*(?=\()/g, '');
++}
++
++// A file that binds more names than this to the roots is not analysed further (a regex alternation over thousands of
++// names is quadratic): the scan reports it as a finding with symbol <alias-limit> instead of silently giving up.
++const ALIAS_LIMIT = 400;
++const tooMany = (names) => names.size > ALIAS_LIMIT;
++
++/** Names bound (directly or through other aliases) to any root, by assignment or destructuring rename. */
++function collectAliases(text, roots, { subtleParams = false } = {}) {
++  const names = new Set(roots);
++  for (let pass = 0; pass < 4 && !tooMany(names); pass += 1) {
++    const before = names.size;
++    const alt = [...names].map((r) => r.replace(/[$]/g, '\\$&')).join('|');
++    // The right-hand side may be a bare root, a member chain ending in one, a cast, or a fallback/conditional that
++    // contains one. A root followed by `.method(` is a call on the root (`crypto.subtle.digest(...)`), not an alias.
++    const assign = new RegExp(String.raw`(?<![\w$.])(?:this\s*\.\s*)?(${IDENT})\s*(?::[^=\n;]+)?=(?![=>])[^;\n]{0,300}?(?<![\w$])(?:${alt})(?![\w$])(?!\s*\.\s*[\w$]+\s*\()`, 'g');
++    for (const m of text.matchAll(assign)) names.add(m[1]);
++    const rename = new RegExp(String.raw`\{[^{}]*?(?<![\w$])(?:${alt})\s*:\s*(${IDENT})[^{}]*\}\s*(?::[^=\n]+)?=`, 'g');
++    for (const m of text.matchAll(rename)) names.add(m[1]);
++    if (subtleParams) for (const m of text.matchAll(new RegExp(String.raw`(?<![\w$.])(${IDENT})\s*\??\s*:\s*SubtleCrypto\b`, 'g'))) names.add(m[1]);
++    if (names.size === before) break;
++  }
++  return names;
++}
++
++const alternation = (names) => [...names].map((r) => r.replace(/[$]/g, '\\$&')).join('|');
++
++/** Findings for WebCrypto verify: `{ index, symbolIndex }` of each reach of subtle.verify that is Ed25519 or unknown. */
++function webcryptoVerifyHits(text, mentionsEd25519) {
++  const roots = collectAliases(text, ['subtle'], { subtleParams: true });
++  if (tooMany(roots)) return [-1];
++  const alias = [...roots].filter((r) => r !== 'subtle');
++  const alt = alternation(alias);
++  const reach = new RegExp(String.raw`(?:(?<![\w$])subtle${alias.length ? `|(?<![\w$.])(?:this\s*\.\s*)?(?:${alt})` : ''})\s*\.\s*verify(?![\w$])`, 'g');
++  const hits = [];
++  for (const m of text.matchAll(reach)) {
++    const rest = text.slice(m.index + m[0].length);
++    const isCall = /^\s*\(/.test(rest);
++    const otherAlgorithm = isCall && NON_ED25519_ALGORITHM.test(rest);
++    if (!otherAlgorithm || mentionsEd25519) hits.push(m.index);
++  }
++  const rootAlt = alternation(roots);
++  const destructured = new RegExp(String.raw`\{[^{}]*(?<![\w$])verify(?![\w$])[^{}]*\}\s*(?::[^=\n]+)?=\s*(?:${IDENT}\s*\.\s*)*(?:${rootAlt})(?![\w$])`, 'g');
++  for (const m of text.matchAll(destructured)) hits.push(m.index);
++  return hits;
++}
++
++/** Bindings imported or required from an Ed25519 library: { names:Set, module, verifyImported } per import. */
++function libraryBindings(text, importRe = LIBRARY_IMPORT, requireRe = LIBRARY_REQUIRE) {
++  const out = [];
++  for (const m of text.matchAll(importRe)) {
++    const names = new Set();
++    const verifyLocals = new Set();
++    let verifyImported = false;
++    for (const part of m[1].split(/,(?![^{]*\})/)) {
++      const clause = part.trim();
++      const braced = /^\{([^}]*)\}$/.exec(clause);
++      if (braced) {
++        for (const item of braced[1].split(',')) {
++          const [imported, local] = item.trim().split(/\s+as\s+/);
++          if (!imported) continue;
++          names.add(local ?? imported);
++          if (/^(?:verify|verifyAsync|verifySync)$/.test(imported)) {
++            verifyImported = true;
++            verifyLocals.add(local ?? imported);
++          }
++        }
++      } else if (clause.startsWith('*')) {
++        names.add(clause.replace(/^\*\s*as\s+/, '').trim());
++      } else if (clause !== '') {
++        names.add(clause);
++      }
++    }
++    out.push({ names, verifyLocals, module: m[2], verifyImported, index: m.index });
++  }
++  for (const m of text.matchAll(requireRe)) {
++    const names = new Set();
++    const verifyLocals = new Set();
++    let verifyImported = false;
++    if (m[1].startsWith('{')) {
++      for (const item of m[1].slice(1, -1).split(',')) {
++        const [imported, local] = item.trim().split(/\s*:\s*/);
++        if (!imported) continue;
++        names.add(local ?? imported);
++        if (/^(?:verify|verifyAsync|verifySync)$/.test(imported)) {
++          verifyImported = true;
++          verifyLocals.add(local ?? imported);
++        }
++      }
++    } else {
++      names.add(m[1]);
++    }
++    out.push({ names, verifyLocals, module: m[2], verifyImported, index: m.index });
++  }
++  return out;
++}
++
++function libraryVerifyHits(text) {
++  const hits = [];
++  const byModule = new Map(); // one alias pass per module, however many import statements the file has
++  for (const binding of libraryBindings(text)) {
++    if (binding.verifyImported) hits.push(binding.index);
++    const names = byModule.get(binding.module) ?? new Set();
++    for (const n of binding.names) if (n !== '') names.add(n);
++    byModule.set(binding.module, names);
++  }
++  for (const [module, imported] of byModule) {
++    if (tooMany(imported)) {
++      hits.push(-1);
++      continue;
++    }
++    const names = collectAliases(text, [...imported]);
++    if (names.size === 0) continue;
++    if (tooMany(names)) {
++      hits.push(-1);
++      continue;
++    }
++    const verbs = module === 'tweetnacl' ? 'verify|verifyAsync|verifySync|open' : 'verify|verifyAsync|verifySync';
++    const reach = new RegExp(String.raw`(?<![\w$.])(?:${alternation(names)})\s*(?:\.\s*${IDENT}\s*)*\.\s*(?:${verbs})(?![\w$])`, 'g');
++    for (const m of text.matchAll(reach)) hits.push(m.index);
++  }
++  return hits;
++}
++
++/** node:crypto verify: `crypto.verify(null, ...)` / a named `verify` import. A digest-name literal first argument is RSA/ECDSA. */
++function nodeCryptoVerifyHits(text, mentionsEd25519) {
++  const hits = [];
++  const accept = (index, length) => {
++    const rest = text.slice(index + length);
++    if (!/^\s*\(/.test(rest)) return false;
++    return !NODE_DIGEST_ARGUMENT.test(rest) || mentionsEd25519;
++  };
++  const imported = new Set();
++  const verifyLocals = new Set();
++  const importSites = new Set();
++  for (const binding of libraryBindings(text, NODE_CRYPTO_IMPORT, NODE_CRYPTO_REQUIRE)) {
++    importSites.add(binding.index);
++    for (const n of binding.names) if (n !== '') (binding.verifyLocals.has(n) ? verifyLocals : imported).add(n);
++  }
++  if (tooMany(imported) || tooMany(verifyLocals)) return [-1];
++  const namespaces = imported.size > 0 ? collectAliases(text, [...imported]) : imported;
++  if (tooMany(namespaces)) return [-1];
++  if (namespaces.size > 0) {
++    const reach = new RegExp(String.raw`(?<![\w$.])(?:this\s*\.\s*)?(?:${alternation(namespaces)})\s*\.\s*verify(?![\w$])`, 'g');
++    for (const m of text.matchAll(reach)) if (accept(m.index, m[0].length)) hits.push(m.index);
++  }
++  if (verifyLocals.size > 0) {
++    const callable = collectAliases(text, [...verifyLocals]);
++    if (tooMany(callable)) return [-1];
++    const bare = new RegExp(String.raw`(?<![\w$.])(?:${alternation(callable)})(?![\w$])`, 'g');
++    for (const m of text.matchAll(bare)) {
++      const after = text.slice(m.index + m[0].length);
++      if (/^\s*(?:as\b|,|\})/.test(after) || !accept(m.index, m[0].length)) continue; // the import clause itself, not a call
++      hits.push(m.index);
++    }
++  }
++  return hits;
++}
++
++/** Index of each spelling of the Curve25519 field prime 2^255 - 19. */
++function curveMathHits(text) {
++  const bare = text.replace(/(?<=[0-9a-fA-F])_(?=[0-9a-fA-F])/g, '');
++  const hits = [];
++  for (const re of FIELD_PRIME) for (const m of bare.matchAll(re)) hits.push(m.index);
++  return hits;
++}
++
++/** Findings under both readings of an ambiguous `/` (see stripComments): the union, so a misreading hides nothing. */
++export function scanText(file, rawText) {
++  const out = new Map();
++  for (const stripped of strippedReadings(rawText)) {
++    for (const f of scanStripped(file, rawText, normalizeAccess(stripped))) out.set(keyOf(f), f);
++  }
++  return [...out.values()];
++}
++
++/** Returns the findings for one reading of a file's text: { file, kind, symbol }. */
++function scanStripped(file, rawText, text) {
+   const decls = [];
+-  for (const re of [FUNCTION_DECL, CONST_FN_DECL, METHOD_DECL]) {
++  for (const re of [FUNCTION_DECL, CONST_FN_DECL, METHOD_DECL, PROPERTY_FN_DECL]) {
+     for (const m of text.matchAll(re)) decls.push({ index: m.index, name: m[1] });
+   }
+   decls.sort((a, b) => a.index - b.index);
+@@ -97,12 +365,13 @@ export function scanText(file, text) {
+   for (const m of text.matchAll(CONST_REGEX_DECL)) {
+     if (/minor/i.test(m[1])) add('minor-unit-money-regex', m[1]);
+   }
+-  if (/ed25519/i.test(text)) {
+-    for (const m of text.matchAll(WEBCRYPTO_ED25519_VERIFY)) {
+-      const enclosing = decls.filter((d) => d.index <= m.index).pop();
+-      add('ed25519-webcrypto-verify', enclosing ? enclosing.name : '<module>');
+-    }
+-  }
++  const enclosing = (index) => decls.filter((d) => d.index <= index).pop()?.name ?? '<module>';
++  const mentionsEd25519 = /ed25519/i.test(rawText);
++  const addHits = (kind, hits) => { for (const index of hits) add(kind, index < 0 ? '<alias-limit>' : enclosing(index)); };
++  addHits('ed25519-webcrypto-verify', webcryptoVerifyHits(text, mentionsEd25519));
++  addHits('ed25519-library-verify', libraryVerifyHits(text));
++  addHits('ed25519-node-crypto-verify', nodeCryptoVerifyHits(text, mentionsEd25519));
++  addHits('ed25519-curve-math', curveMathHits(text));
+   return [...out.values()];
+ }
+ 
+@@ -110,13 +379,22 @@ export function scanText(file, text) {
+ export function scanDuplicates(root = ROOT) {
+   const findings = [];
+   for (const file of scopedFiles(root)) {
+-    findings.push(...scanText(file, readFileSync(join(root, file), 'utf8')));
++    const text = readFileSync(join(root, file), 'utf8');
++    if (isExempt(file, text)) continue;
++    findings.push(...scanText(file, text));
+   }
+   return findings.sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
+ }
+ 
+ export const keyOf = (f) => `${f.file}|${f.kind}|${f.symbol}`;
+ 
++/** Deterministic JSON (sorted object keys) for comparing the baseline's exclusion list with the code's. */
++function stableJson(value) {
++  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
++  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(',')}}`;
++  return JSON.stringify(value);
++}
++
+ /** Runs the ratchet. update=true rewrites the baseline from the current scan. */
+ export function runDupProtocol(root = ROOT, { update = false } = {}) {
+   const findings = scanDuplicates(root);
+@@ -128,7 +406,9 @@ export function runDupProtocol(root = ROOT, { update = false } = {}) {
+   }
+   const baseline = readBaseline(path);
+   const { added, vanished } = ratchet(findings, baseline, keyOf);
+-  return { ok: added.length === 0 && vanished.length === 0 && symlinks.length === 0, count: findings.length, added, vanished, symlinks, updated: false };
++  // The exclusion list is part of the baseline: code and baseline must agree, so widening it is a reviewed baseline change.
++  const excludedMismatch = stableJson(baseline.excluded_paths ?? null) !== stableJson(EXCLUDED_PATHS);
++  return { ok: added.length === 0 && vanished.length === 0 && symlinks.length === 0 && !excludedMismatch, count: findings.length, added, vanished, symlinks, excludedMismatch, updated: false };
+ }
+ 
+ function main(argv) {
+@@ -144,6 +424,7 @@ function main(argv) {
+   }
+   console.log(`FAIL dup-protocol: ${res.count} findings`);
+   for (const l of res.symlinks) console.log(`  symlink under a scanned tree (hides code from the scan): ${l}`);
++  if (res.excludedMismatch) console.log('  baseline excluded_paths differs from EXCLUDED_PATHS in tools/contracts/dup-protocol.mjs (an added exclusion blinds the gate: review it, then --update-baseline)');
+   for (const f of res.added) console.log(`  new duplicate definition: ${f.file} ${f.kind} ${f.symbol}`);
+   for (const f of res.vanished) console.log(`  baseline entry no longer found (remove it via --update-baseline): ${f.file} ${f.kind} ${f.symbol}`);
+   return 1;
+diff --git a/tools/contracts/matrix.mjs b/tools/contracts/matrix.mjs
+index e530234f..fb13c4df 100644
+--- a/tools/contracts/matrix.mjs
++++ b/tools/contracts/matrix.mjs
+@@ -5,7 +5,8 @@
+ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+ import { join, posix } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+-import { readStringLiteral, stripComments } from './source.mjs';
++import { readStringLiteral } from './source.mjs';
++import { strippedReadings } from './strip-comments.mjs';
+ 
+ export const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+ export const MATRIX_PATH = 'planning/compliance/compliance-matrix.json';
+@@ -79,26 +80,67 @@ function lineCount(text) {
+ /** Short rule id from a requirement id: CTR-FED-001:FED-2 -> FED-2. */
+ const shortId = (requirementId) => requirementId.split(':').pop();
+ 
+-/** Regex that matches a rule id only as a whole token: FED-1 matches `FED-1` and `FED-1-x` but not FED-10, XFED-1 or FED-1a. */
++/**
++ * Regex that matches a rule id only as a whole token: FED-1 matches `FED-1`, `FED-1-x` and `FED-1.` (end of sentence) but
++ * not FED-10, FED-1.5 (a sub-number), XFED-1 or FED-1a. The id's own digits cannot be extended by `-<digit>` or `.<digit>`.
++ */
+ export function ruleIdToken(id) {
+   const escaped = String(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+-  return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_]|-\\d)`);
++  return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_]|[-.]\\d)`);
+ }
+ 
+ // The lookbehind keeps a chain like `it.it.it.` from starting a match at every `it` (that was quadratic).
+-const TEST_CALL = /(?<![.\w$])(?:it|test|describe|suite)(?:\.[A-Za-z]+(?:\([^()\n]*\))?)*\s*\(\s*(?=["'`])/g;
++// Group 1 = callee (an `x` prefix is jest's xit/xtest/xdescribe), group 2 = the modifier chain (.only, .skip, .skipIf(c), .each([...]) ...).
++const TEST_CALL = /(?<![.\w$])(x?(?:it|test|describe|suite))((?:\.[A-Za-z]+(?:\([^()\n]*\))?)*)\s*\(\s*(?=["'`])/g;
++// A test that never runs (or is expected to fail) proves nothing about the rule it names.
++const NOT_RUN = /\.(?:skip|todo|skipIf|fails|fixme)\b/;
+ const PY_TITLE_LINE = /^[ \t]*(?:@|(?:async[ \t]+)?def[ \t]+test|class[ \t]+Test)[^\n]*/gm;
+ 
++/** Index of the `)` that closes the `(` at `open`, skipping string literals; text.length when it never closes (fail-safe: the rest counts as inside). */
++function closingParen(code, open) {
++  let depth = 0;
++  for (let i = open; i < code.length; i += 1) {
++    const c = code[i];
++    if (c === '"' || c === "'" || c === '`') {
++      let j = i + 1;
++      while (j < code.length && code[j] !== c && !(c !== '`' && code[j] === '\n')) j += code[j] === '\\' ? 2 : 1;
++      i = j;
++    } else if (c === '(') {
++      depth += 1;
++    } else if (c === ')') {
++      depth -= 1;
++      if (depth === 0) return i;
++    }
++  }
++  return code.length;
++}
++
+ /**
+- * Test and describe titles in a test file: the first string literal of each it/test/describe/suite call (JS and TS,
+- * modifiers such as .only and .skip allowed, comments ignored). For .py files a "title" is a decorator, a
+- * `def test*` or a `class Test*` line. Titles from `it.each` tables with multi-line arguments are not seen.
++ * Titles of the tests that run, in a test file: the first string literal of each it/test/describe/suite call (JS and TS,
++ * modifiers such as .only and .each allowed, comments ignored). Skipped and todo tests (`.skip`, `.todo`, `.skipIf`, `.fails`,
++ * `.fixme`, `xit`, `xtest`, `xdescribe`) are NOT titles, and neither is anything inside the callback of a skipped describe.
++ * For .py files a "title" is a decorator, a `def test*` or a `class Test*` line. Limits: titles from `it.each` tables with
++ * multi-line arguments are not seen; a test disabled by other means (an early `return`, a conditional `if (false)`, a runtime
++ * `ctx.skip()`) still counts, because that cannot be seen without running the file.
+  */
+ export function testTitles(text, file = '') {
+   if (/\.py$/.test(file)) return [...String(text).matchAll(PY_TITLE_LINE)].map((m) => m[0].trim());
+-  const code = stripComments(String(text));
++  // `/` after `)` `]` `}` is division or a regex literal and only a parser can tell. A title counts only when every reading of
++  // the file shows it live: a regex literal holding a quote or backtick must not turn a commented-out `it('FED-2 ...')` into a title.
++  const [first, ...others] = strippedReadings(String(text)).map(titlesOfCode);
++  const agreed = others.map((titles) => new Set(titles));
++  return first.filter((t) => agreed.every((set) => set.has(t)));
++}
++
++function titlesOfCode(code) {
+   const titles = [];
++  let skippedUntil = -1; // end of the skipped call that is currently open; later matches inside it are skipped too (keeps this linear)
+   for (const m of code.matchAll(TEST_CALL)) {
++    if (m.index < skippedUntil) continue;
++    if (m[1].startsWith('x') || NOT_RUN.test(m[2])) {
++      skippedUntil = closingParen(code, m.index + m[0].lastIndexOf('('));
++      continue;
++    }
+     const lit = readStringLiteral(code, m.index + m[0].length);
+     if (lit) titles.push(lit.value);
+   }
+@@ -185,7 +227,7 @@ export function validateMatrix(m, { root = ROOT, titleExempt = LEGACY_UNTITLED }
+         if (text === null) {
+           errors.push(`${where}: compliant requires an existing verification test path, got ${e.verification}`);
+         } else {
+-          const id = shortId(e.requirement_id);
++          const id = typeof e.requirement_id === 'string' ? shortId(e.requirement_id) : String(e.requirement_id); // a non-string id is already an error above
+           const token = ruleIdToken(id);
+           const titled = testTitles(text, e.verification).some((t) => token.test(t));
+           if (titleExempt.has(e.requirement_id)) {
+@@ -241,7 +283,7 @@ export function validateCoverage(m, { root = ROOT } = {}) {
+       }
+     }
+   }
+-  const rows = new Set((m.entries ?? []).map((e) => e.requirement_id).filter((id) => id.startsWith('CTR-')));
++  const rows = new Set((m.entries ?? []).map((e) => e?.requirement_id).filter((id) => typeof id === 'string' && id.startsWith('CTR-')));
+   const missingRows = [...bullets.keys()].filter((id) => !rows.has(id)).sort().map((id) => `contract bullet without matrix row: ${id}`);
+   const missingBullets = [...rows].filter((id) => !bullets.has(id)).sort().map((id) => `matrix row without contract bullet: ${id}`);
+   const aliases = [...bullets.entries()].filter(([, v]) => v.alias !== null).map(([id, v]) => ({ bullet: id, alias: v.alias }));
+diff --git a/tools/contracts/strip-comments.mjs b/tools/contracts/strip-comments.mjs
+new file mode 100644
+index 00000000..5110206d
+--- /dev/null
++++ b/tools/contracts/strip-comments.mjs
+@@ -0,0 +1,121 @@
++// Comment stripping that understands regex literals and template expressions, shared by the gates that must not be fooled
++// by comment-like text (dup-protocol: code hidden from the scan; matrix: a commented-out test title read as live).
++// Linear time. A scanner, not a parser; see stripComments for the one ambiguity it cannot settle and how callers handle it.
++
++const REGEX_PRECEDERS = /[(,=:[!&|?{};+\-*%<>~^]$/;
++const REGEX_KEYWORDS = /(?:^|[^\w$])(?:return|typeof|case|in|of|delete|void|throw|new|else|do|yield|await)$/;
++
++/**
++ * Replaces comments with spaces (newlines kept), so offsets and line structure are unchanged. String, template and
++ * regex literal text is preserved. A small scanner, not a parser: regex-versus-division is decided by the previous
++ * token, and a template `${ ... }` is scanned as code.
++ *
++ * After `)`, `]` or `}` a `/` is ambiguous (`if (x) /re/.test(s)` versus `(a + b) / 2`). The default reading is
++ * division; `regexAfterCloser: true` reads it as a regex. A misreading CAN blank real code (a regex literal such as
++ * `/\/\//` read as division exposes a `//` that then comments out the rest of the line), so scanText scans under
++ * both readings and reports the union: misjudging one reading hides nothing the other keeps.
++ */
++export function stripComments(text, { regexAfterCloser = false } = {}) {
++  const n = text.length;
++  const blank = (chunk) => chunk.replace(/[^\n]/g, ' ');
++  function code(start, inTemplateExpr) {
++    let out = '';
++    let sig = ''; // the last ~40 significant characters of `out` (single spaces between tokens): what a `/` is judged by, in O(1)
++    const emit = (chunk) => {
++      out += chunk;
++      const t = chunk.trimEnd();
++      if (t !== '') sig = `${sig}${t}${t.length < chunk.length ? ' ' : ''}`.slice(-40);
++      else if (sig !== '' && !sig.endsWith(' ')) sig += ' ';
++    };
++    let i = start;
++    let depth = 0;
++    while (i < n) {
++      const c = text[i];
++      const d = text[i + 1];
++      if (c === '/' && d === '/') {
++        const e = text.indexOf('\n', i);
++        const end = e < 0 ? n : e;
++        emit(blank(text.slice(i, end)));
++        i = end;
++      } else if (c === '/' && d === '*') {
++        const e = text.indexOf('*/', i + 2);
++        const end = e < 0 ? n : e + 2;
++        emit(blank(text.slice(i, end)));
++        i = end;
++      } else if (c === '"' || c === "'") {
++        let j = i + 1;
++        while (j < n && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
++        j = Math.min(j + 1, n);
++        emit(text.slice(i, j));
++        i = j;
++      } else if (c === '`') {
++        const t = template(i + 1);
++        emit(`\`${t.out}`);
++        i = t.next;
++      } else if (c === '/') {
++        const before = sig.trimEnd();
++        const isRegex = before === '' || REGEX_PRECEDERS.test(before) || REGEX_KEYWORDS.test(before) || (regexAfterCloser && /[)\]}]$/.test(before));
++        if (!isRegex) {
++          emit(c);
++          i += 1;
++          continue;
++        }
++        let j = i + 1;
++        let inClass = false;
++        while (j < n && text[j] !== '\n' && (inClass || text[j] !== '/')) {
++          if (text[j] === '\\') j += 1;
++          else if (text[j] === '[') inClass = true;
++          else if (text[j] === ']') inClass = false;
++          j += 1;
++        }
++        j = Math.min(j + 1, n);
++        emit(text.slice(i, j));
++        i = j;
++      } else if (c === '{') {
++        depth += 1;
++        emit(c);
++        i += 1;
++      } else if (c === '}') {
++        if (inTemplateExpr && depth === 0) return { out, next: i };
++        depth -= 1;
++        emit(c);
++        i += 1;
++      } else {
++        emit(c);
++        i += 1;
++      }
++    }
++    return { out, next: i };
++  }
++  function template(start) {
++    let out = '';
++    let i = start;
++    while (i < n) {
++      const c = text[i];
++      if (c === '\\') {
++        out += text.slice(i, i + 2);
++        i += 2;
++      } else if (c === '`') {
++        return { out: `${out}\``, next: i + 1 };
++      } else if (c === '$' && text[i + 1] === '{') {
++        const inner = code(i + 2, true);
++        out += `\${${inner.out}`;
++        i = inner.next;
++      } else {
++        out += c;
++        i += 1;
++      }
++    }
++    return { out, next: i };
++  }
++  return code(0, false).out;
++}
++
++/**
++ * Both readings of an ambiguous `/` (see stripComments), deduplicated: usually one string, two when they differ. A gate that
++ * must not MISS code scans every reading and unions its findings; a gate that must not ACCEPT text that is really a comment
++ * keeps only what every reading agrees on.
++ */
++export function strippedReadings(text) {
++  return [...new Set([stripComments(text), stripComments(text, { regexAfterCloser: true })])];
++}

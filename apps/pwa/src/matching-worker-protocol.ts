@@ -1,7 +1,6 @@
 import { z } from '../../../packages/kernel/src/index.ts';
 import { strictCanonicalJson, MAX_ENVELOPE_BYTES } from '../../../packages/federation/src/index.ts';
-import { admitSignedGraph, type AdmissionOptions } from '../../../packages/mutiny/src/cycle_matching/admission.ts';
-import { discoverCycles, type MatchResult } from '../../../packages/mutiny/src/cycle_matching/index.ts';
+import { admitSignedGraph, discoverCycles, type AdmissionOptions, type MatchResult } from '../../../packages/mutiny/src/index.ts';
 
 // Transport bounds are separate from the engine's unchanged 2,000-node / 20,000-edge caps.
 // This is a serialized-input ceiling, not a claim about peak worker memory.

@@ -1,36 +1,5 @@
 {
   "schema_version": 1,
   "gate": "app-boundary",
-  "findings": [
-    {
-      "file": "apps/pwa/src/backup-codecs.ts",
-      "specifier": "../../../packages/blindmatch/src/intents/local/index.ts",
-      "target": "packages/blindmatch/src/intents/local/index.ts"
-    },
-    {
-      "file": "apps/pwa/src/blindmatch-language.ts",
-      "specifier": "../../../packages/i18n/src/internationalization/languages/blindmatch/index.ts",
-      "target": "packages/i18n/src/internationalization/languages/blindmatch/index.ts"
-    },
-    {
-      "file": "apps/pwa/src/blindmatch-language.ts",
-      "specifier": "../../../packages/i18n/src/internationalization/languages/index.ts",
-      "target": "packages/i18n/src/internationalization/languages/index.ts"
-    },
-    {
-      "file": "apps/pwa/src/blindmatch.ts",
-      "specifier": "../../../packages/i18n/src/internationalization/languages/blindmatch/en.ts",
-      "target": "packages/i18n/src/internationalization/languages/blindmatch/en.ts"
-    },
-    {
-      "file": "apps/pwa/src/matching-worker-protocol.ts",
-      "specifier": "../../../packages/mutiny/src/cycle_matching/admission.ts",
-      "target": "packages/mutiny/src/cycle_matching/admission.ts"
-    },
-    {
-      "file": "apps/pwa/src/matching-worker-protocol.ts",
-      "specifier": "../../../packages/mutiny/src/cycle_matching/index.ts",
-      "target": "packages/mutiny/src/cycle_matching/index.ts"
-    }
-  ]
+  "findings": []
 }

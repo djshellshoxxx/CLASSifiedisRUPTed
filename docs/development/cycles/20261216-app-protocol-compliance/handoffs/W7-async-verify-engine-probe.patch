@@ -1,0 +1,1641 @@
+diff --git a/docs/development/cycles/20261216-app-protocol-compliance/handoffs/W7-ASYNC-VERIFY-PROBE-HANDOFF.md b/docs/development/cycles/20261216-app-protocol-compliance/handoffs/W7-ASYNC-VERIFY-PROBE-HANDOFF.md
+new file mode 100644
+index 00000000..35e5f20b
+--- /dev/null
++++ b/docs/development/cycles/20261216-app-protocol-compliance/handoffs/W7-ASYNC-VERIFY-PROBE-HANDOFF.md
+@@ -0,0 +1,184 @@
++# W7 handoff: async Ed25519 verify, engine capability probe (IR-001 / FED-2)
++
++Status: delivered as a patch against `origin/nodata/compassionate-ride-93tgkd` (fcfb966). Not merged into any stack.
++One gate follow-up is needed on apply (dup-protocol baseline shrink, below).
++
++## Problem
++
++`ed25519VerifyStrictAsync` took its R policy (reject mixed-order, off-curve, non-canonical R) from the platform
++WebCrypto engine alone. Node/OpenSSL is cofactorless and rejects those. An engine that is cofactored (ZIP-215
++style), faulty, or a test double answering `true` accepts them, and the async leg would then disagree with
++`ed25519VerifyStrict`. Latent today on Node, real on any other engine.
++
++## Design
++
++One rule: the probe selects the path and never changes the verdict for a correct engine.
++
++1. Pre-engine gates, unchanged: S < L, canonical non-small-order R, valid A.
++2. The engine is a veto, never the last word. Only an answer of exactly `true` can pass. Anything else (false,
++   undefined, 1, "no", an exception) rejects or falls back, never accepts.
++3. After an engine `true`, the verdict is either:
++   - `r-strict` (the probe vouched for this exact engine): accept. The engine already applies the cofactorless
++     equation to R, so the pure-JS verification would give the same answer. Fast path, engine cost only.
++   - anything else (`untrusted`): the pure-JS `ed25519VerifyStrict` decides. A probe failure therefore costs time,
++     never changes an answer. No verdict depends on a runtime probe unless pure-JS gives the same verdict.
++4. Engine unavailable (no `crypto.subtle`, importKey or verify throws): pure-JS decides, as before.
++
++The probe (`ED25519_ENGINE_PROBES`, hex constants in `primitives.ts`, frozen): an honest control that must answer
++exactly `true`, and seven signatures that must each answer exactly `false`: mixed-order R of order 8, 2, 4 and a
++negated order-8 component, off-curve R, S >= L, non-canonical R (y = p + 1). No small-order R probe on purpose: the
++real Node engine accepts R = identity with S = k*a (it compares encodings), which would mark every real engine
++untrusted. Small-order R is rejected by the pre-engine gate on every call.
++
++Per-subtle record (`WeakMap<subtle, record>`): verdict, the exact `verify` and `importKey` function objects it was
++probed with, one shared pending promise (concurrent first calls neither re-probe nor see a verdict early), a
++generation counter (a superseded probe cannot overwrite a newer verdict).
++
++Moving-target hardening (review round 2):
++- Each async verify reads `subtle.verify` and `subtle.importKey` once. The probe and the real verification call
++  those exact functions through one call site each (`Reflect.apply(fn, subtle, args)`), so a swap during an await
++  cannot redirect the real call to something the probe did not vet.
++- After the last await, `r-strict` is honoured only if the subtle still exposes the same two functions; otherwise
++  pure-JS decides.
++- Re-probing is bounded per subtle: initial probe, three identity changes, one retry after a probe that threw (not
++  after a wrong answer). Then the subtle is latched `untrusted` and never probed again, so a subtle that mints new
++  functions on every read (bind-on-get proxy) cannot make every verify pay for a probe.
++
++Documented limit: an engine that behaves differently on the probe inputs than on other inputs is out of scope.
++
++Code touched: `packages/security/src/cryptography/primitives.ts` only (additive; the sync leg and its tests are
++unchanged). New test-only seam `asyncPureJsLeg` (not re-exported from the package index) lets tests prove which path
++ran. `ed25519EngineVerdict(subtle)` is exported for tests only.
++
++## Why not the alternatives
++
++- Unconditional R torsion check after every engine true: +1.3 to 1.9 ms per verify (warm key 0.45 to 2.46 ms, 5.5x),
++  broke the PS-130 T11 and PS-085 T12 budgets.
++- Drop WebCrypto, pure-JS only: pure-JS strict on every call took the owner's mutiny-persistence file from 26 s to
++  57-60 s.
++- Memoise R verdicts: tried, removed once the probe made it unnecessary.
++
++## Evidence
++
++Tests (all green at the delivered state):
++- `ed25519-engine-probe.test.ts` (new, 31 tests): constants recomputed from noble and equal to the literals, every
++  probe rejected by the sync verifier, every mixed-order probe accepted by a cofactored textbook check, torsion
++  orders 2/4/8 and the negated component pinned, frozen constants, real Node engine is `r-strict` with zero
++  pure-JS calls over 40 verifies, cofactored / flat-true / flat-false / accept-exactly-one-probe engines are
++  `untrusted`, truthy non-boolean answers are vetoes (trusted and untrusted), control strictness, probe failures
++  (importKey throws, verify throws or rejects, undefined, 0, "false"), one retry after a throw then latched,
++  per-subtle / per-verify / per-importKey caching, concurrent first calls share one probe, superseded probe cannot
++  overwrite a newer verdict, TOCTOU swap during the awaited importKey, replacement during the engine call voids the
++  verdict, identity churn (bind-on-get proxy) probes at most 4 times and is never trusted, latch holds even if an
++  earlier implementation is restored, real Node accepts R = identity (why no small-order probe), pre-engine gates run
++  whatever the verdict.
++- `ed25519-strict-negatives.test.ts` (45 tests): R re-validation after an engine true for every torsion class,
++  lenient engine via `vi.spyOn(crypto.subtle,'verify').mockResolvedValue(true)`, engine-unavailable fallback (importKey
++  throws, verify throws, subtle removed, crypto removed), seeded fast-check sync-vs-async parity (600 real engine,
++  600 cofactored engine, 500 flat-true), never-throws on hostile bytes (5 engines x 2 properties x 150). Note: in
++  fcfb966 this file does not exist; the patch adds it whole (its first 233 lines are the pre-existing IR-001
++  negatives from the integration branch, drop them if you already have that file).
++- `packages/federation/src/envelope.test.ts`: the test that counted exactly one `subtle.verify` call now settles the
++  probe first and clears the spy before counting (`toHaveBeenCalledTimes(1)` kept).
++
++Mutation checks (throwaway edits to `primitives.ts`, each run against both test files):
++- 32 mutants of this design, all killed: post-await identity re-check dropped / verify-only / importKey-only; real
++  verify and real import reading the subtle fresh; call-through losing `this`; verdict forced r-strict or untrusted;
++  untrusted engine true treated as final; truthiness instead of `=== true`; veto dropped; control and reject
++  strictness; identity budget unbounded / zero; retry unbounded / absent / after wrong answers; superseded probe
++  overwrite; importKey-only or verify-only identity in the cache hit; global instead of per-subtle cache; optimistic
++  r-strict while pending; probe error mapped to r-strict; trust not required; constants not frozen; dropped and rotted
++  constants; pure-JS fallback removed; engine throw mapped to accept; latch removed (survived once, killed by the
++  latch test added for it).
++- Survivors: none. Equivalent and not run: removing the `typeof fn !== 'function'` guards (Reflect.apply throws the
++  same TypeError).
++- Earlier rounds (previous designs, same tests mostly retained): 13 probe mutants and 13 R-check mutants killed; 3 of 4
++  snapshot mutants killed (the fourth, verify against `envelope.signerDid`, is equivalent).
++
++Gates at the delivered state on the integration stack: typecheck, spec:check, deps:check, registry:check exit 0;
++`vitest run packages/security packages/federation packages/protocol-port packages/commerce packages/identity
++packages/comms tests/compat`: 730 tests green.
++
++## Verified on the owner's stack
++
++Clean detached checkout of `origin/nodata/compassionate-ride-93tgkd` (tip bfcccd8, which is fcfb966 plus one
++`tests/browser` change), patch applied: `git apply --check` also passes on fcfb966 itself; typecheck exit 0; deps:check
++0 errors; contracts:check 6/7 (only the dup-protocol vanished entry) and 7/7 after `w7-dup-protocol-baseline.patch`;
++`vitest run packages/security packages/federation`: 7 files, 156 tests, all pass. The integration stack (more packages,
++730 tests across security, federation, protocol-port, commerce, identity, comms, tests/compat) is green as well.
++`TEST-PS-085-09.T12` passes alone every time and is the one test that can exceed its wall-clock budget when the
++machine is loaded (it failed once at p50 7.95 ms inside a full parallel run at load average 34, on base too).
++
++## Measured (honest; machine load average was 15 to 34 on 4 cores, never quiet)
++
++Microbench, in-process, interleaved base (fcfb966 primitives) vs W7, Node 22.23.5:
++- Hot path, same key, CPU time per verify, 24 blocks x 1500, 3 runs: median 154.1 us base vs 155.6 us W7 (+1%); min
++  142.8 vs 145.3 (+2%). The steady-state cost of the identity checks is about 2 to 3 us.
++- Mixed workloads (3 runs, medians of per-run medians): single key new signature 0.229 vs 0.256 ms; distinct keys
++  1.534 vs 1.617 ms; repeat same signature 0.271 vs 0.268 ms. All inside the run-to-run noise (0.93x to 1.22x per run).
++  No speedup is claimed.
++- First call in a fresh process (12 runs): 15.25 ms base vs 36.20 ms W7 (the probe, once per subtle object).
++  Calls 2 and 3: 6.54 and 3.38 ms base vs 0.23 and 0.22 ms W7 (the probe warmed the engine). First three calls
++  together: 25.2 vs 36.7 ms, about +11 ms once per process.
++- Without the probe, the unconditional torsion check was 0.45 to 2.46 ms per warm verify.
++
++`tests/integration/mutiny-persistence.test.ts` 'keeps a withdrawal slot' (a different base: the integration stack,
++primitives.ts swapped between fcfb966 and W7, 6 interleaved pairs):
++- Wall: base 21.0, 34.2, 42.2, 42.8, 50.5, 62.8 s (median 42.5); W7 30.5, 36.2, 40.6, 40.6, 46.1, 53.4 s (median
++  40.6). The same code ranges 21 to 63 s here because of other tenants; the owner's quiet 22-24 s could not be
++  reproduced and should be re-taken on their machine.
++- CPU (user+sys of the vitest process, 3 pairs): base 15.1, 17.5, 15.4 s (median 15.4); W7 14.8, 15.2, 15.4 s
++  (median 15.2).
++- Path evidence (temporary instrumentation, removed): in that test the engine is `r-strict` after one probe, all
++  43,000+ async verifies were trusted, and the pure-JS async leg ran zero times. W7 adds no pure-JS work there, so it
++  is not slower than base. Where an engine is untrusted, every engine-accepted async verify pays about 1 ms of pure-JS
++  verification; if a caller ever needs that cheaper, add a positive-verdict memo at the caller, as federation
++  `verifyEnvelope` already does.
++
++Federation `signatures.test.ts` T12 (`TEST-PS-085-09.T12`), run alone, measured with a throwaway copy that logged p50
++(13 alternating pairs, load 28-34; temporary instrumentation confirmed all ~115 async verifies were trusted, zero
++pure-JS): p50 median 0.363 ms base vs 0.402 ms W7 (+0.04 ms, about +11%), CPU per envelope 0.42 vs 0.46 ms, budget 2 ms.
++It showed in both run orders (W7 first or second), so it is not an ordering artifact. The in-process microbench above
++(same key, 800 to 1500 verifies per block, 4 KiB and short messages) says +1% (about +2 to 3 us), so I could not
++attribute the T12 gap to `primitives.ts` and I am not explaining it away. Batch wall time (budget 250 ms) ranged 80 to
++188 ms for W7 and 83 to 149 ms for base; it is load-dominated and flaky on base too.
++
++## Review findings (round 2 of an independent 3-lens review: no P0, no P1, four P2)
++
++| Finding | Status |
++| --- | --- |
++| B1 / SEC-2 / TQ-1 / B6 TOCTOU: verify/importKey re-read after awaits | Fixed: read once, one call site each via Reflect.apply, post-await identity re-check. Tests: swap during importKey, replacement during the engine call, a call keeps the functions it read |
++| B2 / SEC-1 fail-open on untrusted engine true | Fixed: untrusted engine true goes to pure-JS strict. Tests: flat-true engine with wrong message, wrong S, wrong R, wrong key |
++| B3 / PERF-1 / TQ-4 identity churn re-probes forever | Fixed: 3 identity misses then latch, one retry after a throw. Tests: bind-on-get proxy, retry, latch |
++| B4 / GATE-1 / TQ-7 federation envelope.test.ts counted probe calls | Fixed: settle probe, `spy.mockClear()`, count stays 1 |
++| TQ-2 `=== true` pin | Fixed: truthy non-boolean answers tested for untrusted and trusted engines |
++| B5 / TQ-3 / TEST-1 importKey half of cache key, control strictness | Fixed: tests for replaced importKey, restore, broken replacement, control answering 1 |
++| SEC-3 more torsion classes | Fixed: order-4 and negated order-8 probes, constants recomputed |
++| B7 / API-1 mutable constants and seam | Fixed: frozen constants; `strictRCheck` removed (no R decode left), `asyncPureJsLeg` is a commented test-only seam, not re-exported |
++| B8 real engine accepts identity R | Fixed: test asserts it, and that the async and sync legs still reject |
++| TQ-8 pin zip215:false for y >= p aliases | Not applicable: `decodeStrictR` no longer exists (sync leg untouched, original inline decode). Aliases y+p for y < 19 that are on the curve are small-order (0, 1) or mixed-order (3, 4, 5, 6, 9, 10, 14, 15, 16, 18), none prime-order, so the mutant is equivalent for verdicts |
++| TQ-5 warm-up API | Documented the one-time cost in the doc comment; no `warm` export (it would need `packages/security/src/index.ts`) |
++| B9 IR-010 handoff stale | Updated on the integration branch (the file does not exist at fcfb966, so not in this patch) |
++| DOC-1 | Refuted by the lead, ignored |
++
++Open / for the owner:
++1. dup-protocol baseline (below).
++2. First-call cost (+about 20 ms once per subtle in a cold process) shows up in latency-sensitive first requests;
++   a warm-up call at startup would hide it (not added, needs the package index).
++3. Documented limit: an engine that is strict on the probe inputs and lenient elsewhere is trusted.
++
++## How to apply
++
++```
++git checkout --detach origin/nodata/compassionate-ride-93tgkd        # fcfb966
++git apply --check w7-handoff.patch && git apply w7-handoff.patch
++git apply w7-dup-protocol-baseline.patch      # or: node tools/contracts/dup-protocol.mjs --update-baseline
++corepack pnpm run typecheck && corepack pnpm run deps:check && corepack pnpm run contracts:check
++corepack pnpm exec vitest run packages/security packages/federation
++```
++
++dup-protocol: the gate (`tools/contracts/dup-protocol.mjs`) finds `subtle.verify(` textually. W7 calls the engine
++through `Reflect.apply(verifyFn, subtle, ...)` (the call-through the TOCTOU fix requires), so the baselined finding
++`packages/security/src/cryptography/primitives.ts ed25519-webcrypto-verify ed25519VerifyStrictAsync` vanishes and the
++ratchet fails until the baseline is regenerated. The change is one removed entry and nothing added
++(`w7-dup-protocol-baseline.patch`; `planning/**` was outside the W7 file ownership, so it is not in `w7-handoff.patch`).
+diff --git a/packages/federation/src/envelope.test.ts b/packages/federation/src/envelope.test.ts
+index 4e24b014..996dd0e6 100644
+--- a/packages/federation/src/envelope.test.ts
++++ b/packages/federation/src/envelope.test.ts
+@@ -186,6 +186,9 @@ describe('legacy envelope: strict Ed25519 policy (P1, cross-engine)', () => {
+ 
+   it('honest verify still yields at the async engine signature check (callers race cancel/revoke there)', async () => {
+     const spy = vi.spyOn(crypto.subtle, 'verify');
++    // A replaced verify is probed once by ed25519VerifyStrictAsync (engine capability probe), so settle that first.
++    await expect(verifyEnvelope(GOLDEN, { now: NOW })).resolves.toBeTruthy();
++    spy.mockClear();
+     await expect(verifyEnvelope(GOLDEN, { now: NOW })).resolves.toBeTruthy();
+     expect(spy).toHaveBeenCalledTimes(1);
+   });
+diff --git a/packages/security/src/cryptography/ed25519-engine-probe.test.ts b/packages/security/src/cryptography/ed25519-engine-probe.test.ts
+new file mode 100644
+index 00000000..2c78a982
+--- /dev/null
++++ b/packages/security/src/cryptography/ed25519-engine-probe.test.ts
+@@ -0,0 +1,586 @@
++// IR-001 / FED-2: ed25519VerifyStrictAsync probes the WebCrypto engine once per subtle object. An engine that rejects every
++// probe (mixed-order R of order 2, 4 and 8, off-curve R, S >= L, non-canonical R) treats R exactly as the cofactorless equation
++// does, so the pure-JS strict verification is skipped for it. Any other engine (accepts a probe, throws, answers a non-boolean,
++// fails to verify the honest control) is 'untrusted': the engine may only veto, and the pure-JS strict verifier decides. The
++// probe selects the path and never changes the verdict for a correct engine. The probe constants are hex literals in
++// primitives.ts; this file recomputes them with noble so they cannot rot.
++import { ED25519_TORSION_SUBGROUP, ed25519 } from '@noble/curves/ed25519.js';
++import { sha512 } from '@noble/hashes/sha2.js';
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import {
++  ED25519_ENGINE_PROBES, ED25519_ORDER as L, ed25519EngineVerdict, ed25519GetPublicKey, ed25519Sign, ed25519VerifyStrict,
++  ed25519VerifyStrictAsync, asyncPureJsLeg,
++} from './primitives.ts';
++
++type Point = ReturnType<typeof ed25519.Point.fromBytes>;
++const hex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], b => Number.parseInt(b, 16));
++const toHex = (b: Uint8Array): string => Buffer.from(b).toString('hex');
++const leBig = (b: Uint8Array): bigint => b.reduceRight((n, x) => (n << 8n) | BigInt(x), 0n);
++const leBytes = (v: bigint): Uint8Array => { const o = new Uint8Array(32); for (let i = 0, t = v; i < 32; i++, t >>= 8n) o[i] = Number(t & 0xffn); return o; };
++const cat = (...parts: Uint8Array[]): Uint8Array => Uint8Array.from(parts.flatMap(p => [...p]));
++const B = ed25519.Point.BASE;
++const sk = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
++const pk = ed25519GetPublicKey(sk);
++const a = ed25519.utils.getExtendedPublicKey(sk).scalar;
++const msg = new TextEncoder().encode('classrup/ed25519-engine-probe/v1');
++const hashK = (R: Uint8Array, A: Uint8Array, M: Uint8Array): bigint => leBig(sha512(cat(R, A, M))) % L;
++const orderOf = (p: Point): number => (p.is0() ? 1 : p.multiplyUnsafe(2n).is0() ? 2 : p.multiplyUnsafe(4n).is0() ? 4 : 8);
++const torsion = ED25519_TORSION_SUBGROUP.map(h => ed25519.Point.fromBytes(hex(h), false));
++const T8 = torsion.find(p => orderOf(p) === 8)!;
++const T2 = torsion.find(p => orderOf(p) === 2)!;
++const T4 = torsion.find(p => orderOf(p) === 4)!;
++const mixedOrder = (r: bigint, T: Point, A: Uint8Array = pk, M: Uint8Array = msg, scalar: bigint = a): Uint8Array => {
++  const R = B.multiplyUnsafe(r).add(T).toBytes();
++  return cat(R, leBytes((r + hashK(R, A, M) * scalar) % L));
++};
++
++/** The derivation documented next to the constants in primitives.ts. */
++function recomputeProbes(): { publicKey: string; message: string; control: string; rejects: Record<string, string> } {
++  const control = ed25519.sign(msg, sk);
++  let offCurve: Uint8Array | undefined;
++  for (let y = 2; offCurve === undefined; y++) {
++    const b = new Uint8Array(32); b[0] = y;
++    try { ed25519.Point.fromBytes(b, false); } catch { offCurve = b; }
++  }
++  const alias = hex('eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'); // y = p + 1, an alias of the identity
++  return {
++    publicKey: toHex(pk), message: toHex(msg), control: toHex(control),
++    rejects: {
++      mixedOrder8: toHex(mixedOrder(7n, T8)),
++      mixedOrder2: toHex(mixedOrder(11n, T2)),
++      mixedOrder4: toHex(mixedOrder(13n, T4)),
++      mixedOrder8Neg: toHex(mixedOrder(17n, T8.negate())),
++      offCurveR: toHex(cat(offCurve, control.subarray(32))),
++      sGreaterOrEqualL: toHex(cat(control.subarray(0, 32), leBytes(leBig(control.subarray(32)) + L))),
++      nonCanonicalR: toHex(cat(alias, leBytes((hashK(alias, pk, msg) * a) % L))),
++    },
++  };
++}
++
++interface FakeEngine { subtle: object; calls: { importKey: number; verify: number; probes: number } }
++/** A fake WebCrypto subtle. `verify` sees the raw public key bytes. Keys are opaque handles. */
++function fakeSubtle(verify: (publicKey: Uint8Array, signature: Uint8Array, message: Uint8Array) => boolean | Promise<boolean> | unknown, opts: { importKeyThrows?: boolean } = {}): FakeEngine {
++  const keys = new WeakMap<object, Uint8Array>();
++  const calls = { importKey: 0, verify: 0, probes: 0 }; // probes: verifies of the probe control signature, which only the probe sends (real verifies use other bytes)
++  const subtle = {
++    importKey: async (_format: string, raw: BufferSource): Promise<object> => {
++      calls.importKey++;
++      if (opts.importKeyThrows) throw new Error('engine unavailable');
++      const handle = {}; keys.set(handle, new Uint8Array(raw as ArrayBuffer)); return handle;
++    },
++    verify: async (_alg: string, key: object, signature: BufferSource, message: BufferSource): Promise<unknown> => {
++      calls.verify++;
++      if (toHex(new Uint8Array(signature as ArrayBuffer)) === ED25519_ENGINE_PROBES.control) calls.probes++;
++      return verify(keys.get(key)!, new Uint8Array(signature as ArrayBuffer), new Uint8Array(message as ArrayBuffer));
++    },
++  };
++  return { subtle, calls };
++}
++const install = (engine: FakeEngine): void => stubCrypto(engine.subtle);
++const strictEngine = (): FakeEngine => fakeSubtle((p, s, m) => ed25519VerifyStrict(s, m, p));
++/** Cofactored, ZIP-215 engine: accepts a mixed-order R. */
++const cofactoredEngine = (): FakeEngine => fakeSubtle((p, s, m) => ed25519.verify(s, m, p, { zip215: true }));
++const HONEST = ed25519Sign(msg, sk); // byte-identical to the probe control signature
++// A second key and message for "real" verifies, so engine-level counters can tell them from the probe's own traffic.
++const sk2 = Uint8Array.from({ length: 32 }, (_, i) => i + 101);
++const pk2 = ed25519GetPublicKey(sk2);
++const a2 = ed25519.utils.getExtendedPublicKey(sk2).scalar;
++const msg2 = new TextEncoder().encode('engine probe test: a real verification');
++const HONEST2 = ed25519Sign(msg2, sk2);
++const REAL_SUBTLE: SubtleCrypto = globalThis.crypto.subtle; // captured before any test stubs `crypto`
++const stubCrypto = (subtle: unknown): void => { vi.stubGlobal('crypto', { subtle, getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto) }); };
++interface Delegating { subtle: { importKey: (...a: unknown[]) => Promise<unknown>; verify: (...a: unknown[]) => Promise<unknown> }; calls: { importKey: number; verify: number; probes: number } }
++/** A fresh subtle-shaped object whose methods delegate to the real Node engine: real Ed25519 behaviour, but its own identity and writable properties. */
++function delegating(): Delegating {
++  const calls = { importKey: 0, verify: 0, probes: 0 };
++  const subtle = {
++    importKey: (...a: unknown[]): Promise<unknown> => { calls.importKey++; return Reflect.apply(REAL_SUBTLE.importKey, REAL_SUBTLE, a) as Promise<unknown>; },
++    verify: (...a: unknown[]): Promise<unknown> => {
++      calls.verify++;
++      if (toHex(new Uint8Array(a[2] as ArrayBuffer)) === ED25519_ENGINE_PROBES.control) calls.probes++;
++      return Reflect.apply(REAL_SUBTLE.verify, REAL_SUBTLE, a) as Promise<unknown>;
++    },
++  };
++  return { subtle, calls };
++}
++/** The probe runs on the first async verify through a subtle object; this settles it and reads the verdict. */
++async function trustOf(engine: FakeEngine | SubtleCrypto): Promise<'r-strict' | 'untrusted' | undefined> {
++  const subtle = 'subtle' in engine ? (engine.subtle as SubtleCrypto) : engine;
++  stubCrypto(subtle);
++  await ed25519VerifyStrictAsync(HONEST2, msg2, pk2);
++  return ed25519EngineVerdict(subtle);
++}
++const PROBE_VERIFIES = 1 + Object.keys(ED25519_ENGINE_PROBES.rejects).length; // a passing probe: the control and every reject
++const LENIENT_PROBE_VERIFIES = 2; // a cofactored engine accepts the first reject (mixedOrder8) and the probe stops there
++
++afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
++
++describe('engine probe constants are real and cannot rot', () => {
++  it('equal the values recomputed from the documented derivation with noble', () => {
++    const fresh = recomputeProbes();
++    expect(ED25519_ENGINE_PROBES.publicKey).toBe(fresh.publicKey);
++    expect(ED25519_ENGINE_PROBES.message).toBe(fresh.message);
++    expect(ED25519_ENGINE_PROBES.control).toBe(fresh.control);
++    expect(ED25519_ENGINE_PROBES.rejects).toEqual(fresh.rejects);
++  });
++
++  it('every probe is rejected by the strict sync verifier and the control is accepted', () => {
++    const A = hex(ED25519_ENGINE_PROBES.publicKey), M = hex(ED25519_ENGINE_PROBES.message);
++    expect(ed25519VerifyStrict(hex(ED25519_ENGINE_PROBES.control), M, A)).toBe(true);
++    for (const [name, s] of Object.entries(ED25519_ENGINE_PROBES.rejects)) expect(ed25519VerifyStrict(hex(s), M, A), name).toBe(false);
++  });
++
++  it('the mixed-order probes and the non-canonical R probe satisfy a cofactored textbook check, so a cofactored or lenient engine accepts them', () => {
++    const A = hex(ED25519_ENGINE_PROBES.publicKey), M = hex(ED25519_ENGINE_PROBES.message);
++    const textbook = (s: Uint8Array): boolean => {
++      const Ap = ed25519.Point.fromBytes(A, true), R = ed25519.Point.fromBytes(s.subarray(0, 32), true);
++      const lhs = B.multiplyUnsafe(leBig(s.subarray(32)) % L), rhs = R.add(Ap.multiplyUnsafe(hashK(s.subarray(0, 32), A, M)));
++      return lhs.subtract(rhs).clearCofactor().is0();
++    };
++    for (const name of ['mixedOrder8', 'mixedOrder2', 'mixedOrder4', 'mixedOrder8Neg', 'nonCanonicalR'] as const) expect(textbook(hex(ED25519_ENGINE_PROBES.rejects[name])), name).toBe(true);
++    for (const name of ['mixedOrder8', 'mixedOrder2', 'mixedOrder4', 'mixedOrder8Neg'] as const) {
++      const R = ed25519.Point.fromBytes(hex(ED25519_ENGINE_PROBES.rejects[name]).subarray(0, 32), false);
++      expect(R.isTorsionFree(), `${name}: R has a torsion component`).toBe(false);
++      expect(R.isSmallOrder(), `${name}: R is not itself small order (it would hit the pre-engine gate instead)`).toBe(false);
++    }
++    // [L]R = [L mod 8]T for R = [r]B + T, and L is odd, so it has the order of the torsion component T.
++    const torsionPart = (name: 'mixedOrder8' | 'mixedOrder2' | 'mixedOrder4' | 'mixedOrder8Neg'): Point => {
++      const R = ed25519.Point.fromBytes(hex(ED25519_ENGINE_PROBES.rejects[name]).subarray(0, 32), false);
++      return R.multiplyUnsafe(L - 1n).add(R); // [L]R; noble rejects a scalar equal to the group order
++    };
++    expect(orderOf(torsionPart('mixedOrder2'))).toBe(2);
++    expect(orderOf(torsionPart('mixedOrder4'))).toBe(4);
++    expect(orderOf(torsionPart('mixedOrder8'))).toBe(8);
++    expect(orderOf(torsionPart('mixedOrder8Neg'))).toBe(8);
++    expect(torsionPart('mixedOrder8Neg').equals(torsionPart('mixedOrder8')), 'distinct torsion components').toBe(false);
++    expect(torsionPart('mixedOrder8Neg').equals(torsionPart('mixedOrder8').negate()), 'negated, not merely different').toBe(true);
++    expect(() => ed25519.Point.fromBytes(hex(ED25519_ENGINE_PROBES.rejects.offCurveR).subarray(0, 32), false)).toThrow();
++    expect(leBig(hex(ED25519_ENGINE_PROBES.rejects.sGreaterOrEqualL).subarray(32))).toBeGreaterThanOrEqual(L);
++  });
++
++  it('a small-order R probe is deliberately absent: the real Node engine accepts it, and the pre-engine gates reject it on every call anyway', async () => {
++    expect(Object.keys(ED25519_ENGINE_PROBES.rejects).some(n => /small/i.test(n))).toBe(false);
++    const R = hex('0100000000000000000000000000000000000000000000000000000000000000');
++    const forged = cat(R, leBytes((hashK(R, pk, msg) * a) % L));
++    expect(await ed25519VerifyStrictAsync(forged, msg, pk)).toBe(false);
++    const flat = fakeSubtle(() => true); install(flat);
++    expect(await ed25519VerifyStrictAsync(forged, msg, pk)).toBe(false);
++  });
++});
++
++describe('engine capability probe', () => {
++  it('real Node engine: r-strict, and a trusted engine never reaches the pure-JS verifier on the async path', async () => {
++    const spy = vi.spyOn(asyncPureJsLeg, 'verify');
++    expect(await trustOf(crypto.subtle)).toBe('r-strict'); // the probe runs on this first verify and warms the key caches
++    spy.mockClear();
++    for (let i = 0; i < 40; i++) {
++      const m = new TextEncoder().encode(`trusted engine ${i}`);
++      expect(await ed25519VerifyStrictAsync(ed25519Sign(m, sk), m, pk), `verify ${i}`).toBe(true);
++    }
++    expect(spy).not.toHaveBeenCalled();
++  });
++
++  it('real Node engine: pre-engine gates and the engine itself still reject S >= L, mixed-order R and off-curve R without the pure-JS verifier', async () => {
++    const spy = vi.spyOn(asyncPureJsLeg, 'verify');
++    expect(await trustOf(crypto.subtle)).toBe('r-strict');
++    for (const [name, s] of Object.entries(ED25519_ENGINE_PROBES.rejects)) {
++      expect(await ed25519VerifyStrictAsync(hex(s), hex(ED25519_ENGINE_PROBES.message), hex(ED25519_ENGINE_PROBES.publicKey)), name).toBe(false);
++    }
++    expect(spy).not.toHaveBeenCalled();
++  });
++
++  it('cofactored engine (accepts a mixed-order R): untrusted, the pure-JS verifier decides every engine-accepted verify, mixed-order R is rejected, honest verifies', async () => {
++    const engine = cofactoredEngine(); install(engine);
++    expect(await trustOf(engine)).toBe('untrusted');
++    const spy = vi.spyOn(asyncPureJsLeg, 'verify');
++    for (const [name, s] of Object.entries(ED25519_ENGINE_PROBES.rejects)) {
++      expect(await ed25519VerifyStrictAsync(hex(s), hex(ED25519_ENGINE_PROBES.message), hex(ED25519_ENGINE_PROBES.publicKey)), name).toBe(false);
++    }
++    expect(await ed25519VerifyStrictAsync(mixedOrder(5n, T8), msg, pk)).toBe(false);
++    expect(await ed25519VerifyStrictAsync(mixedOrder(6n, T2), msg, pk)).toBe(false);
++    spy.mockClear();
++    expect(await ed25519VerifyStrictAsync(ed25519Sign(msg, sk), msg, pk)).toBe(true);
++    expect(spy).toHaveBeenCalledTimes(1);
++  });
++
++  it('flat-true engine: untrusted, mixed-order and off-curve R are rejected', async () => {
++    const engine = fakeSubtle(() => true); install(engine);
++    expect(await trustOf(engine)).toBe('untrusted');
++    expect(await ed25519VerifyStrictAsync(hex(ED25519_ENGINE_PROBES.rejects.mixedOrder8), hex(ED25519_ENGINE_PROBES.message), hex(ED25519_ENGINE_PROBES.publicKey))).toBe(false);
++    expect(await ed25519VerifyStrictAsync(hex(ED25519_ENGINE_PROBES.rejects.offCurveR), hex(ED25519_ENGINE_PROBES.message), hex(ED25519_ENGINE_PROBES.publicKey))).toBe(false);
++  });
++
++  it('flat-false engine cannot verify the honest control: untrusted (fail closed)', async () => {
++    const engine = fakeSubtle(() => false); install(engine);
++    expect(await trustOf(engine)).toBe('untrusted');
++  });
++
++  it('an engine that accepts exactly one probe is untrusted, for every probe', async () => {
++    for (const [name, probeHex] of Object.entries(ED25519_ENGINE_PROBES.rejects)) {
++      const engine = fakeSubtle((p, s, m) => (toHex(s) === probeHex ? true : ed25519VerifyStrict(s, m, p))); install(engine);
++      expect(await trustOf(engine), name).toBe('untrusted');
++      vi.unstubAllGlobals();
++    }
++  });
++
++  it('probe failures are untrusted and never an error: importKey throws, verify throws, verify rejects, non-boolean answers', async () => {
++    const cases: [string, FakeEngine][] = [
++      ['importKey throws', fakeSubtle(() => true, { importKeyThrows: true })],
++      ['verify throws', fakeSubtle(() => { throw new Error('boom'); })],
++      ['verify rejects', fakeSubtle(() => Promise.reject(new Error('boom')))],
++      ['verify answers undefined', fakeSubtle(() => undefined)],
++      ['verify answers 0 for probes', fakeSubtle((p, s, m) => (ed25519VerifyStrict(s, m, p) ? true : 0))],
++      ['verify answers "false" for probes', fakeSubtle((p, s, m) => (ed25519VerifyStrict(s, m, p) ? true : 'false'))],
++    ];
++    for (const [name, engine] of cases) {
++      install(engine);
++      expect(await trustOf(engine), name).toBe('untrusted');
++      expect(await trustOf(engine), `${name}: verdict stays untrusted`).toBe('untrusted');
++      expect(typeof (await ed25519VerifyStrictAsync(HONEST2, msg2, pk2)), name).toBe('boolean');
++      expect(await ed25519VerifyStrictAsync(mixedOrder(5n, T8, pk2, msg2, a2), msg2, pk2), `${name}: mixed-order R`).toBe(false);
++      const forged = HONEST2.slice(); forged[40] = (forged[40] ?? 0) ^ 1;
++      expect(await ed25519VerifyStrictAsync(forged, msg2, pk2), `${name}: bit-flipped signature`).toBe(false);
++      vi.unstubAllGlobals();
++    }
++  });
++
++  it('an engine that answered wrongly (not a throw) is probed exactly once: the verdict is sticky', async () => {
++    for (const engine of [fakeSubtle(() => false), cofactoredEngine(), fakeSubtle(() => true), fakeSubtle((p, s, m) => (ed25519VerifyStrict(s, m, p) ? true : 0))]) {
++      install(engine);
++      for (let i = 0; i < 6; i++) await ed25519VerifyStrictAsync(HONEST2, msg2, pk2);
++      expect(engine.calls.probes, 'one probe, however many verifies').toBe(1);
++      vi.unstubAllGlobals();
++    }
++  });
++
++  it('a probe that THREW is retried at most once, then latched: an engine that fails once is not condemned, one that keeps failing is not re-probed forever', async () => {
++    const opts = { importKeyThrows: true };
++    const flaky = fakeSubtle((p, s, m) => ed25519VerifyStrict(s, m, p), opts); install(flaky);
++    expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2), 'honest verifies while the engine is down (pure-JS)').toBe(true);
++    expect(ed25519EngineVerdict(flaky.subtle as SubtleCrypto)).toBe('untrusted');
++    opts.importKeyThrows = false;
++    const spy = vi.spyOn(asyncPureJsLeg, 'verify');
++    expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2)).toBe(true);
++    expect(ed25519EngineVerdict(flaky.subtle as SubtleCrypto), 'the one retry succeeded').toBe('r-strict');
++    expect(flaky.calls.probes).toBe(1);
++    spy.mockClear();
++    for (let i = 0; i < 3; i++) expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2)).toBe(true);
++    expect(spy, 'trusted from the retry on: no pure-JS work').not.toHaveBeenCalled();
++    expect(flaky.calls.importKey, 'probe + failed real import, retry probe + real import').toBeLessThanOrEqual(4);
++    vi.unstubAllGlobals();
++
++    const down = fakeSubtle(() => true, { importKeyThrows: true }); install(down);
++    for (let i = 0; i < 8; i++) {
++      expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2), `down engine, verify ${i}`).toBe(true);
++      expect(await ed25519VerifyStrictAsync(mixedOrder(5n, T8, pk2, msg2, a2), msg2, pk2), `down engine, mixed-order ${i}`).toBe(false);
++    }
++    // each verify makes one failed real import; the probe imports its own key: initial attempt + one retry only
++    expect(down.calls.importKey - 16, 'probe import attempts').toBe(2);
++    expect(down.calls.verify).toBe(0);
++  });
++
++  it('is cached per subtle object: a swapped subtle is probed afresh, and each object keeps its own verdict', async () => {
++    const strict = strictEngine(), lenient = cofactoredEngine();
++    install(strict);
++    expect(await ed25519VerifyStrictAsync(HONEST, msg, pk)).toBe(true);
++    expect(strict.calls.verify, 'strict engine: probe verifies + 1 real verify').toBe(PROBE_VERIFIES + 1);
++    install(lenient);
++    expect(await ed25519VerifyStrictAsync(mixedOrder(5n, T8), msg, pk), 'swapped to a cofactored engine').toBe(false);
++    expect(lenient.calls.verify, 'new subtle: probed afresh').toBe(LENIENT_PROBE_VERIFIES + 1);
++    expect(await trustOf(lenient)).toBe('untrusted');
++    install(strict);
++    expect(ed25519EngineVerdict(strict.subtle as SubtleCrypto)).toBe('r-strict');
++    expect(ed25519EngineVerdict(lenient.subtle as SubtleCrypto)).toBe('untrusted');
++    expect(await ed25519VerifyStrictAsync(HONEST, msg, pk)).toBe(true);
++    expect(strict.calls.verify, 'swapping back does not re-probe').toBe(PROBE_VERIFIES + 2);
++  });
++
++  it('is cached per subtle object even when two instances share their prototype methods (as every SubtleCrypto does)', async () => {
++    class ModeSubtle {
++      calls = 0;
++      private readonly keys = new WeakMap<object, Uint8Array>();
++      private readonly cofactored: boolean;
++      constructor(cofactored: boolean) { this.cofactored = cofactored; }
++      async importKey(_format: string, raw: BufferSource): Promise<object> { const handle = {}; this.keys.set(handle, new Uint8Array(raw as ArrayBuffer)); return handle; }
++      async verify(_alg: string, key: object, signature: BufferSource, message: BufferSource): Promise<boolean> {
++        this.calls++;
++        const p = this.keys.get(key)!, s = new Uint8Array(signature as ArrayBuffer), m = new Uint8Array(message as ArrayBuffer);
++        return this.cofactored ? ed25519.verify(s, m, p, { zip215: true }) : ed25519VerifyStrict(s, m, p);
++      }
++    }
++    const strict = new ModeSubtle(false), lenient = new ModeSubtle(true);
++    expect(strict.verify).toBe(lenient.verify);
++    expect(await trustOf(strict as unknown as SubtleCrypto)).toBe('r-strict');
++    expect(await trustOf(lenient as unknown as SubtleCrypto)).toBe('untrusted');
++    expect(await trustOf(strict as unknown as SubtleCrypto)).toBe('r-strict');
++    expect(strict.calls, 'probe once (control + rejects) plus one real verify per settle, no re-probe').toBe(PROBE_VERIFIES + 2);
++    vi.stubGlobal('crypto', { subtle: lenient, getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto) });
++    expect(await ed25519VerifyStrictAsync(mixedOrder(5n, T8), msg, pk)).toBe(false);
++  });
++
++  it('is cached per verify implementation: a spy swapped onto an already trusted subtle is probed afresh and restoring it re-probes', async () => {
++    const d = delegating();
++    const original = d.subtle.verify;
++    expect(await trustOf(d.subtle as unknown as SubtleCrypto)).toBe('r-strict');
++    d.subtle.verify = async () => true;
++    expect(ed25519EngineVerdict(d.subtle as unknown as SubtleCrypto), 'a replaced verify has no verdict until it is probed').toBeUndefined();
++    expect(await trustOf(d.subtle as unknown as SubtleCrypto)).toBe('untrusted');
++    expect(await ed25519VerifyStrictAsync(mixedOrder(5n, T8, pk2, msg2, a2), msg2, pk2)).toBe(false);
++    expect(await ed25519VerifyStrictAsync(hex(ED25519_ENGINE_PROBES.rejects.offCurveR), hex(ED25519_ENGINE_PROBES.message), hex(ED25519_ENGINE_PROBES.publicKey))).toBe(false);
++    d.subtle.verify = original;
++    expect(ed25519EngineVerdict(d.subtle as unknown as SubtleCrypto), 'the restored verify has no verdict until it is probed again').toBeUndefined();
++    expect(await trustOf(d.subtle as unknown as SubtleCrypto)).toBe('r-strict');
++  });
++
++  it('is cached per importKey implementation too: a replaced importKey voids an inherited verdict, and a failing replacement cannot ride on the old one', async () => {
++    const d = delegating();
++    const subtle = d.subtle as unknown as SubtleCrypto;
++    const original = d.subtle.importKey;
++    expect(await trustOf(subtle)).toBe('r-strict');
++    let seen = 0;
++    d.subtle.importKey = (...a: unknown[]) => { seen++; return original(...a); };
++    expect(ed25519EngineVerdict(subtle), 'verdict belongs to the old importKey').toBeUndefined();
++    expect(await trustOf(subtle)).toBe('r-strict');
++    expect(seen, 'the fresh probe imported its key through the replacement').toBe(1);
++    d.subtle.importKey = original;
++    expect(ed25519EngineVerdict(subtle)).toBeUndefined();
++    expect(await trustOf(subtle)).toBe('r-strict');
++    d.subtle.importKey = async () => { throw new Error('replacement importKey is broken'); };
++    expect(await trustOf(subtle), 'a broken replacement is probed, found wanting, and does not inherit r-strict').toBe('untrusted');
++    expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2), 'honest verification still succeeds (cached key or pure-JS)').toBe(true);
++  });
++
++  it('concurrent first calls share one probe and none of them can see r-strict early', async () => {
++    const slow = (verdict: (p: Uint8Array, s: Uint8Array, m: Uint8Array) => boolean) => fakeSubtle(async (p, s, m) => { await new Promise(r => setTimeout(r, 2)); return verdict(p, s, m); });
++    const lenient = slow((p, s, m) => ed25519.verify(s, m, p, { zip215: true })); install(lenient);
++    const mixed = mixedOrder(5n, T8);
++    const results = await Promise.all(Array.from({ length: 20 }, () => ed25519VerifyStrictAsync(mixed, msg, pk)));
++    expect(results.every(r => r === false), 'mixed-order R rejected by every concurrent caller').toBe(true);
++    expect(lenient.calls.verify, 'one probe (not 20) plus 20 real verifies').toBe(LENIENT_PROBE_VERIFIES + 20);
++    vi.unstubAllGlobals();
++    const strict = slow((p, s, m) => ed25519VerifyStrict(s, m, p)); install(strict);
++    const good = ed25519Sign(msg, sk);
++    const honest = await Promise.all(Array.from({ length: 20 }, () => ed25519VerifyStrictAsync(good, msg, pk)));
++    expect(honest.every(r => r === true)).toBe(true);
++    expect(strict.calls.verify).toBe(PROBE_VERIFIES + 20);
++  });
++
++  it('documented limit: the S < L, canonical R and small-order R pre-gates run on every call whatever the verdict', async () => {
++    // An engine that is strict on the probes and flat-true elsewhere is trusted (an engine that behaves differently across inputs is out of scope) ...
++    const probeSigs = new Set<string>([ED25519_ENGINE_PROBES.control, ...Object.values(ED25519_ENGINE_PROBES.rejects)]);
++    const engine = fakeSubtle((p, s, m) => (probeSigs.has(toHex(s)) ? ed25519VerifyStrict(s, m, p) : true)); install(engine);
++    expect(await trustOf(engine)).toBe('r-strict');
++    // ... but the pre-engine gates still stop their classes.
++    const good = ed25519Sign(msg, sk);
++    expect(await ed25519VerifyStrictAsync(cat(good.subarray(0, 32), leBytes(L)), msg, pk), 'S = L').toBe(false);
++    expect(await ed25519VerifyStrictAsync(cat(good.subarray(0, 32), leBytes(leBig(good.subarray(32)) + L)), msg, pk), 'S + L').toBe(false);
++    for (const h of ED25519_TORSION_SUBGROUP) expect(await ed25519VerifyStrictAsync(cat(hex(h), good.subarray(32)), msg, pk), `small-order R ${h.slice(0, 8)}`).toBe(false);
++    expect(await ed25519VerifyStrictAsync(cat(hex('eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'), good.subarray(32)), msg, pk), 'non-canonical R').toBe(false);
++    expect(await ed25519VerifyStrictAsync(good, msg, hex('0100000000000000000000000000000000000000000000000000000000000000')), 'small-order A').toBe(false);
++  });
++});
++
++describe('the engine may only veto: the probe selects the path and never changes the verdict for a correct engine', () => {
++  const OTHER = new TextEncoder().encode('a different message');
++  const bitFlip = (sig: Uint8Array, at: number): Uint8Array => { const c = sig.slice(); c[at] = (c[at] ?? 0) ^ 1; return c; };
++  const honestAnswers = (p: Uint8Array, s: Uint8Array, m: Uint8Array): boolean => ed25519VerifyStrict(s, m, p);
++
++  it('a flat-true engine (untrusted) cannot admit a forgery whose R is valid and prime order: wrong message, wrong S, wrong key', async () => {
++    const engine = fakeSubtle(() => true); install(engine);
++    expect(await trustOf(engine)).toBe('untrusted');
++    expect(await ed25519VerifyStrictAsync(HONEST2, OTHER, pk2), 'wrong message').toBe(false);
++    expect(await ed25519VerifyStrictAsync(bitFlip(HONEST2, 32), msg2, pk2), 'wrong S (low bit flipped, still < L)').toBe(false);
++    expect(await ed25519VerifyStrictAsync(bitFlip(HONEST2, 5), msg2, pk2), 'wrong R (bit flipped)').toBe(false);
++    expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk), 'wrong (valid) key').toBe(false);
++    expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2), 'honest signature is still accepted').toBe(true);
++  });
++
++  it('every untrusted engine falls to the pure-JS verifier on an engine true: it is consulted, and its false is final', async () => {
++    const engine = fakeSubtle(() => true); install(engine);
++    expect(await trustOf(engine)).toBe('untrusted');
++    const spy = vi.spyOn(asyncPureJsLeg, 'verify');
++    expect(await ed25519VerifyStrictAsync(HONEST2, OTHER, pk2)).toBe(false);
++    expect(spy).toHaveBeenCalledTimes(1);
++    expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2)).toBe(true);
++    expect(spy).toHaveBeenCalledTimes(2);
++    spy.mockClear();
++    const falseEngine = fakeSubtle((p, s, m) => (toHex(s) === ED25519_ENGINE_PROBES.control ? true : false)); install(falseEngine);
++    expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2), 'an engine veto is final even though the pure-JS verifier would accept').toBe(false);
++    expect(spy, 'a veto never reaches the pure-JS verifier').not.toHaveBeenCalled();
++  });
++
++  it('only exactly `true` from the engine counts: a truthy non-boolean answer is a veto, whether the engine is untrusted or trusted', async () => {
++    for (const junk of ['no', 1, {}, [true], 'true']) {
++      // untrusted: the probe rejects answer `junk`, not `false`
++      const untrusted = fakeSubtle((p, s, m) => (toHex(s) === ED25519_ENGINE_PROBES.control ? true : junk)); install(untrusted);
++      expect(await trustOf(untrusted), `untrusted ${JSON.stringify(junk)}`).toBe('untrusted');
++      expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2), `untrusted engine, honest signature, answer ${JSON.stringify(junk)}`).toBe(false);
++      expect(await ed25519VerifyStrictAsync(HONEST2, OTHER, pk2), `untrusted engine, wrong message, answer ${JSON.stringify(junk)}`).toBe(false);
++      expect(await ed25519VerifyStrictAsync(bitFlip(HONEST2, 40), msg2, pk2), `untrusted engine, bit flip, answer ${JSON.stringify(junk)}`).toBe(false);
++      vi.unstubAllGlobals();
++      // trusted: exact false on the probes, junk elsewhere (an engine that differs between probe and non-probe inputs is out of scope for trust, but `=== true` must still hold)
++      const probeSigs = new Set<string>(Object.values(ED25519_ENGINE_PROBES.rejects));
++      const trusted = fakeSubtle((p, s, m) => (toHex(s) === ED25519_ENGINE_PROBES.control ? true : probeSigs.has(toHex(s)) ? false : junk)); install(trusted);
++      expect(await trustOf(trusted), `trusted ${JSON.stringify(junk)}`).toBe('r-strict'); // this very call answered junk for the honest signature
++      expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2), `trusted engine, honest signature, answer ${JSON.stringify(junk)}`).toBe(false);
++      expect(await ed25519VerifyStrictAsync(HONEST2, OTHER, pk2), `trusted engine, wrong message, answer ${JSON.stringify(junk)}`).toBe(false);
++      expect(await ed25519VerifyStrictAsync(bitFlip(HONEST2, 40), msg2, pk2), `trusted engine, bit flip, answer ${JSON.stringify(junk)}`).toBe(false);
++      vi.unstubAllGlobals();
++    }
++  });
++
++  it('control strictness: an engine that answers a truthy non-boolean for the honest control is untrusted even if it rejects every probe', async () => {
++    for (const answer of [1, 'true', {}, [], 'yes']) {
++      const engine = fakeSubtle((p, s, m) => (toHex(s) === ED25519_ENGINE_PROBES.control ? answer : false)); install(engine);
++      expect(await trustOf(engine), JSON.stringify(answer)).toBe('untrusted');
++      vi.unstubAllGlobals();
++    }
++  });
++
++  it('TOCTOU: verify swapped to a lenient function while the real key is being imported cannot admit a mixed-order R', async () => {
++    const d = delegating();
++    const subtle = d.subtle as unknown as SubtleCrypto;
++    expect(await trustOf(subtle), 'real Node strictness, probed').toBe('r-strict');
++    const realImport = d.subtle.importKey;
++    let swapped = 0;
++    d.subtle.importKey = async (...a: unknown[]) => {
++      if (toHex(new Uint8Array(a[1] as ArrayBuffer)) === toHex(pk2) && swapped === 0) { swapped++; d.subtle.verify = async () => true; }
++      return realImport(...a);
++    };
++    // The probe key and pk2's key are cached from trustOf, so use a key that was never imported: pk3.
++    const sk3 = Uint8Array.from({ length: 32 }, (_, i) => i + 201), pk3 = ed25519GetPublicKey(sk3), a3 = ed25519.utils.getExtendedPublicKey(sk3).scalar;
++    d.subtle.importKey = async (...a: unknown[]) => {
++      if (toHex(new Uint8Array(a[1] as ArrayBuffer)) === toHex(pk3)) { swapped++; d.subtle.verify = async () => true; }
++      return realImport(...a);
++    };
++    const forged = mixedOrder(5n, T8, pk3, msg2, a3);
++    expect(ed25519VerifyStrict(forged, msg2, pk3), 'strict sync verifier rejects it').toBe(false);
++    expect(await ed25519VerifyStrictAsync(forged, msg2, pk3), 'mixed-order R must be rejected even though verify was swapped mid-call').toBe(false);
++    expect(swapped, 'the swap really happened during the awaited importKey').toBe(1);
++    expect(await ed25519VerifyStrictAsync(mixedOrder(6n, T2, pk3, msg2, a3), msg2, pk3), 'and on the following call, with the lenient verify now installed').toBe(false);
++  });
++
++  it('a verdict is void when verify or importKey is replaced while the call is in flight: the pure-JS verifier decides instead', async () => {
++    for (const replaced of ['verify', 'importKey'] as const) {
++      let n = 0, swapNext = false;
++      const engine = fakeSubtle((p, s, m) => {
++        n++;
++        if (swapNext) { swapNext = false; (engine.subtle as Record<string, unknown>)[replaced] = async () => true; }
++        return n <= PROBE_VERIFIES + 1 ? ed25519VerifyStrict(s, m, p) : ed25519.verify(s, m, p, { zip215: true }); // strict through the probe and one real verify, cofactored afterwards
++      });
++      install(engine);
++      expect(await trustOf(engine), `${replaced}: passes the probe`).toBe('r-strict');
++      swapNext = true;
++      expect(await ed25519VerifyStrictAsync(mixedOrder(5n, T8, pk2, msg2, a2), msg2, pk2), `${replaced} replaced during the engine call: the verdict no longer applies`).toBe(false);
++      vi.unstubAllGlobals();
++    }
++  });
++
++  it('a call uses the verify and importKey it read at its start: replacing either afterwards (here: during the probe) does not redirect it', async () => {
++    const d = delegating();
++    const subtle = d.subtle as unknown as SubtleCrypto;
++    const original = { importKey: d.subtle.importKey, verify: d.subtle.verify };
++    let probeVerifies = 0, stubImportKeyCalls = 0, stubVerifyCalls = 0;
++    d.subtle.verify = (...a: unknown[]) => {
++      if (++probeVerifies === 1) { // the control verify of the probe: swap both implementations while the call is awaiting
++        d.subtle.importKey = (...x: unknown[]) => { stubImportKeyCalls++; return original.importKey(...x); };
++        d.subtle.verify = (...x: unknown[]) => { stubVerifyCalls++; return original.verify(...x); };
++      }
++      return original.verify(...a);
++    };
++    stubCrypto(subtle);
++    expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2)).toBe(true);
++    expect(stubImportKeyCalls, 'the real key import used the importKey read at the start').toBe(0);
++    expect(stubVerifyCalls, 'the real verification used the verify read at the start').toBe(0);
++  });
++
++  it('a superseded probe cannot overwrite the verdict of the implementation that replaced it', async () => {
++    const d = delegating();
++    const subtle = d.subtle as unknown as SubtleCrypto;
++    const original = d.subtle.verify;
++    let release!: () => void;
++    const gate = new Promise<void>((resolve) => { release = resolve; });
++    let gated = false;
++    d.subtle.verify = async (...a: unknown[]) => { // implementation 1: strict, but its probe is held back mid-flight
++      if (!gated) { gated = true; await gate; }
++      return original(...a);
++    };
++    stubCrypto(subtle);
++    const slow = ed25519VerifyStrictAsync(HONEST2, msg2, pk2); // starts probe 1 and stalls inside it
++    await new Promise((r) => setTimeout(r, 5));
++    d.subtle.verify = async () => true; // implementation 2: lenient
++    expect(await ed25519VerifyStrictAsync(mixedOrder(5n, T8, pk2, msg2, a2), msg2, pk2), 'lenient implementation, mixed-order R').toBe(false);
++    expect(ed25519EngineVerdict(subtle)).toBe('untrusted');
++    release(); // probe 1 now settles with r-strict, after probe 2 settled
++    expect(await slow, 'the stalled call still answers correctly').toBe(true);
++    expect(ed25519EngineVerdict(subtle), 'the late r-strict of the old implementation must not become the lenient implementation\'s verdict').toBe('untrusted');
++    expect(await ed25519VerifyStrictAsync(mixedOrder(6n, T2, pk2, msg2, a2), msg2, pk2)).toBe(false);
++  });
++
++  it('identity churn: a subtle whose methods are new functions on every read is probed a bounded number of times and never trusted', async () => {
++    const calls = { probes: 0, verifies: 0 };
++    const churning = new Proxy({}, {
++      get(_t, prop) {
++        if (prop === 'importKey') return (...a: unknown[]) => Reflect.apply(REAL_SUBTLE.importKey, REAL_SUBTLE, a);
++        if (prop === 'verify') {
++          return (...a: unknown[]) => {
++            calls.verifies++;
++            if (toHex(new Uint8Array(a[2] as ArrayBuffer)) === ED25519_ENGINE_PROBES.control) calls.probes++;
++            return Reflect.apply(REAL_SUBTLE.verify, REAL_SUBTLE, a);
++          };
++        }
++        return undefined;
++      },
++    }) as unknown as SubtleCrypto;
++    stubCrypto(churning);
++    const spy = vi.spyOn(asyncPureJsLeg, 'verify');
++    for (let i = 0; i < 14; i++) {
++      const m = new TextEncoder().encode(`churn ${i}`);
++      expect(await ed25519VerifyStrictAsync(ed25519Sign(m, sk2), m, pk2), `honest ${i}`).toBe(true);
++      expect(await ed25519VerifyStrictAsync(mixedOrder(5n, T8, pk2, m, a2), m, pk2), `mixed-order ${i}`).toBe(false);
++      expect(await ed25519VerifyStrictAsync(ed25519Sign(m, sk2), OTHER, pk2), `wrong message ${i}`).toBe(false);
++    }
++    expect(calls.probes, 'initial probe plus at most three identity changes').toBeLessThanOrEqual(4);
++    expect(calls.verifies, 'engine still consulted on every verify').toBeGreaterThanOrEqual(14 * 3);
++    expect(ed25519EngineVerdict(churning), 'latched untrusted').toBe('untrusted');
++    expect(spy.mock.calls.length, 'a never-stable engine is never trusted: the pure-JS verifier decided every engine-accepted verify').toBeGreaterThanOrEqual(14);
++  });
++
++  it('once the identity-change budget is spent the subtle is latched untrusted for good, even if an implementation it once probed is restored', async () => {
++    const d = delegating();
++    const subtle = d.subtle as unknown as SubtleCrypto;
++    const original = d.subtle.verify;
++    expect(await trustOf(subtle)).toBe('r-strict');
++    const impls: Array<(...a: unknown[]) => Promise<unknown>> = [];
++    for (let i = 0; i < 4; i++) {
++      const impl = (...a: unknown[]): Promise<unknown> => original(...a);
++      impls.push(impl);
++      d.subtle.verify = impl;
++      expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2), `replacement ${i}`).toBe(true);
++    }
++    expect(d.calls.probes, 'initial probe plus three re-probes, the fourth replacement was latched without a probe').toBe(4);
++    d.subtle.verify = impls[2]!; // the implementation of the last probe: its identity matches the record again
++    const spy = vi.spyOn(asyncPureJsLeg, 'verify');
++    expect(await ed25519VerifyStrictAsync(HONEST2, msg2, pk2)).toBe(true);
++    expect(spy, 'latched: never trusted again, so the pure-JS verifier decided').toHaveBeenCalledTimes(1);
++    expect(ed25519EngineVerdict(subtle)).toBe('untrusted');
++    expect(d.calls.probes, 'and it was not probed again').toBe(4);
++  });
++
++  it('the real Node engine accepts R = identity with S = k*a: that is why there is no small-order probe and why the pre-engine gate carries that class', async () => {
++    const R = hex('0100000000000000000000000000000000000000000000000000000000000000');
++    const sig = cat(R, leBytes((hashK(R, pk2, msg2) * a2) % L));
++    expect(await REAL_SUBTLE.verify('Ed25519', await REAL_SUBTLE.importKey('raw', Uint8Array.from(pk2), { name: 'Ed25519' }, false, ['verify']), Uint8Array.from(sig), Uint8Array.from(msg2)), 'engine alone').toBe(true);
++    expect(await ed25519VerifyStrictAsync(sig, msg2, pk2), 'async leg').toBe(false);
++    expect(ed25519VerifyStrict(sig, msg2, pk2), 'sync leg').toBe(false);
++  });
++
++  it('the probe constants are frozen: no one can weaken the probe set at runtime', () => {
++    expect(Object.isFrozen(ED25519_ENGINE_PROBES)).toBe(true);
++    expect(Object.isFrozen(ED25519_ENGINE_PROBES.rejects)).toBe(true);
++    expect(() => { (ED25519_ENGINE_PROBES.rejects as Record<string, string>).mixedOrder8 = 'x'; }).toThrow();
++    expect(() => { delete (ED25519_ENGINE_PROBES.rejects as Record<string, string>).mixedOrder8; }).toThrow();
++    expect(() => { (ED25519_ENGINE_PROBES as Record<string, unknown>).control = 'x'; }).toThrow();
++    expect(() => { (ED25519_ENGINE_PROBES.rejects as Record<string, string>).added = 'x'; }).toThrow();
++  });
++});
+diff --git a/packages/security/src/cryptography/ed25519-strict-negatives.test.ts b/packages/security/src/cryptography/ed25519-strict-negatives.test.ts
+new file mode 100644
+index 00000000..be712c23
+--- /dev/null
++++ b/packages/security/src/cryptography/ed25519-strict-negatives.test.ts
+@@ -0,0 +1,596 @@
++// IR-001 open detail: ed25519VerifyStrict body vs its doc comment (cofactorless, rejects S >= L, small-order and
++// mixed-order A and R, non-canonical encodings). Every negative here is a CONSTRUCTED forgery that a lenient verifier
++// (S reduced mod L, ZIP-215 decoding, or the textbook equation) accepts, and the test proves that with a lenient oracle
++// first, so a pass cannot be vacuous.
++import { ED25519_TORSION_SUBGROUP, ed25519 } from '@noble/curves/ed25519.js';
++import { sha512 } from '@noble/hashes/sha2.js';
++import fc from 'fast-check';
++import { readFileSync } from 'node:fs';
++import { fileURLToPath } from 'node:url';
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { ED25519_ORDER as L, ed25519GetPublicKey, ed25519Sign, ed25519VerifyStrict, ed25519VerifyStrictAsync } from './index.ts';
++import { ed25519EngineVerdict } from './primitives.ts';
++
++type Point = ReturnType<typeof ed25519.Point.fromBytes>;
++const hex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], b => Number.parseInt(b, 16));
++const leBig = (b: Uint8Array): bigint => b.reduceRight((n, x) => (n << 8n) | BigInt(x), 0n);
++const leBytes = (v: bigint): Uint8Array => { const o = new Uint8Array(32); for (let i = 0, t = v; i < 32; i++, t >>= 8n) o[i] = Number(t & 0xffn); return o; };
++const cat = (...parts: Uint8Array[]): Uint8Array => Uint8Array.from(parts.flatMap(p => [...p]));
++const hashK = (R: Uint8Array, A: Uint8Array, M: Uint8Array): bigint => leBig(sha512(cat(R, A, M))) % L;
++const B = ed25519.Point.BASE;
++const T8 = ed25519.Point.fromBytes(hex(ED25519_TORSION_SUBGROUP.find(h => !ed25519.Point.fromBytes(hex(h), true).multiplyUnsafe(4n).is0())!), false);
++const sk = Uint8Array.from({ length: 32 }, (_, i) => i);
++const pk = ed25519GetPublicKey(sk);
++const a = ed25519.utils.getExtendedPublicKey(sk).scalar;
++const msg = new TextEncoder().encode('ir-001 strict negatives');
++const sig = (R: Uint8Array, S: Uint8Array): Uint8Array => cat(R, S);
++
++/** What a lenient verifier does: S reduced mod L, ZIP-215 point decoding, textbook cofactorless equation. */
++function lenientAccepts(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array): boolean {
++  try {
++    const A = ed25519.Point.fromBytes(publicKey, true);
++    const R = ed25519.Point.fromBytes(signature.subarray(0, 32), true);
++    const S = leBig(signature.subarray(32)) % L;
++    const k = hashK(signature.subarray(0, 32), publicKey, message);
++    return B.multiplyUnsafe(S).equals(R.add(A.multiplyUnsafe(k)));
++  } catch { return false; }
++}
++
++async function bothReject(signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array, label: string): Promise<void> {
++  expect(ed25519VerifyStrict(signature, message, publicKey), `${label} (sync)`).toBe(false);
++  expect(await ed25519VerifyStrictAsync(signature, message, publicKey), `${label} (async)`).toBe(false);
++}
++
++afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
++
++describe('ed25519VerifyStrict: S >= L is rejected (canonical scalar)', () => {
++  it('accepts the honest signature and the boundary S values the strict gate must treat as canonical', async () => {
++    const good = ed25519Sign(msg, sk);
++    expect(ed25519VerifyStrict(good, msg, pk)).toBe(true);
++    expect(await ed25519VerifyStrictAsync(good, msg, pk)).toBe(true);
++    expect(leBig(good.subarray(32))).toBeLessThan(L);
++  });
++
++  it('rejects S = L, L + 1, 2^253 - 1, 2^253, 2^256 - 1 and S + L of a valid signature', async () => {
++    const good = ed25519Sign(msg, sk);
++    const R = good.subarray(0, 32);
++    const s = leBig(good.subarray(32));
++    const cases: [string, bigint][] = [
++      ['S = L', L], ['S = L + 1', L + 1n], ['S = 2^253 - 1', 2n ** 253n - 1n], ['S = 2^253', 2n ** 253n],
++      ['S = 2^256 - 1', 2n ** 256n - 1n], ['S + L', s + L], ['S + 2L', s + 2n * L],
++    ];
++    for (const [name, value] of cases) {
++      const forged = sig(R, leBytes(value));
++      await bothReject(forged, msg, pk, name);
++    }
++  });
++
++  it('rejects S = L - 1 (canonical range, wrong signature) by returning false, never by throwing', async () => {
++    await bothReject(sig(ed25519Sign(msg, sk).subarray(0, 32), leBytes(L - 1n)), msg, pk, 'S = L - 1');
++  });
++
++  it('rejects S + L even when it fits under the 0x10 top byte gate (only the explicit S < L comparison catches it)', async () => {
++    // S < L ~ 2^252; S + L has top byte <= 0x10 only for S < 2^248, about 1 signature in 16.
++    let found = 0;
++    for (let i = 0; i < 600 && found < 3; i++) {
++      const m = new TextEncoder().encode(`small-s ${i}`);
++      const good = ed25519Sign(m, sk);
++      const forged = sig(good.subarray(0, 32), leBytes(leBig(good.subarray(32)) + L));
++      if (forged[63]! > 0x10) continue;
++      found++;
++      expect(lenientAccepts(forged, m, pk), `lenient oracle accepts S+L (${i})`).toBe(true);
++      expect(ed25519VerifyStrict(good, m, pk)).toBe(true);
++      await bothReject(forged, m, pk, `S + L (message ${i})`);
++    }
++    expect(found).toBe(3);
++  });
++});
++
++describe('ed25519VerifyStrict: non-canonical point encodings are rejected in R and in A', () => {
++  const identity = hex('0100000000000000000000000000000000000000000000000000000000000000');
++  const NON_CANONICAL_IDENTITY = [
++    ['identity with the x sign bit', hex('0100000000000000000000000000000000000000000000000000000000000080')],
++    ['identity as y = p + 1', hex('eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f')],
++  ] as const;
++
++  it('rejects a non-canonical identity R under an honest prime-order key although a lenient verifier accepts it', async () => {
++    for (const [name, R] of NON_CANONICAL_IDENTITY) {
++      const forged = sig(R, leBytes((hashK(R, pk, msg) * a) % L));
++      expect(lenientAccepts(forged, msg, pk), `${name}: lenient oracle`).toBe(true);
++      await bothReject(forged, msg, pk, `R = ${name}`);
++    }
++  });
++
++  it('rejects non-canonical small-order A (identity aliases, y = p, (0,-1) with sign bit) that lenient decoders accept', async () => {
++    const aliases = [
++      ...NON_CANONICAL_IDENTITY,
++      ['order 4 as y = p', hex('edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f')],
++      ['order 2 (0,-1) with sign bit', hex('ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff')],
++    ] as const;
++    for (const [name, A] of aliases) {
++      // R = identity, S = 0 holds iff [k]A = O: grind the message (k = 0 mod ord(A)).
++      const forged = sig(identity, new Uint8Array(32));
++      let m: Uint8Array | undefined;
++      for (let i = 0; i < 400 && !m; i++) { const c = new TextEncoder().encode(`alias ${i}`); if (lenientAccepts(forged, c, A)) m = c; }
++      expect(m, `${name}: found a message the lenient verifier accepts`).toBeDefined();
++      await bothReject(forged, m!, A, `A = ${name}`);
++    }
++  });
++
++  it('rejects every 2^255 - 19 <= y < 2^255 encoding of R and A (y >= p)', async () => {
++    const good = ed25519Sign(msg, sk);
++    for (const first of [0xed, 0xee, 0xef, 0xf0, 0xff]) {
++      const bad = hex('ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'); bad[0] = first;
++      await bothReject(sig(bad, good.subarray(32)), msg, pk, `R y>=p first byte ${first.toString(16)}`);
++      await bothReject(good, msg, bad, `A y>=p first byte ${first.toString(16)}`);
++    }
++  });
++});
++
++describe('ed25519VerifyStrict: small-order and mixed-order A and R', () => {
++  const smallOrder = ED25519_TORSION_SUBGROUP.map(h => hex(h));
++
++  it('rejects each of the 8 small-order R under an honest key, even when the engine says valid', async () => {
++    vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
++    const good = ed25519Sign(msg, sk);
++    for (const R of smallOrder) await bothReject(sig(R, good.subarray(32)), msg, pk, `R = ${Buffer.from(R).toString('hex')}`);
++  });
++
++  it('rejects every small-order A (8 canonical + 4 non-canonical aliases) under a prime-order R, so only the A gate can reject', async () => {
++    const candidates: [string, Uint8Array][] = [
++      ...ED25519_TORSION_SUBGROUP.map((h): [string, Uint8Array] => [`small-order ${h.slice(0, 8)}`, hex(h)]),
++      ['identity with the x sign bit', hex('0100000000000000000000000000000000000000000000000000000000000080')],
++      ['identity as y = p + 1', hex('eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f')],
++      ['order 4 as y = p', hex('edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f')],
++      ['order 2 (0,-1) with sign bit', hex('ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff')],
++    ];
++    for (const [name, A] of candidates) {
++      // R = [s]B and S = s verifies iff [k]A = O (k = 0 mod ord(A)), whatever the message: grind s until that holds.
++      const order = [1n, 2n, 4n, 8n].find(d => ed25519.Point.fromBytes(A, true).multiplyUnsafe(d).is0())!;
++      let forged: Uint8Array | undefined;
++      for (let s = 1n; s < 400n && !forged; s++) {
++        const R = B.multiply(s).toBytes();
++        if (hashK(R, A, msg) % order === 0n) forged = sig(R, leBytes(s));
++      }
++      expect(forged, `${name}: grind`).toBeDefined();
++      expect(ed25519.Point.fromBytes(forged!.subarray(0, 32), false).isSmallOrder(), `${name}: R is prime order`).toBe(false);
++      expect(lenientAccepts(forged!, msg, A), `${name}: lenient oracle accepts`).toBe(true);
++      await bothReject(forged!, msg, A, `A = ${name}`);
++    }
++  });
++
++  it('rejects R = identity forged under the honest key with S = k*a (textbook equation holds)', async () => {
++    const R = hex('0100000000000000000000000000000000000000000000000000000000000000');
++    const forged = sig(R, leBytes((hashK(R, pk, msg) * a) % L));
++    expect(lenientAccepts(forged, msg, pk)).toBe(true);
++    await bothReject(forged, msg, pk, 'R = identity, S = k*a');
++  });
++
++  it('rejects a mixed-order A = P + T8 whose torsion-cancelling signature satisfies the cofactorless equation', async () => {
++    const A = ed25519.Point.fromBytes(pk, false).add(T8).toBytes();
++    let cancelling: Uint8Array | undefined;
++    for (let r = 1n; r < 40n && !cancelling; r++) {
++      for (let m = 0n; m < 8n && !cancelling; m++) {
++        const R = B.multiply(r).add(T8.multiplyUnsafe(m)).toBytes();
++        const candidate = sig(R, leBytes((r + hashK(R, A, msg) * a) % L));
++        if (lenientAccepts(candidate, msg, A)) cancelling = candidate;
++      }
++    }
++    expect(cancelling, 'constructed a signature the cofactorless equation accepts for the mixed-order key').toBeDefined();
++    expect(ed25519.Point.fromBytes(A, false).isTorsionFree()).toBe(false);
++    await bothReject(cancelling!, msg, A, 'mixed-order A');
++    vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
++    await bothReject(cancelling!, msg, A, 'mixed-order A, engine forced true');
++  });
++
++  it('rejects a mixed-order R = rB + T8 under the honest key. The cofactorless equation forces R torsion free when A is prime order', () => {
++    const r = 11n;
++    const R = B.multiply(r).add(T8).toBytes();
++    const forged = sig(R, leBytes((r + hashK(R, pk, msg) * a) % L));
++    expect(ed25519VerifyStrict(forged, msg, pk)).toBe(false);
++    // The torsion component is what the cofactored equation ignores: 8(S B) = 8(R + kA). A lenient cofactored check accepts.
++    const k = hashK(R, pk, msg);
++    expect(B.multiply(leBig(forged.subarray(32))).multiply(8n).equals(ed25519.Point.fromBytes(R, false).add(ed25519.Point.fromBytes(pk, false).multiply(k)).multiply(8n))).toBe(true);
++  });
++});
++
++// ---------------------------------------------------------------------------------------------------------------------
++// ed25519VerifyStrictAsync must not lean on the engine for R. A cofactored engine (ZIP-215 style, RFC 8032 section 5.1.7
++// first form) or a buggy one accepts a mixed-order R = rB + T; Node/OpenSSL happens to be cofactorless, so the gap is
++// latent there. These tests swap globalThis.crypto.subtle for a shim, so the verdict has to come from the strict R gate.
++// ---------------------------------------------------------------------------------------------------------------------
++
++type EngineVerify = (publicKey: Uint8Array, signature: Uint8Array, message: Uint8Array) => boolean;
++/** Replace the WebCrypto engine with `verify`. A fresh subtle object per call also gets a fresh key cache in primitives. */
++function useEngine(verify: EngineVerify, opts: { importKeyThrows?: boolean } = {}): void {
++  const keys = new WeakMap<object, Uint8Array>();
++  const subtle = {
++    importKey: async (_format: string, raw: BufferSource): Promise<object> => {
++      if (opts.importKeyThrows) throw new Error('engine unavailable');
++      const handle = {};
++      keys.set(handle, new Uint8Array(raw as ArrayBuffer));
++      return handle;
++    },
++    verify: async (_alg: string, key: object, signature: BufferSource, message: BufferSource): Promise<boolean> =>
++      verify(keys.get(key)!, new Uint8Array(signature as ArrayBuffer), new Uint8Array(message as ArrayBuffer)),
++  };
++  vi.stubGlobal('crypto', { subtle, getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto) });
++}
++const alwaysTrueEngine = (): void => useEngine(() => true);
++/** A cofactored, ZIP-215 engine: 8[S]B = 8R + 8[k]A, lenient decoding, no small-order gate. */
++const cofactoredEngine = (): void => useEngine((publicKey, signature, message) => ed25519.verify(signature, message, publicKey, { zip215: true }));
++const torsionNonIdentity: Point[] = ED25519_TORSION_SUBGROUP.map(h => ed25519.Point.fromBytes(hex(h), false)).filter(p => !p.is0());
++/** Independent oracle for "R passes the strict gate": canonical + on curve (noble zip215:false), not small order, torsion free. */
++function strictR(R: Uint8Array): boolean {
++  try { const P = ed25519.Point.fromBytes(R, false); return !P.isSmallOrder() && P.isTorsionFree(); } catch { return false; }
++}
++/** A signature of `message` under the honest key whose R carries torsion T: the cofactored equation holds, the cofactorless one does not. */
++function torsionCancelling(r: bigint, T: Point, message: Uint8Array): Uint8Array {
++  const R = B.multiplyUnsafe(r).add(T).toBytes();
++  return sig(R, leBytes((r + hashK(R, pk, message) * a) % L));
++}
++
++describe('ed25519VerifyStrictAsync: R is re-validated after the engine says valid (IR-001, FED-2)', () => {
++  const offCurve: Uint8Array[] = [];
++  for (let y = 2; offCurve.length < 12 && y < 1000; y++) {
++    const b = new Uint8Array(32); b[0] = y & 0xff; b[1] = y >> 8; if (y % 3 === 0) b[31]! |= 0x80;
++    try { ed25519.Point.fromBytes(b, false); } catch { offCurve.push(b); }
++  }
++
++  it('constructs the attack inputs: mixed-order R passes every pre-engine gate, a cofactored engine accepts it, the strict sync leg does not', () => {
++    expect(offCurve.length).toBe(12);
++    expect(torsionNonIdentity).toHaveLength(7);
++    for (const [i, T] of torsionNonIdentity.entries()) {
++      const forged = torsionCancelling(BigInt(i + 3), T, msg);
++      const R = ed25519.Point.fromBytes(forged.subarray(0, 32), false);
++      expect(R.isSmallOrder(), `T${i}: R is not small order`).toBe(false);
++      expect(R.isTorsionFree(), `T${i}: R is mixed order`).toBe(false);
++      expect(ed25519.verify(forged, msg, pk, { zip215: true }), `T${i}: cofactored oracle accepts`).toBe(true);
++      expect(ed25519VerifyStrict(forged, msg, pk), `T${i}: strict sync rejects`).toBe(false);
++    }
++  });
++
++  it('rejects mixed-order R = rB + T for every non-identity torsion T (orders 2, 4, 8) when a cofactored engine accepts it', async () => {
++    cofactoredEngine();
++    for (const [i, T] of torsionNonIdentity.entries()) {
++      const forged = torsionCancelling(BigInt(i + 3), T, msg);
++      expect(await ed25519VerifyStrictAsync(forged, msg, pk), `T${i}`).toBe(false);
++    }
++  });
++
++  it('rejects mixed-order R when the engine verdict is a flat true (any S, any message)', async () => {
++    alwaysTrueEngine();
++    const good = ed25519Sign(msg, sk);
++    for (const [i, T] of torsionNonIdentity.entries()) {
++      const R = B.multiplyUnsafe(BigInt(i + 11)).add(T).toBytes();
++      expect(await ed25519VerifyStrictAsync(sig(R, good.subarray(32)), msg, pk), `T${i}`).toBe(false);
++    }
++  });
++
++  it('rejects an off-curve R (canonical y, no x) when the engine says true', async () => {
++    alwaysTrueEngine();
++    const good = ed25519Sign(msg, sk);
++    for (const R of offCurve) expect(await ed25519VerifyStrictAsync(sig(R, good.subarray(32)), msg, pk), Buffer.from(R).toString('hex')).toBe(false);
++  });
++
++  it('rejects all 8 small-order R and their non-canonical aliases when the engine says true (pre-engine gates, pinned)', async () => {
++    const aliases = ['0100000000000000000000000000000000000000000000000000000000000080', 'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
++      'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f', 'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'];
++    const good = ed25519Sign(msg, sk);
++    for (const engine of [alwaysTrueEngine, cofactoredEngine]) {
++      engine();
++      for (const h of [...ED25519_TORSION_SUBGROUP, ...aliases]) {
++        const R = hex(h);
++        const forged = sig(R, leBytes((hashK(R, pk, msg) * a) % L));
++        expect(await ed25519VerifyStrictAsync(forged, msg, pk), `R = ${h}`).toBe(false);
++        expect(await ed25519VerifyStrictAsync(sig(R, good.subarray(32)), msg, pk), `R = ${h} (honest S)`).toBe(false);
++      }
++      vi.unstubAllGlobals();
++    }
++  });
++
++  it('still accepts honest signatures when the engine says true, including RFC 8032 section 7.1 vectors, and rejects the malleable one', async () => {
++    const rfc = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../tests/fixtures/federation/rfc8032.json', import.meta.url)), 'utf8')) as {
++      vectors: { name: string; publicKey: string; messageHex: string; signature: string }[];
++      malleableVectors: { name: string; publicKey: string; messageHex: string; signature: string }[];
++    };
++    expect(rfc.vectors.length).toBeGreaterThanOrEqual(5);
++    const check = async (label: string): Promise<void> => {
++      for (const v of rfc.vectors) {
++        expect(ed25519VerifyStrict(hex(v.signature), hex(v.messageHex), hex(v.publicKey)), `${label} ${v.name} sync`).toBe(true);
++        expect(await ed25519VerifyStrictAsync(hex(v.signature), hex(v.messageHex), hex(v.publicKey)), `${label} ${v.name} async`).toBe(true);
++      }
++      for (const v of rfc.malleableVectors) {
++        expect(await ed25519VerifyStrictAsync(hex(v.signature), hex(v.messageHex), hex(v.publicKey)), `${label} ${v.name}`).toBe(false);
++      }
++    };
++    await check('real engine');
++    for (const [label, engine] of [['always-true engine', alwaysTrueEngine], ['cofactored engine', cofactoredEngine]] as const) {
++      engine();
++      await check(label);
++      vi.unstubAllGlobals();
++    }
++    for (let i = 0; i < 25; i++) {
++      const m = new TextEncoder().encode(`honest ${i}`);
++      alwaysTrueEngine();
++      expect(await ed25519VerifyStrictAsync(ed25519Sign(m, sk), m, pk), `honest ${i}`).toBe(true);
++    }
++  });
++
++  it('returns the same verdict on every repeat and after many other verifications (no verdict state leaks between calls)', async () => {
++    cofactoredEngine();
++    const mixed = torsionCancelling(9n, T8, msg);
++    const honest = ed25519Sign(msg, sk);
++    for (let i = 0; i < 3; i++) {
++      expect(await ed25519VerifyStrictAsync(mixed, msg, pk), `mixed-order, repeat ${i}`).toBe(false);
++      expect(await ed25519VerifyStrictAsync(honest, msg, pk), `honest, repeat ${i}`).toBe(true);
++    }
++    for (let i = 0; i < 40; i++) {
++      const m = new TextEncoder().encode(`other verification ${i}`);
++      expect(await ed25519VerifyStrictAsync(ed25519Sign(m, sk), m, pk), `flood ${i}`).toBe(true);
++    }
++    expect(await ed25519VerifyStrictAsync(mixed, msg, pk), 'mixed-order after other verifications').toBe(false);
++    expect(await ed25519VerifyStrictAsync(honest, msg, pk), 'honest after other verifications').toBe(true);
++    expect(await ed25519VerifyStrictAsync(mixed, msg, pk), 'mixed-order, once more').toBe(false);
++  });
++
++  it('keeps the engine as a veto: an engine that says false rejects an honest signature, an engine that throws falls back to the strict sync leg', async () => {
++    const good = ed25519Sign(msg, sk);
++    useEngine(() => false);
++    expect(await ed25519VerifyStrictAsync(good, msg, pk)).toBe(false);
++    useEngine(() => true, { importKeyThrows: true });
++    expect(await ed25519VerifyStrictAsync(good, msg, pk)).toBe(true);
++    expect(await ed25519VerifyStrictAsync(torsionCancelling(5n, T8, msg), msg, pk)).toBe(false);
++    expect(await ed25519VerifyStrictAsync(sig(offCurve[0]!, good.subarray(32)), msg, pk)).toBe(false);
++  });
++});
++
++describe('ed25519VerifyStrictAsync: engine forced lenient with vi.spyOn(crypto.subtle, "verify").mockResolvedValue(true)', () => {
++  const good = ed25519Sign(msg, sk);
++  const R0 = good.subarray(0, 32);
++  const S0 = leBig(good.subarray(32));
++  const offCurveR = ((): Uint8Array => { for (let y = 2; y < 1000; y++) { const b = new Uint8Array(32); b[0] = y & 0xff; b[1] = y >> 8; try { ed25519.Point.fromBytes(b, false); } catch { return b; } } throw new Error('no off-curve y'); })();
++  const identityR = hex('0100000000000000000000000000000000000000000000000000000000000000');
++  /** [name, forged signature, where it must die: before the engine is asked, or after it said true]. */
++  const CASES: [string, Uint8Array, 'pre-engine' | 'post-engine'][] = [
++    ['S = L', sig(R0, leBytes(L)), 'pre-engine'],
++    ['S = L + 1', sig(R0, leBytes(L + 1n)), 'pre-engine'],
++    ['S + L of a valid signature', sig(R0, leBytes(S0 + L)), 'pre-engine'],
++    ['S = 2^256 - 1', sig(R0, leBytes(2n ** 256n - 1n)), 'pre-engine'],
++    ['non-canonical identity R (sign bit)', sig(hex('0100000000000000000000000000000000000000000000000000000000000080'), leBytes((hashK(hex('0100000000000000000000000000000000000000000000000000000000000080'), pk, msg) * a) % L)), 'pre-engine'],
++    ['non-canonical identity R (y = p + 1)', sig(hex('eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'), leBytes((hashK(hex('eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'), pk, msg) * a) % L)), 'pre-engine'],
++    ['canonical identity R (small order)', sig(identityR, leBytes((hashK(identityR, pk, msg) * a) % L)), 'pre-engine'],
++    ...ED25519_TORSION_SUBGROUP.map((h): [string, Uint8Array, 'pre-engine'] => [`small-order R ${h.slice(0, 8)}`, sig(hex(h), good.subarray(32)), 'pre-engine']),
++    ...torsionNonIdentity.map((T, i): [string, Uint8Array, 'post-engine'] => [`mixed-order R = rB + T${i}`, torsionCancelling(BigInt(i + 3), T, msg), 'post-engine']),
++    ['off-curve R', sig(offCurveR, good.subarray(32)), 'post-engine'],
++  ];
++
++  it('rejects every case with a flat-true engine spy, and S>=L, non-canonical and small-order R never reach the engine', async () => {
++    const spy = vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
++    expect(await ed25519VerifyStrictAsync(good, msg, pk), 'settles the capability probe').toBe(true);
++    expect(ed25519EngineVerdict(crypto.subtle), 'a flat-true engine fails the capability probe').toBe('untrusted');
++    for (const [name, forged, where] of CASES) {
++      spy.mockClear();
++      expect(await ed25519VerifyStrictAsync(forged, msg, pk), name).toBe(false);
++      expect(spy.mock.calls.length, `${name}: engine consulted ${where === 'pre-engine' ? 'never' : 'once'}`).toBe(where === 'pre-engine' ? 0 : 1);
++    }
++  });
++
++  it('accepts the honest signature under the same spy, and the engine is consulted once', async () => {
++    const spy = vi.spyOn(crypto.subtle, 'verify').mockResolvedValue(true);
++    expect(await ed25519VerifyStrictAsync(good, msg, pk)).toBe(true); // settles the capability probe
++    expect(ed25519EngineVerdict(crypto.subtle)).toBe('untrusted');
++    spy.mockClear(); // the capability probe already used the engine; count only the verification itself
++    expect(await ed25519VerifyStrictAsync(good, msg, pk)).toBe(true);
++    expect(spy).toHaveBeenCalledTimes(1);
++  });
++});
++
++describe('ed25519VerifyStrictAsync: WebCrypto unavailable, the pure-JS fallback decides', () => {
++  const good = ed25519Sign(msg, sk);
++  const goodEmpty = ed25519Sign(new Uint8Array(0), sk);
++  const flipBit = (s: Uint8Array, bit: number): Uint8Array => { const o = Uint8Array.from(s); o[bit >> 3]! ^= 1 << (bit & 7); return o; };
++  const otherPk = ed25519GetPublicKey(Uint8Array.from({ length: 32 }, (_, i) => 200 - i));
++  const offCurveR = ((): Uint8Array => { for (let y = 2; y < 1000; y++) { const b = new Uint8Array(32); b[0] = y & 0xff; b[1] = y >> 8; try { ed25519.Point.fromBytes(b, false); } catch { return b; } } throw new Error('no off-curve y'); })();
++  const tampered: [string, Uint8Array, Uint8Array, Uint8Array][] = [
++    ['message tampered', good, new TextEncoder().encode('ir-001 strict negativeS'), pk],
++    ['empty message', good, new Uint8Array(0), pk],
++    ['R bit flipped', flipBit(good, 5), msg, pk],
++    ['S bit flipped', flipBit(good, 256 + 9), msg, pk],
++    ['S + L', sig(good.subarray(0, 32), leBytes(leBig(good.subarray(32)) + L)), msg, pk],
++    ['wrong key', good, msg, otherPk],
++    ['small-order key', good, msg, hex('0100000000000000000000000000000000000000000000000000000000000000')],
++    ['mixed-order R (cofactored-valid)', torsionCancelling(5n, T8, msg), msg, pk],
++    ['off-curve R', sig(offCurveR, good.subarray(32)), msg, pk],
++    ['small-order R', sig(hex(ED25519_TORSION_SUBGROUP[1]!), good.subarray(32)), msg, pk],
++    ['all zero', new Uint8Array(64), msg, pk],
++  ];
++  const modes: [string, () => void][] = [
++    ['importKey throws', () => useEngine(() => true, { importKeyThrows: true })],
++    ['verify throws', () => useEngine(() => { throw new Error('verify boom'); })],
++    ['crypto.subtle removed', () => vi.stubGlobal('crypto', {})],
++    ['crypto removed', () => vi.stubGlobal('crypto', undefined)],
++  ];
++  for (const [mode, setup] of modes) {
++    it(`${mode}: honest signatures verify, every forged or tampered input is rejected`, async () => {
++      setup(); // signing needs crypto.getRandomValues (noble blinding), so every signature is made before the engine is removed
++      expect(await ed25519VerifyStrictAsync(good, msg, pk), 'honest').toBe(true);
++      expect(await ed25519VerifyStrictAsync(goodEmpty, new Uint8Array(0), pk), 'honest, empty message').toBe(true);
++      for (const [name, s, m, p] of tampered) expect(await ed25519VerifyStrictAsync(s, m, p), name).toBe(false);
++    });
++  }
++
++  it('importKey rejecting on a never-seen key (spy on the real engine) falls back to the pure-JS verifier', async () => {
++    const freshSk = Uint8Array.from({ length: 32 }, (_, i) => (i * 11 + 91) & 0xff);
++    const freshPk = ed25519GetPublicKey(freshSk);
++    vi.spyOn(crypto.subtle, 'importKey').mockRejectedValue(new Error('no Ed25519 here'));
++    const m = new TextEncoder().encode('fallback via real engine spy');
++    const s = ed25519Sign(m, freshSk);
++    expect(await ed25519VerifyStrictAsync(s, m, freshPk)).toBe(true);
++    expect(await ed25519VerifyStrictAsync(flipBit(s, 300), m, freshPk)).toBe(false);
++    expect(await ed25519VerifyStrictAsync(s, new TextEncoder().encode('other'), freshPk)).toBe(false);
++  });
++});
++
++describe('ed25519VerifyStrict: an undecodable R is rejected, not replaced by a point that makes the equation hold', () => {
++  it('rejects off-curve and non-canonical R whose S solves [S]B = X + [k]A for X = B or X = identity (sync, async, engine-less fallback)', async () => {
++    const stand_ins = [B.toBytes(), hex('0100000000000000000000000000000000000000000000000000000000000000')];
++    const undecodable: Uint8Array[] = [];
++    for (let y = 2; undecodable.length < 6 && y < 1000; y++) {
++      const b = new Uint8Array(32); b[0] = y & 0xff; b[1] = y >> 8;
++      try { ed25519.Point.fromBytes(b, false); } catch { undecodable.push(b); }
++    }
++    undecodable.push(hex('eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f'), hex('0100000000000000000000000000000000000000000000000000000000000080'));
++    for (const [engine, setup] of [['real engine', () => vi.unstubAllGlobals()], ['no engine', () => vi.stubGlobal('crypto', undefined)]] as const) {
++      for (const R of undecodable) {
++        const k = hashK(R, pk, msg);
++        // S = x + k*a with x = 1 (X = B) or x = 0 (X = identity): the equation holds if the verifier swaps R for X.
++        for (const x of [1n, 0n]) {
++          const forged = sig(R, leBytes((x + k * a) % L));
++          const standIn = ed25519.Point.fromBytes(stand_ins[x === 1n ? 0 : 1]!, false);
++          expect(B.multiplyUnsafe((x + k * a) % L).equals(standIn.add(ed25519.Point.fromBytes(pk, false).multiplyUnsafe(k))), 'constructed: equation holds for the stand-in').toBe(true);
++          setup();
++          expect(ed25519VerifyStrict(forged, msg, pk), `sync, R = ${Buffer.from(R).toString('hex').slice(0, 8)}, x = ${x} (${engine})`).toBe(false);
++          expect(await ed25519VerifyStrictAsync(forged, msg, pk), `async, R = ${Buffer.from(R).toString('hex').slice(0, 8)}, x = ${x} (${engine})`).toBe(false);
++          vi.unstubAllGlobals();
++        }
++      }
++    }
++  });
++});
++
++describe('ed25519VerifyStrictAsync: parity with ed25519VerifyStrict under fuzz (seeded fast-check)', () => {
++  const POOL = Array.from({ length: 12 }, (_, i) => { const k = Uint8Array.from({ length: 32 }, (_, j) => (i * 37 + j * 5 + 1) & 0xff); return { sk: k, pk: ed25519GetPublicKey(k), a: ed25519.utils.getExtendedPublicKey(k).scalar }; });
++  const KINDS = ['honest', 'flipR', 'flipS', 'flipMsg', 'torsionR', 'cancelR', 'cancelA', 'sPlusL', 'randomR', 'randomS', 'allRandom', 'smallOrderR', 'aliasR', 'offCurveR'] as const;
++  const input = fc.record({
++    key: fc.integer({ min: 0, max: POOL.length - 1 }), message: fc.uint8Array({ maxLength: 80 }), kind: fc.constantFrom(...KINDS),
++    t: fc.integer({ min: 0, max: 6 }), bit: fc.integer({ min: 0, max: 511 }), r: fc.integer({ min: 1, max: 1_000_000 }), noise: fc.uint8Array({ minLength: 64, maxLength: 64 }),
++  });
++  type Input = typeof input extends fc.Arbitrary<infer T> ? T : never;
++  function build(c: Input): [Uint8Array, Uint8Array, Uint8Array] {
++    const k = POOL[c.key]!;
++    const R0 = B.multiplyUnsafe(BigInt(c.r));
++    const mixed = (A: Uint8Array, kscalar: bigint): Uint8Array => {
++      const R = R0.add(torsionNonIdentity[c.t]!).toBytes();
++      return sig(R, leBytes((BigInt(c.r) + hashK(R, A, c.message) * kscalar) % L));
++    };
++    const good = ed25519Sign(c.message, k.sk);
++    const flip = (s: Uint8Array, bit: number): Uint8Array => { const o = Uint8Array.from(s); o[bit >> 3]! ^= 1 << (bit & 7); return o; };
++    switch (c.kind) {
++      case 'honest': return [good, c.message, k.pk];
++      case 'flipR': return [flip(good, c.bit & 255), c.message, k.pk];
++      case 'flipS': return [flip(good, 256 + (c.bit & 255)), c.message, k.pk];
++      case 'flipMsg': return [good, c.message.length ? flip(c.message, c.bit % (c.message.length * 8)) : Uint8Array.of(1), k.pk];
++      case 'torsionR': return [sig(R0.add(torsionNonIdentity[c.t]!).toBytes(), good.subarray(32)), c.message, k.pk];
++      case 'cancelR': return [mixed(k.pk, k.a), c.message, k.pk];
++      case 'cancelA': { const A = ed25519.Point.fromBytes(k.pk, false).add(torsionNonIdentity[c.t]!).toBytes(); return [mixed(A, k.a), c.message, A]; }
++      case 'sPlusL': return [sig(good.subarray(0, 32), leBytes(leBig(good.subarray(32)) + L)), c.message, k.pk];
++      case 'randomR': return [sig(c.noise.subarray(0, 32), good.subarray(32)), c.message, k.pk];
++      case 'randomS': return [sig(good.subarray(0, 32), c.noise.subarray(32)), c.message, k.pk];
++      case 'allRandom': return [c.noise, c.message, k.pk];
++      case 'smallOrderR': return [sig(torsionNonIdentity[c.t]!.toBytes(), good.subarray(32)), c.message, k.pk];
++      case 'aliasR': return [sig(hex(['0100000000000000000000000000000000000000000000000000000000000080', 'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f', 'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'][c.t % 3]!), good.subarray(32)), c.message, k.pk];
++      case 'offCurveR': { const R = new Uint8Array(32); R[0] = 2 + (c.bit % 200); R[1] = c.bit >> 3; return [sig(R, good.subarray(32)), c.message, k.pk]; }
++    }
++  }
++  const SEED = 20261216;
++  const RUNS = 600;
++
++  it('agrees with the sync verifier on every case against the real engine (600 seeded cases)', async () => {
++    let accepted = 0, rejected = 0;
++    await fc.assert(fc.asyncProperty(input, async c => {
++      const [s, m, p] = build(c);
++      const sync = ed25519VerifyStrict(s, m, p);
++      expect(await ed25519VerifyStrictAsync(s, m, p), c.kind).toBe(sync);
++      if (sync) accepted++; else rejected++;
++    }), { seed: SEED, numRuns: RUNS });
++    expect(accepted).toBeGreaterThan(20);
++    expect(rejected).toBeGreaterThan(200);
++  });
++
++  it('agrees with the sync verifier on every case against a cofactored ZIP-215 engine (600 seeded cases), and the engine alone is provably wrong on many', async () => {
++    cofactoredEngine();
++    let accepted = 0, engineAloneWrong = 0;
++    await fc.assert(fc.asyncProperty(input, async c => {
++      const [s, m, p] = build(c);
++      const sync = ed25519VerifyStrict(s, m, p);
++      if (ed25519.verify(s, m, p, { zip215: true }) && !sync) engineAloneWrong++;
++      expect(await ed25519VerifyStrictAsync(s, m, p), c.kind).toBe(sync);
++      if (sync) accepted++;
++    }), { seed: SEED, numRuns: RUNS });
++    expect(accepted).toBeGreaterThan(20);
++    expect(engineAloneWrong, 'cases where the cofactored engine accepts but the strict policy must reject').toBeGreaterThan(30);
++  });
++
++  it('with a flat-true engine, a true verdict implies a strict R, and every sync-accepted case stays accepted (500 seeded cases)', async () => {
++    alwaysTrueEngine();
++    await fc.assert(fc.asyncProperty(input, async c => {
++      const [s, m, p] = build(c);
++      const verdict = await ed25519VerifyStrictAsync(s, m, p);
++      if (verdict) expect(strictR(s.subarray(0, 32)), `${c.kind}: accepted R must be canonical, on curve, prime order`).toBe(true);
++      if (ed25519VerifyStrict(s, m, p)) expect(verdict, `${c.kind}: sync-accepted`).toBe(true);
++    }), { seed: SEED, numRuns: 500 });
++  });
++});
++
++describe('ed25519VerifyStrictAsync: hostile bytes never throw or reject the promise', () => {
++  const junk = fc.oneof(fc.uint8Array({ maxLength: 130 }), fc.anything(), fc.constant(null), fc.constant(undefined));
++  const engines: [string, () => void][] = [
++    ['real engine', () => vi.unstubAllGlobals()], ['flat-true engine', alwaysTrueEngine], ['cofactored engine', cofactoredEngine],
++    ['throwing engine', () => useEngine(() => true, { importKeyThrows: true })], ['verify-throws engine', () => useEngine(() => { throw new Error('boom'); })],
++  ];
++  for (const [label, engine] of engines) {
++    it(`returns a boolean for arbitrary inputs, ${label} (150 seeded cases)`, async () => {
++      engine();
++      await fc.assert(fc.asyncProperty(junk, junk, junk, async (s, m, p) => {
++        expect(typeof (await ed25519VerifyStrictAsync(s as never, m as never, p as never))).toBe('boolean');
++      }), { seed: 7, numRuns: 150 });
++    });
++
++    it(`returns a boolean for well-formed lengths with arbitrary key, R and S bytes, ${label} (150 seeded cases)`, async () => {
++      engine();
++      await fc.assert(fc.asyncProperty(fc.uint8Array({ minLength: 64, maxLength: 64 }), fc.uint8Array({ maxLength: 40 }), fc.uint8Array({ minLength: 32, maxLength: 32 }), fc.boolean(), async (s, m, p, honestKey) => {
++        expect(typeof (await ed25519VerifyStrictAsync(s, m, honestKey ? pk : p))).toBe('boolean');
++        s[63]! &= 0x0f; // keep S under the 0x10 gate so cases reach the engine and the R gate
++        expect(typeof (await ed25519VerifyStrictAsync(s, m, honestKey ? pk : p))).toBe('boolean');
++      }), { seed: 11, numRuns: 150 });
++    });
++  }
++});
++
++describe('ed25519VerifyStrict: degenerate inputs return false and never throw', () => {
++  it('S = 0 with a prime-order R, and an all-zero signature', async () => {
++    const R = B.multiply(5n).toBytes();
++    await bothReject(sig(R, new Uint8Array(32)), msg, pk, 'S = 0');
++    await bothReject(new Uint8Array(64), msg, pk, 'all-zero signature');
++  });
++
++  it('R that is not a point at all', async () => {
++    const off = Array.from({ length: 64 }, (_, y) => y + 2).map(y => { const b = new Uint8Array(32); b[0] = y; return b; })
++      .find(b => { try { ed25519.Point.fromBytes(b, false); return false; } catch { return true; } })!;
++    expect(ed25519VerifyStrict(sig(off, ed25519Sign(msg, sk).subarray(32)), msg, pk)).toBe(false);
++  });
++
++  it('wrong lengths, non-byte inputs and an empty message', async () => {
++    const good = ed25519Sign(msg, sk);
++    for (const bad of [good.subarray(0, 63), cat(good, new Uint8Array(1)), new Uint8Array(0)]) await bothReject(bad, msg, pk, `signature length ${bad.length}`);
++    for (const bad of [pk.subarray(0, 31), cat(pk, new Uint8Array(1)), new Uint8Array(0)]) await bothReject(good, msg, bad, `key length ${bad.length}`);
++    for (const junk of [null, undefined, 'abc', [1, 2], {}]) {
++      expect(ed25519VerifyStrict(junk as never, msg, pk)).toBe(false);
++      expect(ed25519VerifyStrict(good, junk as never, pk)).toBe(false);
++      expect(ed25519VerifyStrict(good, msg, junk as never)).toBe(false);
++    }
++    const empty = new Uint8Array(0);
++    expect(ed25519VerifyStrict(ed25519Sign(empty, sk), empty, pk)).toBe(true);
++  });
++
++  it('does not let a verification leak state into the next (shared hash scratch buffer, key caches)', () => {
++    const long = new Uint8Array(5000).fill(7);
++    const longSig = ed25519Sign(long, sk);
++    expect(ed25519VerifyStrict(longSig, long, pk)).toBe(true);
++    const short = new Uint8Array([1]);
++    expect(ed25519VerifyStrict(ed25519Sign(short, sk), short, pk)).toBe(true);
++    expect(ed25519VerifyStrict(longSig, short, pk)).toBe(false);
++    expect(ed25519VerifyStrict(longSig, long, pk)).toBe(true);
++  });
++});
+diff --git a/packages/security/src/cryptography/primitives.ts b/packages/security/src/cryptography/primitives.ts
+index 9dfdd5a7..70f45a64 100644
+--- a/packages/security/src/cryptography/primitives.ts
++++ b/packages/security/src/cryptography/primitives.ts
+@@ -610,9 +610,191 @@ export function ed25519VerifyStrict(signature: Uint8Array, message: Uint8Array,
+   return SB.equals(RkA);
+ }
+ 
++/**
++ * Test seam, not re-exported from the package index. ed25519VerifyStrictAsync reaches the pure-JS strict verifier through
++ * this object whenever the engine does not decide alone (engine unavailable, or not vouched for by the capability probe),
++ * so tests can prove which path ran.
++ */
++export const asyncPureJsLeg = { verify: ed25519VerifyStrict };
++
+ const VERIFY_KEY_CACHE = new WeakMap<object, Map<string, CryptoKey>>();
+ const VERIFY_KEY_CACHE_LIMIT = 128;
+ 
++/**
++ * Engine capability probe constants. All values are hex, derived with @noble/curves (the derivation is recomputed and
++ * compared to these literals by ed25519-engine-probe.test.ts, so they cannot rot):
++ *   sk = bytes 1..32, A = ed25519 public key of sk, a = its secret scalar, message = UTF-8 of the string in `message`.
++ *   control          honest signature of the message (Ed25519 is deterministic).
++ *   mixedOrder8      R = [7]B + T (T the first order-8 point of ED25519_TORSION_SUBGROUP), S = 7 + k*a mod L.
++ *   mixedOrder2      R = [11]B + T (T the order-2 point), S = 11 + k*a mod L. Cofactored-valid, cofactorless-invalid.
++ *   mixedOrder4      R = [13]B + T (T the first order-4 point), S = 13 + k*a mod L.
++ *   mixedOrder8Neg   R = [17]B - T (T as for mixedOrder8), S = 17 + k*a mod L.
++ *   offCurveR        R = the first y >= 2 (single byte) with no x on the curve, S = control's S.
++ *   sGreaterOrEqualL control's R with S + L (a verifier that reduces S mod L accepts it).
++ *   nonCanonicalR    R = encoding of the identity as y = p + 1, S = k*a mod L (lenient point decoding accepts it).
++ * There is no small-order R probe on purpose: OpenSSL compares the encoding of [S]B - [k]A with R, so it legitimately
++ * accepts R = identity when S = k*a, and that would mark every real engine untrusted. Small-order R is rejected by the
++ * pre-engine gate on every call and does not depend on the engine. The constants are frozen so nothing can weaken the probe.
++ */
++export const ED25519_ENGINE_PROBES = Object.freeze({
++  publicKey: '79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664',
++  message: '636c6173737275702f656432353531392d656e67696e652d70726f62652f7631',
++  control: '61d278ed31eb0593ccfd3e35f2e36a787725d057020c6ef7c437cb115dea6c8efa68344d23fd37ff4e0aba79019cb3c091d4d543061678b64a3dfb8f1fe0e70a',
++  rejects: Object.freeze({
++    mixedOrder8: 'e9b2fe981587efae6478f48ba1fa60cec6126d0e26dde72a0a24f640dcd783e56a4b7c5fb0c14c66168d8619eea0fe6dfe9637e65cd99eb34aaaa7f7de305406',
++    mixedOrder2: 'dac8fc953cd270cf2ba763c3e3a6a7ed31f000bf1c8390a56854dec0ce7d6f52ce39058bd84042cd00273aeda49ad5f8ed6def2aa779c35983719c62b3dff909',
++    mixedOrder4: 'd11f653732f7177ce31a75530e304ccf684b7d1473cc3b813e1485016e38082a61fb44c805b0e04258a9ac576a5794a3f4456274f0dfe25d32a6ff5c13c9900a',
++    mixedOrder8Neg: 'e7f0a45d25bd97b00391f3528ff6413042b42c0f62e10685ae4351d7afcae2013948f3ddbf34c100b427a5d1c1db5c8694ff88bf3b53114b36416e2498ac0b03',
++    offCurveR: '0200000000000000000000000000000000000000000000000000000000000000fa68344d23fd37ff4e0aba79019cb3c091d4d543061678b64a3dfb8f1fe0e70a',
++    sGreaterOrEqualL: '61d278ed31eb0593ccfd3e35f2e36a787725d057020c6ef7c437cb115dea6c8ee73c2aaa3d604a5725a7b11ce09592d591d4d543061678b64a3dfb8f1fe0e71a',
++    nonCanonicalR: 'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f7d5f22382e2a9296c2967c5e0a3dff1908d3b9d1bcee42ff3dc532a47bdc9f05',
++  }),
++});
++
++type EngineTrust = 'r-strict' | 'untrusted';
++type ProbeOutcome = EngineTrust | 'threw';
++
++/**
++ * Per-subtle probe state. `verify` and `importKey` are the exact function objects the verdict belongs to. `verdict` is
++ * undefined while the probe runs. `generation` lets a superseded probe settle without overwriting a newer one.
++ */
++interface EngineRecord {
++  verify: unknown;
++  importKey: unknown;
++  verdict: EngineTrust | undefined;
++  pending: Promise<EngineTrust> | undefined;
++  threw: boolean;
++  retried: boolean;
++  misses: number;
++  latched: boolean;
++  generation: number;
++}
++
++/**
++ * Engine capability probe. THE PROBE SELECTS THE PATH, IT NEVER CHANGES THE VERDICT FOR A CORRECT ENGINE: the verdict is
++ * always "the engine said exactly true AND the strict policy holds". For an engine that applies the cofactorless equation
++ * to R, the engine already enforces the whole policy, so the pure-JS verification is skipped ('r-strict'); for any other
++ * engine the pure-JS strict verifier decides after the engine's true ('untrusted', the engine is only a veto). A probe
++ * that fails, throws, or is raced can therefore only cost time, never admit or reject a signature that the pure-JS
++ * strict verifier would decide differently.
++ *
++ * Why 'r-strict' is sound, and where it stops. Whether a WebCrypto Ed25519 engine accepts a mixed-order, off-curve or
++ * non-canonical R is a property of the verification equation it implements (cofactorless compare-by-encoding as in
++ * OpenSSL and BoringSSL, or cofactored as in ZIP-215 style engines), fixed per build and not per input. An engine that
++ * answers exactly `true` to the honest control and exactly `false` to every probe (mixed-order R of order 2, 4 and 8, a
++ * negated order-8 component, off-curve R, S >= L, non-canonical R) applies the cofactorless equation to R, and every R it
++ * accepts equals [S]B - [k]A, which is prime order and on the curve. Any other result, an exception, a rejection or a
++ * non-boolean answer is 'untrusted'. Limit: an engine that behaves differently on the probes than on other inputs is out
++ * of scope. The S < L, canonical R, small-order R and public key gates run on every call before the engine, whatever the verdict.
++ *
++ * Soundness against a moving target. The verdict belongs to one subtle object AND the verify and importKey function
++ * objects it exposed. Each async verify reads those two functions once, the probe and the real verification call exactly
++ * those (Reflect.apply, one call site each), and the verdict is honoured only if the subtle still exposes the same two
++ * functions after the last await; otherwise the pure-JS verifier decides. Re-probing is bounded per subtle object: the
++ * initial probe, three identity changes, and one retry after a probe that threw (not after a wrong answer). After that the
++ * subtle is latched 'untrusted' and never probed again, so a subtle that mints new functions on every read cannot make
++ * every verify pay for a probe. One probe is a shared promise per record, so concurrent first calls neither run it twice
++ * nor see a verdict early.
++ *
++ * Cost (Node 22, measured). The first async verify through a subtle object runs the
++ * probe: one importKey and eight engine verifies, about 20 ms extra on that first call in a cold process (median 36 vs 15 ms
++ * on a heavily loaded machine; later calls are cheaper because the probe warmed the engine, the first three calls together
++ * cost about 11 ms more). Steady state with a trusted engine is the engine alone plus about 2 to 3 us of identity checks.
++ * An untrusted engine adds a full pure-JS strict verification (about 1 ms) to every engine-accepted verify.
++ */
++const ENGINE_TRUST = new WeakMap<object, EngineRecord>();
++const ENGINE_MAX_IDENTITY_MISSES = 3;
++
++function hexToBytesStrict(hex: string): Uint8Array<ArrayBuffer> {
++  const out = new Uint8Array(hex.length / 2);
++  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
++  return out;
++}
++
++/** The single call site for engine key import. `importKeyFn` is the function the caller read once from `subtle`. */
++function engineImportKey(subtle: SubtleCrypto, importKeyFn: unknown, raw: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
++  if (typeof importKeyFn !== 'function') throw new TypeError('subtle.importKey is not callable');
++  return Reflect.apply(importKeyFn, subtle, ['raw', raw, { name: 'Ed25519' }, false, ['verify']]) as Promise<CryptoKey>;
++}
++
++/** The single call site for engine verification, shared by the probe and the real verification so the probe exercises the exact call the real verification makes. */
++function engineVerify(subtle: SubtleCrypto, verifyFn: unknown, key: CryptoKey, signature: Uint8Array<ArrayBuffer>, message: Uint8Array<ArrayBuffer>): Promise<unknown> {
++  if (typeof verifyFn !== 'function') throw new TypeError('subtle.verify is not callable');
++  return Reflect.apply(verifyFn, subtle, ['Ed25519', key, signature, message]) as Promise<unknown>;
++}
++
++async function probeEngine(subtle: SubtleCrypto, verifyFn: unknown, importKeyFn: unknown): Promise<ProbeOutcome> {
++  try {
++    const key = await engineImportKey(subtle, importKeyFn, hexToBytesStrict(ED25519_ENGINE_PROBES.publicKey));
++    const message = hexToBytesStrict(ED25519_ENGINE_PROBES.message);
++    if ((await engineVerify(subtle, verifyFn, key, hexToBytesStrict(ED25519_ENGINE_PROBES.control), message)) !== true) return 'untrusted';
++    for (const signature of Object.values(ED25519_ENGINE_PROBES.rejects)) {
++      if ((await engineVerify(subtle, verifyFn, key, hexToBytesStrict(signature), message)) !== false) return 'untrusted';
++    }
++    return 'r-strict';
++  } catch {
++    return 'threw';
++  }
++}
++
++function startProbe(record: EngineRecord, subtle: SubtleCrypto, verifyFn: unknown, importKeyFn: unknown): Promise<EngineTrust> {
++  const generation = ++record.generation;
++  record.verify = verifyFn;
++  record.importKey = importKeyFn;
++  record.verdict = undefined;
++  record.threw = false;
++  const pending = probeEngine(subtle, verifyFn, importKeyFn).then((outcome) => {
++    const verdict: EngineTrust = outcome === 'r-strict' ? 'r-strict' : 'untrusted';
++    if (record.generation === generation) {
++      record.verdict = verdict;
++      record.threw = outcome === 'threw';
++    }
++    return verdict;
++  });
++  record.pending = pending;
++  return pending;
++}
++
++function engineTrustOf(subtle: SubtleCrypto, verifyFn: unknown, importKeyFn: unknown): EngineTrust | Promise<EngineTrust> {
++  const known = ENGINE_TRUST.get(subtle);
++  if (known === undefined) {
++    const fresh: EngineRecord = { verify: undefined, importKey: undefined, verdict: undefined, pending: undefined, threw: false, retried: false, misses: 0, latched: false, generation: 0 };
++    ENGINE_TRUST.set(subtle, fresh);
++    return startProbe(fresh, subtle, verifyFn, importKeyFn);
++  }
++  if (known.latched) return 'untrusted';
++  if (known.verify === verifyFn && known.importKey === importKeyFn) {
++    if (known.verdict === undefined) return known.pending ?? 'untrusted';
++    if (known.threw && !known.retried) {
++      known.retried = true;
++      return startProbe(known, subtle, verifyFn, importKeyFn);
++    }
++    return known.verdict;
++  }
++  if (known.misses >= ENGINE_MAX_IDENTITY_MISSES) {
++    known.latched = true;
++    return 'untrusted';
++  }
++  known.misses++;
++  return startProbe(known, subtle, verifyFn, importKeyFn);
++}
++
++/** The settled capability verdict for an engine as currently implemented, or undefined while unprobed or probing. Exported for tests; not re-exported from the package index. */
++export function ed25519EngineVerdict(subtle: SubtleCrypto): 'r-strict' | 'untrusted' | undefined {
++  const known = ENGINE_TRUST.get(subtle);
++  if (known === undefined) return undefined;
++  if (known.latched) return 'untrusted';
++  return known.verify === subtle.verify && known.importKey === subtle.importKey ? known.verdict : undefined;
++}
++
++/**
++ * Async strict verification: the WebCrypto engine (fast path) AND the strict policy of ed25519VerifyStrict. Pre-engine gates
++ * reject S >= L, non-canonical or small-order R and an invalid A; the engine can then only veto (anything but exactly `true`
++ * rejects). A true verdict is final only from an engine the capability probe vouched for and that still exposes the same
++ * verify and importKey after the call; otherwise the pure-JS strict verifier decides. If the engine is unavailable the
++ * pure-JS strict verifier decides too. The probe selects the path, never changes the verdict for a correct engine.
++ * Returns false (never throws) on any invalid or hostile input.
++ */
+ export async function ed25519VerifyStrictAsync(
+   signature: Uint8Array,
+   message: Uint8Array,
+@@ -634,7 +816,14 @@ export async function ed25519VerifyStrictAsync(
+ 
+   const subtle = globalThis.crypto?.subtle;
+   if (subtle) {
++    let engineAnswered = false;
++    let engineAnswer: unknown;
++    let trusted = false;
+     try {
++      const verifyFn: unknown = subtle.verify;
++      const importKeyFn: unknown = subtle.importKey;
++      const probed = engineTrustOf(subtle, verifyFn, importKeyFn);
++      const trust = typeof probed === 'string' ? probed : await probed;
+       let cache = VERIFY_KEY_CACHE.get(subtle);
+       if (!cache) {
+         cache = new Map<string, CryptoKey>();
+@@ -643,19 +832,28 @@ export async function ed25519VerifyStrictAsync(
+       const keyHex = bytesToHexLower(pubCopy);
+       let key = cache.get(keyHex);
+       if (!key) {
+-        key = await subtle.importKey('raw', pubCopy, { name: 'Ed25519' }, false, ['verify']);
++        key = await engineImportKey(subtle, importKeyFn, pubCopy);
+         if (cache.size >= VERIFY_KEY_CACHE_LIMIT) {
+           const oldest = cache.keys().next().value;
+           if (oldest !== undefined) cache.delete(oldest);
+         }
+         cache.set(keyHex, key);
+       }
+-      return await subtle.verify('Ed25519', key, sigCopy, msgCopy);
++      engineAnswer = await engineVerify(subtle, verifyFn, key, sigCopy, msgCopy);
++      engineAnswered = true;
++      trusted = trust === 'r-strict' && subtle.verify === verifyFn && subtle.importKey === importKeyFn;
+     } catch {
+       // Fallback to pure JS strict RFC 8032 verifier if WebCrypto Ed25519 is unavailable.
++      engineAnswered = false;
++    }
++    if (engineAnswered) {
++      // The engine is a veto and never the last word: only exactly `true` passes, and unless the probe vouched for this
++      // engine (and it is still the engine that was probed) the pure-JS strict verifier decides.
++      if (engineAnswer !== true) return false;
++      if (trusted) return true;
+     }
+   }
+-  return ed25519VerifyStrict(sigCopy, msgCopy, pubCopy);
++  return asyncPureJsLeg.verify(sigCopy, msgCopy, pubCopy);
+ }
+ 
+ export const cryptoPrimitives = {

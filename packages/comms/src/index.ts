@@ -1,2 +1,4 @@
 export * as consent from './negotiation/consent/index.ts';
+export * as safe from './meetups/safe/index.ts';
 export { consentDefinitions, consentRepo, consentRecordSchema } from './negotiation/consent/index.ts';
+

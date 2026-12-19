@@ -77,6 +77,11 @@ export function hasHouseNumberOrAddress(note: string): boolean {
   return false;
 }
 
+/** Rejects street-address patterns (digits plus street suffix) in spot names while permitting numbered civic buildings. */
+export function hasStreetAddress(name: string): boolean {
+  return /\d/.test(name) && STREET_SUFFIX_RE.test(name);
+}
+
 export function isValidTimeZone(tz: string): boolean {
   try {
     Intl.DateTimeFormat(undefined, { timeZone: tz });
@@ -234,6 +239,9 @@ export async function signSafeSpot(
   if (valid.accessNote && hasHouseNumberOrAddress(valid.accessNote)) {
     throw new Error('VALIDATION_FAILED');
   }
+  if (hasStreetAddress(valid.name)) {
+    throw new Error('VALIDATION_FAILED');
+  }
   if (curatorSigner.principal !== valid.curatorDid) {
     throw new Error('FORBIDDEN');
   }
@@ -250,6 +258,9 @@ export async function verifySafeSpot(
   const cellCheck = assertSpotPublicCell(doc.payload.l2Cell);
   if (!cellCheck.ok) return cellCheck;
   if (doc.payload.accessNote && hasHouseNumberOrAddress(doc.payload.accessNote)) {
+    return err(appError('VALIDATION_FAILED'));
+  }
+  if (hasStreetAddress(doc.payload.name)) {
     return err(appError('VALIDATION_FAILED'));
   }
   if (doc.author !== doc.payload.curatorDid || !verifyStatementSignature(doc)) {
@@ -275,11 +286,22 @@ export async function signSafeSpotRetirement(
 
 export async function verifySafeSpotRetirement(
   input: unknown,
-  authorized: { readonly curatorDid: string; readonly relayDid: string },
+  authorized: {
+    readonly curatorDid: string;
+    readonly relayDid: string;
+    readonly expectedSpotId?: string;
+    readonly expectedHostRelayId?: string;
+  },
 ): Promise<Result<SafeSpotRetirementStatement, AppError>> {
   const parsed = safeSpotRetirementStatementSchema.safeParse(input);
   if (!parsed.success) return err(appError('VALIDATION_FAILED'));
   const doc = parsed.data;
+  if (
+    (authorized.expectedSpotId !== undefined && doc.payload.spotId !== authorized.expectedSpotId) ||
+    (authorized.expectedHostRelayId !== undefined && doc.payload.hostRelayId !== authorized.expectedHostRelayId)
+  ) {
+    return err(appError('VALIDATION_FAILED'));
+  }
   if (doc.author !== authorized.curatorDid && doc.author !== authorized.relayDid) {
     return err(appError('FORBIDDEN'));
   }

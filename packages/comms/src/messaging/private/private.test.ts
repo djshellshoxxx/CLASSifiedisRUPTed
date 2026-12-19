@@ -413,4 +413,130 @@ describe('F08.S01.M01 private messaging contracts', () => {
     ]);
     expect(sorted.map(m => `${m.senderDeviceId}:${m.seq}`)).toEqual(['d9:9', 'd1:1', 'd1:2', 'd2:1']);
   });
+
+  it('verifies device-signed receipts via keyFor bound to expectedRecipientDid', async () => {
+    const alice = makeSigner(1);
+    const bob = makeSigner(2);
+    const bobDeviceSeed = new Uint8Array(32).fill(22);
+    const bobDevicePub = ed25519GetPublicKey(bobDeviceSeed);
+    const bobDevice: StatementSigner = {
+      principal: didFromPublicKey(bobDevicePub),
+      sign: async bytes => ed25519Sign(bytes, bobDeviceSeed),
+      lock() {},
+    };
+    const env = await signMessageEnvelope(alice, await sampleUnsigned(alice));
+
+    const deviceReceipt = await signMessageReceipt(bobDevice, {
+      messageId: env.id,
+      messageCid: env.cid,
+      recipientDid: bob.principal,
+      recipientDeviceId: bobDevice.principal,
+      kind: 'read',
+      signedAt: '2026-12-19T05:02:00.000Z',
+    });
+
+    // Without keyFor, non-DID-matching device receipt is rejected
+    expect(
+      (await verifyMessageReceipt(deviceReceipt, {
+        expectedMessageCid: env.cid,
+        expectedRecipientDid: bob.principal,
+      })).ok,
+    ).toBe(false);
+
+    // With keyFor returning the verified device public key bound to expectedRecipientDid, succeeds
+    expect(
+      (await verifyMessageReceipt(deviceReceipt, {
+        expectedMessageCid: env.cid,
+        expectedRecipientDid: bob.principal,
+        keyFor: async r => (r.payload.recipientDid === bob.principal && r.payload.recipientDeviceId === bobDevice.principal ? bobDevicePub : undefined),
+      })).ok,
+    ).toBe(true);
+
+    // Wrong expectedRecipientDid still rejected even with keyFor
+    expect(
+      await verifyMessageReceipt(deviceReceipt, {
+        expectedMessageCid: env.cid,
+        expectedRecipientDid: alice.principal,
+        keyFor: async () => bobDevicePub,
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'COMMS_MESSAGE_RECEIPT_MISMATCH' } });
+  });
+
+  it('supports valid device chain backfill and rejects malformed NaN timestamps or sizes', () => {
+    // Backfill seq 2 between seq 1 and seq 3
+    expect(
+      checkDeviceChain(
+        [
+          { threadId: 't1', senderDeviceId: 'd1', seq: 1, cid: 'cid-1', prev: null },
+          { threadId: 't1', senderDeviceId: 'd1', seq: 3, cid: 'cid-3', prev: 'cid-2' },
+        ],
+        { threadId: 't1', senderDeviceId: 'd1', seq: 2, prev: 'cid-1', cid: 'cid-2' },
+      ),
+    ).toBe('ok');
+
+    // Backfill with wrong predecessor prev -> fork
+    expect(
+      checkDeviceChain(
+        [
+          { threadId: 't1', senderDeviceId: 'd1', seq: 1, cid: 'cid-1', prev: null },
+          { threadId: 't1', senderDeviceId: 'd1', seq: 3, cid: 'cid-3', prev: 'cid-2' },
+        ],
+        { threadId: 't1', senderDeviceId: 'd1', seq: 2, prev: 'cid-bad', cid: 'cid-2' },
+      ),
+    ).toBe('fork');
+
+    // Backfill whose cid breaks successor's prev -> fork
+    expect(
+      checkDeviceChain(
+        [
+          { threadId: 't1', senderDeviceId: 'd1', seq: 1, cid: 'cid-1', prev: null },
+          { threadId: 't1', senderDeviceId: 'd1', seq: 3, cid: 'cid-3', prev: 'cid-expected' },
+        ],
+        { threadId: 't1', senderDeviceId: 'd1', seq: 2, prev: 'cid-1', cid: 'cid-other' },
+      ),
+    ).toBe('fork');
+
+    // NaN guards in validateMailboxPutGuard
+    const now = Date.parse('2026-12-19T05:00:00.000Z');
+    const baseState = {
+      storedCount: 0,
+      storedBytes: 0,
+      maxMailboxBytes: 1_048_576,
+      unknownStoredCount: 0,
+      unknownStoredBytes: 0,
+      unknownPutsToday: 0,
+      seenDigests: new Set<string>(),
+      seenNonces: new Map<string, number>(),
+    };
+    expect(
+      validateMailboxPutGuard(baseState, {
+        keyid: 'k1',
+        nonce: 'n1',
+        requestCreatedAtMs: Number.NaN,
+        nowMs: now,
+        digest: 'sha256-a',
+        size: 512,
+        senderClass: 'contact',
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateMailboxPutGuard(baseState, {
+        keyid: 'k1',
+        nonce: 'n1',
+        requestCreatedAtMs: now,
+        nowMs: now,
+        digest: 'sha256-a',
+        size: -1,
+        senderClass: 'contact',
+      }).ok,
+    ).toBe(false);
+
+    // NaN createdAtClaim in sortMessagesForDisplay does not corrupt order (sorted after valid timestamps)
+    const sorted = sortMessagesForDisplay([
+      { createdAtClaim: 'invalid-date', senderDeviceId: 'd1', seq: 1 },
+      { createdAtClaim: '2026-12-19T05:00:00.000Z', senderDeviceId: 'd2', seq: 1 },
+      { createdAtClaim: '2026-12-19T04:00:00.000Z', senderDeviceId: 'd3', seq: 1 },
+    ]);
+    expect(sorted.map(m => m.senderDeviceId)).toEqual(['d3', 'd2', 'd1']);
+  });
 });

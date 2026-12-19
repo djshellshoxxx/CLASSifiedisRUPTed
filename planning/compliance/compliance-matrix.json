@@ -11,9 +11,9 @@
   },
   "sdk": {
     "name": "classrup-rust-sdk",
-    "version": null,
-    "pin": null,
-    "status": "not-in-this-repository-remotes-unchecked"
+    "version": "0.1.0",
+    "pin": "d8e64629",
+    "status": "in-repo-at-sdk/rust"
   },
   "entries": [
     {
@@ -23,13 +23,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/privacy/src/security_boundaries/model/classes.ts",
-      "current_behavior": "packages/privacy/src/security_boundaries/model/classes.ts (canFlow: P0 only to federation sink); no export gate found in packages/federation",
+      "evidence": "packages/federation/src/protocol/portable/allowlists.ts:718",
+      "current_behavior": "PR #200 added portable export gating in packages/federation/src/protocol/portable/allowlists.ts (buildDraft rejects non-opted-in records with FEDERATION_NOT_OPTED_IN and snaps finer-than-L2 geohash to L2). Verified by tests/compat/matrix-evidence-a3.test.ts and portable.test.ts (39/39 pass). End-to-end app export wiring across all record types remains unverified.",
       "expected_behavior": "Only P0 records the owner opted in to federation are exported; max location L2.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite FED-1.",
       "owner": "federation",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-2",
@@ -53,13 +53,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/federation/src/protocol/signatures/envelope.ts:307",
-      "current_behavior": "packages/federation/src/protocol/signatures/envelope.ts (seq>=1, prev shape checks ~L307-310, ~L479-482); no 24h gap buffer found",
+      "evidence": "packages/federation/src/relay_sync/dedup/decide.ts:428",
+      "current_behavior": "PR #200 added packages/federation/src/relay_sync/dedup/decide.ts with cid dedup, per-chain seq/prev ordering, 24h gap buffer (GAP_BUFFER_WINDOW_MS = 86_400_000), and seq_collision fork detection. Verified by tests/compat/matrix-evidence-a3.test.ts and dedup.test.ts (17/17 pass). Relay fetch/wire integration remains unverified.",
       "expected_behavior": "Dedup by cid; per-author seq ordering with prev hash chain; gaps buffered 24h then fetched or dropped.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite FED-3.",
       "owner": "federation",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-4",
@@ -111,45 +111,45 @@
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
       "sdk_interface": "ProtocolPort.cid",
-      "compliance_status": "unverified",
+      "compliance_status": "partially_compliant",
       "severity": "P2",
       "evidence": "packages/federation/src/protocol/signatures/envelope.ts:262",
-      "current_behavior": "packages/federation/src/protocol/signatures/envelope.ts (cidOf ~L262-285; signerKey check ~L491)",
+      "current_behavior": "Protocol path implements FED-7: cidOf computes sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))) and signature covers cid (verified by tests/compat/cid-hash-differential.test.ts, 27/27 pass; ext.signerKey covered by signatures.test.ts T19). Legacy federation/src/envelope.ts still emits hex CID (DIV-03).",
       "expected_behavior": "cid = sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))); sig covers cid; ext.signerKey names device key.",
       "remediation": "Verify by execution: write or run a test that exercises the statement and cites FED-7. Scout status was a grep guess.",
       "owner": "federation",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/cid-hash-differential.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-8",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "planning/contracts/CTR-FED-001.md:20",
-      "current_behavior": "none (no chainGap or stream keying found)",
+      "evidence": "packages/federation/src/relay_sync/dedup/decide.ts:56",
+      "current_behavior": "PR #200 implemented (author, signerKey, stream) ChainKey, anchor on first sight, 24h gap release with chainGap=true, and seq_collision forks in packages/federation/src/relay_sync/dedup/decide.ts. Verified by tests/compat/matrix-evidence-a3.test.ts and dedup.test.ts (17/17 pass). Live relay integration remains unverified.",
       "expected_behavior": "Chains keyed by (author, signerKey, ext.stream), anchored on first sight; gaps released with chainGap after 24h; forks only on seq collision.",
       "remediation": "Implement per expected_behavior; add a test that cites FED-8.",
       "owner": "federation",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-9",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "planning/contracts/CTR-FED-001.md:21",
-      "current_behavior": "none for relay_removal behaviour (schema name only, no non-test code found)",
+      "evidence": "packages/federation/src/protocol/portable/registry.ts:172",
+      "current_behavior": "PR #200 defines classrup.federation.tombstone/v1 (signerRole target author, statementClass control) and classrup.federation.relay_removal/v1 (signerRole hosting relay, roleResolution relay, statementClass advisory) in packages/federation/src/protocol/portable/registry.ts. Verified by tests/compat/matrix-evidence-a3.test.ts. End-to-end vault purge and stub retention sweep remain unverified.",
       "expected_behavior": "Only author-signed tombstones are binding; relay removal is a signed classrup.federation.relay_removal/v1 advisory; tombstone stubs kept max(180d, maxAge).",
       "remediation": "Implement per expected_behavior; add a test that cites FED-9.",
       "owner": "federation",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-10",
@@ -159,12 +159,12 @@
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/protocol/signatures/http-sig.ts:144",
-      "current_behavior": "packages/federation/src/protocol/signatures/http-sig.ts (buildRfc9421SignatureBase ~L144, signRequest ~L184, NONCE_TTL_SEC=600); nonce=batchId not verified",
+      "current_behavior": "packages/federation/src/protocol/signatures/http-sig.ts implements RFC 9421 device and relay profiles (verified by TEST-PS-085-09.T22 in signatures.test.ts). Remains partially_compliant: nonce=batchId not verified, and cr-conformance rfc9421-differential reports 28 strict uri_failclosed divergences (KD-14). Note: signatures.test.ts T12 perf microbenchmark exceeded 2ms (2.33ms) on this VM.",
       "expected_behavior": "Relay-to-relay requests use RFC 9421 HTTP message signatures (ed25519; @method, @target-uri, content-digest, created, keyid, nonce=batchId); participant statements only via sealed mailbox.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite FED-10.",
       "owner": "federation",
       "verification": "packages/federation/src/protocol/signatures/signatures.test.ts",
-      "evidence_basis": "scout-grep-unverified"
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-11",
@@ -173,28 +173,28 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/federation/src/envelope.ts:37",
-      "current_behavior": "packages/federation/src/envelope.ts (maxAgeMs option ~L37, window check ~L126, 5-min future skew); per-type registry not found",
+      "evidence": "packages/federation/src/protocol/portable/registry.ts:541",
+      "current_behavior": "PR #200 added per-type registry maxAgeDays/maxAgeMs and maxAgeOf() in packages/federation/src/protocol/portable/registry.ts (verified by tests/compat/matrix-evidence-a3.test.ts). Legacy packages/federation/src/envelope.ts still accepts a fixed maxAgeMs option.",
       "expected_behavior": "Provenance is display-only, no canonical origin; per-type registry maxAge replaces fixed 180-day limit.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite FED-11.",
       "owner": "federation",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-MNY-001:MNY-1",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "commerce",
       "sdk_interface": "none-yet",
-      "compliance_status": "unverified",
+      "compliance_status": "partially_compliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/validation/schemas.ts:60",
-      "current_behavior": "packages/kernel/src/validation/schemas.ts (money schema ~L60-64); packages/commerce/src/valuation/precision/index.ts (Money.amount bigint L4, parseMinor L27)",
+      "current_behavior": "Verified by tests/compat/money-grammar.test.ts (63/63 pass): kernel money() accepts decimal integer strings only (rejects numbers/bigint/floats) and commerce holds bigint internally with toWire round-trip. Remains partially_compliant due to DIV-07 digit-bound divergences and governance cashLimit using a JS number.",
       "expected_behavior": "Money = {amount: decimal-integer string of minor units, currency}; bigint in code, never float.",
       "remediation": "Verify by execution: write or run a test that exercises the statement and cites MNY-1. Scout status was a grep guess.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/money-grammar.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-MNY-001:MNY-2",
@@ -233,13 +233,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/commerce/src/valuation/precision/index.ts:7",
-      "current_behavior": "packages/commerce/src/valuation/precision/index.ts (ConversionQuote L7 lacks id/source/asOf/expiresAt; convert() L118). EXPIRED handling not found in precision",
+      "evidence": "packages/commerce/src/valuation/rates/schema.ts:54",
+      "current_behavior": "PR #205 added fxQuoteRecordSchema (id, base, quote, positive rational rateNum/rateDen, source, asOf, expiresAt, status) in packages/commerce/src/valuation/rates/schema.ts and EXPIRED handling in rates/index.ts:1115 (verified by matrix-evidence-a3.test.ts and rates.test.ts 24/24 pass). Legacy precision/index.ts ConversionQuote still lacks id/source/asOf/expiresAt.",
       "expected_behavior": "FX quote {id, base, quote, rate{num,den}, source, asOf, expiresAt}; out=round(amount*num*10^dq/(den*10^db)); expired quote -> EXPIRED.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite MNY-4.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-MNY-001:MNY-5",
@@ -309,12 +309,12 @@
       "compliance_status": "partially_compliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/hash/canonical.ts",
-      "current_behavior": "packages/kernel/src/hash/canonical.ts (sha256Hex, hex not base64url, payload-based); superseded by ID-9/FED-7 form in packages/federation",
+      "current_behavior": "Verified by tests/compat/cid-hash-differential.test.ts (27/27 pass): payload-only cid differs from the protocol envelope cid (superseded by ID-9/FED-7), and legacy/kernel paths still emit hex digests (DIV-03, DIV-05).",
       "expected_behavior": "cid = sha256- + base64url(SHA-256(JCS(payload))); dedup only, never primary key.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite ID-3.",
       "owner": "kernel",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/cid-hash-differential.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-ID-001:ID-4",
@@ -396,30 +396,30 @@
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "kernel",
       "sdk_interface": "ProtocolPort.cid",
-      "compliance_status": "unverified",
+      "compliance_status": "partially_compliant",
       "severity": "P2",
-      "evidence": "packages/federation/src/protocol/signatures/envelope.ts",
-      "current_behavior": "packages/federation/src/protocol/signatures/envelope.ts (cidOf ~L262-285)",
+      "evidence": "packages/federation/src/protocol/signatures/envelope.ts:262",
+      "current_behavior": "Verified by tests/compat/cid-hash-differential.test.ts (27/27 pass): protocol cidOf computes sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))), ignoring cid/sig and key order while hashing unknown top-level members. Legacy hex CID divergence remains tracked in DIV-03.",
       "expected_behavior": "ID-3 superseded: cid = sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))).",
       "remediation": "Verify by execution: write or run a test that exercises the statement and cites ID-9. Scout status was a grep guess.",
       "owner": "kernel",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/cid-hash-differential.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-ID-001:ID-10",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "kernel",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P2",
-      "evidence": "packages/kernel/src/ids/uuidv7.ts",
-      "current_behavior": "none found (only UUIDv7 generation in packages/kernel/src/ids/uuidv7.ts)",
+      "evidence": "packages/commerce/src/payments/noncustodial/schema.ts:318",
+      "current_behavior": "PR #205 implements deriveDealId() using deterministic RFC 9562 UUIDv8 (SHA-256 over JCS seed, version 8 and variant bits set) in packages/commerce/src/payments/noncustodial/schema.ts:318 (verified by tests/compat/matrix-evidence-a3.test.ts). Not yet extracted as a shared kernel helper.",
       "expected_behavior": "Deterministic aggregate IDs are UUIDv8 = first 16 bytes of SHA-256(JCS(seed)) with version/variant bits set.",
       "remediation": "Implement per expected_behavior; add a test that cites ID-10.",
       "owner": "kernel",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-IDM-001:IDM-1",
@@ -1116,60 +1116,60 @@
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "com",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "planning/contracts/CTR-COM-001.md:5",
-      "current_behavior": "none (no PaymentClaim type found in packages/commerce)",
+      "evidence": "packages/commerce/src/payments/noncustodial/schema.ts:261",
+      "current_behavior": "PR #205 defines PaymentClaim and Deal strict schemas with no paid boolean field (verified by tests/compat/matrix-evidence-a3.test.ts and noncustodial.test.ts 39/39 pass). App-level UI/wiring remains unverified.",
       "expected_behavior": "Platform never holds funds or wallet keys; no paid boolean; PaymentClaim records instead.",
       "remediation": "Implement per expected_behavior; add a test that cites COM-1.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-COM-001:COM-2",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "com",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "planning/contracts/CTR-COM-001.md:6",
-      "current_behavior": "none",
+      "evidence": "packages/commerce/src/payments/noncustodial/schema.ts:261",
+      "current_behavior": "PR #205 defines paymentClaimRecordSchema with id, dealId, contextRef, method, amount, payerId, payeeId, claimedAt, txRef, status, and verification (verified by tests/compat/matrix-evidence-a3.test.ts and noncustodial.test.ts 39/39 pass). Uses vaultId/dealId alongside contextRef rather than tenantId.",
       "expected_behavior": "PaymentClaim shape {id, tenantId, contextRef, method, amount: Money, payerId, payeeId, claimedAt, txRef, status, verification}.",
       "remediation": "Implement per expected_behavior; add a test that cites COM-2.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-COM-001:COM-3",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "com",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "planning/contracts/CTR-COM-001.md:7",
-      "current_behavior": "none",
+      "evidence": "packages/commerce/src/payments/noncustodial/schema.ts:74",
+      "current_behavior": "PR #205 defines all 9 claim statuses (claimed, acknowledged, disputed, pending_confirmation, confirmed, final, reorged, failed, expired) in claimStatusSchema and enforces transitions and 14-day expiry (verified by tests/compat/matrix-evidence-a3.test.ts and noncustodial.test.ts T04/T06/T09/T25, 39/39 pass). Live relay/chain wiring pending.",
       "expected_behavior": "Claim status machine (claimed->acknowledged|disputed; crypto pending_confirmation->confirmed->final; expired after 14 days).",
       "remediation": "Implement per expected_behavior; add a test that cites COM-3.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-COM-001:COM-4",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "com",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "planning/contracts/CTR-COM-001.md:8",
-      "current_behavior": "none",
+      "evidence": "packages/commerce/src/payments/noncustodial/schema.ts:390",
+      "current_behavior": "PR #205 defines claimVerificationSchema and formatClaimLabel() rendering viewer-relative verification labels (verified by tests/compat/matrix-evidence-a3.test.ts and noncustodial.test.ts T17, 39/39 pass). PWA UI rendering remains unverified.",
       "expected_behavior": "verification {source, chainId, confirmations, finalityPolicy, checkedAt}; only final or acknowledged unlock completed; UI labels.",
       "remediation": "Implement per expected_behavior; add a test that cites COM-4.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-COM-001:COM-5",
@@ -1206,30 +1206,30 @@
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "com",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "planning/contracts/CTR-COM-001.md:13",
-      "current_behavior": "none",
+      "evidence": "packages/commerce/src/payments/noncustodial/schema.ts:87",
+      "current_behavior": "PR #205 defines all 6 crypto failure reasons (absent, reverted, underpaid, wrong_address, wrong_asset, before_request) in failureReasonSchema and handles disputed->pending_confirmation and mismatched failures (verified by tests/compat/matrix-evidence-a3.test.ts and noncustodial.test.ts T25, 39/39 pass). Live chain adapter wiring pending.",
       "expected_behavior": "Crypto claims transition to failed with reasons underpaid/wrong_address/wrong_asset/before_request/reverted/absent.",
       "remediation": "Implement per expected_behavior; add a test that cites COM-7.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-COM-001:COM-8",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "com",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "planning/contracts/CTR-COM-001.md:14",
-      "current_behavior": "none (no payment_ack found)",
+      "evidence": "packages/commerce/src/payments/noncustodial/schema.ts:29",
+      "current_behavior": "PR #205 defines PAYMENT_ACK_SCHEMA (classrup.commerce.payment_ack/v1) and handles payee-signed chain acknowledgement in noncustodial/index.ts:1121 and ingest.ts:765 (covered by noncustodial.test.ts T23, 39/39 pass; no COM-8 token in test title yet).",
       "expected_behavior": "Crypto completion requires payee-signed classrup.commerce.payment_ack/v1 with verification.source=chain.",
       "remediation": "Implement per expected_behavior; add a test that cites COM-8.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "packages/commerce/src/payments/noncustodial/noncustodial.test.ts",
+      "evidence_basis": "static-read"
     },
     {
       "requirement_id": "CTR-EVT-001:EVT-1",
@@ -1689,12 +1689,12 @@
       "compliance_status": "noncompliant",
       "severity": "P1",
       "evidence": "packages/federation/src/envelope.ts",
-      "current_behavior": "Three competing signed-envelope formats in packages, plus a fourth signing scheme. Locations: packages/federation/src/envelope.ts: signEnvelope:140, verifyEnvelope:118, strictCanonicalJson:42 (type classrup.*/v1, cid hex, sig over JCS minus sig); packages/federation/src/protocol/signatures/envelope.ts: signProtocolEnvelope:288, verifyProtocolEnvelope:601, cidOf:262 (different field set and CID encoding); packages/security/src/cryptography/signatures/envelope.ts: sign:299, verify:494, ENVELOPE_FORMAT 'classrup.security.envelope/v1' (payloadHash + header/payload split); packages/comms/src/negotiation/consent/statement.ts:20 consentSigningBytes ('classrup.consent.v1\\0' + kernel canonicalJson). Relation: divergent. Four different signing-bytes constructions. federation/envelope.ts is consumed by apps/pwa (barter.ts:2, main.ts:21). The protocol envelope lives in federation but is not exported from federation/src/index.ts as signEnvelope. Verify that the pwa path never accepts a protocol-envelope cid as a federation cid.",
+      "current_behavior": "Four competing signed-envelope / statement formats remain active (legacy federation hex CID, protocol federation base64url CID, security envelope with ctx/kid/alg/payloadHash, and comms consent hex CID). Pinned by tests/compat/matrix-evidence-a3.test.ts (13/13 pass).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "Keep one envelope format per CTR-FED-001; migrate or retire the other formats via ADR decision.",
       "owner": "protocol-team",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-03",
@@ -1734,12 +1734,12 @@
       "compliance_status": "noncompliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/hash/canonical.ts:42",
-      "current_behavior": "SHA-256 implemented in kernel (WebCrypto, hex) and security (noble, bytes); inline digest copies. Locations: packages/kernel/src/hash/canonical.ts:42 sha256Hex (async WebCrypto); packages/security/src/cryptography/primitives.ts:441 sha256, :446 sha256Base64url (noble); packages/federation/src/protocol/signatures/envelope.ts:48-50 federationCryptoOps wraps security (wrap); packages/moderation/src/policy/spam/heuristics.ts:85 sha256HexSync wraps security sha256 (wrap); :90 hmacSha256Hex own RFC2104 impl; packages/mutiny/src/cycle_matching/index.ts:78-81 digest() inline WebCrypto + btoa base64url (copy of security sha256Base64url); packages/kernel/src/storage/sqlite.ts:248 node:crypto createHash (allowed kernel node adapter). Relation: divergent. mutiny cycleKey digest is a re-implementation of federation/security sha256Base64url that is not imported from a package export. Kernel cannot wrap security (layering).",
+      "current_behavior": "SHA-256 implemented in kernel (WebCrypto, hex, lossy on lone surrogates) and security (noble, bytes/base64url), plus mutiny cycleKey inline WebCrypto + btoa copy. Pinned by tests/compat/cid-hash-differential.test.ts (27/27 pass).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "One sha256 helper with one output encoding per call site; delete inline digest copies.",
       "owner": "protocol-team",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/cid-hash-differential.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-06",
@@ -1749,12 +1749,12 @@
       "compliance_status": "noncompliant",
       "severity": "P2",
       "evidence": "packages/security/src/cryptography/primitives.ts:72",
-      "current_behavior": "did:key encode/decode: one authoritative implementation, with weaker re-validation elsewhere. Locations: packages/security/src/cryptography/primitives.ts:72 didFromPublicKey, :87 publicKeyFromDid (authoritative, canonical-form check, cache); packages/federation/src/protocol/signatures/envelope.ts:173,181 didKeyEncode/didKeyDecode wrap security (wrap); packages/identity/src/identity.ts:1-2 re-exports (wrap); packages/governance/src/policy/jurisdictions/model.ts:68 didKeySchema = startsWith('did:key:') + length only (format-only, no decode); packages/comms/src/negotiation/consent/statement.ts:9 did schema startsWith only. Relation: divergent. Encoding is wrapped; schema-level checks accept strings that publicKeyFromDid would reject. Callers must still decode before trust.",
+      "current_behavior": "did:key decode diverges: governance didKeySchema checks prefix+length only; security publicKeyFromDid accepts small-order and non-canonical points until strict verify (IR-010). comms consent signerDid is now decoder-gated (T-08). Pinned by tests/compat/did-key-decode.test.ts (31/31 pass).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "Route every did:key decode through the authoritative codec with full re-validation.",
       "owner": "protocol-team",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/did-key-decode.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-07",
@@ -1779,12 +1779,12 @@
       "compliance_status": "noncompliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/storage/base64url.ts:5",
-      "current_behavior": "base64url implemented in kernel and security with different strictness. Locations: packages/kernel/src/storage/base64url.ts:5 bytesToBase64url, :11 base64urlToBytes (atob, no round-trip check); packages/security/src/cryptography/primitives.ts:54 encodeBase64url, :60 decodeBase64url (round-trip check, maxBytes); packages/mutiny/src/cycle_matching/index.ts:80 inline btoa base64url. Relation: divergent. kernel base64urlToBytes accepts non-canonical encodings that security decodeBase64url rejects. Kernel cannot import security (layering).",
+      "current_behavior": "kernel base64urlToBytes accepts 6 non-canonical aliases (AB, QR, _x, AAB, -_, A-) and has no maxBytes bound; security decodeBase64url rejects non-canonical encodings and enforces maxBytes. Pinned by tests/compat/base64url-strictness.test.ts (30/30 pass).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "One base64url codec with one strictness policy; security and kernel delegate to it.",
       "owner": "protocol-team",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/base64url-strictness.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-09",
@@ -1839,12 +1839,12 @@
       "compliance_status": "partially_compliant",
       "severity": "P3",
       "evidence": "apps/pwa/src/main.ts:135",
-      "current_behavior": "Strict JSON parsing: security parseStrictJson (packages/security/src/cryptography/primitives.ts:223) rejects duplicate keys, lone surrogates, depth and bytes, and the protocol path uses it (packages/federation/src/protocol/signatures/envelope.ts:229, parseStrictRaw). The legacy path does not see raw text: packages/federation/src/envelope.ts parse(input: unknown) runs strictCanonicalJson on an already parsed value, and the PWA import paths parse the file text with plain JSON.parse before calling verifyEnvelope (apps/pwa/src/barter.ts:162, apps/pwa/src/main.ts:135), so duplicate member names collapse (last wins) before any check. Confirmed by reading; no test pins it.",
+      "current_behavior": "Strict JSON parsing (parseStrictJson) rejects duplicate keys, lone surrogates, depth, and non-finite numbers; legacy PWA import path (JSON.parse then verifyEnvelope) still accepts last-wins duplicate keys. Pinned by DIV-12-strict-json-parse in tests/compat/adversarial-fuzz.test.ts (24/24 pass).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "Pass raw text to the port (the strict parser) from the PWA import paths, or reject duplicate keys before JSON.parse. Add a test with a duplicate-member envelope file.",
       "owner": "protocol-team",
-      "verification": "none",
-      "evidence_basis": "static-read"
+      "verification": "tests/compat/adversarial-fuzz.test.ts",
+      "evidence_basis": "test-run"
     }
   ]
 }

@@ -67,7 +67,7 @@ export const ROUTES: readonly Route[] = [
   r('comms.meetup.proposed', 'bookings', 'meetup_proposed', ['partyIds'], 'meetupId', { actor: 'proposerId', ref: { type: 'thread', idField: 'threadId' } }),
   r('comms.meetup.agreed', 'bookings', 'meetup_agreed', ['partyIds'], 'meetupId', { ref: { type: 'thread', idField: 'threadId' } }),
   r('comms.meetup.cancelled', 'bookings', 'meetup_cancelled', ['partyIds'], 'meetupId', { actor: 'actorId', ref: { type: 'thread', idField: 'threadId' } }),
-  r('comms.meetup.no_show', 'bookings', 'meetup_no_show_claim', ['accusedId'], 'meetupId', { actor: 'claimantId', ref: { type: 'thread', idField: 'threadId' } }),
+  r('comms.meetup.no_show', 'bookings', 'meetup_no_show_claim', ['targetDid'], 'meetupId', { actor: 'reportedByDid', ref: { type: 'thread', idField: 'threadId' } }),
   r('moderation.action.applied', 'moderation', 'action_applied', ['affectedUserId'], 'actionId', { ref: { type: 'case', idField: 'actionId' } }),
   r('moderation.appeal.decided', 'moderation', 'appeal_decided', ['appellantId'], 'appealId', { ref: { type: 'case', idField: 'appealId' } }),
   r('identity.device_key.added', 'security', 'device_added', [], 'keyId', { urgency: 'urgent' }),

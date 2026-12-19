@@ -9,33 +9,33 @@
 - Protocol: `classrup-protocol`; version `contracts-2026-11+ADR-0016` is a label (not a repository constant)
 - SDK: `classrup-rust-sdk`, status `in-repo-at-sdk/rust`, version `0.1.0`, pin `d8e64629`
 - Entries: 122 (contract rules: 110, divergences: 12)
-- Scout-derived (unverified) rows: 86
+- Scout-derived (unverified) rows: 74
 
 ## Counts by compliance status
 
 | status | count |
 | --- | ---: |
 | compliant | 2 |
-| partially_compliant | 65 |
+| partially_compliant | 68 |
 | noncompliant | 8 |
-| not_implemented | 6 |
+| not_implemented | 5 |
 | blocked_by_sdk | 0 |
 | blocked_by_specification | 0 |
 | not_applicable | 1 |
-| unverified | 40 |
+| unverified | 38 |
 
 ## Status by evidence basis
 
 | status | test-run | static-read | scout-grep-unverified | total |
 | --- | ---: | ---: | ---: | ---: |
 | compliant | 2 | 0 | 0 | 2 |
-| partially_compliant | 22 | 4 | 39 | 65 |
+| partially_compliant | 34 | 4 | 30 | 68 |
 | noncompliant | 8 | 0 | 0 | 8 |
-| not_implemented | 0 | 0 | 6 | 6 |
+| not_implemented | 0 | 0 | 5 | 5 |
 | blocked_by_sdk | 0 | 0 | 0 | 0 |
 | blocked_by_specification | 0 | 0 | 0 | 0 |
 | not_applicable | 0 | 0 | 1 | 1 |
-| unverified | 0 | 0 | 40 | 40 |
+| unverified | 0 | 0 | 38 | 38 |
 
 Only `test-run` rows were executed. `static-read` rows were read but not run. `scout-grep-unverified` rows come from a grep pass.
 
@@ -55,12 +55,12 @@ Severity is a heuristic: it is assigned from family tables, not measured, and is
 
 | requirement_id | status | severity | owner | evidence | evidence_basis |
 | --- | --- | --- | --- | --- | --- |
-| CTR-CAP-001:CAP-1 | partially_compliant | P1 | kernel | packages/kernel/src/bus/bus.ts:142 | scout-grep-unverified |
-| CTR-CAP-001:CAP-10 | partially_compliant | P1 | kernel | packages/kernel/src/bus/access.ts:135 | scout-grep-unverified |
-| CTR-CAP-001:CAP-2 | partially_compliant | P1 | kernel | packages/kernel/src/bus/bus.ts:142 | scout-grep-unverified |
+| CTR-CAP-001:CAP-1 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:78 | test-run |
+| CTR-CAP-001:CAP-10 | partially_compliant | P1 | kernel | packages/kernel/src/bus/access.ts:139 | test-run |
+| CTR-CAP-001:CAP-2 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:416 | test-run |
 | CTR-CAP-001:CAP-5 | not_implemented | P1 | kernel | packages/moderation/src/antifraud/signals/index.ts:368 | scout-grep-unverified |
-| CTR-CAP-001:CAP-6 | partially_compliant | P1 | kernel | packages/kernel/src/bus/access.ts:166 | scout-grep-unverified |
-| CTR-CAP-001:CAP-7 | partially_compliant | P1 | kernel | packages/kernel/src/bus/bus.ts | scout-grep-unverified |
+| CTR-CAP-001:CAP-6 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/types.ts:62 | test-run |
+| CTR-CAP-001:CAP-7 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/types.ts:94 | test-run |
 | CTR-CAP-001:CAP-8 | partially_compliant | P1 | kernel | packages/mutiny/src/trade_proposals/index.ts | scout-grep-unverified |
 | CTR-COM-001:COM-1 | partially_compliant | P1 | commerce | packages/commerce/src/payments/noncustodial/schema.ts:261 | test-run |
 | CTR-COM-001:COM-2 | partially_compliant | P1 | commerce | packages/commerce/src/payments/noncustodial/schema.ts:261 | test-run |
@@ -80,12 +80,12 @@ Severity is a heuristic: it is assigned from family tables, not measured, and is
 | CTR-MNY-001:MNY-2 | partially_compliant | P1 | commerce | packages/commerce/src/valuation/currency/index.ts:61 | scout-grep-unverified |
 | CTR-MNY-001:MNY-4 | partially_compliant | P1 | commerce | packages/commerce/src/valuation/rates/schema.ts:54 | test-run |
 | CTR-MNY-001:MNY-5 | not_implemented | P1 | commerce | planning/contracts/CTR-MNY-001.md:9 | scout-grep-unverified |
-| CTR-MNY-001:MNY-6 | partially_compliant | P1 | commerce | packages/commerce/src/valuation/precision/index.ts:85 | scout-grep-unverified |
-| CTR-PRV-001:PRV-3 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/model/classes.ts:37 | scout-grep-unverified |
-| CTR-PRV-001:PRV-5 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/model/classes.ts | scout-grep-unverified |
+| CTR-MNY-001:MNY-6 | partially_compliant | P1 | commerce | packages/commerce/src/valuation/precision/index.ts:47 | test-run |
+| CTR-PRV-001:PRV-3 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/model/classes.ts:35 | test-run |
+| CTR-PRV-001:PRV-5 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/model/classes.ts:59 | test-run |
 | CTR-PRV-001:PRV-6 | partially_compliant | P1 | privacy | packages/bazaar/src/listings/lifecycle.ts | scout-grep-unverified |
-| CTR-PRV-001:PRV-7 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/metadata/image.ts:87 | scout-grep-unverified |
-| CTR-PRV-001:PRV-8 | not_implemented | P1 | privacy | planning/contracts/CTR-PRV-001.md:48 | scout-grep-unverified |
+| CTR-PRV-001:PRV-7 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/metadata/image.ts:87 | test-run |
+| CTR-PRV-001:PRV-8 | partially_compliant | P1 | privacy | packages/moderation/src/antifraud/signals/index.ts:368 | test-run |
 | DIV-01 | partially_compliant | P1 | protocol-team | packages/federation/src/envelope.ts:136 | test-run |
 | DIV-02 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts | test-run |
 | DIV-03 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts:6 | test-run |

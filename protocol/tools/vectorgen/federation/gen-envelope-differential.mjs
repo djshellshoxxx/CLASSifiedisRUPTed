@@ -576,23 +576,23 @@ add('unknown-top-level-member-removed-after-sign', ['CRP-ENV-010', 'CRP-ENV-011'
 add('unknown-members-sorting-between-standard', ['CRP-ENV-010', 'CRP-ENV-012'], wire(signed({ aa: 1, 'a': 2, 'b': 3, 'cz': 4, 'zz': 5, 'Author': 6, '': 7, '😀': 8, '￿': 9 })));
 add('unknown-member-named-like-sig-variant', ['CRP-ENV-010'], wire(signed({ Sig: 1, CID: 2, sigs: 3 })));
 add('unknown-member-sorts-before-author', ['CRP-ENV-012', 'CRP-ENV-016'], wire(signed({ Zeta: 1, '0': 2 })));
-// TS quirk (TS-PROTO-01): the verifier copies top-level members with `unsignedBody[k] = envObj[k]`, so a
-// top-level `__proto__` member is dropped (scalar) or becomes the prototype (object/array) instead of being an
-// ordinary member (CRP-SER-006). Appended after signing it is neither covered by cid/sig nor rejected.
-// Rust treats `__proto__` as an ordinary member: cid mismatch when appended, accepted when signed in.
+// TS adopted OD-34 Option B in PR #215 (IR-014 / KD-56): top-level own `__proto__` is rejected with
+// `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` (`reason: 'reserved_member'`). Rust SDK default still treats
+// `__proto__` as an ordinary member (CRP-SER-006): cid mismatch when appended, accepted when signed in,
+// pending OD-34 owner ratification.
 {
   const t = wire(goodSigned);
-  const PROTO_BASIS = 'CRP-SER-006: __proto__ is an ordinary member name; it is part of JCS(U) and of the signed bytes';
+  const PROTO_BASIS = 'KD-56 / OD-34: TS adopted OD-34 Option B (PR #215, reserved_member); Rust SDK default keeps CRP-SER-006 ordinary-member behaviour pending owner ratification';
   for (const [n, v] of [['number', '1'], ['null', 'null'], ['string', '"x"'], ['true', 'true'], ['array', '[1]'], ['object', '{"x":1}']]) {
     const bytes = enc.encode(t.slice(0, -1) + ',"__proto__":' + v + '}');
-    addNonReproducible(`proto-top-level-appended-${n}`, ['CRP-SER-006', 'CRP-ENV-010', 'CRP-ENV-011'], bytes, tsVerdict(bytes, []), [], { rust: { ok: false, error_code: 'FEDERATION_CID_MISMATCH' }, divergence: ['TS-PROTO-01'], rust_basis: PROTO_BASIS });
+    addNonReproducible(`proto-top-level-appended-${n}`, ['CRP-SER-006', 'CRP-ENV-010', 'CRP-ENV-011'], bytes, tsVerdict(bytes, []), [], { rust: { ok: false, error_code: 'FEDERATION_CID_MISMATCH' }, divergence: ['KD-56', 'OD-34'], rust_basis: PROTO_BASIS });
   }
   for (const [n, v] of [['number', 5], ['string', 'x'], ['object', { x: 1 }]]) {
     const body = Object.defineProperty(base(), '__proto__', { value: v, enumerable: true });
     const s2 = resign(body);
     const bytes = enc.encode(JSON.stringify(s2));
     const ts = tsVerdict(bytes, []);
-    addNonReproducible(`proto-top-level-signed-${n}`, ['CRP-SER-006', 'CRP-ENV-010', 'CRP-ENV-012'], bytes, ts, [], { rust: { ok: true, cid: s2.cid, author: ROOT, signer_key: ROOT }, divergence: ['TS-PROTO-01'], rust_basis: PROTO_BASIS });
+    addNonReproducible(`proto-top-level-signed-${n}`, ['CRP-SER-006', 'CRP-ENV-010', 'CRP-ENV-012'], bytes, ts, [], { rust: { ok: true, cid: s2.cid, author: ROOT, signer_key: ROOT }, divergence: ['KD-56', 'OD-34'], rust_basis: PROTO_BASIS });
   }
   add('proto-payload-signed', ['CRP-SER-006'], wire(resign(Object.assign(base(), { payload: Object.defineProperty({ a: 1 }, '__proto__', { value: 5, enumerable: true }) }))));
   add('proto-ext-signed', ['CRP-SER-006', 'CRP-ENV-035'], wire(resign(Object.assign(base(), { ext: Object.defineProperty({ stream: 'pub' }, '__proto__', { value: [1], enumerable: true }) }))));

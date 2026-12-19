@@ -2,7 +2,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-const SKIP = new Set(['.git', 'node_modules', 'dist', 'coverage', '.vite', 'playwright-report', 'test-results']);
+const SKIP = new Set(['.git', 'node_modules', 'dist', 'coverage', '.vite', 'playwright-report', 'test-results', 'target']);
 
 /** Recursively lists files under dir whose path matches the predicate. */
 export function walk(dir, predicate, out = []) {

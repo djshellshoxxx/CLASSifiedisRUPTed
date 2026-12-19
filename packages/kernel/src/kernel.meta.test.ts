@@ -13,7 +13,7 @@ const SPECS = {
   'PS-119': '15_Platform/02_backend/mod_storage/module.spec.yaml',
   'PS-121': '15_Platform/03_operations/mod_observability/module.spec.yaml',
 } as const;
-const NODE_ONLY = new Set(['node.ts', 'storage/sqlite.ts', 'http/server.ts']);
+const NODE_ONLY = new Set(['node.ts', 'storage/sqlite.ts', 'http/server.ts', 'secrets-node.ts']);
 
 interface SpecDoc {
   processes: {

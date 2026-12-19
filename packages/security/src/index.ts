@@ -49,3 +49,4 @@ export {
   type VerifyOptions,
   type VerifyResult,
 } from './cryptography/index.ts';
+export * from './authz/index.ts';

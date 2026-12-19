@@ -176,8 +176,37 @@ function scrubPhones(s: string): string {
   return out + s.slice(last);
 }
 
+const isIpv6Ch = (c: number): boolean =>
+  isDigit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) || c === 58 || c === 46;
+
+function scrubIpv6(s: string): string {
+  if (!s.includes(':')) return s;
+  let out = '';
+  let last = 0;
+  let i = 0;
+  while (i < s.length) {
+    if (!isIpv6Ch(s.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < s.length && isIpv6Ch(s.charCodeAt(j))) j++;
+    const token = s.slice(i, j);
+    const alreadyPrefix = s.startsWith('/48', j) || s.startsWith('/24', j);
+    if (!alreadyPrefix && token.includes(':') && token.length <= 45 && isIP(token)) {
+      const truncated = truncateIp(token);
+      if (truncated !== undefined) {
+        out += `${s.slice(last, i)}${truncated}`;
+        last = j;
+      }
+    }
+    i = j;
+  }
+  return out + s.slice(last);
+}
+
 function scrub(s: string): string {
-  return scrubPhones(scrubEmails(s.replace(IPV4_RE, (m) => truncateIp(m) ?? m)));
+  return scrubPhones(scrubEmails(scrubIpv6(s.replace(IPV4_RE, (m) => truncateIp(m) ?? m))));
 }
 
 function cloneJson(v: unknown, sink: Sink): unknown {

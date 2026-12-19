@@ -148,18 +148,20 @@ function makeDeviceLinkVerifier(): ReceiptDeviceLinkVerifierPort {
   };
 }
 
-function makeRelayReceipt(at: string, relayId = 'relay-alpha'): RelayReceipt {
-  const payload = { relayId, at };
+function makeRelayReceipt(at: string, relayId = 'relay-alpha', receiptCid = `sha256-${'R'.repeat(43)}`): RelayReceipt {
+  const payload = { relayId, at, receiptCid };
   const bytes = new TextEncoder().encode(jcs(payload));
   const sig = encodeBase64url(ed25519Sign(bytes, RELAY_KEY.seed));
-  return { relayId, at, sig };
+  return { relayId, at, receiptCid, sig } as RelayReceipt;
 }
 
 function makeRelayVerifier(): ReceiptRelayReceiptVerifierPort {
   return {
-    verify(receipt) {
+    verify(receipt: RelayReceipt, expectedReceiptCid?: string) {
       if (receipt.relayId !== 'relay-alpha') return false;
-      const bytes = new TextEncoder().encode(jcs({ relayId: receipt.relayId, at: receipt.at }));
+      const receiptCid = (receipt as RelayReceipt & { receiptCid?: string }).receiptCid;
+      if (!receiptCid || (expectedReceiptCid !== undefined && receiptCid !== expectedReceiptCid)) return false;
+      const bytes = new TextEncoder().encode(jcs({ relayId: receipt.relayId, at: receipt.at, receiptCid }));
       try {
         const rawSig = Uint8Array.from(atob(receipt.sig.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
         return ed25519VerifyStrict(rawSig, bytes, RELAY_KEY.publicKey);
@@ -167,7 +169,7 @@ function makeRelayVerifier(): ReceiptRelayReceiptVerifierPort {
         return false;
       }
     },
-  };
+  } as ReceiptRelayReceiptVerifierPort;
 }
 
 import type { Id } from '@classrup/kernel';
@@ -526,7 +528,15 @@ describe('F09.S02.M01 Receipts', () => {
     expect(offline.label).toBe('Key revoked; signing time unverifiable');
 
     // Case 3: verified relay-signed receipt time 08:30 (before 09:00 revocation) -> revoked_after_receipt labelled with relay
-    const relayReceipt = makeRelayReceipt('2026-11-04T08:30:00.000Z', 'relay-alpha');
+    const stmtT16 = {
+      claimCid: CLAIM_CID,
+      dealId: DEAL_ID,
+      contextCid: CONTEXT_CID,
+      amount: { amount: '4500', currency: 'EUR' },
+      method: 'cash' as const,
+    };
+    const cidT16 = `sha256-${sha256Base64url(new TextEncoder().encode(jcs({ envelope, statement: stmtT16 })))}`;
+    const relayReceipt = makeRelayReceipt('2026-11-04T08:30:00.000Z', 'relay-alpha', cidT16);
     const withRelay = await verifyReceiptOffline({
       envelope,
       statementType: 'payer_asserts_paid',
@@ -582,7 +592,11 @@ describe('F09.S02.M01 Receipts', () => {
 
   it('TEST-PS-071-09.T19 dispatches through StatementHandlerPort and deduplicates duplicates', async () => {
     const env = setup({ actor: 'payee' });
-    const handler = createReceiptStatementHandler(env.receiptOpts);
+    let delegated = 0;
+    const handler = createReceiptStatementHandler(env.receiptOpts, undefined, () => {
+      delegated += 1;
+      return ok({ outcome: 'applied' as const });
+    });
     expect(handler.types).toEqual([RECEIPT_SCHEMA]);
     expect(handler.signerRole(RECEIPT_SCHEMA)).toBe('party');
 
@@ -627,6 +641,7 @@ describe('F09.S02.M01 Receipts', () => {
       sig: 'sig',
     }, { actor: env.actor, tenantId: VAULT_ID });
     expect(stored.ok).toBe(true);
+    expect(delegated).toBe(1);
     // Re-check contract shape & module metadata
     expect(RECEIPTS_MODULE).toBe('F09.S02.M01');
     expect(receiptsErrors.has('COMMERCE_RECEIPT_SIGNATURE_INVALID')).toBe(true);
@@ -764,6 +779,292 @@ describe('F09.S02.M01 Receipts', () => {
       keyLink: PAYER_LINK,
     }, 't22-dup'));
     expect(dup.outcome).toBe('duplicate');
+  });
+
+  it('rejects replayed relayReceipt bound to a different receiptCid (P0)', async () => {
+    const revokedAt = '2026-11-04T09:00:00.000Z';
+    const backdatedSignedAt = '2026-11-04T08:00:00.000Z';
+    const envA = unwrap(await sign(RECEIPT_SIGN_CONTEXT, {
+      claimCid: CLAIM_CID,
+      dealId: DEAL_ID,
+      contextCid: CONTEXT_CID,
+      amount: { amount: '4500', currency: 'EUR' },
+      method: 'cash',
+      text: 'receipt-A',
+    }, PAYER_DEV.handle, { inline: true, signedAt: backdatedSignedAt }));
+    const envB = unwrap(await sign(RECEIPT_SIGN_CONTEXT, {
+      claimCid: CLAIM_CID,
+      dealId: DEAL_ID,
+      contextCid: CONTEXT_CID,
+      amount: { amount: '4500', currency: 'EUR' },
+      method: 'cash',
+      text: 'receipt-B',
+    }, PAYER_DEV.handle, { inline: true, signedAt: backdatedSignedAt }));
+    const stmtA = { claimCid: CLAIM_CID, dealId: DEAL_ID, contextCid: CONTEXT_CID, amount: { amount: '4500', currency: 'EUR' }, method: 'cash' as const, text: 'receipt-A' };
+    const cidA = `sha256-${sha256Base64url(new TextEncoder().encode(jcs({ envelope: envA, statement: stmtA })))}`;
+    const relayForA = makeRelayReceipt('2026-11-04T08:30:00.000Z', 'relay-alpha', cidA);
+
+    const res = await verifyReceiptOffline({
+      envelope: envB,
+      statementType: 'payer_asserts_paid',
+      signerId: PAYER_ROOT.did,
+      signingKeyId: PAYER_DEV.kid,
+      keyLink: PAYER_LINK,
+      signerRole: 'payer',
+      relayReceipt: relayForA,
+    }, {
+      deviceLinkVerifier: makeDeviceLinkVerifier(),
+      relayReceiptVerifier: makeRelayVerifier(),
+      revocationEffectiveFrom: revokedAt,
+    });
+    expect(res.keyStatus).toBe('revoked_receipt_time_unknown');
+    expect(res.trustedReceiptTime).toBeUndefined();
+  });
+
+  it('verifyQuery rejects file with mismatched signerRole, sig, signedAt, or receiptCid (P1)', async () => {
+    const env = setup({ actor: 'payee' });
+    const issued = unwrap(await env.cmd<{ receiptId: string }>('commerce.receipt.issue', {
+      claimId: CLAIM_ID,
+      statementType: 'payee_asserts_received',
+      text: 'verify-fields',
+    }));
+    const exported = unwrap(await env.qry<{ file: string }>('commerce.receipt.export', { receiptId: issued.receiptId }));
+    const base = JSON.parse(exported.file) as Record<string, unknown>;
+
+    const badRole = { ...base, signerRole: 'payer' };
+    const r1 = unwrap(await env.qry<{ accepted: boolean; result: string; reasons: string[] }>('commerce.receipt.verify', { file: JSON.stringify(badRole) }));
+    expect(r1.accepted).toBe(false);
+    expect(r1.result).toBe('invalid');
+    expect(r1.reasons).toContain('COMMERCE_RECEIPT_ROLE');
+
+    const badSig = { ...base, sig: 'tampered-sig' };
+    const r2 = unwrap(await env.qry<{ accepted: boolean; result: string }>('commerce.receipt.verify', { file: JSON.stringify(badSig) }));
+    expect(r2.accepted).toBe(false);
+    expect(r2.result).toBe('invalid');
+
+    const badSignedAt = { ...base, signedAt: '2026-11-04T09:00:00.000Z' };
+    const r3 = unwrap(await env.qry<{ accepted: boolean; result: string }>('commerce.receipt.verify', { file: JSON.stringify(badSignedAt) }));
+    expect(r3.accepted).toBe(false);
+    expect(r3.result).toBe('invalid');
+
+    const badCid = { ...base, receiptCid: `sha256-${'Z'.repeat(43)}` };
+    const r4 = unwrap(await env.qry<{ accepted: boolean; result: string }>('commerce.receipt.verify', { file: JSON.stringify(badCid) }));
+    expect(r4.accepted).toBe(false);
+    expect(r4.result).toBe('invalid');
+  });
+
+  it('derives deterministic receiptId from (claimId, signerId, statementType) (P1)', async () => {
+    const env1 = setup({ actor: 'payee' });
+    const env2 = setup({ actor: 'payee' });
+    // Advance env2 ID counter so ctx.ids.next() diverges between environments
+    env2.kernel.ids.next();
+    env2.kernel.ids.next();
+    const r1 = unwrap(await env1.cmd<{ receiptId: string }>('commerce.receipt.issue', {
+      claimId: CLAIM_ID,
+      statementType: 'payee_asserts_received',
+      text: 'first',
+    }));
+    const r2 = unwrap(await env2.cmd<{ receiptId: string }>('commerce.receipt.issue', {
+      claimId: CLAIM_ID,
+      statementType: 'payee_asserts_received',
+      text: 'second',
+    }));
+    expect(r1.receiptId).toBe(r2.receiptId);
+  });
+
+  it('importLines counts only committed puts, detects conflicts vs skips, checks existing on dryRun, and reports batch duplicates (P1)', async () => {
+    const src = setup({ actor: 'payee' });
+    const issued = unwrap(await src.cmd<{ receiptId: string }>('commerce.receipt.issue', {
+      claimId: CLAIM_ID,
+      statementType: 'payee_asserts_received',
+      text: 'original',
+    }));
+    const exportSrc = createReceiptExportSectionPort(src.receiptOpts, src.kernel.storage);
+    const lines: Array<{ schema: string; record: unknown }> = [];
+    for await (const line of exportSrc.lines({ tenantId: VAULT_ID })) lines.push(line);
+    const original = lines[0]!.record as Record<string, unknown>;
+
+    const target = setup({ actor: 'payee' });
+    const exportTarget = createReceiptExportSectionPort(target.receiptOpts, target.kernel.storage);
+
+    // First import commits 1
+    const first = await exportTarget.importLines(
+      (async function* () { yield { schema: RECEIPT_SCHEMA, record: original }; })(),
+      { tenantId: VAULT_ID, dryRun: false },
+    );
+    expect(first.imported).toBe(1);
+    expect(first.skippedIdentical).toBe(0);
+    expect(first.conflicts).toHaveLength(0);
+
+    // Re-import identical record -> skippedIdentical = 1, imported = 0 (both dryRun and live)
+    const dryDup = await exportTarget.importLines(
+      (async function* () { yield { schema: RECEIPT_SCHEMA, record: original }; })(),
+      { tenantId: VAULT_ID, dryRun: true },
+    );
+    expect(dryDup.imported).toBe(0);
+    expect(dryDup.skippedIdentical).toBe(1);
+
+    const liveDup = await exportTarget.importLines(
+      (async function* () { yield { schema: RECEIPT_SCHEMA, record: original }; })(),
+      { tenantId: VAULT_ID, dryRun: false },
+    );
+    expect(liveDup.imported).toBe(0);
+    expect(liveDup.skippedIdentical).toBe(1);
+
+    // Conflicting valid receipt sharing same id -> conflict reported, imported = 0
+    const otherSrc = setup({ actor: 'payee' });
+    unwrap(await otherSrc.cmd<{ receiptId: string }>('commerce.receipt.issue', {
+      claimId: CLAIM_ID,
+      statementType: 'payee_asserts_received',
+      text: 'different-body',
+    }));
+    const otherExport = createReceiptExportSectionPort(otherSrc.receiptOpts, otherSrc.kernel.storage);
+    const otherLines: Array<{ schema: string; record: unknown }> = [];
+    for await (const line of otherExport.lines({ tenantId: VAULT_ID })) otherLines.push(line);
+    const conflicting = { ...(otherLines[0]!.record as Record<string, unknown>), id: original['id'] };
+
+    const dryConflict = await exportTarget.importLines(
+      (async function* () { yield { schema: RECEIPT_SCHEMA, record: conflicting }; })(),
+      { tenantId: VAULT_ID, dryRun: true },
+    );
+    expect(dryConflict.imported).toBe(0);
+    expect(dryConflict.conflicts).toHaveLength(1);
+
+    const liveConflict = await exportTarget.importLines(
+      (async function* () { yield { schema: RECEIPT_SCHEMA, record: conflicting }; })(),
+      { tenantId: VAULT_ID, dryRun: false },
+    );
+    expect(liveConflict.imported).toBe(0);
+    expect(liveConflict.conflicts).toHaveLength(1);
+
+    // Duplicate and conflicting IDs inside a single batch into fresh vault
+    const batchTarget = setup({ actor: 'payee' });
+    const batchExport = createReceiptExportSectionPort(batchTarget.receiptOpts, batchTarget.kernel.storage);
+    const batchRes = await batchExport.importLines(
+      (async function* () {
+        yield { schema: RECEIPT_SCHEMA, record: original };
+        yield { schema: RECEIPT_SCHEMA, record: original };
+        yield { schema: RECEIPT_SCHEMA, record: conflicting };
+      })(),
+      { tenantId: VAULT_ID, dryRun: false },
+    );
+    expect(batchRes.imported).toBe(1);
+    expect(batchRes.skippedIdentical).toBe(1);
+    expect(batchRes.conflicts).toHaveLength(1);
+    expect(issued.receiptId).toBe(original['id']);
+  });
+
+  it('paginates key revocation and deletion subscribers past 500 records (P1)', async () => {
+    const env = setup({ actor: 'payee' });
+    const baseIssued = unwrap(await env.cmd<{ receiptId: string }>('commerce.receipt.issue', {
+      claimId: CLAIM_ID,
+      statementType: 'payee_asserts_received',
+      text: 'seed',
+    }));
+    const baseRec = (await env.kernel.storage.read((tx) => tx.records.get(VAULT_ID, receiptRepo.type, baseIssued.receiptId)))!.data as Record<string, unknown>;
+    await env.kernel.storage.transaction((tx) => {
+      for (let i = 0; i < 505; i++) {
+        const id = `0192f3b0-${String(i).padStart(4, '0')}-7000-8000-000000000001`;
+        const data = { ...baseRec, id };
+        tx.records.put({
+          tenant: VAULT_ID,
+          type: receiptRepo.type,
+          id,
+          data,
+          idx: [CLAIM_ID, DEAL_ID, PAYEE_DEV.kid, PAYEE_ROOT.did],
+          expectedRevision: 0,
+          now: 0,
+        });
+      }
+      return ok(undefined);
+    });
+
+    const revEvent = {
+      eventId: env.kernel.ids.next(),
+      type: 'identity.device_key.revoked',
+      version: 1,
+      tenantId: VAULT_ID,
+      privacy: 'P1' as const,
+      aggregate: { type: 'device_key', id: PAYEE_DEV.kid },
+      revision: 1,
+      actor: { kind: 'system' as const, id: 'identity' },
+      occurredAt: FIXED_NOW_ISO,
+      causationId: env.kernel.ids.next(),
+      correlationId: env.kernel.ids.next(),
+      provenance: { origin: 'vault:test', sig: null },
+      payload: { keyId: PAYEE_DEV.kid, effectiveFrom: '2026-11-04T11:00:00.000Z' },
+    };
+    expect(await env.kernel.outbox.deliver('commerce.receipt_key_revoked', revEvent)).toBe('delivered');
+    const lastRev = await env.kernel.storage.read((tx) => tx.records.get<{ verification: { keyStatus: string } }>(VAULT_ID, receiptRepo.type, '0192f3b0-0504-7000-8000-000000000001'));
+    expect(lastRev?.data.verification.keyStatus).toBe('revoked_after_receipt');
+
+    const delEvent = {
+      ...revEvent,
+      eventId: env.kernel.ids.next(),
+      type: 'privacy.deletion.completed',
+      aggregate: { type: 'deletion', id: 'del-505' },
+      payload: { requestId: 'del-505', did: PAYEE_ROOT.did, pseudonym: 'pseudonym:del-505' },
+    };
+    expect(await env.kernel.outbox.deliver('commerce.receipt_deletion_completed', delEvent)).toBe('delivered');
+    const lastDel = await env.kernel.storage.read((tx) => tx.records.get<{ signerId: string }>(VAULT_ID, receiptRepo.type, '0192f3b0-0504-7000-8000-000000000001'));
+    expect(lastDel?.data.signerId).toBe('pseudonym:del-505');
+  });
+
+  it('statement handler fails closed when unconfigured instead of returning blind applied (P1)', async () => {
+    const env = setup({ actor: 'payee' });
+    const handler = createReceiptStatementHandler(env.receiptOpts);
+    const payerEnv = unwrap(await sign(RECEIPT_SIGN_CONTEXT, {
+      claimCid: CLAIM_CID,
+      dealId: DEAL_ID,
+      contextCid: CONTEXT_CID,
+      amount: { amount: '4500', currency: 'EUR' },
+      method: 'cash',
+    }, PAYER_DEV.handle, { inline: true, signedAt: FIXED_NOW_ISO }));
+
+    const dispatchCmd = {
+      kind: 'command' as const,
+      name: 'test.statement.dispatch.failclosed',
+      module: RECEIPTS_MODULE,
+      capability: 'commerce.receipt.ingest',
+      idempotent: false,
+      surface: 'vault' as const,
+      auth: 'required' as const,
+      input: { safeParse: (v: unknown) => ({ success: true as const, data: v }) } as never,
+      handler(ctx: { tx: Parameters<typeof handler.apply>[0] }, inp: Parameters<typeof handler.apply>[1]) {
+        return handler.apply(ctx.tx, inp, makeDeal());
+      },
+    };
+    const k2 = createTestKernel({ definitions: [...receiptsDefinitions(env.receiptOpts), dispatchCmd], start: FIXED_NOW_ISO });
+    const res = await k2.cmd('test.statement.dispatch.failclosed', {
+      v: 1,
+      type: RECEIPT_SCHEMA,
+      cid: `sha256-${'A'.repeat(43)}`,
+      author: PAYER_ROOT.did,
+      createdAt: FIXED_NOW_ISO,
+      seq: 1,
+      prev: null,
+      payload: {
+        envelope: payerEnv,
+        statementType: 'payer_asserts_paid',
+        signerId: PAYER_ROOT.did,
+        signingKeyId: PAYER_DEV.kid,
+        keyLink: PAYER_LINK,
+      },
+      ext: { stream: `deal:${DEAL_ID}` },
+      sig: 'sig',
+    }, { actor: env.actor, tenantId: VAULT_ID });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error.code).toBe('DEPENDENCY_UNAVAILABLE');
+  });
+
+  it('retention purge does not double-subtract RET_EVIDENCE_MS from olderThan cutoff (P2)', async () => {
+    const env = setup({ actor: 'payee' });
+    unwrap(await env.cmd<{ receiptId: string }>('commerce.receipt.issue', { claimId: CLAIM_ID, statementType: 'payee_asserts_received' }));
+    const retPort = createReceiptRetentionPurgePort(env.kernel.storage, VAULT_ID);
+    const before = await retPort.purge({ kind: 'commerce.receipt', olderThan: '2026-11-04T09:59:59.000Z', limit: 10 });
+    expect(before.purged).toBe(0);
+    const after = await retPort.purge({ kind: 'commerce.receipt', olderThan: '2026-11-04T10:00:01.000Z', limit: 10 });
+    expect(after.purged).toBe(1);
   });
 
   it('uses no browser-only or Node-only globals in runtime source files', () => {

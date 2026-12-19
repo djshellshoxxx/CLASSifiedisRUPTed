@@ -34,7 +34,7 @@ export interface ReceiptKeyStatusPort {
 }
 
 export interface ReceiptRelayReceiptVerifierPort {
-  verify(relayReceipt: RelayReceipt): boolean;
+  verify(relayReceipt: RelayReceipt, expectedReceiptCid: string): boolean;
 }
 
 export interface ReceiptBlockPort {

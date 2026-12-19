@@ -8,13 +8,16 @@ import {
   ok,
   parseIso,
   z,
+  type AppError,
   type CommandContext,
   type Id,
   type ReadScope,
+  type Result,
   type Storage,
   type StoredRecord,
   type Tx,
 } from '@classrup/kernel';
+import { decodeBase64url, ed25519VerifyStrict, jcs, sha256Base64url } from '@classrup/security';
 import {
   cleanPlainText,
   codePointLen,
@@ -34,6 +37,7 @@ import {
   DISPUTE_OUTCOME_SCHEMA,
   DISPUTE_RESPONSE_SCHEMA,
   DISPUTE_SCHEMA,
+  DISPUTE_SIGN_CONTEXT,
   DISPUTE_WITHDRAW_SCHEMA,
   DISPUTES_MODULE,
   EVIDENCE_WINDOW_MS,
@@ -43,6 +47,7 @@ import {
   MAX_CASE_EVIDENCE_BYTES,
   MAX_CASES_PER_DAY,
   MAX_DESCRIPTION_CODE_POINTS,
+  MAX_DISPUTE_INGEST_PER_HOUR_PER_PARTY,
   MAX_EVIDENCE_PER_HOUR_PER_PARTY,
   MAX_EVIDENCE_PER_PARTY,
   MAX_OUTCOME_ROUNDS,
@@ -50,7 +55,6 @@ import {
   DISPUTE_MAX_QUARANTINE_ENTRIES,
   PROPOSAL_WINDOW_MS,
   RESPONSE_WINDOW_MS,
-  DISPUTE_RET_EVIDENCE_MS,
   canTransitionDispute,
   computeDisputeCid,
   disputeDeletionCompletedView,
@@ -67,6 +71,8 @@ import {
   disputeOutcomeTypeSchema,
   disputeReasonSchema,
   disputeResolvedEvent,
+  disputeRespondedEvent,
+  disputeSecurityEnvelopeSchema,
   disputeServiceScopeSchema,
   disputeWithdrawnEvent,
   disputesErrors,
@@ -78,18 +84,27 @@ import {
   type DisputeEvidenceItem,
   type DisputeOutcome,
   type DisputeResolution,
+  type DisputeResponseRecord,
 } from './schema.ts';
 
 registerDisputeClassifications();
 
+const ENCODER = new TextEncoder();
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+const READ_PAGE_SIZE = 500;
 const REF_CID_RE = /^(?:blob:)?sha256-[A-Za-z0-9_-]{43}$/;
 const CID_RE = /^sha256-[A-Za-z0-9_-]{43}$/;
+
+function byteLength(str: string): number {
+  return ENCODER.encode(str).length;
+}
 
 export interface DisputeRuntimeState {
   readonly dailyOpenByActor: Map<string, number[]>;
   readonly evidenceHourByActor: Map<string, number[]>;
+  readonly ingestHourByActor: Map<string, number[]>;
+  readonly seenStatementCids: Set<string>;
   readonly quarantine: Array<{ readonly cid: string; readonly bytes: number; readonly reason: string; readonly storedAt: number }>;
   quarantineBytes: number;
   readonly draftClaims: Set<string>;
@@ -99,6 +114,8 @@ export function createDisputeRuntimeState(): DisputeRuntimeState {
   return {
     dailyOpenByActor: new Map(),
     evidenceHourByActor: new Map(),
+    ingestHourByActor: new Map(),
+    seenStatementCids: new Set(),
     quarantine: [],
     quarantineBytes: 0,
     draftClaims: new Set(),
@@ -147,23 +164,116 @@ function defaultDispositionFor(
   return undefined;
 }
 
+function queryAllCases(
+  scope: ReadScope,
+  where?: { opener?: string; context?: string; idem?: string; status?: string },
+): Result<StoredRecord<DisputeCase>[], AppError> {
+  const out: StoredRecord<DisputeCase>[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const res = scope.repo(disputeCaseRepo).query({
+      ...(where ? { where } : {}),
+      limit: READ_PAGE_SIZE,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (!res.ok) return res;
+    out.push(...res.value.items);
+    if (!res.value.nextCursor) return ok(out);
+    cursor = res.value.nextCursor;
+  }
+}
+
 function findCasesByContext(scope: ReadScope, contextRef: { type: string; id: string }): readonly StoredRecord<DisputeCase>[] {
-  const res = scope.repo(disputeCaseRepo).query({ where: { context: `${contextRef.type}:${contextRef.id}` }, limit: 500 });
-  return res.ok ? res.value.items : [];
+  const res = queryAllCases(scope, { context: `${contextRef.type}:${contextRef.id}` });
+  return res.ok ? res.value : [];
 }
 
 function findCasesByIdem(scope: ReadScope, idempotencyRef: string): readonly StoredRecord<DisputeCase>[] {
-  const res = scope.repo(disputeCaseRepo).query({ where: { idem: idempotencyRef }, limit: 500 });
-  return res.ok ? res.value.items : [];
+  const res = queryAllCases(scope, { idem: idempotencyRef });
+  return res.ok ? res.value : [];
 }
 
 function findAllOpenCases(scope: ReadScope): StoredRecord<DisputeCase>[] {
   const out: StoredRecord<DisputeCase>[] = [];
   for (const status of ['opened', 'evidence', 'mediation', 'outcome_proposed'] as const) {
-    const res = scope.repo(disputeCaseRepo).query({ where: { status }, limit: 500 });
-    if (res.ok) out.push(...res.value.items);
+    const res = queryAllCases(scope, { status });
+    if (res.ok) out.push(...res.value);
   }
   return out;
+}
+
+function pseudonymizeDisputeCase(c: DisputeCase, did: string, pseudonym: string): { changed: boolean; updated: DisputeCase } {
+  let changed = false;
+  const replace = (v: string): string => {
+    if (v === did) {
+      changed = true;
+      return pseudonym;
+    }
+    return v;
+  };
+  const openerId = replace(c.openerId);
+  const respondentIds = c.respondentIds.map(replace);
+  const parties = c.parties.map((p) => (p.did === did ? ((changed = true), { ...p, did: pseudonym }) : p));
+  const responses = c.responses?.map((r) => (r.respondentId === did ? ((changed = true), { ...r, respondentId: pseudonym }) : r));
+  const evidence = c.evidence.map((e) => (e.authorId === did ? ((changed = true), { ...e, authorId: pseudonym }) : e));
+  const mediator = c.mediator
+    ? {
+        ...c.mediator,
+        did: replace(c.mediator.did),
+        ...(c.mediator.directoryEntry
+          ? {
+              directoryEntry: {
+                ...c.mediator.directoryEntry,
+                mediatorDid: replace(c.mediator.directoryEntry.mediatorDid),
+              },
+            }
+          : {}),
+        acceptedBy: c.mediator.acceptedBy.map(replace),
+      }
+    : undefined;
+  const outcome = c.outcome
+    ? {
+        ...c.outcome,
+        proposedBy: replace(c.outcome.proposedBy),
+        acceptedBy: c.outcome.acceptedBy.map(replace),
+        rejectedBy: c.outcome.rejectedBy.map(replace),
+        ...(c.outcome.disposition
+          ? {
+              disposition: {
+                ...c.outcome.disposition,
+                ...(c.outcome.disposition.favouredDid !== undefined
+                  ? { favouredDid: replace(c.outcome.disposition.favouredDid) }
+                  : {}),
+              },
+            }
+          : {}),
+      }
+    : undefined;
+  const peerSync: DisputeCase['peerSync'] = {};
+  for (const [k, v] of Object.entries(c.peerSync)) {
+    if (k === did) {
+      changed = true;
+      peerSync[pseudonym] = v;
+    } else {
+      peerSync[k] = v;
+    }
+  }
+  if (!changed) return { changed: false, updated: c };
+  return {
+    changed: true,
+    updated: {
+      ...c,
+      openerId,
+      respondentIds,
+      parties,
+      ...(responses !== undefined ? { responses } : {}),
+      evidence,
+      ...(mediator !== undefined ? { mediator } : {}),
+      ...(outcome !== undefined ? { outcome } : {}),
+      peerSync,
+      revision: c.revision + 1,
+    },
+  };
 }
 
 function emitResolved(ctx: CommandContext, c: DisputeCase, resolution: DisputeResolution, outcome?: DisputeOutcome): void {
@@ -288,6 +398,65 @@ const ingestInput = z.strictObject({
   statementType: z.string().min(1).max(128),
   authorId: z.string().min(1).max(256),
   payload: z.record(z.string(), z.unknown()),
+  envelope: disputeSecurityEnvelopeSchema.optional(),
+  keyLink: z.record(z.string(), z.unknown()).optional(),
+});
+
+const ingestStatementPayloadSchemas: Readonly<Record<string, z.ZodType>> = Object.freeze({
+  [DISPUTE_SCHEMA]: z.strictObject({
+    contextRef: disputeContextRefSchema,
+    reason: disputeReasonSchema,
+    description: z
+      .string()
+      .min(1)
+      .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
+      .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
+    serviceScope: disputeServiceScopeSchema.optional(),
+  }),
+  [DISPUTE_RESPONSE_SCHEMA]: z.strictObject({
+    response: z.enum(['accept_facts', 'contest', 'partial']),
+    description: z
+      .string()
+      .min(1)
+      .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
+      .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
+  }),
+  [DISPUTE_EVIDENCE_SCHEMA]: z.strictObject({
+    kind: disputeEvidenceKindSchema,
+    refCid: z.string().regex(REF_CID_RE),
+    sha256: z.string().regex(CID_RE).optional(),
+    sizeBytes: z.int().min(0).optional(),
+    stripped: z.boolean().optional(),
+    caption: z
+      .string()
+      .refine((s) => codePointLen(s) <= MAX_CAPTION_CODE_POINTS, { message: 'CAPTION_TOO_LONG' })
+      .refine((s) => cleanPlainText(s), { message: 'CAPTION_INVALID' })
+      .optional(),
+    sharedWithMediator: z.boolean().optional(),
+  }),
+  [DISPUTE_MEDIATOR_SCHEMA]: z.strictObject({
+    mediatorDid: z.string().min(1).max(256),
+    relayId: z.string().min(1).max(128),
+    directoryEntry: disputeMediatorDirectoryEntrySchema.optional(),
+  }),
+  [DISPUTE_MEDIATOR_ACCEPT_SCHEMA]: z.strictObject({
+    mediatorDid: z.string().min(1).max(256).optional(),
+  }),
+  [DISPUTE_OUTCOME_SCHEMA]: z.strictObject({
+    type: disputeOutcomeTypeSchema,
+    advisoryRefund: moneyWireSchema.optional(),
+    disposition: disputeDispositionSchema.optional(),
+    note: z
+      .string()
+      .refine((s) => codePointLen(s) <= 500, { message: 'NOTE_TOO_LONG' })
+      .refine((s) => cleanPlainText(s), { message: 'NOTE_INVALID' })
+      .optional(),
+  }),
+  [DISPUTE_OUTCOME_ACCEPT_SCHEMA]: z.strictObject({
+    accept: z.boolean(),
+    outcomeCid: z.string().regex(CID_RE).optional(),
+  }),
+  [DISPUTE_WITHDRAW_SCHEMA]: z.strictObject({}),
 });
 
 export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeRuntimeState) {
@@ -310,11 +479,16 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
         return err(appError('VALIDATION_FAILED', { fields: [{ path: 'serviceScope', code: 'BOOKING_ONLY' }] }));
       }
 
-      // Repeat open with same idempotencyRef returns existing case (no new statement)
+      // Repeat open with same idempotencyRef scoped to (actorId, contextRef) returns existing case
       if (input.idempotencyRef) {
-        const byIdem = findCasesByIdem(ctx.tx, input.idempotencyRef);
-        if (byIdem.length > 0) {
-          const c = byIdem[0]!.data;
+        const match = findCasesByIdem(ctx.tx, input.idempotencyRef).find(
+          (r) =>
+            r.data.openerId === actorId &&
+            r.data.contextRef.type === input.contextRef.type &&
+            r.data.contextRef.id === input.contextRef.id,
+        );
+        if (match) {
+          const c = match.data;
           return ok({ caseId: c.id, revision: c.revision, caseCid: c.caseCid, parties: c.parties, deadlines: c.deadlines, peerSync: c.peerSync });
         }
       }
@@ -426,13 +600,18 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
       if (!rec) return err(appError('NOT_FOUND'));
       const c = rec.data;
+      if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
       if (c.status === 'resolved' || c.status === 'withdrawn') return err(appError('CONFLICT_STATE'));
+      if (ctx.clock.now() >= parseIso(c.deadlines.lapseAt)) return err(appError('CONFLICT_STATE'));
       if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
       if (!isParty(c, actorId) && !isActiveMediator(c, actorId)) return err(appError('FORBIDDEN'));
 
       // V14: attachments must be stripped before encryption
       if (input.kind === 'attachment' && input.stripped !== true) {
         return err(appError('VALIDATION_FAILED', { fields: [{ path: 'stripped', code: 'METADATA_NOT_STRIPPED' }] }));
+      }
+      if (input.kind === 'attachment' && input.sizeBytes === undefined) {
+        return err(appError('VALIDATION_FAILED', { fields: [{ path: 'sizeBytes', code: 'REQUIRED' }] }));
       }
       const sizeBytes = input.sizeBytes ?? 0;
       if (input.kind === 'attachment' && sizeBytes > MAX_ATTACHMENT_BYTES) {
@@ -503,18 +682,44 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
       if (!rec) return err(appError('NOT_FOUND'));
       const c = rec.data;
+      if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
       if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
       if (!c.respondentIds.includes(actorId)) return err(appError('FORBIDDEN'));
       if (c.status !== 'opened' && c.status !== 'evidence') return err(appError('CONFLICT_STATE'));
+      if (ctx.clock.now() >= parseIso(c.deadlines.lapseAt)) return err(appError('CONFLICT_STATE'));
 
+      const nowIso = ctx.clock.iso();
+      const entry: DisputeResponseRecord = {
+        respondentId: actorId,
+        response: input.response,
+        description: input.description,
+        respondedAt: nowIso,
+      };
+      const priorResponses = (c.responses ?? []).filter((r) => r.respondentId !== actorId);
       const updated: DisputeCase = {
         ...c,
+        responses: [...priorResponses, entry],
+        noResponseReceivedHere: false,
         status: 'evidence',
         revision: c.revision + 1,
-        updatedAt: ctx.clock.iso(),
+        updatedAt: nowIso,
       };
       const put = ctx.tx.repo(disputeCaseRepo).put(c.id, updated, { expectedRevision: rec.revision });
       if (!put.ok) return put;
+
+      ctx.emit(disputeRespondedEvent, {
+        aggregate: { type: 'commerce_dispute', id: c.id },
+        revision: updated.revision,
+        payload: {
+          caseId: c.id,
+          contextRef: c.contextRef,
+          respondentId: actorId,
+          response: input.response,
+          openerId: c.openerId,
+          respondentIds: c.respondentIds,
+          parties: c.parties,
+        },
+      });
       return ok({ caseId: c.id, revision: updated.revision, status: updated.status });
     },
   });
@@ -533,9 +738,14 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
       if (!rec) return err(appError('NOT_FOUND'));
       const c = rec.data;
+      if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
       if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
       if (!isParty(c, actorId)) return err(appError('FORBIDDEN'));
       if (c.status !== 'opened' && c.status !== 'evidence') return err(appError('CONFLICT_STATE'));
+      if (ctx.clock.now() >= parseIso(c.deadlines.lapseAt)) return err(appError('CONFLICT_STATE'));
+      if (isParty(c, input.mediatorDid)) {
+        return err(disputesErrors.make('COMMERCE_DISPUTE_MEDIATOR_UNAVAILABLE', { params: { reason: 'mediator_is_party' } }));
+      }
 
       const entryValid =
         input.directoryEntry !== undefined &&
@@ -576,9 +786,11 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
       if (!rec) return err(appError('NOT_FOUND'));
       const c = rec.data;
+      if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
       if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
       if (!isParty(c, actorId)) return err(appError('FORBIDDEN'));
       if (!c.mediator || c.mediator.status !== 'proposed') return err(appError('CONFLICT_STATE'));
+      if (ctx.clock.now() >= parseIso(c.deadlines.lapseAt)) return err(appError('CONFLICT_STATE'));
 
       const acceptedBy = [...new Set([...c.mediator.acceptedBy, actorId])];
       const allAccepted = partyDidsOf(c).every((did) => acceptedBy.includes(did));
@@ -620,6 +832,7 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
       if (!rec) return err(appError('NOT_FOUND'));
       const c = rec.data;
+      if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
       if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
       const party = isParty(c, actorId);
       const activeMed = isActiveMediator(c, actorId);
@@ -627,7 +840,13 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       if (!canTransitionDispute(c.status, 'outcome_proposed')) {
         return err(appError('CONFLICT_STATE'));
       }
+      if (ctx.clock.now() >= parseIso(c.deadlines.lapseAt)) return err(appError('CONFLICT_STATE'));
       if (c.round > MAX_OUTCOME_ROUNDS) return err(appError('CONFLICT_STATE'));
+
+      const isMediatorOnlyType = input.type === 'no_fault_close' || input.type === 'enforcement_referral';
+      if (isMediatorOnlyType && !activeMed) {
+        return err(appError('FORBIDDEN'));
+      }
 
       // V08: advisoryRefund allowed ONLY with refund_claimed and known currency
       if (input.advisoryRefund) {
@@ -660,7 +879,6 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
         ...(input.note !== undefined ? { note: input.note } : {}),
       });
 
-      const isMediatorOnlyType = input.type === 'no_fault_close' || input.type === 'enforcement_referral';
       if (activeMed && isMediatorOnlyType) {
         if (c.mediator?.trust !== 'relay_verified') {
           return err(disputesErrors.make('COMMERCE_DISPUTE_MEDIATOR_UNVERIFIED'));
@@ -746,15 +964,28 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
       if (!rec) return err(appError('NOT_FOUND'));
       const c = rec.data;
+      if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
       if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
       if (!isParty(c, actorId)) return err(appError('FORBIDDEN'));
       if (c.status !== 'outcome_proposed' || !c.outcome) return err(appError('CONFLICT_STATE'));
+      const nowMs = ctx.clock.now();
+      if (nowMs >= parseIso(c.deadlines.lapseAt) || nowMs >= parseIso(c.deadlines.proposalBy)) {
+        return err(appError('CONFLICT_STATE'));
+      }
 
-      // Fork detection if accepting a different outcomeCid than the active proposal
+      // Fork detection: return ok(...) so the transaction commits forkDetected=true instead of rolling back
       if (input.accept && input.outcomeCid && input.outcomeCid !== c.outcome.outcomeCid) {
         const frozen: DisputeCase = { ...c, forkDetected: true, revision: c.revision + 1, updatedAt: ctx.clock.iso() };
-        ctx.tx.repo(disputeCaseRepo).put(c.id, frozen, { expectedRevision: rec.revision });
-        return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
+        const put = ctx.tx.repo(disputeCaseRepo).put(c.id, frozen, { expectedRevision: rec.revision });
+        if (!put.ok) return put;
+        return ok({
+          caseId: c.id,
+          revision: frozen.revision,
+          status: frozen.status,
+          outcome: 'fork_detected' as const,
+          forkDetected: true,
+          reason: 'COMMERCE_DISPUTE_FORK',
+        });
       }
 
       if (!input.accept) {
@@ -810,6 +1041,7 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
       if (!rec) return err(appError('NOT_FOUND'));
       const c = rec.data;
+      if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
       if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
       if (c.openerId !== actorId) return err(appError('FORBIDDEN'));
       if (!canTransitionDispute(c.status, 'withdrawn')) return err(appError('CONFLICT_STATE'));
@@ -846,35 +1078,150 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
     idempotent: true,
     surface: 'vault',
     auth: 'required',
-    handler(ctx, input) {
+    async handler(ctx, input) {
+      const nowMs = ctx.clock.now();
+      const nowIso = ctx.clock.iso();
+      const inputBytes = byteLength(JSON.stringify(input));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
-      const cid = computeDisputeCid(input);
+      const cid = computeDisputeCid({
+        caseId: input.caseId,
+        statementType: input.statementType,
+        authorId: input.authorId,
+        payload: input.payload,
+        ...(input.envelope ? { envelope: input.envelope } : {}),
+      });
       if (!rec) {
-        recordQuarantine(state, cid, JSON.stringify(input).length, 'context_unknown', ctx.clock.now(), false);
+        recordQuarantine(state, cid, inputBytes, 'context_unknown', nowMs, false);
         return ok({ outcome: 'quarantined' as const, reason: 'context_unknown' });
       }
       const c = rec.data;
-      if (!isParty(c, input.authorId) && !isActiveMediator(c, input.authorId)) {
-        recordQuarantine(state, cid, JSON.stringify(input).length, 'signer_not_party', ctx.clock.now(), false);
-        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID'));
+      if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
+
+      // Deduplicate by statement CID before rate limits or side effects
+      const seenKey = `${c.id}:${cid}`;
+      if (state.seenStatementCids.has(seenKey)) {
+        return ok({ outcome: 'duplicate' as const });
       }
-      const blocked = opts.blockPort?.isBlockedEither(c.openerId, input.authorId) ?? false;
+
+      // Validate payload against strict schema for statementType
+      const payloadSchema = Object.hasOwn(ingestStatementPayloadSchemas, input.statementType)
+        ? ingestStatementPayloadSchemas[input.statementType]
+        : undefined;
+      if (!payloadSchema) {
+        recordQuarantine(state, cid, inputBytes, 'unknown_statement_type', nowMs, isParty(c, input.authorId));
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'unknown_statement_type' } }));
+      }
+      const parsedPayload = payloadSchema.safeParse(input.payload);
+      if (!parsedPayload.success) {
+        recordQuarantine(state, cid, inputBytes, 'invalid_payload', nowMs, isParty(c, input.authorId));
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'invalid_payload' } }));
+      }
+
+      if (!isParty(c, input.authorId) && !isActiveMediator(c, input.authorId)) {
+        recordQuarantine(state, cid, inputBytes, 'signer_not_party', nowMs, false);
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'signer_not_party' } }));
+      }
+
+      // Rate limit per party/hour
+      if (!checkWindow(state.ingestHourByActor, input.authorId, nowMs, HOUR_MS, MAX_DISPUTE_INGEST_PER_HOUR_PER_PARTY)) {
+        recordQuarantine(state, cid, inputBytes, 'rate_limited', nowMs, true);
+        return ok({ outcome: 'quarantined' as const, reason: 'rate_limited' });
+      }
+
+      // Fail closed when unsigned; verify signed envelope when provided
+      if (!input.envelope) {
+        recordQuarantine(state, cid, inputBytes, 'unsigned_statement', nowMs, true);
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'unsigned_statement' } }));
+      }
+      if (input.envelope.ctx !== DISPUTE_SIGN_CONTEXT) {
+        recordQuarantine(state, cid, inputBytes, 'context_mismatch', nowMs, true);
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'context_mismatch' } }));
+      }
+      if (opts.keyStatus?.isRevoked?.(input.envelope.kid)) {
+        recordQuarantine(state, cid, inputBytes, 'key_revoked', nowMs, true);
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'key_revoked' } }));
+      }
+      let pubKey = opts.keyStatus?.getPublicKey?.(input.envelope.kid);
+      if (opts.deviceLinkVerifier) {
+        const linkRes = opts.deviceLinkVerifier.verifyLink({
+          signerId: input.authorId,
+          signingKeyId: input.envelope.kid,
+          ...(input.keyLink ? { keyLink: input.keyLink } : {}),
+        });
+        if (!linkRes.verified) {
+          recordQuarantine(state, cid, inputBytes, linkRes.reason ?? 'party_unbound', nowMs, true);
+          return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: linkRes.reason ?? 'party_unbound' } }));
+        }
+        pubKey = linkRes.publicKey ?? pubKey;
+      }
+      if (!pubKey) {
+        recordQuarantine(state, cid, inputBytes, 'unverified_signer', nowMs, true);
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'unverified_signer' } }));
+      }
+      const expectedPayloadHash = `sha256-${sha256Base64url(ENCODER.encode(jcs(input.payload)))}`;
+      if (input.envelope.payloadHash !== expectedPayloadHash) {
+        recordQuarantine(state, cid, inputBytes, 'payload_hash_mismatch', nowMs, true);
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'payload_hash_mismatch' } }));
+      }
+      if (input.envelope.payload !== undefined) {
+        const inlineHash = `sha256-${sha256Base64url(ENCODER.encode(jcs(input.envelope.payload)))}`;
+        if (inlineHash !== expectedPayloadHash) {
+          recordQuarantine(state, cid, inputBytes, 'payload_hash_mismatch', nowMs, true);
+          return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'payload_hash_mismatch' } }));
+        }
+      }
+      let sigOk = false;
+      try {
+        const sigBytes = decodeBase64url(input.envelope.sig, 64);
+        const header = {
+          alg: input.envelope.alg,
+          ctx: input.envelope.ctx,
+          kid: input.envelope.kid,
+          payloadHash: input.envelope.payloadHash,
+          signedAt: input.envelope.signedAt,
+          v: input.envelope.v,
+        };
+        sigOk = sigBytes.length === 64 && ed25519VerifyStrict(sigBytes, ENCODER.encode(jcs(header)), pubKey);
+      } catch {
+        sigOk = false;
+      }
+      if (!sigOk) {
+        recordQuarantine(state, cid, inputBytes, 'signature_invalid', nowMs, true);
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'signature_invalid' } }));
+      }
+
+      // Check block against local principal (fallback to openerId when localPrincipal port not supplied)
+      const localPrincipal = opts.localPrincipal?.() ?? c.openerId;
+      const blocked = opts.blockPort?.isBlockedEither(localPrincipal, input.authorId) ?? false;
       if (c.status === 'resolved' || c.status === 'withdrawn') {
         if (blocked) return ok({ outcome: 'dropped' as const, reason: 'blocked' });
         return err(appError('CONFLICT_STATE'));
       }
-      const nextStatus =
-        input.statementType === DISPUTE_RESPONSE_SCHEMA && c.status === 'opened' ? 'evidence' : c.status;
+      const isResponse = input.statementType === DISPUTE_RESPONSE_SCHEMA;
+      const nextStatus = isResponse && c.status === 'opened' ? 'evidence' : c.status;
+      let nextResponses = c.responses;
+      if (isResponse) {
+        const rp = parsedPayload.data as { response: 'accept_facts' | 'contest' | 'partial'; description: string };
+        const entry: DisputeResponseRecord = {
+          respondentId: input.authorId,
+          response: rp.response,
+          description: rp.description,
+          respondedAt: nowIso,
+        };
+        nextResponses = [...(c.responses ?? []).filter((r) => r.respondentId !== input.authorId), entry];
+      }
       const updated: DisputeCase = {
         ...c,
+        ...(nextResponses !== undefined ? { responses: nextResponses } : {}),
         status: nextStatus,
         hiddenFromBlocked: blocked ? c.hiddenFromBlocked + 1 : c.hiddenFromBlocked,
-        noResponseReceivedHere: input.statementType === DISPUTE_RESPONSE_SCHEMA ? false : c.noResponseReceivedHere,
+        noResponseReceivedHere: isResponse ? false : c.noResponseReceivedHere,
         revision: c.revision + 1,
-        updatedAt: ctx.clock.iso(),
+        updatedAt: nowIso,
       };
       const put = ctx.tx.repo(disputeCaseRepo).put(c.id, updated, { expectedRevision: rec.revision });
       if (!put.ok) return put;
+      state.seenStatementCids.add(seenKey);
       return ok({ outcome: blocked ? ('stored_blocked' as const) : ('applied' as const) });
     },
   });
@@ -944,8 +1291,13 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
     surface: 'vault',
     auth: 'required',
     handler(ctx, input) {
+      const actorId = actorIdOf(ctx);
+      if (!actorId) return err(appError('UNAUTHENTICATED'));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
       if (!rec) return err(appError('NOT_FOUND'));
+      if (!isParty(rec.data, actorId) && !isActiveMediator(rec.data, actorId)) {
+        return err(appError('FORBIDDEN'));
+      }
       return ok({ case: rec.data, statements: [] });
     },
   });
@@ -958,15 +1310,20 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
     surface: 'vault',
     auth: 'required',
     handler(ctx, input) {
-      const page = ctx.tx.repo(disputeCaseRepo).query({ limit: input.limit ?? 50 });
-      if (!page.ok) return page;
-      const items = page.value.items
+      const actorId = actorIdOf(ctx);
+      if (!actorId) return err(appError('UNAUTHENTICATED'));
+      const allRes = queryAllCases(ctx.tx);
+      if (!allRes.ok) return allRes;
+      const limit = input.limit ?? 50;
+      const items = allRes.value
         .map((r) => r.data)
+        .filter((c) => isParty(c, actorId) || isActiveMediator(c, actorId))
         .filter((c) => {
           if (!input.status || input.status === 'all') return true;
           if (input.status === 'open') return c.status !== 'resolved' && c.status !== 'withdrawn';
           return c.status === input.status;
-        });
+        })
+        .slice(0, limit);
       return ok({ items });
     },
   });
@@ -997,17 +1354,11 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
     handler(ctx, env) {
       const { did, pseudonym } = env.payload;
       if (!did || !pseudonym) return ok(undefined);
-      const page = ctx.tx.repo(disputeCaseRepo).query({ limit: 500 });
-      if (!page.ok) return err(page.error);
-      for (const row of page.value.items) {
-        if (row.data.openerId !== did && !row.data.respondentIds.includes(did)) continue;
-        const updated: DisputeCase = {
-          ...row.data,
-          openerId: row.data.openerId === did ? pseudonym : row.data.openerId,
-          respondentIds: row.data.respondentIds.map((r) => (r === did ? pseudonym : r)),
-          parties: row.data.parties.map((p) => (p.did === did ? { ...p, did: pseudonym } : p)),
-          revision: row.data.revision + 1,
-        };
+      const allRes = queryAllCases(ctx.tx);
+      if (!allRes.ok) return err(allRes.error);
+      for (const row of allRes.value) {
+        const { changed, updated } = pseudonymizeDisputeCase(row.data, did, pseudonym);
+        if (!changed) continue;
         const put = ctx.tx.repo(disputeCaseRepo).put(row.id, updated, { expectedRevision: row.revision });
         if (!put.ok) return err(put.error);
       }
@@ -1034,7 +1385,10 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
   ] as const;
 }
 
-export function createDisputeStatementHandler(_opts: DisputeOptions): StatementHandlerPort {
+export function createDisputeStatementHandler(
+  _opts: DisputeOptions,
+  onApply?: StatementHandlerPort['apply'],
+): StatementHandlerPort {
   return {
     types: [
       DISPUTE_SCHEMA,
@@ -1047,14 +1401,33 @@ export function createDisputeStatementHandler(_opts: DisputeOptions): StatementH
       DISPUTE_WITHDRAW_SCHEMA,
     ],
     signerRole: () => 'party',
-    apply() {
-      return ok({ outcome: 'applied' });
+    apply(tx, envelope, deal) {
+      if (!onApply) {
+        return err(appError('DEPENDENCY_UNAVAILABLE', { params: { reason: 'dispute_ingest_unconfigured' } }));
+      }
+      return onApply(tx, envelope, deal);
     },
   };
 }
 
 function readAllCases(tx: Tx, tenantId: string): StoredRecord<DisputeCase>[] {
-  return tx.records.query<DisputeCase>({ tenant: tenantId, type: disputeCaseRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 10_000 });
+  const out: StoredRecord<DisputeCase>[] = [];
+  let after: { value: null; id: string } | undefined;
+  for (;;) {
+    const rows = tx.records.query<DisputeCase>({
+      tenant: tenantId,
+      type: disputeCaseRepo.type,
+      filters: [],
+      orderSlot: 0,
+      dir: 'asc',
+      limit: READ_PAGE_SIZE,
+      ...(after ? { after } : {}),
+    });
+    out.push(...rows);
+    if (rows.length < READ_PAGE_SIZE) return out;
+    const last = rows[rows.length - 1]!;
+    after = { value: null, id: last.id };
+  }
 }
 
 function idxOfCase(c: DisputeCase): [string | null, string | null, string | null, string | null] {
@@ -1088,7 +1461,21 @@ export function createDisputeDeletionPort(storage: Storage) {
       return {
         moduleId: DISPUTES_MODULE,
         willDelete: ['commerce.dispute_case.evidence (deleted principal blobs)'],
-        willPseudonymize: ['commerce.dispute_case.openerId', 'commerce.dispute_case.respondentIds', 'commerce.dispute_case.parties'],
+        willPseudonymize: [
+          'commerce.dispute_case.openerId',
+          'commerce.dispute_case.respondentIds',
+          'commerce.dispute_case.parties',
+          'commerce.dispute_case.responses[].respondentId',
+          'commerce.dispute_case.evidence[].authorId',
+          'commerce.dispute_case.mediator.did',
+          'commerce.dispute_case.mediator.directoryEntry.mediatorDid',
+          'commerce.dispute_case.mediator.acceptedBy',
+          'commerce.dispute_case.outcome.proposedBy',
+          'commerce.dispute_case.outcome.acceptedBy',
+          'commerce.dispute_case.outcome.rejectedBy',
+          'commerce.dispute_case.outcome.disposition.favouredDid',
+          'commerce.dispute_case.peerSync',
+        ],
         blockers: [],
         steps: [],
       };
@@ -1100,14 +1487,8 @@ export function createDisputeDeletionPort(storage: Storage) {
       const res = await storage.transaction((tx) => {
         let count = 0;
         for (const row of readAllCases(tx, ctx.tenantId)) {
-          if (row.data.openerId !== ctx.did && !row.data.respondentIds.includes(ctx.did)) continue;
-          const updated: DisputeCase = {
-            ...row.data,
-            openerId: row.data.openerId === ctx.did ? ctx.pseudonym : row.data.openerId,
-            respondentIds: row.data.respondentIds.map((r) => (r === ctx.did ? ctx.pseudonym : r)),
-            parties: row.data.parties.map((p) => (p.did === ctx.did ? { ...p, did: ctx.pseudonym } : p)),
-            revision: row.data.revision + 1,
-          };
+          const { changed, updated } = pseudonymizeDisputeCase(row.data, ctx.did, ctx.pseudonym);
+          if (!changed) continue;
           const put = tx.records.put({
             tenant: ctx.tenantId,
             type: disputeCaseRepo.type,
@@ -1136,7 +1517,7 @@ export function createDisputeRetentionPurgePort(storage: Storage, tenantId: stri
       if (q.kind !== disputeCaseRepo.type || !isTimestamp(q.olderThan)) {
         return { purged: 0, rolledUp: 0, skippedHeld: 0 };
       }
-      const thresholdMs = parseIso(q.olderThan) - DISPUTE_RET_EVIDENCE_MS;
+      const thresholdMs = parseIso(q.olderThan);
       const res = await storage.transaction((tx) => {
         let purged = 0;
         for (const row of readAllCases(tx, tenantId)) {

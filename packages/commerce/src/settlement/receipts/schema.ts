@@ -1,5 +1,6 @@
-import { defineErrors, defineEvent, defineRepo, isTimestamp, parseIso, timestamp, uuidv7, z } from '@classrup/kernel';
+import { defineErrors, defineEvent, defineRepo, isTimestamp, parseIso, timestamp, uuidv7, z, type Id } from '@classrup/kernel';
 import { classification } from '@classrup/privacy';
+import { jcs, sha256 } from '@classrup/security';
 import {
   cleanPlainText,
   codePointLen,
@@ -93,6 +94,7 @@ export type KeyLink = z.output<typeof keyLinkSchema>;
 export const relayReceiptSchema = z.strictObject({
   relayId: z.string().min(1).max(128),
   at: timestamp(),
+  receiptCid: cidSchema,
   sig: z.string().min(1).max(256),
 });
 export type RelayReceipt = z.output<typeof relayReceiptSchema>;
@@ -130,7 +132,7 @@ export const receiptVerificationSchema = z.strictObject({
 export type ReceiptVerification = z.output<typeof receiptVerificationSchema>;
 
 export const receiptSchema = z.strictObject({
-  id: uuidv7(),
+  id: z.string().regex(UUID_ANY_RE),
   vaultId: uuidv7(),
   claimId: uuidv7(),
   dealId: z.string().regex(UUID_ANY_RE),
@@ -182,7 +184,7 @@ export const issueReceiptInputSchema = z.strictObject({
 export type IssueReceiptInput = z.input<typeof issueReceiptInputSchema>;
 
 export const issueReceiptOutputSchema = z.strictObject({
-  receiptId: uuidv7(),
+  receiptId: z.string().regex(UUID_ANY_RE),
   receiptCid: cidSchema,
   signerId: z.string().min(1).max(256),
   signingKeyId: z.string().min(1).max(256),
@@ -204,13 +206,13 @@ export type IngestReceiptInput = z.input<typeof ingestReceiptInputSchema>;
 
 export const ingestReceiptOutputSchema = z.strictObject({
   outcome: z.enum(['stored', 'quarantined', 'duplicate', 'dropped']),
-  receiptId: uuidv7().optional(),
+  receiptId: z.string().regex(UUID_ANY_RE).optional(),
   reason: z.string().min(1).max(128).optional(),
   notificationsSuppressed: z.boolean().optional(),
 });
 
 export const verifyReceiptInputSchema = z.union([
-  z.strictObject({ receiptId: uuidv7() }),
+  z.strictObject({ receiptId: z.string().regex(UUID_ANY_RE) }),
   z.strictObject({ file: z.string().min(1) }),
 ]);
 
@@ -229,7 +231,7 @@ export const verifyReceiptOutputSchema = z.strictObject({
 });
 export type VerifyReceiptOutput = z.output<typeof verifyReceiptOutputSchema>;
 
-export const exportReceiptInputSchema = z.strictObject({ receiptId: uuidv7() });
+export const exportReceiptInputSchema = z.strictObject({ receiptId: z.string().regex(UUID_ANY_RE) });
 export const exportReceiptOutputSchema = z.strictObject({
   file: z.string(),
   sizeBytes: z.int().min(1).max(MAX_RECEIPT_EXPORT_BYTES),
@@ -241,7 +243,7 @@ export const listReceiptsForClaimOutputSchema = z.strictObject({
 });
 
 export const receiptIssuedPayloadSchema = z.strictObject({
-  receiptId: uuidv7(),
+  receiptId: z.string().regex(UUID_ANY_RE),
   claimId: uuidv7(),
   dealId: z.string().regex(UUID_ANY_RE),
   statementType: receiptStatementTypeSchema,
@@ -319,8 +321,20 @@ export const keyRevocationRepo = defineRepo({
   indexes: {},
 });
 
+const RECEIPT_ID_ENCODER = new TextEncoder();
+
 export function receiptUniqueKey(claimId: string, signerId: string, statementType: ReceiptStatementType): string {
   return `${claimId}:${signerId}:${statementType}`;
+}
+
+/** Deterministic UUIDv8 derived from (claimId, signerId, statementType) so expectedRevision: 0 prevents duplicate issuance/ingest. */
+export function deriveReceiptId(claimId: string, signerId: string, statementType: ReceiptStatementType): Id<string> {
+  const digest = sha256(RECEIPT_ID_ENCODER.encode(jcs({ claimId, signerId, statementType })));
+  const b = Uint8Array.from(digest.slice(0, 16));
+  b[6] = (b[6]! & 0x0f) | 0x80; // UUIDv8
+  b[8] = (b[8]! & 0x3f) | 0x80; // RFC 4122 variant
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}` as Id<string>;
 }
 
 /**
@@ -397,6 +411,7 @@ export const RECEIPT_CLASSIFICATION_MAP: Parameters<typeof classification.regist
     receivedAt: { class: 'P1' },
     'relayReceipt.relayId': { class: 'P0' },
     'relayReceipt.at': { class: 'P1' },
+    'relayReceipt.receiptCid': { class: 'P2' },
     'relayReceipt.sig': { class: 'P2' },
     'envelope.v': { class: 'P0' },
     'envelope.ctx': { class: 'P0' },

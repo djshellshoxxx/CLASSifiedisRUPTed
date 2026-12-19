@@ -1167,7 +1167,11 @@ export function createReceiptExportSectionPort(opts: ReceiptOptions, storage: St
             conflicts.push(...txRes.value.txConflicts);
             skippedInvalid.push(...txRes.value.txInvalid);
           } else {
-            skippedInvalid.push({ reason: txRes.error.code });
+            const code =
+              txRes.error && typeof txRes.error === 'object' && 'code' in txRes.error && typeof txRes.error.code === 'string'
+                ? txRes.error.code
+                : 'INTERNAL';
+            skippedInvalid.push({ reason: code });
           }
         }
       }

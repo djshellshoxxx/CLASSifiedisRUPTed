@@ -53,6 +53,7 @@ jobs:
         run: |
           cargo fmt --all --check
           (cd wasm && cargo fmt --all --check)
+          (cd fuzz && cargo fmt --all --check)
       - name: Clippy (warnings are errors)
         working-directory: sdk/rust
         run: |
@@ -157,6 +158,7 @@ jobs:
           for c in types codec crypto core matching parser-api; do
             cargo test --locked --jobs 3 --target i686-unknown-linux-gnu -p "classrupted-$c" --all-features
           done
+          cargo test --locked --jobs 3 --target i686-unknown-linux-gnu -p classrupted-sdk --all-features --lib --tests
       - name: s390x (big-endian) under qemu-user
         working-directory: sdk/rust
         env:
@@ -167,6 +169,7 @@ jobs:
           for c in types codec crypto core matching parser-api; do
             cargo test --locked --jobs 3 --target s390x-unknown-linux-gnu -p "classrupted-$c" --all-features
           done
+          cargo test --locked --jobs 3 --target s390x-unknown-linux-gnu -p classrupted-sdk --all-features --lib --tests
       - name: wasm32-wasip1 under wasmtime
         working-directory: sdk/rust
         env:
@@ -175,6 +178,7 @@ jobs:
           for c in types codec crypto core matching parser-api; do
             cargo test --locked --jobs 3 --target wasm32-wasip1 -p "classrupted-$c" --all-features
           done
+          cargo test --locked --jobs 3 --target wasm32-wasip1 -p classrupted-sdk --all-features --lib --tests
       - name: Type-check mobile and desktop targets (not executed)
         working-directory: sdk/rust
         run: |
@@ -228,6 +232,9 @@ jobs:
         run: |
           cargo deny check
           cargo audit
+          (cd wasm && cargo deny --config ../deny.toml check && cargo audit)
+          # fuzz intentionally omits cargo-deny because libfuzzer-sys carries (MIT OR Apache-2.0) AND NCSA (see docs/AUDIT_REPORT.md §6).
+          (cd fuzz && cargo audit)
 
   fuzz-smoke:
     name: Fuzz smoke (60 s per target)

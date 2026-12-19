@@ -74,3 +74,27 @@ jobs:
         run: node tests/cli/browser-smoke.mjs
       - name: Tracked files remain unchanged
         run: git diff --exit-code
+  merge-gate:
+    name: classrup-cli-gate
+    if: ${{ always() }}
+    needs: [plan, clean-install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.x
+      - name: Require every selected CLI job to succeed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          MATRIX_RESULT: ${{ needs.clean-install.result }}
+          EXPECTED_OS: ${{ needs.plan.outputs.os }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node tools/ci/cli-merge-gate.mjs

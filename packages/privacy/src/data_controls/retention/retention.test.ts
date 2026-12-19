@@ -157,9 +157,25 @@ describe('CTR-PRV-001 PRV-2 geoprivacy distance bucketing (S3-07, CR-13)', () =>
     expect(bucketDistanceKm(10)).toBe('10–25');
     expect(bucketDistanceKm(25)).toBe('25–50');
     expect(bucketDistanceKm(50.1)).toBe('>50 km');
+    expect(bucketDistanceKm(Number.NaN)).toBe('>50 km');
+    expect(bucketDistanceKm(Number.POSITIVE_INFINITY)).toBe('>50 km');
+    expect(bucketDistanceKm(Number.NEGATIVE_INFINITY)).toBe('>50 km');
     expect(clampSearchRadiusKm(0.5)).toBe(5);
     expect(clampSearchRadiusKm(Number.NaN)).toBe(5);
     expect(clampSearchRadiusKm(-10)).toBe(5);
     expect(clampSearchRadiusKm(12)).toBe(12);
   });
+
+  it('ignores NaN, negative, and non-finite retentionOverrideMs and falls back to default retention', () => {
+    for (const badOverride of [Number.NaN, -1, -365 * DAY, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const d = evaluateDeletionEligibility({
+        retentionClass: 'RET-AUDIT',
+        nowMs: NOW,
+        lastActivityMs: NOW - 10 * DAY,
+        retentionOverrideMs: badOverride,
+      });
+      expect(d.action).toBe('retain');
+    }
+  });
 });
+

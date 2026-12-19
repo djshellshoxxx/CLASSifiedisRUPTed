@@ -112,7 +112,11 @@ export function evaluateDeletionEligibility(req: DeletionRequest): DeletionDecis
     };
   }
 
-  const retentionMs = req.retentionOverrideMs ?? spec.defaultMs;
+  const overrideMs =
+    req.retentionOverrideMs !== undefined && Number.isFinite(req.retentionOverrideMs) && req.retentionOverrideMs >= 0
+      ? req.retentionOverrideMs
+      : undefined;
+  const retentionMs = overrideMs ?? spec.defaultMs;
   if ((req.retentionClass === 'RET-EVIDENCE' || req.retentionClass === 'RET-AUDIT') && retentionMs !== undefined) {
     const anchor = req.lastActivityMs ?? req.deletedAtMs ?? req.nowMs;
     if (req.nowMs < anchor + retentionMs) {
@@ -184,7 +188,8 @@ export function canExportRecord(cls: PrivacyClass, viewer: ExportViewerContext):
 
 /** CTR-PRV-001 PRV-2: public distance buckets computed cell-to-cell. */
 export function bucketDistanceKm(km: number): DistanceBucket {
-  if (!Number.isFinite(km) || km < 5) return '<5 km';
+  if (!Number.isFinite(km)) return '>50 km';
+  if (km < 5) return '<5 km';
   if (km < 10) return '5–10';
   if (km < 25) return '10–25';
   if (km < 50) return '25–50';

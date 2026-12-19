@@ -452,6 +452,15 @@ describe('contract, assertions, abuse and static analysis', () => {
     expect(title).not.toContain('151.2093');
     expect(title).toContain('[coords]');
   });
+
+  it('strips extra properties from location coordinate objects at L4', () => {
+    const out = redactFor(
+      'ui_owner',
+      { id: 'loc-2', location: { lat: 52.5208, lon: 13.4095, street: 'Secret 1', note: 'apt 4' } },
+      MAP,
+      OWNER,
+    );
+    expect(out.refused).toBeUndefined();
+    expect((out.value as { location: unknown }).location).toEqual({ lat: 52.5208, lon: 13.4095 });
+  });
 });
-
-

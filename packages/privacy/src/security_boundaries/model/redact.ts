@@ -354,7 +354,7 @@ function location(v: unknown, path: string, st: State, declared: LocationLevel):
     if (cap < 4 && st.sink !== 'log') st.fatal ??= modelErrors.make('PRIVACY_LOCATION_TOO_PRECISE', { fields: [{ path, code: 'NO_CELL' }] });
     return st.sink === 'log' ? '[redacted:location]' : DROP;
   }
-  if (loc.level <= cap) return loc.cell !== undefined ? loc.cell : { ...(v as Record<string, unknown>) };
+  if (loc.level <= cap) return loc.cell !== undefined ? loc.cell : { lat: loc.lat, lon: loc.lon };
   if (cap === 0) {
     note(st, path, 'location');
     return DROP;

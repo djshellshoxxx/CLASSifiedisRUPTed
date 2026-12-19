@@ -438,5 +438,20 @@ describe('contract, assertions, abuse and static analysis', () => {
     expect(title).toContain('2001:db8:85a3::/48');
     expect(title).not.toMatch(/(?:^|\s)::1(?:\s|$)/);
   });
+
+  it('scrubs exact decimal lat/lon coordinate pairs in free-text log strings (S3-07/CR-13)', () => {
+    const out = redactForLog({
+      id: 'loc-1',
+      title: 'handoff near 52.52081, 13.40952 or -33.8688,151.2093 confirmed',
+    }, MAP);
+    expect(out.refused).toBeUndefined();
+    const title = (out.value as { title: string }).title;
+    expect(title).not.toContain('52.52081');
+    expect(title).not.toContain('13.40952');
+    expect(title).not.toContain('-33.8688');
+    expect(title).not.toContain('151.2093');
+    expect(title).toContain('[coords]');
+  });
 });
+
 

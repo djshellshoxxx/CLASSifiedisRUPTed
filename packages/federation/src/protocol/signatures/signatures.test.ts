@@ -1061,4 +1061,18 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
       { numRuns: 20, seed: 20261214 },
     );
   });
+
+  it('handles __proto__ header key cleanly in signRequest without polluting prototypes', () => {
+    const req = {
+      method: 'POST',
+      targetUri: 'https://relay.example/v1/test',
+      body: '{}',
+      headers: JSON.parse('{"__proto__":"polluted","x-ok":"1"}') as Record<string, string>,
+    };
+    const res = signRequest(req, devSeed, devDid, 'n-proto', FIXED_NOW_MS, { profile: 'device' });
+    expect(res.ok).toBe(true);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(Object.prototype.toString.call({})).toBe('[object Object]');
+  });
 });
+

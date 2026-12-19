@@ -232,7 +232,7 @@ export function signRequest(
   const covered = ['@method', '@target-uri', 'content-digest'] as const;
   const paramsTail = `("@method" "@target-uri" "content-digest");created=${createdSec}${expiresPart};keyid="${escapedKeyId}";nonce="${escapedNonce}";alg="ed25519"${tagPart}`;
 
-  const cleanedHeaders: Record<string, string> = {};
+  const cleanedHeaders: Record<string, string> = Object.create(null);
   if (req.headers) {
     for (const [k, v] of Object.entries(req.headers)) {
       if (k.toLowerCase() !== 'content-digest') {

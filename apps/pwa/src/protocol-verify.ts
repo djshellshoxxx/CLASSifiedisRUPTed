@@ -7,15 +7,14 @@
 //   - this module owns PWA POLICY the port deliberately does not have. It applies the same rule set as the legacy hex-CID
 //     verifier (packages/federation/src/envelope.ts, TEMP_ADAPTERS T-02): input limits, the exact field set, type-name
 //     grammar, strict timestamp form, chain-position rule, expectedType/expectedAuthor, the clock window, and "an author
-//     is proved only by its own key". Messages are the legacy messages; they are identical for single-fault inputs.
-//     With several faults at once the FIRST reported reason can differ, because the port reports its own checks (DID,
-//     CID, signature) where legacy interleaves them. The verdict (reject) never differs. This module can only REJECT more
-//     than the port, never less;
-//   - the verified CONTENT is the port's `PortVerifiedEnvelope.envelope`, nothing else: the app never re-parses the bytes it
-//     handed over (the verifier accepts several texts for one signature, only that object is what the signature covers).
-//     It is copied, policy-checked AS COPIED, and returned deep-frozen: a fresh object, never the caller's input and never
-//     an object the adapter still holds. A cheap policy PRE-screen on the caller's input runs before the port verifies, so
-//     a wrong type, author or clock is refused without spending a signature check; it is reject-only and not authoritative.
+//     is proved only by its own key". Messages follow the legacy messages except where the port collapses or differs
+//     (out-of-domain values such as lone surrogates/accessors, bad sig encoding, unsupported DID codec, 256 KiB vs 1 MiB).
+//     With several faults at once the FIRST reported reason can differ for DID/sig-format faults. The verdict (reject)
+//     never differs. This module can only REJECT more than the port, never less;
+//   - the verified CONTENT is the port's `PortVerifiedEnvelope.envelope`, detached via `structuredClone`, policy-checked AS
+//     COPIED, cross-checked for canonical byte equality with the verified `bytes` (E-01), and returned deep-frozen.
+//     A cheap policy PRE-screen on the caller's input runs before the port verifies, so a wrong type, author or clock is
+//     refused without spending a signature check; it is reject-only and not authoritative.
 //
 // STATUS: not wired to live data. The port speaks the CTR-FED-001 wire (base64url CID); every stored PWA record and
 // every signing path still emits the hex CID (IR-002). See ./protocol.ts and ./protocol-port-wire.ts.
@@ -146,10 +145,13 @@ function checkBounds(input: unknown): void {
     path.add(v);
     if (Array.isArray(v)) {
       if (v.length > MAX_NODES) limit('Sparse or decorated array'); // legacy wording for an over-long array, so also a LIMIT verdict
-      if (Object.getPrototypeOf(v) !== Array.prototype) limit('Sparse or decorated array', 'PORT_CANONICALIZATION_FAILED');
+      if (Object.getPrototypeOf(v) !== Array.prototype || Object.getOwnPropertyNames(v).length !== v.length + 1 || Object.keys(v).length !== v.length) {
+        limit('Sparse or decorated array', 'PORT_CANONICALIZATION_FAILED');
+      }
       for (let i = 0; i < v.length; i++) {
-        const d = Object.getOwnPropertyDescriptor(v, i);
-        if (d && 'value' in d) visit(d.value, depth + 1);
+        const d = Object.getOwnPropertyDescriptor(v, String(i));
+        if (!d || !('value' in d) || !d.enumerable) limit('Invalid array element', 'PORT_CANONICALIZATION_FAILED');
+        visit(d.value, depth + 1);
       }
     } else {
       const proto: unknown = Object.getPrototypeOf(v);
@@ -249,6 +251,12 @@ export function createPortEnvelopeVerifier(port: ProtocolPort): AppEnvelopeVerif
     const envelope = checkStructure(copy);
     checkPolicy(envelope, policy);
     if (verified.cid !== envelope.cid || verified.author !== envelope.author) return internal();
+    const reCanonical = await call(() => port.canonicalize(copy));
+    if (!reCanonical.ok || !(reCanonical.value instanceof Uint8Array)) return internal();
+    if (reCanonical.value.length !== bytes.length) return internal();
+    for (let i = 0; i < bytes.length; i++) {
+      if (reCanonical.value[i] !== bytes[i]) return internal();
+    }
 
     // 5. The author must be proved by its own key. The port resolves no device-to-principal delegation, so a different
     //    signerKey leaves `author` an unauthenticated claim: refuse.

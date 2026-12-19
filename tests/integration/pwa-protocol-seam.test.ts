@@ -209,8 +209,10 @@ describe('seam changes behaviour: port wire (protocol-b64url-cid)', () => {
   });
 
   it('an error code the app has never heard of is an adapter defect (PORT_INTERNAL, unavailable), never a verdict', async () => {
-    const mock = scripted({ verifyEnvelope: async () => portErr('PORT_FROM_THE_FUTURE' as never, 'mock') });
-    expect(await failure(mock.port, await protocolEnvelope())).toEqual({ message: UNAVAILABLE, portCode: 'PORT_INTERNAL' });
+    for (const badCode of ['PORT_FROM_THE_FUTURE', 'toString', 'constructor', '__proto__']) {
+      const mock = scripted({ verifyEnvelope: async () => portErr(badCode as never, 'mock') });
+      expect(await failure(mock.port, await protocolEnvelope()), badCode).toEqual({ message: UNAVAILABLE, portCode: 'PORT_INTERNAL' });
+    }
   });
 
   it('adapter defects fail closed: rejected promise, throw, garbage result, a verdict that disagrees with its own envelope, or a verdict without a usable envelope', async () => {
@@ -299,10 +301,13 @@ describe('seam: the verified content is the port\'s `.envelope` (port wire)', ()
   const verifierOf = (adapter: ProtocolPort) => createAppProtocol({ adapter, wire }).verifyEnvelope;
   const outcome = async (adapter: ProtocolPort, input: unknown, options: object = { now: NOW }) => settle(verifierOf(adapter)(input, options));
 
-  it('the result is built from `.envelope`, not from the caller input and not from a re-parse of the bytes (what the port says wins)', async () => {
-    const mock = scripted({ verifyEnvelope: async (raw) => verdictOf(raw, { envelope: { ...parseWire(raw), payload: { note: 'from the port' } } }) });
-    const result = await verifierOf(mock.port)(await protocolEnvelope(), { now: NOW });
-    expect((result.payload as { note: string }).note).toBe('from the port');
+  it('E-01: a tampered .envelope returned by the port (PORT_MUTANT verify-envelope-content-tampered) is rejected as PORT_INTERNAL', async () => {
+    const error = await verifierOf(mutantPort('verify-envelope-content-tampered'))(await protocolEnvelope(), { now: NOW }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect({ message: (error as Error).message, portCode: (error as { portCode?: string }).portCode }).toEqual({
+      message: 'Envelope verification unavailable',
+      portCode: 'PORT_INTERNAL',
+    });
   });
 
   it.each([
@@ -412,6 +417,17 @@ describe('seam: detachment and guards (port wire)', () => {
     expect(noteOf(result)).toBe('synthetic');
     expect(Object.isFrozen(result)).toBe(true);
     expect(Object.isFrozen(input)).toBe(false); // never freeze what the caller owns
+  });
+
+  it('F5: deepFreeze freezes arrays and objects nested inside payload arrays', async () => {
+    const draft = { ...structuredClone(fields), payload: { items: [{ label: 'a' }] } };
+    const cid = unwrap(await real.cidOf(draft));
+    const unsigned = { ...draft, cid };
+    const env = { ...unsigned, sig: encodeBase64url(ed25519Sign(unwrap(await real.canonicalize(unsigned)), secretKey)) };
+    const result = await createAppProtocol({ wire }).verifyEnvelope(env, { now: NOW });
+    const items = (result.payload as { items: Array<{ label: string }> }).items;
+    expect(Object.isFrozen(items)).toBe(true);
+    expect(Object.isFrozen(items[0])).toBe(true);
   });
 
   it('what is checked is what is returned: an `.envelope` getter that changes its answer is read once, into the copy that is then judged', async () => {

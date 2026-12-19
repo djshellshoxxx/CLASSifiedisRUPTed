@@ -228,6 +228,8 @@ describe('W4-PORT equivalence: direct legacy verify vs ProtocolPort path behind 
       await sameMessage(pair, 'Statement outside validity window', { now: NOW + 1001, maxAgeMs: 1000 });
       await sameMessage(pair, 'Invalid verification clock', { now: Number.NaN });
       await sameMessage(pair, 'Invalid verification clock', { now: NOW, maxAgeMs: -1 });
+      await sameMessage(pair, 'Invalid verification clock', { now: NOW, maxAgeMs: Number.NaN });
+      await sameMessage(pair, 'Invalid verification clock', { now: NOW, maxAgeMs: Number.POSITIVE_INFINITY });
     });
 
     it('structure the legacy wire forbids stays forbidden on the port path (the port itself would accept some of these)', async () => {
@@ -245,20 +247,30 @@ describe('W4-PORT equivalence: direct legacy verify vs ProtocolPort path behind 
       for (const [, f, message] of cases) await sameMessage(mutate(pair, f), message);
     });
 
-    it('rows only the app rule can reject, built re-signed (not by mutating a signed envelope): impossible date, malformed prev, offset timestamp', async () => {
+    it('E-04: pairs of simultaneous faults report in the legacy order on both paths', async () => {
+      const pair = await both();
+      await sameMessage(pair, 'Wrong statement type', { now: NOW, expectedType: 'classrup.other/v1', expectedAuthor: otherDid });
+      await sameMessage(pair, 'Unauthorized author', { now: NOW - 600_000, expectedAuthor: otherDid });
+      await sameMessage(mutate(pair, (e) => ({ ...e, type: 'Not.A.Type', cid: 'sha256-nothex' })), 'Unsupported envelope type/version');
+      await sameMessage(mutate(pair, (e) => ({ ...e, seq: 0, createdAt: 'bad' })), 'Invalid timestamp');
+      await sameMessage(mutate(pair, (e) => ({ ...e, ext: [], createdAt: 'bad' })), 'Invalid timestamp');
+    });
+
+    it('rows re-signed (not by mutating a signed envelope): impossible date, negative/5-digit year (E-03), malformed prev, offset timestamp', async () => {
       const first = await both();
-      const rows: ReadonlyArray<readonly [string, Fields, string]> = [
-        ['impossible calendar date', { ...base, createdAt: '2026-02-30T12:00:00.000Z' }, 'Invalid timestamp'],
-        ['month 13 (Date.parse is NaN)', { ...base, createdAt: '2026-13-01T12:00:00.000Z' }, 'Invalid timestamp'],
-        ['RFC 3339 offset form the port itself would accept', { ...base, createdAt: '2026-11-09T12:00:00.000+00:00' }, 'Invalid timestamp'],
-        ['seq 2 with a malformed prev', { ...base, seq: 2, prev: 'garbage' }, 'Invalid previous CID'],
-        ['seq 2 with an empty prev', { ...base, seq: 2, prev: '' }, 'Invalid previous CID'],
-        ['seq 1 with a non-null prev', { ...base, seq: 1, prev: (first.protocol as { cid: string }).cid }, 'Invalid previous CID'],
+      const rows: ReadonlyArray<readonly [string, Fields, string, PortErrorCode | 'OK']> = [
+        ['impossible calendar date', { ...base, createdAt: '2026-02-30T12:00:00.000Z' }, 'Invalid timestamp', 'OK'],
+        ['month 13 (Date.parse is NaN)', { ...base, createdAt: '2026-13-01T12:00:00.000Z' }, 'Invalid timestamp', 'PORT_ENVELOPE_INVALID'],
+        ['negative year (-000001) round-trips toISOString (E-03)', { ...base, createdAt: '-000001-01-01T00:00:00.000Z' }, 'Invalid timestamp', 'OK'],
+        ['5-digit year (+010000) round-trips toISOString (E-03)', { ...base, createdAt: '+010000-01-01T00:00:00.000Z' }, 'Invalid timestamp', 'OK'],
+        ['RFC 3339 offset form the port itself would accept', { ...base, createdAt: '2026-11-09T12:00:00.000+00:00' }, 'Invalid timestamp', 'OK'],
+        ['seq 2 with a malformed prev', { ...base, seq: 2, prev: 'garbage' }, 'Invalid previous CID', 'OK'],
+        ['seq 2 with an empty prev', { ...base, seq: 2, prev: '' }, 'Invalid previous CID', 'OK'],
+        ['seq 1 with a non-null prev', { ...base, seq: 1, prev: (first.protocol as { cid: string }).cid }, 'Invalid previous CID', 'OK'],
       ];
-      for (const [, fields, message] of rows) {
+      for (const [name, fields, message, expectedPort] of rows) {
         const pair = await bothFormats(fields, signWith(secretKey));
-        // the port alone has no opinion on these shapes: it is the app rule that rejects
-        expect(await portDirect(pair.protocol)).not.toBe('PORT_SIGNATURE_INVALID'); // cid and signature are genuine: only the app rule can reject
+        expect(await portDirect(pair.protocol), name).toBe(expectedPort);
         await sameMessage(pair, message);
       }
     });
@@ -329,6 +341,40 @@ describe('W4-PORT equivalence: direct legacy verify vs ProtocolPort path behind 
         expect(calls).toEqual([]);
         expect(elapsed).toBeLessThan(1000);
       }
+    });
+
+    it('E-02: shared sparse arrays are rejected immediately with the legacy message and zero adapter calls', async () => {
+      const sparse = new Array(49_999);
+      const payload = Array(1000).fill(sparse);
+      const { neu, old, calls, elapsed } = await limited(payload);
+      expect(old).toEqual({ ok: false, message: 'Sparse or decorated array' });
+      expect(neu).toEqual(old);
+      expect(calls).toEqual([]);
+      expect(elapsed).toBeLessThan(200);
+    });
+
+    it('F3: array elements are bounded before any adapter call (oversized string, deep nesting, wide object, getter element)', async () => {
+      const arrayWithGetter: unknown[] = [0];
+      let getterCalled = false;
+      Object.defineProperty(arrayWithGetter, '0', {
+        enumerable: true,
+        configurable: true,
+        get() { getterCalled = true; return 1; },
+      });
+      const deepArray = (depth: number): unknown => { let v: unknown = 'leaf'; for (let i = 0; i < depth; i++) v = [v]; return v; };
+      const rows: ReadonlyArray<readonly [string, () => unknown, string]> = [
+        ['oversized string inside array', () => ['x'.repeat(1_100_000)], 'Envelope too large'],
+        ['array nested > 32', () => deepArray(40), 'JSON complexity exceeded'],
+        ['array holding wide object', () => [Object.fromEntries(Array.from({ length: 60_000 }, (_, i) => [`k${i}`, i]))], 'JSON complexity exceeded'],
+        ['array getter element', () => arrayWithGetter, 'Invalid array element'],
+      ];
+      for (const [name, build, message] of rows) {
+        const { neu, old, calls } = await limited(build());
+        expect(old, name).toEqual({ ok: false, message });
+        expect(neu, name).toEqual(old);
+        expect(calls, name).toEqual([]);
+      }
+      expect(getterCalled).toBe(false);
     });
 
     it('a typed array or class instance is refused without being enumerated, like the legacy path', async () => {

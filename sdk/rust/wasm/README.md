@@ -28,13 +28,14 @@ Standalone, portable WebAssembly (`wasm-bindgen`) binding crate for [`classrupte
 | `base64url_decode(text, max_bytes)` | `base64urlDecode(text, maxBytes)` | Canonical unpadded base64url decode with size limit |
 | `did_key_encode(public_key)` | `didKeyEncode(publicKey)` | Encode 32-byte Ed25519 public key to `did:key:z...` |
 | `did_key_decode(did)` | `didKeyDecode(did)` | Decode canonical Ed25519 `did:key:z...` |
+| `did_key_decode_strict(did)` | `didKeyDecodeStrict(did)` | Strictly decode Ed25519 `did:key:z...` (rejects non-canonical, off-curve, small-order, and non-torsion-free keys; IR-010 / `CRP-DID-006`) |
 | `ed25519_public_key(seed)` | `ed25519PublicKey(seed)` | Derive 32-byte Ed25519 public key + `did:key` from 32-byte seed |
 | `ed25519_sign(seed, message)` | `ed25519Sign(seed, message)` | Deterministic RFC 8032 Ed25519 signing |
 | `ed25519_verify_strict(pk, msg, sig)` | `ed25519VerifyStrict(pk, msg, sig)` | Strict Ed25519 verify (rejects small-order/torsion keys & malleable `S`) |
 | `cid_of_envelope(envelope_json)` | `cidOfEnvelope(envelope)` | Compute canonical `sha256-...` content id |
-| `sign_envelope(draft_json, seed, options_json)` | `signEnvelope(draft, seed, options?)` | Build & sign a canonical protocol envelope |
-| `verify_envelope_bytes(raw_bytes, options_json)` | `verifyEnvelopeBytes(rawBytes, options?)` | Verify envelope bytes through VS01..VS12 |
-| `verify_envelope_text(raw_text, options_json)` | `verifyEnvelopeText(rawText, options?)` | Verify envelope UTF-8 text through VS01..VS12 |
+| `sign_envelope(draft_json, seed, options_json)` | `signEnvelope(draft, seed, options?)` | Build & sign a canonical protocol envelope (supports `strictDidKeys`) |
+| `verify_envelope_bytes(raw_bytes, options_json)` | `verifyEnvelopeBytes(rawBytes, options?)` | Verify envelope bytes through VS01..VS12 (supports `strictDidKeys`) |
+| `verify_envelope_text(raw_text, options_json)` | `verifyEnvelopeText(rawText, options?)` | Verify envelope UTF-8 text through VS01..VS12 (supports `strictDidKeys`) |
 | `compute_content_digest(body)` | `computeContentDigest(body)` | Compute RFC 9530 `Content-Digest` (`sha-256=:...:`) |
 | `verify_content_digest(header, body)` | `verifyContentDigest(header, body)` | Verify RFC 9530 `Content-Digest` |
 | `sign_request(input_json, seed)` | `signRequest(input, seed)` | Sign HTTP request headers per RFC 9421 (CR-PROTO-0008) |

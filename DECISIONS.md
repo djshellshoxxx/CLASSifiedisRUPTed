@@ -14,3 +14,4 @@ All entries resolved by ADRs on 2026-11-04. New open questions are added below w
 | D08 | PWA offline writes | Local pending queue until authenticated relay acknowledgment | ACCEPTED — [ADR-0011](planning/adr/ADR-0011.md) |
 | D09 | Rentals/deposits | No platform custody; external/direct arrangement evidence | ACCEPTED — [ADR-0012](planning/adr/ADR-0012.md) |
 | D10 | Auth and portability | User-controlled keys with documented recovery and rotation | ACCEPTED — [ADR-0013](planning/adr/ADR-0013.md) |
+| OD-34 / KD-56 | Top-level own `__proto__` envelope member (2026-12-19) | Reject top-level own `__proto__` everywhere (Option B) | PARTIAL — TS adopted OD-34 Option B on `main` (PR #215, `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` / `reason: 'reserved_member'`); Rust SDK default pending owner ratification (`proto-top-level-*` annotated `non_reproducible`) |

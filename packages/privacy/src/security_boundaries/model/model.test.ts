@@ -425,4 +425,18 @@ describe('contract, assertions, abuse and static analysis', () => {
     expect(redactForLog({ id: 'x'.repeat(1024 * 1024 - 10) }, MAP).refused).toBeUndefined();
     expect(redactForLog({ id: 'x'.repeat(1024 * 1024 + 1) }, MAP).refused).toBe(true);
   });
+
+  it('scrubs raw IPv6 addresses in free-text log strings to /48 prefix', () => {
+    const out = redactForLog({
+      id: 'req-1',
+      title: 'client from 2001:db8:85a3::8a2e:370:7334 and ::1 failed',
+    }, MAP);
+    expect(out.refused).toBeUndefined();
+    const title = (out.value as { title: string }).title;
+    expect(title).not.toContain('2001:db8:85a3::8a2e:370:7334');
+    expect(title).not.toContain('8a2e:370:7334');
+    expect(title).toContain('2001:db8:85a3::/48');
+    expect(title).not.toMatch(/(?:^|\s)::1(?:\s|$)/);
+  });
 });
+

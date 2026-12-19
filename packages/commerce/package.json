@@ -20,6 +20,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./valuation/precision": "./src/valuation/precision/index.ts",
-    "./valuation/currency": "./src/valuation/currency/index.ts"
+    "./valuation/currency": "./src/valuation/currency/index.ts",
+    "./valuation/rates": "./src/valuation/rates/index.ts",
+    "./payments/noncustodial": "./src/payments/noncustodial/index.ts"
   }
 }

@@ -22,5 +22,9 @@
     "@classrup/moderation": "workspace:*",
     "@classrup/federation": "workspace:*"
   },
-  "description": "Specification-only package; no runtime entry point implemented yet."
+  "description": "Auctions. F04.S02.M02 anti-sniping soft close is implemented; other modules remain specification-only.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./auction_integrity/sniping": "./src/auction_integrity/sniping/index.ts"
+  }
 }

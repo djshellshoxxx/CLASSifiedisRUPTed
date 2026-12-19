@@ -35,10 +35,10 @@ import {
   RECEIPT_SCHEMA,
   RECEIPT_SIGN_CONTEXT,
   RECEIPTS_MODULE,
-  RET_EVIDENCE_MS,
   buildReceiptLabel,
   deletionCompletedView,
   deriveKeyStatus,
+  deriveReceiptId,
   deviceKeyRevokedView,
   exportReceiptInputSchema,
   exportReceiptOutputSchema,
@@ -173,8 +173,14 @@ function trustedTimeFrom(
   receivedAt: string | undefined,
   relayReceipt: RelayReceipt | undefined,
   relayVerifier: ReceiptRelayReceiptVerifierPort | undefined,
+  expectedReceiptCid: string | undefined,
 ): TrustedReceiptTime | undefined {
-  if (relayReceipt && relayVerifier?.verify(relayReceipt)) {
+  if (
+    relayReceipt &&
+    expectedReceiptCid &&
+    relayReceipt.receiptCid === expectedReceiptCid &&
+    relayVerifier?.verify(relayReceipt, expectedReceiptCid)
+  ) {
     return { source: 'relay', at: relayReceipt.at, relayId: relayReceipt.relayId };
   }
   if (receivedAt && isTimestamp(receivedAt)) {
@@ -183,16 +189,24 @@ function trustedTimeFrom(
   return undefined;
 }
 
-function findAllReceiptsForClaim(scope: ReadScope, claimId: string): StoredRecord<Receipt>[] {
+function findAllReceiptsByIndex(
+  scope: ReadScope,
+  where: { claim?: string; key?: string; signer?: string },
+): Result<StoredRecord<Receipt>[], AppError> {
   const out: StoredRecord<Receipt>[] = [];
   let cursor: string | undefined;
   for (;;) {
-    const res = scope.repo(receiptRepo).query({ where: { claim: claimId }, limit: 500, ...(cursor ? { cursor } : {}) });
-    if (!res.ok) return out;
+    const res = scope.repo(receiptRepo).query({ where, limit: 500, ...(cursor ? { cursor } : {}) });
+    if (!res.ok) return res;
     out.push(...res.value.items);
-    if (!res.value.nextCursor) return out;
+    if (!res.value.nextCursor) return ok(out);
     cursor = res.value.nextCursor;
   }
+}
+
+function findAllReceiptsForClaim(scope: ReadScope, claimId: string): StoredRecord<Receipt>[] {
+  const res = findAllReceiptsByIndex(scope, { claim: claimId });
+  return res.ok ? res.value : [];
 }
 
 function buildKeyStatusInput(publicKey: Uint8Array | undefined, keyId: string, keyStatus: ReceiptKeyStatus): KeyStatusInput | undefined {
@@ -236,7 +250,10 @@ export async function verifyReceiptOffline(
   opts: OfflineVerifyOptions,
 ): Promise<VerifyReceiptOutput> {
   const reasons: string[] = [];
-  const trustedReceiptTime = trustedTimeFrom(input.receivedAt, input.relayReceipt, opts.relayReceiptVerifier);
+  const payloadToCheck = input.payload !== undefined ? input.payload : input.envelope.payload;
+  const parsedStatement = receiptStatementSchema.safeParse(payloadToCheck);
+  const expectedReceiptCid = parsedStatement.success ? computeReceiptCid(input.envelope, parsedStatement.data) : undefined;
+  const trustedReceiptTime = trustedTimeFrom(input.receivedAt, input.relayReceipt, opts.relayReceiptVerifier, expectedReceiptCid);
   const keyStatus = deriveKeyStatus(trustedReceiptTime, opts.revocationEffectiveFrom);
   const linkRes = opts.deviceLinkVerifier.verifyLink({
     signerId: input.signerId,
@@ -245,7 +262,6 @@ export async function verifyReceiptOffline(
   });
   const partyBinding = linkRes.verified ? 'verified' : 'unverified';
   const pubKey = linkRes.publicKey ?? opts.publicKey;
-  const payloadToCheck = input.payload !== undefined ? input.payload : input.envelope.payload;
 
   const verifyResult = await verify(
     input.envelope,
@@ -443,7 +459,7 @@ export function receiptsDefinitions(opts: ReceiptOptions, sharedState?: ReceiptR
         ));
       }
 
-      const receiptId = ctx.ids.next();
+      const receiptId = deriveReceiptId(claim.id, signerId, input.statementType);
       const receiptCid = computeReceiptCid(envelope, statement);
       const receipt: Receipt = {
         id: receiptId,
@@ -579,7 +595,7 @@ export function receiptsDefinitions(opts: ReceiptOptions, sharedState?: ReceiptR
       }
 
       const revEffective = getRecordedRevocation(ctx.tx, input.signingKeyId, opts);
-      const trustedTime = trustedTimeFrom(nowIso, input.relayReceipt, opts.relayReceiptVerifier) ?? { source: 'local' as const, at: nowIso };
+      const trustedTime = trustedTimeFrom(nowIso, input.relayReceipt, opts.relayReceiptVerifier, receiptCid) ?? { source: 'local' as const, at: nowIso };
       const fallbackPub = opts.keyStatus?.getPublicKey?.(input.signingKeyId);
       const verified = await verifyReceiptOffline(
         {
@@ -628,7 +644,7 @@ export function receiptsDefinitions(opts: ReceiptOptions, sharedState?: ReceiptR
         return err(appError('CONFLICT_STATE'));
       }
 
-      const receiptId = ctx.ids.next();
+      const receiptId = deriveReceiptId(claim.id, input.signerId, input.statementType);
       const envelopeMode = input.envelope.payload !== undefined ? 'inline' : 'hash_only';
       const notificationsSuppressed = blocked && openDispute;
       const receipt: Receipt = {
@@ -700,6 +716,19 @@ export function receiptsDefinitions(opts: ReceiptOptions, sharedState?: ReceiptR
           return err(appError('VALIDATION_FAILED', { fields: [{ path: 'file', code: 'INVALID_RECEIPT_FILE' }] }));
         }
         const file = fileRes.data;
+        const mismatchReasons: string[] = [];
+        if (file.signerRole !== roleForStatementType(file.statementType)) {
+          mismatchReasons.push('COMMERCE_RECEIPT_ROLE');
+        }
+        if (file.sig !== file.envelope.sig) {
+          mismatchReasons.push('COMMERCE_RECEIPT_SIGNATURE_INVALID');
+        }
+        if (file.signedAt !== file.envelope.signedAt) {
+          mismatchReasons.push('COMMERCE_RECEIPT_MISMATCH');
+        }
+        if (file.receiptCid !== computeReceiptCid(file.envelope, file.statement)) {
+          mismatchReasons.push('COMMERCE_RECEIPT_MISMATCH');
+        }
         const revEffective = getRecordedRevocation(ctx.tx, file.signingKeyId, opts);
         const verified = await verifyReceiptOffline(
           {
@@ -725,6 +754,15 @@ export function receiptsDefinitions(opts: ReceiptOptions, sharedState?: ReceiptR
             nowMs: ctx.clock.now(),
           },
         );
+        if (mismatchReasons.length > 0) {
+          return ok({
+            ...verified,
+            accepted: false,
+            result: 'invalid' as const,
+            reasons: [...new Set([...mismatchReasons, ...verified.reasons])],
+            label: 'Invalid',
+          });
+        }
         return ok(verified);
       }
 
@@ -817,10 +855,12 @@ export function receiptsDefinitions(opts: ReceiptOptions, sharedState?: ReceiptR
       const putRev = revRepo.put(keyId, record, { expectedRevision: existingRev?.revision ?? 0 });
       if (!putRev.ok) return err(putRev.error);
 
-      const page = ctx.tx.repo(receiptRepo).query({ where: { key: keyId }, limit: 500 });
-      if (!page.ok) return err(page.error);
-      for (const row of page.value.items) {
-        const trustedTime = row.data.verification.trustedReceiptTime ?? trustedTimeFrom(row.data.receivedAt, row.data.relayReceipt, opts.relayReceiptVerifier);
+      const rowsRes = findAllReceiptsByIndex(ctx.tx, { key: keyId });
+      if (!rowsRes.ok) return err(rowsRes.error);
+      for (const row of rowsRes.value) {
+        const trustedTime =
+          row.data.verification.trustedReceiptTime ??
+          trustedTimeFrom(row.data.receivedAt, row.data.relayReceipt, opts.relayReceiptVerifier, row.data.receiptCid);
         const keyStatus = deriveKeyStatus(trustedTime, effectiveFrom);
         const updated: Receipt = {
           ...row.data,
@@ -846,9 +886,9 @@ export function receiptsDefinitions(opts: ReceiptOptions, sharedState?: ReceiptR
     handler(ctx, env) {
       const { did, pseudonym } = env.payload;
       if (!did || !pseudonym) return ok(undefined);
-      const page = ctx.tx.repo(receiptRepo).query({ where: { signer: did }, limit: 500 });
-      if (!page.ok) return err(page.error);
-      for (const row of page.value.items) {
+      const rowsRes = findAllReceiptsByIndex(ctx.tx, { signer: did });
+      if (!rowsRes.ok) return err(rowsRes.error);
+      for (const row of rowsRes.value) {
         const updated: Receipt = {
           ...row.data,
           signerId: pseudonym,
@@ -901,6 +941,7 @@ export function receiptsDefinitions(opts: ReceiptOptions, sharedState?: ReceiptR
 export function createReceiptStatementHandler(
   opts: ReceiptOptions,
   sharedState?: ReceiptRuntimeState,
+  onApply?: StatementHandlerPort['apply'],
 ): StatementHandlerPort {
   const state = sharedState ?? createReceiptRuntimeState();
   return {
@@ -937,17 +978,42 @@ export function createReceiptStatementHandler(
       if (!roleMatchesClaim(claim, input.signerId, input.statementType)) {
         return ok({ outcome: 'quarantined', reason: 'wrong_role' });
       }
-      return ok({ outcome: 'applied' });
+      if (!onApply) {
+        return err(appError('DEPENDENCY_UNAVAILABLE', { params: { reason: 'receipt_ingest_unconfigured' } }));
+      }
+      return onApply(tx, envelope, deal);
     },
   };
 }
 
+const READ_PAGE_SIZE = 500;
+
 function readAllReceipts(tx: Tx, tenantId: string): StoredRecord<Receipt>[] {
-  return tx.records.query<Receipt>({ tenant: tenantId, type: receiptRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 10_000 });
+  const out: StoredRecord<Receipt>[] = [];
+  let after: { value: null; id: string } | undefined;
+  for (;;) {
+    const rows = tx.records.query<Receipt>({
+      tenant: tenantId,
+      type: receiptRepo.type,
+      filters: [],
+      orderSlot: 0,
+      dir: 'asc',
+      limit: READ_PAGE_SIZE,
+      ...(after ? { after } : {}),
+    });
+    out.push(...rows);
+    if (rows.length < READ_PAGE_SIZE) return out;
+    const last = rows[rows.length - 1]!;
+    after = { value: null, id: last.id };
+  }
 }
 
 function idxOfReceipt(r: Receipt): [string | null, string | null, string | null, string | null] {
   return [r.claimId, r.dealId, r.signingKeyId, r.signerId];
+}
+
+function sameReceiptRecord(a: Receipt, b: Receipt): boolean {
+  return jcs(a) === jcs(b);
 }
 
 export function createReceiptExportSectionPort(opts: ReceiptOptions, storage: Storage) {
@@ -971,10 +1037,12 @@ export function createReceiptExportSectionPort(opts: ReceiptOptions, storage: St
     async importLines(
       lines: AsyncIterable<{ readonly schema: string; readonly record: unknown }>,
       ctx: { readonly tenantId: string; readonly dryRun: boolean },
-    ): Promise<{ imported: number; skippedIdentical: number; conflicts: unknown[]; skippedInvalid: Array<{ reason: string }> }> {
+    ): Promise<{ imported: number; skippedIdentical: number; conflicts: Array<{ id: string; reason: string }>; skippedInvalid: Array<{ reason: string }> }> {
       let imported = 0;
       let skippedIdentical = 0;
+      const conflicts: Array<{ id: string; reason: string }> = [];
       const skippedInvalid: Array<{ reason: string }> = [];
+      const seenInBatch = new Map<string, Receipt>();
       const toWrite: Receipt[] = [];
       for await (const line of lines) {
         if (line.schema !== RECEIPT_SCHEMA) continue;
@@ -1016,7 +1084,7 @@ export function createReceiptExportSectionPort(opts: ReceiptOptions, storage: St
           skippedInvalid.push({ reason: verified.reasons[0] ?? 'SIGNATURE_INVALID' });
           continue;
         }
-        toWrite.push({
+        const normalized: Receipt = {
           ...rec,
           vaultId: ctx.tenantId as Id<string>,
           verification: {
@@ -1027,31 +1095,83 @@ export function createReceiptExportSectionPort(opts: ReceiptOptions, storage: St
             keyStatus: verified.keyStatus,
             ...(revEffective ? { revocationEffectiveFrom: revEffective } : {}),
           },
-        });
-        imported += 1;
-      }
-      if (!ctx.dryRun && toWrite.length > 0) {
-        await storage.transaction((tx) => {
-          for (const rec of toWrite) {
-            const existing = tx.records.get<Receipt>(ctx.tenantId, receiptRepo.type, rec.id);
-            if (existing) {
-              skippedIdentical += 1;
-              continue;
-            }
-            tx.records.put({
-              tenant: ctx.tenantId,
-              type: receiptRepo.type,
-              id: rec.id,
-              data: rec,
-              idx: idxOfReceipt(rec),
-              expectedRevision: 0,
-              now: 0,
-            });
+        };
+        const prev = seenInBatch.get(normalized.id);
+        if (prev) {
+          if (sameReceiptRecord(prev, normalized)) {
+            skippedIdentical += 1;
+          } else {
+            conflicts.push({ id: normalized.id, reason: 'CONFLICT_BATCH_DUPLICATE' });
           }
-          return ok(undefined);
-        });
+          continue;
+        }
+        seenInBatch.set(normalized.id, normalized);
+        toWrite.push(normalized);
       }
-      return { imported, skippedIdentical, conflicts: [], skippedInvalid };
+      if (toWrite.length > 0) {
+        if (ctx.dryRun) {
+          await storage.read((tx) => {
+            for (const rec of toWrite) {
+              const existing = tx.records.get<Receipt>(ctx.tenantId, receiptRepo.type, rec.id);
+              if (existing) {
+                if (sameReceiptRecord(existing.data, rec)) {
+                  skippedIdentical += 1;
+                } else {
+                  conflicts.push({ id: rec.id, reason: 'CONFLICT_EXISTING' });
+                }
+                continue;
+              }
+              imported += 1;
+            }
+          });
+        } else {
+          const txRes = await storage.transaction((tx) => {
+            let txImported = 0;
+            let txSkipped = 0;
+            const txConflicts: Array<{ id: string; reason: string }> = [];
+            const txInvalid: Array<{ reason: string }> = [];
+            for (const rec of toWrite) {
+              const existing = tx.records.get<Receipt>(ctx.tenantId, receiptRepo.type, rec.id);
+              if (existing) {
+                if (sameReceiptRecord(existing.data, rec)) {
+                  txSkipped += 1;
+                } else {
+                  txConflicts.push({ id: rec.id, reason: 'CONFLICT_EXISTING' });
+                }
+                continue;
+              }
+              const put = tx.records.put({
+                tenant: ctx.tenantId,
+                type: receiptRepo.type,
+                id: rec.id,
+                data: rec,
+                idx: idxOfReceipt(rec),
+                expectedRevision: 0,
+                now: 0,
+              });
+              if (!put.ok) {
+                if (put.error.code === 'CONFLICT_REVISION' || put.error.code === 'CONFLICT_STATE') {
+                  txConflicts.push({ id: rec.id, reason: put.error.code });
+                } else {
+                  txInvalid.push({ reason: put.error.code });
+                }
+                continue;
+              }
+              txImported += 1;
+            }
+            return ok({ txImported, txSkipped, txConflicts, txInvalid });
+          });
+          if (txRes.ok) {
+            imported += txRes.value.txImported;
+            skippedIdentical += txRes.value.txSkipped;
+            conflicts.push(...txRes.value.txConflicts);
+            skippedInvalid.push(...txRes.value.txInvalid);
+          } else {
+            skippedInvalid.push({ reason: txRes.error.code });
+          }
+        }
+      }
+      return { imported, skippedIdentical, conflicts, skippedInvalid };
     },
   };
 }
@@ -1110,7 +1230,7 @@ export function createReceiptRetentionPurgePort(storage: Storage, tenantId: stri
       if (q.kind !== receiptRepo.type || !isTimestamp(q.olderThan)) {
         return { purged: 0, rolledUp: 0, skippedHeld: 0 };
       }
-      const thresholdMs = parseIso(q.olderThan) - RET_EVIDENCE_MS;
+      const thresholdMs = parseIso(q.olderThan);
       const res = await storage.transaction((tx) => {
         let purged = 0;
         for (const row of readAllReceipts(tx, tenantId)) {

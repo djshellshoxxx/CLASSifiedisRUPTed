@@ -166,6 +166,12 @@ export type InsertOutcome = { readonly outcome: 'recorded' | 'capped'; readonly 
 
 function clean<T extends object>(o: T): T { return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T; }
 
+function clampExpiresAt(observedAt: string, expiresAt: string): string {
+  const maxMs = Date.parse(observedAt) + MAX_LIFETIME_DAYS * DAY_MS;
+  const expMs = Date.parse(expiresAt);
+  return new Date(Math.min(expMs, maxMs)).toISOString();
+}
+
 /** Inserts one signal with its event in the same transaction; duplicates by (kind, sourceEventId) are a no-op. */
 function insertSignal(ctx: SignalsMaintenanceContext, input: NewSignal): Result<InsertOutcome, AppError> {
   if (input.sourceEventId !== undefined && bySource(ctx.tx, input.kind, input.sourceEventId)) return ok({ outcome: 'duplicate' });
@@ -178,10 +184,12 @@ function insertSignal(ctx: SignalsMaintenanceContext, input: NewSignal): Result<
     const same = subjectRows(ctx.tx, input.subjectKey, { sinceIso: since }).filter((r) => r.data.sourceKey === input.sourceKey && !r.data.capped);
     capped = same.length >= SOURCE_CAP;
   }
+  const rawExpiresAt = input.expiresAt ?? expiryOf(Date.parse(observedAt), input.halfLifeDays);
+  const expiresAt = clampExpiresAt(observedAt, rawExpiresAt);
   const data = signalSchema.parse(clean({
     subjectKey: input.subjectKey, kind: input.kind, weight: input.weight, halfLifeDays: input.halfLifeDays, sourceModule: input.sourceModule,
     sourceEventId: input.sourceEventId, sourceKey: input.sourceKey, evidenceRef: input.evidenceRef, supersedesSignalId: input.supersedesSignalId, anchorAt: input.anchorAt,
-    observedAt, claimedAt: input.claimedAt, expiresAt: input.expiresAt ?? expiryOf(Date.parse(observedAt), input.halfLifeDays), authorKey: input.authorKey, reason: input.reason,
+    observedAt, claimedAt: input.claimedAt, expiresAt, authorKey: input.authorKey, reason: input.reason,
     capped: capped ? true : undefined,
   }));
   const saved = ctx.tx.repo(signalRepo).put(ctx.ids.next(), data, { expectedRevision: 0 });
@@ -194,35 +202,49 @@ function insertSignal(ctx: SignalsMaintenanceContext, input: NewSignal): Result<
 }
 
 /**
- * Daily purge (04:00 UTC relay, app idle once per 24 h in the vault; run by the root in a command transaction): removes
- * rows past expiresAt, adds one count per kind to the rollup (kept 365 days) and drops rollups that reached their end.
+ * Daily purge (04:00 UTC relay, app idle once per 24 h in the vault; run by the root in a command transaction): drops
+ * rollups that reached their end, then removes rows past expiresAt and adds one count per kind to a day-bucketed rollup
+ * kept for 365 days from the signal's expiry (never extending earlier buckets or resurrecting expired rollups).
  */
 export function purgeExpiredSignals(ctx: SignalsMaintenanceContext): Result<{ purged: number; rollupsDropped: number }, AppError> {
+  const nowMs = ctx.clock.now();
   const nowIso = ctx.clock.iso();
   const repo = ctx.tx.repo(signalRepo);
   const rollups = ctx.tx.repo(signalRollupRepo);
-  let purged = 0;
-  for (;;) {
-    const page = repo.query({ where: { expiry: { lte: nowIso } }, orderBy: 'expiry', limit: 500 });
-    if (!page.ok) return page;
-    if (page.value.items.length === 0) break;
-    for (const rec of page.value.items) {
-      const id = `${rec.data.subjectKey}${sep}${rec.data.kind}`;
-      const prior = rollups.get(id);
-      const row = { subjectKey: rec.data.subjectKey, kind: rec.data.kind, count: (prior?.data.count ?? 0) + 1, updatedAt: nowIso, expiresAt: new Date(ctx.clock.now() + MAX_LIFETIME_DAYS * DAY_MS).toISOString() };
-      const put = rollups.put(id, row, { expectedRevision: prior?.revision ?? 0 });
-      if (!put.ok) return put;
-      const removed = repo.remove(rec.id, { expectedRevision: rec.revision });
-      if (!removed.ok) return removed;
-      purged += 1;
-    }
-  }
   let rollupsDropped = 0;
   for (;;) {
     const page = rollups.query({ where: { expiry: { lte: nowIso } }, orderBy: 'expiry', limit: 500 });
     if (!page.ok) return page;
     if (page.value.items.length === 0) break;
     for (const r of page.value.items) { const removed = rollups.remove(r.id, { expectedRevision: r.revision }); if (!removed.ok) return removed; rollupsDropped += 1; }
+  }
+  let purged = 0;
+  for (;;) {
+    const page = repo.query({ where: { expiry: { lte: nowIso } }, orderBy: 'expiry', limit: 500 });
+    if (!page.ok) return page;
+    if (page.value.items.length === 0) break;
+    for (const rec of page.value.items) {
+      const rollupDay = rec.data.expiresAt.slice(0, 10);
+      const id = `${rec.data.subjectKey}${sep}${rec.data.kind}${sep}${rollupDay}`;
+      const prior = rollups.get(id);
+      const priorLive = prior !== undefined && Date.parse(prior.data.expiresAt) > nowMs;
+      const bucketExpiresMs = Math.min(Date.parse(rec.data.expiresAt) + MAX_LIFETIME_DAYS * DAY_MS, nowMs + MAX_LIFETIME_DAYS * DAY_MS);
+      const nextExpiresAt = priorLive
+        ? new Date(Math.min(Date.parse(prior.data.expiresAt), bucketExpiresMs)).toISOString()
+        : new Date(bucketExpiresMs).toISOString();
+      const row = {
+        subjectKey: rec.data.subjectKey,
+        kind: rec.data.kind,
+        count: (priorLive ? prior.data.count : 0) + 1,
+        updatedAt: nowIso,
+        expiresAt: nextExpiresAt,
+      };
+      const put = rollups.put(id, row, { expectedRevision: prior?.revision ?? 0 });
+      if (!put.ok) return put;
+      const removed = repo.remove(rec.id, { expectedRevision: rec.revision });
+      if (!removed.ok) return removed;
+      purged += 1;
+    }
   }
   return ok({ purged, rollupsDropped });
 }
@@ -231,16 +253,47 @@ export function purgeExpiredSignals(ctx: SignalsMaintenanceContext): Result<{ pu
 export function deleteSubjectSignals(tx: WriteScope, subjectKey: string): number {
   const repo = tx.repo(signalRepo);
   let n = 0;
-  for (const rec of subjectRows(tx, subjectKey)) if (repo.remove(rec.id, { expectedRevision: rec.revision }).ok) n += 1;
+  for (;;) {
+    const page = repo.query({
+      where: { subjectObs: { gte: `${subjectKey}${sep}`, lt: `${subjectKey}${sep}\u{10FFFF}` } }, orderBy: 'subjectObs', limit: 500,
+    });
+    if (!page.ok || page.value.items.length === 0) break;
+    let deletedInPage = 0;
+    for (const rec of page.value.items) {
+      if (repo.remove(rec.id, { expectedRevision: rec.revision }).ok) {
+        n += 1;
+        deletedInPage += 1;
+      }
+    }
+    if (deletedInPage === 0) break;
+  }
   const rollups = tx.repo(signalRollupRepo);
-  const page = rollups.query({ where: { subject: subjectKey }, limit: 100 });
-  if (page.ok) for (const r of page.value.items) rollups.remove(r.id, { expectedRevision: r.revision });
+  for (;;) {
+    const page = rollups.query({ where: { subject: subjectKey }, limit: 500 });
+    if (!page.ok || page.value.items.length === 0) break;
+    let deletedInPage = 0;
+    for (const r of page.value.items) {
+      if (rollups.remove(r.id, { expectedRevision: r.revision }).ok) deletedInPage += 1;
+    }
+    if (deletedInPage === 0) break;
+  }
   return n;
 }
 
-export function readRollup(tx: ReadScope, subjectKey: string): Record<string, number> {
-  const page = tx.repo(signalRollupRepo).query({ where: { subject: subjectKey }, limit: 100 });
-  return page.ok ? Object.fromEntries(page.value.items.map((r) => [r.data.kind, r.data.count])) : {};
+export function readRollup(tx: ReadScope, subjectKey: string, nowMs?: number): Record<string, number> {
+  const rollups = tx.repo(signalRollupRepo);
+  const out: Record<string, number> = {};
+  let cursor: string | undefined;
+  do {
+    const page = rollups.query({ where: { subject: subjectKey }, limit: 500, ...(cursor ? { cursor } : {}) });
+    if (!page.ok) break;
+    for (const r of page.value.items) {
+      if (nowMs !== undefined && Date.parse(r.data.expiresAt) <= nowMs) continue;
+      out[r.data.kind] = (out[r.data.kind] ?? 0) + r.data.count;
+    }
+    cursor = page.value.nextCursor;
+  } while (cursor);
+  return out;
 }
 
 export interface ExportedSignal extends Signal { readonly signalId: string }
@@ -251,8 +304,8 @@ export function exportSignals(tx: ReadScope, subjectKeys: readonly string[], now
 
 /**
  * Vault import: marks every row with sourceModule import and clamps the weight to +-20; duplicates by (kind, sourceEventId) are
- * skipped, expired rows dropped, unknown kinds count as manual_concern with weight 0. Original observedAt and expiry are kept,
- * so an import never inflates decay.
+ * skipped, expired rows dropped, unknown kinds count as manual_concern with weight 0. Original observedAt and expiry (clamped to
+ * at most 365 days from observedAt per PRV-8) are kept, so an import never inflates decay or retention.
  */
 export function importSignals(ctx: SignalsMaintenanceContext, rows: readonly unknown[]): Result<{ imported: number; skipped: number }, AppError> {
   let imported = 0;
@@ -269,12 +322,13 @@ export function importSignals(ctx: SignalsMaintenanceContext, rows: readonly unk
     const halfLifeDays = r['halfLifeDays'];
     if (typeof subjectKey !== 'string' || typeof observedAt !== 'string' || typeof expiresAt !== 'string' || typeof halfLifeDays !== 'number') { skipped += 1; continue; }
     if (!subjectKeySchema.safeParse(subjectKey).success || !timestamp().safeParse(observedAt).success || !timestamp().safeParse(expiresAt).success || !Number.isInteger(halfLifeDays) || halfLifeDays < 7 || halfLifeDays > 180) { skipped += 1; continue; }
-    if (Date.parse(expiresAt) <= nowMs) { skipped += 1; continue; }
+    const clampedExpiresAt = clampExpiresAt(observedAt, expiresAt);
+    if (Date.parse(clampedExpiresAt) <= nowMs || Date.parse(clampedExpiresAt) <= Date.parse(observedAt)) { skipped += 1; continue; }
     const sourceEventId = typeof r['sourceEventId'] === 'string' ? r['sourceEventId'] : typeof r['signalId'] === 'string' ? `import:${r['signalId']}` : undefined;
     const reason = typeof r['reason'] === 'string' && boundedString({ min: 10, max: 500 }).safeParse(r['reason']).success ? r['reason'] : undefined;
     const manualKind = isManualKind(kind);
     const result = insertSignal(ctx, {
-      subjectKey, kind, weight, halfLifeDays, sourceModule: 'import', observedAt, expiresAt,
+      subjectKey, kind, weight, halfLifeDays, sourceModule: 'import', observedAt, expiresAt: clampedExpiresAt,
       sourceEventId: manualKind ? (sourceEventId ?? `import:${subjectKey}:${observedAt}`) : sourceEventId, reason,
       ...(typeof r['evidenceRef'] === 'string' ? { evidenceRef: r['evidenceRef'] } : {}),
     });

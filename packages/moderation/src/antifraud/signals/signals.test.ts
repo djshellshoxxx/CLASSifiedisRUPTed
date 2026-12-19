@@ -443,4 +443,94 @@ describe('purge, deletion, export and import', () => {
     const again = await fresh.k.cmd('signals.import.run', { rows: exported }, { actor: fresh.principal });
     expect(again.ok && (again.value.value as { imported: number }).imported).toBe(0);
   });
+
+  it('PRV-8 RET-SIGNAL does not extend earlier rollup expiry when later signals expire and clamps imported expiresAt to 365 days', async () => {
+    const v = vault();
+    const maintenance = defineCommand({
+      name: 'signals.maintenance.prv8', module: 'F12.S03.M02', capability: 'signals.maintenance.prv8', idempotent: false,
+      input: z.strictObject({ what: z.enum(['purge', 'delete']) }),
+      handler: (ctx, input) => {
+        if (input.what === 'delete') return ok({ purged: 0, rollupsDropped: 0, removed: deleteSubjectSignals(ctx.tx, B) });
+        const r = purgeExpiredSignals(ctx);
+        return r.ok ? ok({ ...r.value, removed: 0 }) : r;
+      },
+    });
+    const probe = defineQuery({
+      name: 'signals.rollup.prv8', module: 'F12.S03.M02', capability: 'signals.maintenance.prv8', input: z.strictObject({}),
+      handler: (ctx) => ok(readRollup(ctx.tx, B)),
+    });
+    const importer = defineCommand({
+      name: 'signals.import.prv8', module: 'F12.S03.M02', capability: 'signals.import.prv8', idempotent: false,
+      input: z.strictObject({ rows: z.array(z.unknown()) }),
+      handler: (ctx, input) => { const r = importSignals(ctx, input.rows); return r.ok ? ok(r.value) : r; },
+    });
+    v.k.registry.add(maintenance, probe, importer);
+
+    // 1. Two no_show signals observed at day 0 (expire at day 300 -> rollup must expire at day 665).
+    await v.deliver('meetup_no_show', 'comms.meetup.no_show', { meetupId: 'm1', targetDid: B, reportedByDid: OTHER });
+    await v.deliver('meetup_no_show', 'comms.meetup.no_show', { meetupId: 'm2', targetDid: B, reportedByDid: 'did:key:z6MkR2' });
+
+    // 2. Import with absurdly far-future expiresAt (year 2099) must be clamped to observedAt + 365 days.
+    const imp = await v.k.cmd('signals.import.prv8', {
+      rows: [{
+        subjectKey: B,
+        kind: 'manual_concern',
+        weight: 5,
+        halfLifeDays: 30,
+        observedAt: START,
+        expiresAt: '2099-01-01T00:00:00.000Z',
+        sourceEventId: 'imp-future-exp',
+      }],
+    }, { actor: v.principal });
+    expect(imp.ok && imp.value.value).toEqual({ imported: 1, skipped: 0 });
+    const importedRow = (await v.rows()).find((r) => r.data.sourceEventId === 'imp-future-exp');
+    expect(importedRow?.data.expiresAt).toBe(new Date(NOW + 365 * DAY).toISOString());
+
+    // Purge at day 301: day-0 no_show signals roll up (count 2, expires day 665).
+    v.k.clock.advance(301 * DAY);
+    const p1 = await v.k.cmd('signals.maintenance.prv8', { what: 'purge' }, { actor: v.principal });
+    expect(p1.ok && p1.value.value).toEqual({ purged: 2, rollupsDropped: 0, removed: 0 });
+
+    // 3. New no_show expires at day 601 (before day 665). Purging it must NOT extend the day-300 rollup!
+    v.k.clock.set(NOW + 301 * DAY);
+    await v.deliver('meetup_no_show', 'comms.meetup.no_show', { meetupId: 'm3', targetDid: B, reportedByDid: 'did:key:z6MkR3' });
+    v.k.clock.set(NOW + 602 * DAY);
+    await v.k.cmd('signals.maintenance.prv8', { what: 'purge' }, { actor: v.principal });
+    const r602 = await v.k.ask('signals.rollup.prv8', {}, { actor: v.principal });
+    expect(r602.ok && r602.value.value).toMatchObject({ no_show: 3 });
+
+    // At day 666, the original 2 no_show rollup counts MUST have expired, leaving only 1!
+    v.k.clock.set(NOW + 666 * DAY);
+    await v.k.cmd('signals.maintenance.prv8', { what: 'purge' }, { actor: v.principal });
+    const r666 = await v.k.ask('signals.rollup.prv8', {}, { actor: v.principal });
+    expect(r666.ok && r666.value.value).toMatchObject({ no_show: 1 });
+  });
+
+  it('PRV-8 RET-SIGNAL does not resurrect expired rollups when purging after a missed sweep', async () => {
+    const v = vault();
+    const maintenance = defineCommand({
+      name: 'signals.maintenance.miss', module: 'F12.S03.M02', capability: 'signals.maintenance.miss', idempotent: false,
+      input: z.strictObject({}),
+      handler: (ctx) => { const r = purgeExpiredSignals(ctx); return r.ok ? ok(r.value) : r; },
+    });
+    const probe = defineQuery({
+      name: 'signals.rollup.miss', module: 'F12.S03.M02', capability: 'signals.maintenance.miss', input: z.strictObject({}),
+      handler: (ctx) => ok(readRollup(ctx.tx, B)),
+    });
+    v.k.registry.add(maintenance, probe);
+
+    await v.deliver('meetup_no_show', 'comms.meetup.no_show', { meetupId: 'old1', targetDid: B });
+    v.k.clock.set(NOW + 301 * DAY);
+    await v.k.cmd('signals.maintenance.miss', {}, { actor: v.principal });
+
+    // Advance past rollup expiry (day 665) without running purge, record a new signal, let it expire, then purge at day 1050.
+    v.k.clock.set(NOW + 700 * DAY);
+    await v.deliver('meetup_no_show', 'comms.meetup.no_show', { meetupId: 'new1', targetDid: B });
+    v.k.clock.set(NOW + 1050 * DAY);
+    await v.k.cmd('signals.maintenance.miss', {}, { actor: v.principal });
+
+    const r = await v.k.ask('signals.rollup.miss', {}, { actor: v.principal });
+    expect(r.ok && r.value.value).toEqual({ no_show: 1 });
+  });
 });
+

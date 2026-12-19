@@ -1,0 +1,1 @@
+{"criteria":{"price":{"currency":"CAD2value","min":"100","max":"9999999999999999999999999"}},"candidates":[{"ownected":false,"evidenceCids":["ci1"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

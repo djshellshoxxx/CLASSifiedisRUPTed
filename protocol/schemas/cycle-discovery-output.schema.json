@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:classrup:protocol:schema:cycle-discovery-output:1",
+  "title": "discover_cycles result (CR-PROTO-0004 section 2.3)",
+  "description": "The successful result. Failures are errors (error-codes.json section `matching`), never a partial result.",
+  "$comment": "CRP-CYC-030..031, CRP-CYC-110..122, CRP-CYC-130..134. Status: Implemented-TS (engine), schema Proposed. Not expressible: that suggestions are pairwise disjoint (CRP-CYC-121), their ranking order (CRP-CYC-120), that cycleKey and inputHash equal the digests of CRP-CYC-130..134, and the arithmetic relations between score and legs. stats.durationMs is a wall-clock figure of the injected clock and is null when the clock returned a non-finite value after the start (CRP-CYC-063); it is not part of the deterministic output.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "suggestions",
+    "inputHash",
+    "stats"
+  ],
+  "properties": {
+    "suggestions": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "cycleKey",
+          "legs",
+          "score"
+        ],
+        "properties": {
+          "cycleKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "$comment": "CRP-CYC-130: base64url (no padding) of SHA-256, 43 characters."
+          },
+          "legs": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 8,
+            "items": {
+              "$ref": "urn:classrup:protocol:schema:match-edge:1"
+            }
+          },
+          "score": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "participants",
+              "imbalancePermille",
+              "maxDistanceBucket",
+              "oldestWantAgeDays"
+            ],
+            "properties": {
+              "participants": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 8
+              },
+              "imbalancePermille": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
+              },
+              "maxDistanceBucket": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4
+              },
+              "oldestWantAgeDays": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "inputHash": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "$comment": "CRP-CYC-131."
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodes",
+        "edges",
+        "expansions",
+        "durationMs",
+        "cyclesFound",
+        "truncated"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000
+        },
+        "edges": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20000
+        },
+        "expansions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "durationMs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cyclesFound": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        },
+        "truncated": {
+          "enum": [
+            "none",
+            "expansions",
+            "time",
+            "results"
+          ],
+          "$comment": "CRP-CYC-141. The planning documents name `graph_cap` instead of `results` (KD-18)."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+%% implemented
+%% Mutiny exchange coordination (proposal, consent, reservation) as implemented for the ALPHA statement types
+%% (CR-PROTO-0005 section 11, CRP-STM-020..029). EXPERIMENTAL and not a conformance target: the canonical consent machine of
+%% 02_LocalMutiny/03_cycle_execution is larger and Spec-only (KD-51). Source: mutiny/src/trade_proposals/{index,repository}.ts.
+%% Machine: protocol/state-machines/mutiny-proposal.json. Terminal states ignore every later statement without verifying it.
+%% `committed` is derived locally by evaluation (all consents + unexpired reservations + fresh feasibility + own hold); it is never a statement.
+stateDiagram-v2
+  [*] --> absent
+  absent --> proposed: open (verified coordinator revision 1, local principal is a giver)
+  proposed --> proposed: revise (same head replay / next revision clears consents and reservations)
+  proposed --> proposed: consent, reserve, release (before the consent deadline)
+  proposed --> frozen: revise that does not extend the head / fork_detected
+  proposed --> committed: evaluate (every consent + reservation, fresh feasibility, own hold)
+  proposed --> cancelled: dropout / cancel (coordinator) / tick: consent_timeout
+  proposed --> declined: decline
+  committed --> frozen: release after commit / reservation_expired / local_reservation_lost / restore_requires_review
+  committed --> cancelled: dropout / cancel
+  committed --> declined: decline
+  proposed --> frozen: conflicting_promise
+  committed --> frozen: conflicting_promise
+  cancelled --> [*]
+  declined --> [*]
+  frozen --> [*]

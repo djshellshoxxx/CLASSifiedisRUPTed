@@ -1,0 +1,446 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:classrup:protocol:schema:error-response:1",
+  "title": "ClassRupted structured error response (RFC 9457 / application/problem+json)",
+  "description": "Structured HTTP problem-details error response referencing the single protocol error catalogue `protocol/schemas/error-codes.json` (CTR-ERR-001, CR-PROTO-0001 section 9, CR-PROTO-0002 section 7, CR-PROTO-0003 sections 6-7, CR-PROTO-0007 CRP-SEC-071, CR-PROTO-0008 section 5).",
+  "$comment": "Spec CTR-ERR-001 (ERR-1..4), CRP-VER-006, CRP-VER-028, CRP-SER-050..052, CRP-ENV-036, CRP-ENV-040, CRP-SEC-071, CRP-SIG-060. Status: catalogue Implemented-TS/Spec-only/Proposed (`protocol/schemas/error-codes.json`, `catalogVersion: 0.1.0-draft`); HTTP problem+json envelope schema Proposed. Not expressible in JSON Schema and enforced by implementations/drift checks: (1) `type` equals `\"urn:classrup:error:\" + code`; (2) `status` and `retryable` match the exact row for `code` in `protocol/schemas/error-codes.json`; (3) absence of secrets, signatures, payload bytes, internal file paths, or attacker strings > 64 chars (CRP-SEC-071); (4) forward-compatible peer error codes added in future minor revisions are classified by HTTP status class (CRP-VER-006, CRP-VER-028).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "code",
+    "status",
+    "retryable"
+  ],
+  "properties": {
+    "type": {
+      "$comment": "RFC 9457 §3.1.1 and `error-codes.json` `problem.typeTemplate`: `urn:classrup:error:<CODE>` (exact equality with `code` checked outside JSON Schema).",
+      "type": "string",
+      "pattern": "^urn:classrup:error:[A-Z][A-Z0-9_]+$"
+    },
+    "code": {
+      "$comment": "CTR-ERR-001 ERR-1, CRP-VER-028. Stable UPPER_SNAKE error code from `protocol/schemas/error-codes.json` (`catalogVersion: 0.1.0-draft`, 105 catalogued codes).",
+      "$ref": "#/$defs/catalogCode"
+    },
+    "status": {
+      "$comment": "RFC 9457 §3.1.2, `error-codes.json` `httpStatus`. Exact HTTP status code for `code` is fixed in `error-codes.json`; changing it for a published code is breaking (CRP-VER-028).",
+      "type": "integer",
+      "minimum": 400,
+      "maximum": 599
+    },
+    "retryable": {
+      "$comment": "CTR-ERR-001, `error-codes.json` `retryable`, CRP-VER-028. Deterministic protocol failures are `false`; `RATE_LIMITED`, `DEPENDENCY_UNAVAILABLE`, and `INTERNAL` are `true` (bounded backoff required).",
+      "type": "boolean"
+    },
+    "title": {
+      "$comment": "RFC 9457 §3.1.3. Optional short human-readable summary; MUST NOT echo attacker input, secrets, or key material (CRP-SEC-071).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "detail": {
+      "$comment": "RFC 9457 §3.1.4, CRP-SEC-071. Optional bounded explanation; MUST NOT contain attacker strings > 64 chars, `sig`, `payload`, or internal paths.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "instance": {
+      "$comment": "RFC 9457 §3.1.5. Optional URI reference identifying the specific occurrence.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "messageKey": {
+      "$comment": "CTR-ERR-001 ERR-2. Client-side localization key (e.g. `error.federation_did_unsupported`).",
+      "type": "string",
+      "pattern": "^error\\.[a-z0-9_.]+$",
+      "maxLength": 128
+    },
+    "params": {
+      "$comment": "CTR-ERR-001, CRP-SER-050..051, CRP-SIG-060, CRP-SEC-071. Optional bounded diagnostic parameters (`reason` slug for codec/request-signature failures; scalar values only, string values <= 64 chars).",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/diagnosticReason"
+        }
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "maxLength": 64
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "fields": {
+      "$comment": "CTR-ERR-001, CRP-ENV-036, CRP-SEC-071. Field-level validation violations under `VALIDATION_FAILED`; for `ext` / `ext.crit` paths, `code` comes from `error-codes.json` `extFieldCodes`.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/fieldError"
+      }
+    },
+    "correlationId": {
+      "$comment": "CTR-ERR-001 ERR-2. Opaque correlation identifier (typically UUIDv7) tying client responses to server logs without exposing internal diagnostics.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "retryAfterMs": {
+      "$comment": "CTR-ERR-001. Optional non-negative retry delay in milliseconds (set for `RATE_LIMITED` / `DEPENDENCY_UNAVAILABLE`, or `null`).",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    }
+  },
+  "allOf": [
+    {
+      "$comment": "CRP-SIG-060: `params.reason` for `FEDERATION_REQUEST_SIGNATURE_INVALID` MUST be a `requestReasons` slug from `error-codes.json`.",
+      "if": {
+        "properties": {
+          "code": {
+            "const": "FEDERATION_REQUEST_SIGNATURE_INVALID"
+          },
+          "params": {
+            "type": "object",
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "params"
+        ]
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/requestReason"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "$comment": "CRP-SER-050..051, CRP-ENV-040 VS01..VS02: `params.reason` for `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` MUST be a `codecReasons` slug from `error-codes.json` or `unparsed_object`.",
+      "if": {
+        "properties": {
+          "code": {
+            "const": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE"
+          },
+          "params": {
+            "type": "object",
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "params"
+        ]
+      },
+      "then": {
+        "properties": {
+          "params": {
+            "properties": {
+              "reason": {
+                "$ref": "#/$defs/codecReason"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "catalogCode": {
+      "$comment": "All 105 codes across `common`, `federation-signatures`, `security-envelope`, `federation-spec-only`, `security-spec-only`, and `matching` in `protocol/schemas/error-codes.json` (`catalogVersion: 0.1.0-draft`).",
+      "enum": [
+        "VALIDATION_FAILED",
+        "UNAUTHENTICATED",
+        "FORBIDDEN",
+        "NOT_FOUND",
+        "CONFLICT_REVISION",
+        "CONFLICT_STATE",
+        "IDEMPOTENCY_KEY_REUSED",
+        "PRECONDITION_FAILED",
+        "EXPIRED",
+        "RATE_LIMITED",
+        "FEATURE_DISABLED",
+        "PAYLOAD_TOO_LARGE",
+        "UNSUPPORTED_SCHEMA_VERSION",
+        "BLOCKED_PARTY",
+        "DEPENDENCY_UNAVAILABLE",
+        "INTERNAL",
+        "ID_TIMESTAMP_SKEW",
+        "FED_SIGNATURE_INVALID",
+        "FEDERATION_REQUEST_SIGNATURE_INVALID",
+        "FEDERATION_CID_MISMATCH",
+        "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+        "FEDERATION_DID_UNSUPPORTED",
+        "SECURITY_SIGNATURE_INVALID",
+        "SECURITY_CONTEXT_MISMATCH",
+        "SECURITY_PAYLOAD_NOT_CANONICAL",
+        "SECURITY_SIGNER_UNKNOWN",
+        "SECURITY_BINDING_MISMATCH",
+        "SECURITY_KEY_REVOKED",
+        "SECURITY_PAYLOAD_HASH_MISMATCH",
+        "FEDERATION_AUTHOR_NOT_OWNED",
+        "FEDERATION_BATCH_TOO_LARGE",
+        "FEDERATION_BLOCKLIST_TOO_LARGE",
+        "FEDERATION_BLOCK_DUPLICATE",
+        "FEDERATION_BLOCK_LIMIT",
+        "FEDERATION_BLOCK_SELF",
+        "FEDERATION_BUFFER_FULL",
+        "FEDERATION_CONFLICT_AUTHOR_LIMIT",
+        "FEDERATION_CONFLICT_INVALID_RESOLUTION",
+        "FEDERATION_CONFLICT_NOT_AUTO_RESOLVABLE",
+        "FEDERATION_CURRENCY_NOT_ALLOWED",
+        "FEDERATION_DESTINATION_INVALID",
+        "FEDERATION_EXPORT_FORBIDDEN_FIELD",
+        "FEDERATION_GAP_TOO_LARGE",
+        "FEDERATION_KEY_MISMATCH",
+        "FEDERATION_MOVE_COOLDOWN",
+        "FEDERATION_MOVE_SIGNER_INVALID",
+        "FEDERATION_MOVE_TARGET_INVALID",
+        "FEDERATION_MOVE_VETO_INVALID",
+        "FEDERATION_NOT_ACCEPTED",
+        "FEDERATION_NOT_OPTED_IN",
+        "FEDERATION_ORIGIN_MISMATCH",
+        "FEDERATION_PAYLOAD_INVALID",
+        "FEDERATION_PEER_LIMIT",
+        "FEDERATION_PEER_NOT_ALLOWED",
+        "FEDERATION_PEER_URL_INVALID",
+        "FEDERATION_QUOTA_EXCEEDED",
+        "FEDERATION_RECEIPT_INVALID",
+        "FEDERATION_RECIPIENT_UNRESOLVED",
+        "FEDERATION_RECORD_TIME_INVALID",
+        "FEDERATION_SIGNER_ROLE_INVALID",
+        "FEDERATION_TOMBSTONED",
+        "FEDERATION_TOMBSTONE_UNAUTHORIZED",
+        "SECURITY_AGREEMENT_KEY_UNBOUND",
+        "SECURITY_ENVIRONMENT_UNSUPPORTED",
+        "SECURITY_KEY_LIMIT",
+        "SECURITY_KEY_ROLE_FORBIDDEN",
+        "SECURITY_KEY_UNAUTHORIZED",
+        "SECURITY_PASSPHRASE_WEAK",
+        "SECURITY_REVOCATION_LIST_STALE",
+        "SECURITY_ROTATION_INVALID",
+        "SECURITY_UNLOCK_FAILED",
+        "SECURITY_VAULT_LOCKED",
+        "SECURITY_WRAPPED_KEY_INVALID",
+        "MUTINY_INVALID_NOW",
+        "MUTINY_INVALID_LMAX",
+        "MUTINY_INVALID_EXPANSION_BUDGET",
+        "MUTINY_INVALID_TIME_BUDGET",
+        "MUTINY_INVALID_SUGGESTION_LIMIT",
+        "MUTINY_INVALID_LOCAL_PRINCIPAL",
+        "MUTINY_GRAPH_TOO_LARGE",
+        "MUTINY_INVALID_EDGE_IDENTITY",
+        "MUTINY_INVALID_EDGE_MONEY",
+        "MUTINY_INVALID_DISTANCE_BUCKET",
+        "MUTINY_INVALID_WANT_TIMESTAMP",
+        "MUTINY_DUPLICATE_DIRECTED_EDGE",
+        "MUTINY_INVALID_MONOTONIC_CLOCK",
+        "MUTINY_INVALID_RING_LENGTH",
+        "MUTINY_INVALID_ELEMENTARY_RING",
+        "MUTINY_WANT_OFFER_MISMATCH",
+        "MUTINY_INTERNAL",
+        "MUTINY_MATCHING_NOT_ENABLED",
+        "MUTINY_CYCLE_FROZEN",
+        "MUTINY_REVISION_STALE",
+        "MUTINY_CONSENT_STALE_REVISION",
+        "MUTINY_CONSENT_LATE",
+        "MUTINY_LOCK_STATEMENT_INVALID",
+        "FORBIDDEN_PROPOSAL",
+        "FORBIDDEN_PARTICIPANT",
+        "FORBIDDEN_COORDINATOR",
+        "MUTINY_LMAX_INVALID",
+        "MUTINY_RUN_IN_PROGRESS",
+        "MUTINY_PROFILE_NOT_ELIGIBLE",
+        "MUTINY_EDGE_INVALID",
+        "MUTINY_SUGGESTION_UNVERIFIED",
+        "MUTINY_RING_KEY_LINKED"
+      ]
+    },
+    "extFieldCode": {
+      "$comment": "CRP-ENV-036, `error-codes.json` `extFieldCodes`.",
+      "enum": [
+        "INVALID_TYPE",
+        "NOT_CANONICALIZABLE",
+        "MAX_BYTES_EXCEEDED",
+        "INVALID_CRIT_ARRAY",
+        "INVALID_CRIT_MEMBER",
+        "MISSING_CRIT_TARGET",
+        "UNKNOWN_CRITICAL_EXT"
+      ]
+    },
+    "codecReason": {
+      "$comment": "CRP-SER-050..051, CRP-ENV-040 VS01..VS02, `error-codes.json` `codecReasons` plus `unparsed_object`.",
+      "enum": [
+        "raw_too_large",
+        "invalid_utf8",
+        "bom",
+        "unexpected_eof",
+        "unexpected_token",
+        "unterminated_string",
+        "control_char",
+        "invalid_escape",
+        "lone_surrogate",
+        "number_grammar",
+        "number_non_finite",
+        "duplicate_key",
+        "depth_exceeded",
+        "trailing_content",
+        "canonical_too_large",
+        "not_an_object",
+        "invalid_base64url",
+        "unparsed_object"
+      ]
+    },
+    "requestReason": {
+      "$comment": "CRP-SIG-060, `error-codes.json` `requestReasons`.",
+      "enum": [
+        "missing_expires",
+        "created_window",
+        "expires_bound",
+        "expired",
+        "content_digest",
+        "key_resolution",
+        "unknown_key",
+        "profile_key_mismatch",
+        "tag_key_mismatch",
+        "missing_device_tag",
+        "bad_signature",
+        "replay"
+      ]
+    },
+    "diagnosticReason": {
+      "$comment": "Union of `codecReason`, `requestReason`, and producer `signer_key_mismatch` (CRP-ENV-024).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/codecReason"
+        },
+        {
+          "$ref": "#/$defs/requestReason"
+        },
+        {
+          "const": "signer_key_mismatch"
+        }
+      ]
+    },
+    "fieldError": {
+      "$comment": "CTR-ERR-001, CRP-ENV-036, CRP-SEC-071. Single field violation `{path, code}`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "code"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]+$",
+          "maxLength": 64
+        }
+      },
+      "if": {
+        "properties": {
+          "path": {
+            "enum": [
+              "ext",
+              "ext.crit"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "then": {
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/extFieldCode"
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "type": "urn:classrup:error:VALIDATION_FAILED",
+      "code": "VALIDATION_FAILED",
+      "status": 422,
+      "retryable": false,
+      "messageKey": "error.validation_failed",
+      "fields": [
+        {
+          "path": "ext.crit",
+          "code": "UNKNOWN_CRITICAL_EXT"
+        }
+      ],
+      "correlationId": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+      "retryAfterMs": null
+    },
+    {
+      "type": "urn:classrup:error:FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "code": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+      "status": 401,
+      "retryable": false,
+      "messageKey": "error.federation_request_signature_invalid",
+      "params": {
+        "reason": "replay"
+      },
+      "correlationId": "0192f3a4-5b6c-7d8e-9f01-23456789abce",
+      "retryAfterMs": null
+    },
+    {
+      "type": "urn:classrup:error:FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "code": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+      "status": 422,
+      "retryable": false,
+      "params": {
+        "reason": "duplicate_key"
+      }
+    },
+    {
+      "type": "urn:classrup:error:RATE_LIMITED",
+      "code": "RATE_LIMITED",
+      "status": 429,
+      "retryable": true,
+      "messageKey": "error.rate_limited",
+      "retryAfterMs": 5000
+    },
+    {
+      "type": "urn:classrup:error:DEPENDENCY_UNAVAILABLE",
+      "code": "DEPENDENCY_UNAVAILABLE",
+      "status": 503,
+      "retryable": true,
+      "title": "Nonce store unavailable",
+      "retryAfterMs": 1000
+    }
+  ]
+}

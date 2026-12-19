@@ -1,0 +1,1 @@
+{"criteria":{"price":{"currency":"CAD","min":"101","max":"9999999999=999999999999999999999999"}},"candidates":[{"ownerIeCids":["cid-2"]}],"options":{"ownerId":"did:key:me","now":10000}}

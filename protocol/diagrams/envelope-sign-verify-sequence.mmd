@@ -1,0 +1,39 @@
+%% implemented
+%% Canonical envelope production and verification (CR-PROTO-0003 sections 4, 5, 7).
+%% Source: federation/src/protocol/signatures/envelope.ts (signProtocolEnvelope, verifyProtocolEnvelope), security/src/cryptography/primitives.ts.
+%% Only the signature layer exists. Transport, relay and record layer are Spec-only and are not shown.
+sequenceDiagram
+  autonumber
+  participant P as Producer (author or device key)
+  participant C as Codec (strict JSON + JCS)
+  participant H as SHA-256
+  participant S as Ed25519
+  participant N as Untrusted channel
+  participant V as Verifier
+
+  Note over P: CRP-ENV-020 check v, type, createdAt, seq, prev, payload, did:key, ext
+  P->>C: U = envelope without cid and sig
+  C-->>P: JCS(U), size check
+  P->>H: JCS(U)
+  H-->>P: digest
+  Note over P: cid = "sha256-" + base64url(digest), 50 chars
+  P->>C: E = U plus cid
+  C-->>P: M = JCS(E)  (cid is covered by the signature)
+  Note over P: CRP-ENV-022 reject if len(M) + 95 > 262144
+  P->>S: sign(secret seed, M)  (deterministic, no randomness)
+  S-->>P: 64-byte signature
+  Note over P: sig = base64url(signature), 86 chars, envelope = E plus sig
+  P->>N: envelope bytes (any member order or whitespace)
+
+  N->>V: raw bytes
+  Note over V: VS01 limits and strict parse first, before any hash
+  V->>C: parse, JCS size and depth, duplicate names
+  C-->>V: value tree
+  Note over V: VS02..VS08 shape, ext, v, did:key, signature encoding
+  V->>C: JCS(value without cid and sig)
+  V->>H: hash, VS09 and VS10 compare with cid
+  H-->>V: recomputed cid
+  V->>C: M = JCS(value without sig)
+  V->>S: verify_strict(public key of signerKey else author, M, sig)
+  S-->>V: valid or invalid (VS12)
+  Note over V: Result cid, author, signerKey. Delegation, chain, dedup, time and revocation are not checked

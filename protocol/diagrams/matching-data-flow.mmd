@@ -1,0 +1,48 @@
+%% implemented
+%% Data flow and trust boundaries of matching (CR-PROTO-0004 Annex A and section 14, CR-PROTO-0005 sections 1, 8, 10).
+%% Implemented-TS: everything on the owner's host. Items marked (PROPOSED) or (SPEC-ONLY) do not exist in code:
+%% relay-side matching, confidential modes and cross-party suggestions are planning documents only (CR-PROTO-0004 Annex B,
+%% CR-PROTO-0005 Annex A). The feature is disabled by default and not released. No signature check happens inside the two pure engines:
+%% the trust boundary is the verification step before them.
+flowchart LR
+  subgraph NET["Untrusted: relays, peers, public files"]
+    PUB["signed listings, wants, tombstones<br/>(classrup.bazaar.listing/v1, alpha want/tombstone)"]
+    RELAYM["relay-computed rings or confidential PSI / MPC<br/>(SPEC-ONLY, not implemented)"]
+  end
+  subgraph HOST["Owner's host: unlocked vault (trusted for the owner's own data)"]
+    direction TB
+    VER["envelope verification + listing admission<br/>(CR-PROTO-0003; signatures, author binding, expiry)"]
+    subgraph MUT["Mutiny cycle matching (CC-6a)"]
+      direction TB
+      ADM["edge admission: admitSignedGraph<br/>(informative Annex A; opted-in principal only)"]
+      ENG["discover_cycles: pure, bounded,<br/>no I/O, no signatures, no ambient time"]
+      CLK["injected monotonic clock + explicit now"]
+      SUG["ranked disjoint ring suggestions (local only)"]
+    end
+    subgraph BLM["BlindMatch local matching (CC-6b, feature off by default)"]
+      direction TB
+      RET["retained verified listing snapshot (<= 128)"]
+      INT[("private intent: criteria stay in the vault<br/>draft / active / paused")]
+      SES["match session: reads intent twice, loader gets<br/>only signal + limit, never the criteria"]
+      LM["match_local_candidates: pure filter + sort<br/>(no score, no ranking)"]
+      REF["minimal references {ownerId, listingId, revision, cid}"]
+    end
+    PROP["proposal / consent / reservation machine<br/>(alpha, experimental, CRP-STM-020..029)"]
+    USER["owner decides: contact, propose, ignore"]
+  end
+  PUB --> VER
+  VER --> ADM
+  VER --> RET
+  ADM --> ENG
+  CLK --> ENG
+  ENG --> SUG
+  INT --> SES
+  RET --> SES
+  SES --> LM
+  CLK --> SES
+  LM --> REF
+  SUG --> USER
+  REF --> USER
+  USER -- "explicit action only" --> PROP
+  PROP -. "signed alpha statements" .-> PUB
+  RELAYM -. "never a fallback; mode returns DEPENDENCY_UNAVAILABLE" .-> SES

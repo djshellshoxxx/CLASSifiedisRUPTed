@@ -1,0 +1,947 @@
+{
+  "suite": "did-key-strict",
+  "version": 1,
+  "synthetic": true,
+  "source": {
+    "synthetic": true,
+    "generator": "protocol/test-vectors/crypto/gen/gen-did-key-strict.mjs",
+    "oracle": "packages/security/src/cryptography/primitives.ts (didFromPublicKey / publicKeyFromDid) + @noble/curves ed25519 canonical/subgroup checks (IR-010 / N1)",
+    "files": [
+      "packages/security/src/cryptography/primitives.ts",
+      "protocol/test-vectors/federation/rfc8032.json",
+      "protocol/test-vectors/federation/envelope-golden.json"
+    ],
+    "note": "Synthetic keys only. Legacy decode follows CRP-DID-002/003 (format, multicodec 0xed01, length 32, base58btc round-trip); strict decode additionally rejects non-canonical, off-curve, small-order, and mixed-order (non-torsion-free) points with FEDERATION_DID_UNSUPPORTED."
+  },
+  "caseCount": 59,
+  "cases": [
+    {
+      "id": "small-order-0",
+      "category": "small_order",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkeXATEjyXENzBXBxgC5EHk2JE5aqd7qMGGtDpLUH1e2Sj",
+      "pk_hex": "0100000000000000000000000000000000000000000000000000000000000000",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "small_order",
+      "note": "rfc8032.json smallOrderPublicKeys[0]"
+    },
+    {
+      "id": "small-order-1",
+      "category": "small_order",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MksrRtMyx4CiuAvgkmwsiPXKj7ULY8yG49hjvu11gGFbhb",
+      "pk_hex": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "small_order",
+      "note": "rfc8032.json smallOrderPublicKeys[1]"
+    },
+    {
+      "id": "small-order-2",
+      "category": "small_order",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDpb",
+      "pk_hex": "0000000000000000000000000000000000000000000000000000000000000080",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "small_order",
+      "note": "rfc8032.json smallOrderPublicKeys[2]"
+    },
+    {
+      "id": "small-order-3",
+      "category": "small_order",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkh59EgPEuBMugWwYWVMbZFQmHm8V1tcgLejJJTx6d8KB2",
+      "pk_hex": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "small_order",
+      "note": "rfc8032.json smallOrderPublicKeys[3]"
+    },
+    {
+      "id": "small-order-4",
+      "category": "small_order",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvQQfodDS9hpfvSLcFA5f2iCB9tBXk3PE5b1P8VVsjtRt",
+      "pk_hex": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "small_order",
+      "note": "rfc8032.json smallOrderPublicKeys[4]"
+    },
+    {
+      "id": "small-order-5",
+      "category": "small_order",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkh59EgPEuBMugWwYWVMbZFQmHm8V1tcgLejJJTx6d8KDE",
+      "pk_hex": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "small_order",
+      "note": "rfc8032.json smallOrderPublicKeys[5]"
+    },
+    {
+      "id": "small-order-6",
+      "category": "small_order",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDnP",
+      "pk_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "small_order",
+      "note": "rfc8032.json smallOrderPublicKeys[6]"
+    },
+    {
+      "id": "small-order-7",
+      "category": "small_order",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MksrRtMyx4CiuAvgkmwsiPXKj7ULY8yG49hjvu11gGFbjo",
+      "pk_hex": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "small_order",
+      "note": "rfc8032.json smallOrderPublicKeys[7]"
+    },
+    {
+      "id": "non-canonical-y1-signbit",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkeXATEjyXENzBXBxgC5EHk2JE5aqd7qMGGtDpLUH1e2Uw",
+      "pk_hex": "0100000000000000000000000000000000000000000000000000000000000080",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "y = 1 (x = 0) with sign bit set"
+    },
+    {
+      "id": "non-canonical-y-p-minus-1-signbit",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvQQfodDS9hpfvSLcFA5f2iCB9tBXk3PE5b1P8VVsjtU6",
+      "pk_hex": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "y = p - 1 (x = 0) with sign bit set"
+    },
+    {
+      "id": "non-canonical-y-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvUK5T7wX3YKPL8TakfM6vdwQQtkJSzV8fTKGdgosTh6E",
+      "pk_hex": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "y = p = 2^255 - 19 (unreduced)"
+    },
+    {
+      "id": "non-canonical-y-p-signbit",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvUK5T7wX3YKPL8TakfM6vdwQQtkJSzV8fTKGdgosTh8S",
+      "pk_hex": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "y = p with sign bit set"
+    },
+    {
+      "id": "non-canonical-y-p-plus-1",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvYDV6cfbwNp6jpaZGAcYpZgdfuK59wb3FKdA8t7sBVka",
+      "pk_hex": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "y = p + 1 (unreduced)"
+    },
+    {
+      "id": "non-canonical-y-p-plus-1-signbit",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvYDV6cfbwNp6jpaZGAcYpZgdfuK59wb3FKdA8t7sBVnn",
+      "pk_hex": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "y = p + 1 with sign bit set"
+    },
+    {
+      "id": "non-canonical-y-max",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkwgaR63138bEEgad7uk993KMX54vBA6KTB4sFhCPnSAzS",
+      "pk_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "y = 2^255 - 1 (max unreduced y)"
+    },
+    {
+      "id": "non-canonical-all-ff",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkwgaR63138bEEgad7uk993KMX54vBA6KTB4sFhCPnSB2e",
+      "pk_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "y = 2^255 - 1 with sign bit set (0xff * 32)"
+    },
+    {
+      "id": "non-canonical-y3-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkvg2JPc7mj3oXZCpWHB9ScRB6BvScZqnrR4Ew9Gjrd75G",
+      "pk_hex": "f0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 3 encoded non-canonically as y + p"
+    },
+    {
+      "id": "non-canonical-y4-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkvjvi36qrctJExtwUngQtWLvKSw1PGntkzvYpeU3rLujc",
+      "pk_hex": "f1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 4 encoded non-canonically as y + p"
+    },
+    {
+      "id": "non-canonical-y5-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkvoq7gbZwWinxNb4TJBgLQGfYhwa9yjzfanri9fMr4iPx",
+      "pk_hex": "f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 5 encoded non-canonically as y + p"
+    },
+    {
+      "id": "non-canonical-y6-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvsjXL6J2QZHfnHBRogwnJCQmxx8vgh6aAfAberfqnX4J",
+      "pk_hex": "f3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 6 encoded non-canonically as y + p"
+    },
+    {
+      "id": "non-canonical-y9-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkw5SkGaUH64mp1MYMLCk7yyeTjyqEoYQHvG6GASbpww3L",
+      "pk_hex": "f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 9 encoded non-canonically as y + p"
+    },
+    {
+      "id": "non-canonical-y10-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkw9M9v5CMyuGXR3fKqi1ZsuPgzzQ1WVWCW8Q9fdupfjhg",
+      "pk_hex": "f7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 10 encoded non-canonically as y + p"
+    },
+    {
+      "id": "non-canonical-y14-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkwQxnW46hZFFP3p9Dsj5MTcNc32f6LHupqbdhgR9oYxM4",
+      "pk_hex": "fbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 14 encoded non-canonically as y + p"
+    },
+    {
+      "id": "non-canonical-y15-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkwUsC9YpnT5k6TWGCPELoMY7qJ3Ds3F1jRTwbBcToGm1Q",
+      "pk_hex": "fcffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 15 encoded non-canonically as y + p"
+    },
+    {
+      "id": "non-canonical-y16-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkwYmbo3YsLvEosCPAtjcFFTs4Z3ndkC7e1LFUgomnzZfk",
+      "pk_hex": "fdffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 16 encoded non-canonically as y + p"
+    },
+    {
+      "id": "non-canonical-y18-plus-p",
+      "category": "non_canonical",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkwgaR63138bEEgad7uk993KMX54vBA6KTB4sFhCPnSAzS",
+      "pk_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "non_canonical",
+      "note": "valid curve point y = 18 encoded non-canonically as y + p"
+    },
+    {
+      "id": "not-on-curve-y2",
+      "category": "not_on_curve",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkeb4rtEhc8DUtvt5ehaVjdx3TLbQPpnTArkXhqfb1Mq75",
+      "pk_hex": "0200000000000000000000000000000000000000000000000000000000000000",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_on_curve",
+      "note": "canonical y = 2 has no square root for x^2 on edwards25519"
+    },
+    {
+      "id": "not-on-curve-y7",
+      "category": "not_on_curve",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkevau7iL2bPxTyLgXF6py7ambdeEFMXxhn659Me8yxrQo",
+      "pk_hex": "0700000000000000000000000000000000000000000000000000000000000000",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_on_curve",
+      "note": "canonical y = 7 has no square root for x^2 on edwards25519"
+    },
+    {
+      "id": "not-on-curve-y8",
+      "category": "not_on_curve",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkezVJmD47VETBP2oVkc6R1WWpteo24V4cMxP2rqSygf59",
+      "pk_hex": "0800000000000000000000000000000000000000000000000000000000000000",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_on_curve",
+      "note": "canonical y = 8 has no square root for x^2 on edwards25519"
+    },
+    {
+      "id": "not-on-curve-y11",
+      "category": "not_on_curve",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkfCCXhhENAjwKc7ARH7tkhHkWfgVLBLNL7ZJhNRNxr54B",
+      "pk_hex": "0b00000000000000000000000000000000000000000000000000000000000000",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_on_curve",
+      "note": "canonical y = 11 has no square root for x^2 on edwards25519"
+    },
+    {
+      "id": "mixed-order-golden-root-torsion-1",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkrdrVLUn6GaiCDRxP9YJbPc4XvnXGvfYXo9bu4CVAupUo",
+      "pk_hex": "b502ff3d92e31d8190b4aa4ea0414005167fad089c4de9dac8a2fc850fed4f58",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-root) + ED25519_TORSION_SUBGROUP[1]"
+    },
+    {
+      "id": "mixed-order-golden-root-torsion-2",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkopWAq4KVnghtmfTwXURYvBKGxPVUnZ3dGS8oPz3u8KmM",
+      "pk_hex": "8b2a59ac4324b312dd8d7e5480f0d2e11412b04eeb4e515268a730a951142b6c",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-root) + ED25519_TORSION_SUBGROUP[2]"
+    },
+    {
+      "id": "mixed-order-golden-root-torsion-3",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkrPV9nVrY5XsGLQpoFh9iZWbDhYQV2vqDvMLTzPvebZgj",
+      "pk_hex": "b154bd62188ae283dd187fefe8c31f5e276edf083b4cff11c9d5cff856c74440",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-root) + ED25519_TORSION_SUBGROUP[3]"
+    },
+    {
+      "id": "mixed-order-golden-root-torsion-4",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvE9SPFDenQEan5Ree4Sd9Z7BBqJ8fL2gR4baj8LagzRC",
+      "pk_hex": "ea5ef8400c31ef41e28f22e718b43f66981b29cf645af2a0e223799bedaace47",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-root) + ED25519_TORSION_SUBGROUP[4]"
+    },
+    {
+      "id": "mixed-order-golden-root-torsion-5",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkiHidhtQs7W6fECLuHh1MP8RsJgVswDBxZKdJQmHiU6S2",
+      "pk_hex": "38fd00c26d1ce27e6f4b55b15fbebffae98052f763b21625375d037af012b0a7",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-root) + ED25519_TORSION_SUBGROUP[5]"
+    },
+    {
+      "id": "mixed-order-golden-root-torsion-6",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkm74xDJsTbQ6xfxqLuktPrZB8H5Xg5Kgs636Q4yizFb9U",
+      "pk_hex": "62d5a653bcdb4ced227281ab7f0f2d1eebed4fb114b1aead9758cf56aeebd493",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-root) + ED25519_TORSION_SUBGROUP[6]"
+    },
+    {
+      "id": "mixed-order-golden-root-torsion-7",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkiY5yFsLRJYwb7DUVBYAEDDuBXvcfpwuGS7tjUZrEnME6",
+      "pk_hex": "3cab429de7751d7c22e78010173ce0a1d89120f7c4b300ee362a3007a938bbbf",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-root) + ED25519_TORSION_SUBGROUP[7]"
+    },
+    {
+      "id": "mixed-order-golden-device-torsion-1",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mku1C143dtLvvmcrUUqMatGP8kKrtJgAxqWb6BS9EuBk24",
+      "pk_hex": "d831a16cea22e53da651082fe22bfb67ed2dcd4b3b9e18de39a3e3d59fd3cfb9",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-device) + ED25519_TORSION_SUBGROUP[1]"
+    },
+    {
+      "id": "mixed-order-golden-device-torsion-2",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkjnWDzcsT4aswBoqDv2WgMTj1oLZkVunBWK7DHXndLBQv",
+      "pk_hex": "4f3880ae4c5903759ebb811aa3866d0f5b1abcfe685b0f9748b899db23a238ab",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-device) + ED25519_TORSION_SUBGROUP[2]"
+    },
+    {
+      "id": "mixed-order-golden-device-torsion-3",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkwBsik8M6gqCihwr9YP2dqTzMK1VFHno8JemiigFwBQpC",
+      "pk_hex": "f8a5b903d5087c751f0146b7e5ef48f4a65df0f230b9f5c8c214bb8783681ddd",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-device) + ED25519_TORSION_SUBGROUP[3]"
+    },
+    {
+      "id": "mixed-order-golden-device-torsion-4",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MknRyQ5V835jCXT3movktPQbvrDaq96vKENbunDSE9y6h1",
+      "pk_hex": "7689178f46ccab0d5f4db3dc0d5c933b17f1ddcde73e4686d9022fe7c695d464",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-device) + ED25519_TORSION_SUBGROUP[4]"
+    },
+    {
+      "id": "mixed-order-golden-device-torsion-5",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkfvP7zKZ539t5pmpobsj4WMMeuc8rBhmeqt922pXzCAtm",
+      "pk_hex": "15ce5e9315dd1ac259aef7d01dd4049812d232b4c461e721c65c1c2a602c3046",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-device) + ED25519_TORSION_SUBGROUP[5]"
+    },
+    {
+      "id": "mixed-order-golden-device-torsion-6",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkq94u3kKWKVvvFpU4XCoGRGmPS8TQMxxJrA7zBRzG3jVu",
+      "pk_hex": "9ec77f51b3a6fc8a61447ee55c7992f0a4e5430197a4f068b7476624dc5dc754",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-device) + ED25519_TORSION_SUBGROUP[6]"
+    },
+    {
+      "id": "mixed-order-golden-device-torsion-7",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvxztVtZ2YirF5krKm4qXGfk1GZHu7MRDxfCxF2FYkL8y",
+      "pk_hex": "f55946fc2af7838ae0feb9481a10b70b59a20f0dcf460a373deb44787c97e222",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (golden-device) + ED25519_TORSION_SUBGROUP[7]"
+    },
+    {
+      "id": "mixed-order-rfc8032-test1-torsion-1",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkpEdABf1eir5WP6yMcoFgGCRRJCemdDmLMDq9Q1uo6ovc",
+      "pk_hex": "9158312a9a8d6e3b34c891d6d61444f8b8211c5117ebad15bdb0bd68b07e0245",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (rfc8032-test1) + ED25519_TORSION_SUBGROUP[1]"
+    },
+    {
+      "id": "mixed-order-rfc8032-test1-torsion-2",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkr7Sgq46bt9cNezB3qdgP2an7UXVr8DxqjRnjzJu4X172",
+      "pk_hex": "ad38a8f0b22ab7ca46ecee7bbef12b5f336c182652fac34392f859dbd9666a7d",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (rfc8032-test1) + ED25519_TORSION_SUBGROUP[2]"
+    },
+    {
+      "id": "mixed-order-rfc8032-test1-torsion-3",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkiSxpvQnJQuJhywZ1kZjCs7pG27yebm5HTqG8jGXJmNfE",
+      "pk_hex": "3b5b475c4b82dd1572799fc546f4c6c03e478c6654aa4c7f945b347ea32af60d",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (rfc8032-test1) + ED25519_TORSION_SUBGROUP[3]"
+    },
+    {
+      "id": "mixed-order-rfc8032-test1-torsion-4",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkfyfJQbrRtayPTRNDjBD6hqDRRbkdS6KSpjs8u8f62Z2t",
+      "pk_hex": "16a567fe7d4ef5482ab4012c369bf8c5f11e8d0c2559dcda50fde59708f8aee5",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (rfc8032-test1) + ED25519_TORSION_SUBGROUP[4]"
+    },
+    {
+      "id": "mixed-order-rfc8032-test1-torsion-5",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkkgwxriBJfEjM4XKvpS4GWY4ywGNPEeyA1FQ44ws6H6zD",
+      "pk_hex": "5ca7ced5657291c4cb376e2929ebbb0747dee3aee81452ea424f42974f81fdba",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (rfc8032-test1) + ED25519_TORSION_SUBGROUP[5]"
+    },
+    {
+      "id": "mixed-order-rfc8032-test1-torsion-6",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkip8SDK6MVwCUne8EbbdZk9iHkwXJjemed3STUespruoo",
+      "pk_hex": "40c7570f4dd54835b9131184410ed4a0cc93e7d9ad053cbc6d07a62426999582",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (rfc8032-test1) + ED25519_TORSION_SUBGROUP[6]"
+    },
+    {
+      "id": "mixed-order-rfc8032-test1-torsion-7",
+      "category": "not_torsion_free",
+      "covers": [
+        "CRP-DID-002",
+        "CRP-DID-003",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkrUcJ7xQeyBW9TgkGgfajucg9DM3WG7fCtdy4jhFacYFb",
+      "pk_hex": "b2a4b8a3b47d22ea8d86603ab90b393fc1b87399ab55b3806ba4cb815cd509f2",
+      "expect_legacy": "accept",
+      "expect_strict": "reject",
+      "strict_error_code": "FEDERATION_DID_UNSUPPORTED",
+      "strict_reason": "not_torsion_free",
+      "note": "A (rfc8032-test1) + ED25519_TORSION_SUBGROUP[7]"
+    },
+    {
+      "id": "valid-golden-root",
+      "category": "valid",
+      "covers": [
+        "CRP-DID-001",
+        "CRP-DID-002",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+      "pk_hex": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+      "expect_legacy": "accept",
+      "expect_strict": "accept",
+      "note": "envelope-golden.json keys.root"
+    },
+    {
+      "id": "valid-golden-device",
+      "category": "valid",
+      "covers": [
+        "CRP-DID-001",
+        "CRP-DID-002",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+      "pk_hex": "7776e870b93354f2a0b24c23f2a36cc4e80e223218c1b97926fdd018396a2b9b",
+      "expect_legacy": "accept",
+      "expect_strict": "accept",
+      "note": "envelope-golden.json keys.device"
+    },
+    {
+      "id": "valid-golden-relay",
+      "category": "valid",
+      "covers": [
+        "CRP-DID-001",
+        "CRP-DID-002",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2",
+      "pk_hex": "29acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7",
+      "expect_legacy": "accept",
+      "expect_strict": "accept",
+      "note": "envelope-golden.json keys.relay"
+    },
+    {
+      "id": "valid-rfc8032-test-1",
+      "category": "valid",
+      "covers": [
+        "CRP-DID-001",
+        "CRP-DID-002",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MktwupdmLXVVqTzCw4i46r4uGyosGXRnR3XjN4Zq7oMMsw",
+      "pk_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "expect_legacy": "accept",
+      "expect_strict": "accept",
+      "note": "rfc8032.json TEST 1"
+    },
+    {
+      "id": "valid-rfc8032-test-2",
+      "category": "valid",
+      "covers": [
+        "CRP-DID-001",
+        "CRP-DID-002",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkiaMbhXHNA4eJVCCj8dbzKzTgYDKf6crKgHVHid1F1WCT",
+      "pk_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "expect_legacy": "accept",
+      "expect_strict": "accept",
+      "note": "rfc8032.json TEST 2"
+    },
+    {
+      "id": "valid-rfc8032-test-3",
+      "category": "valid",
+      "covers": [
+        "CRP-DID-001",
+        "CRP-DID-002",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkwSD8dBdqcXQzKJZQFPy2hh2izzxskndKCjdmC2dBpfME",
+      "pk_hex": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+      "expect_legacy": "accept",
+      "expect_strict": "accept",
+      "note": "rfc8032.json TEST 3"
+    },
+    {
+      "id": "valid-rfc8032-test-1024",
+      "category": "valid",
+      "covers": [
+        "CRP-DID-001",
+        "CRP-DID-002",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6Mkh7U7jBwoMro3UeHmXes4tKtFbZhMRWejbtunbU4hhvjP",
+      "pk_hex": "278117fc144c72340f67d0f2316e8386ceffbf2b2428c9c51fef7c597f1d426e",
+      "expect_legacy": "accept",
+      "expect_strict": "accept",
+      "note": "rfc8032.json TEST 1024"
+    },
+    {
+      "id": "valid-rfc8032-test-sha-abc",
+      "category": "valid",
+      "covers": [
+        "CRP-DID-001",
+        "CRP-DID-002",
+        "CRP-SIG-003"
+      ],
+      "did": "did:key:z6MkvLrkgkeeWeRwktZGShYPiB5YuPkhN2yi3MqMKZMFMgWr",
+      "pk_hex": "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+      "expect_legacy": "accept",
+      "expect_strict": "accept",
+      "note": "rfc8032.json TEST SHA(abc)"
+    }
+  ]
+}

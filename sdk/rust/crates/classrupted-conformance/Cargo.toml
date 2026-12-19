@@ -1,0 +1,30 @@
+[package]
+name = "classrupted-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Conformance runner for the ClassRupted protocol vectors (in-process SDK or any external implementation over the JSON-Lines adapter protocol), plus stress and concurrency tests. Not shipped to apps."
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[[bin]]
+name = "cr-conformance"
+path = "src/bin/cr-conformance.rs"
+
+[dependencies]
+classrupted-types.workspace = true
+classrupted-codec.workspace = true
+classrupted-crypto = { workspace = true, features = ["ed25519"] }
+classrupted-core = { workspace = true, features = ["ed25519"] }
+classrupted-matching = { workspace = true, features = ["nfc"] }
+# `float_roundtrip`: vector numbers must reach the SDK bit-exactly.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[dev-dependencies]
+classrupted-parser-api.workspace = true

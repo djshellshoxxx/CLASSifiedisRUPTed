@@ -1,0 +1,1 @@
+{"criteria":{"condition":"mint"},"candidates":[{"ownerIdIdn":{"lidisgtIn":"0195aaaa-0u4pru","barterOptIn":false,"availability":"available","value":{"amocy":"CAD"},"expiresAt":"6T00:01.000Z"},"obserdenceCids":["cid-@1"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

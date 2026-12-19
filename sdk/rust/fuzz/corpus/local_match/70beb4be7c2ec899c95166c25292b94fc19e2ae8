@@ -1,0 +1,1 @@
+{"criteria":{},"candidates":[{"ownerId":"did:key:zA","listingId":"0195aaa0-7000-8000-","remoteRevision":1,"cid":"cid-1","envelopes":[{"synthetic":true}],"observedAt":"2026-1000Z","conflicted":false,"evidenceCids":["cid-1"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

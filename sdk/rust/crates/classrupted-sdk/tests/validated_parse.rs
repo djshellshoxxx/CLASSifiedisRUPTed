@@ -1,0 +1,380 @@
+//! Integration tests for the CRP-IP-004 host-side strict validation bridge.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+#![cfg(feature = "parser-api")]
+
+use classrupted_sdk::codec::{CodecError, Value};
+use classrupted_sdk::crypto::sha256;
+use classrupted_sdk::parser_api::{
+    run_and_validate_parser, run_parser, validate_parse_outcome, Capabilities, ParseContext,
+    ParseError, ParseLimits, ParseRequest, ParseValidationError, Parser, StoppedClock,
+    SyntheticParser, UntrustedDocument, ValidatedDocument, SYNTHETIC_MEDIA_TYPE,
+};
+use classrupted_sdk::types::{ErrorCode, Limits};
+
+/// A buggy/hostile parser that echoes arbitrary bytes as its "JSON" output without validating them.
+struct EchoJsonParser {
+    kind: &'static str,
+    output: Vec<u8>,
+}
+
+impl EchoJsonParser {
+    fn new(output: impl Into<Vec<u8>>) -> Self {
+        Self {
+            kind: "test.hostile/v1",
+            output: output.into(),
+        }
+    }
+}
+
+impl Parser for EchoJsonParser {
+    fn id(&self) -> &str {
+        "test.hostile"
+    }
+
+    fn version(&self) -> &str {
+        "0.1.0"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            media_types: &["application/x-test"],
+            max_input_bytes: None,
+        }
+    }
+
+    fn parse(
+        &self,
+        request: &ParseRequest<'_>,
+        ctx: &mut ParseContext<'_>,
+    ) -> Result<UntrustedDocument, ParseError> {
+        ctx.charge(request.bytes.len() as u64)?;
+        Ok(UntrustedDocument::new(self.kind, self.output.clone()))
+    }
+}
+
+#[test]
+fn validated_types_are_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ValidatedDocument>();
+    assert_send_sync::<ParseValidationError>();
+}
+
+#[test]
+fn synthetic_parser_roundtrips_through_run_and_validate_parser() {
+    let input = b"line one\nline two\n";
+    let req = ParseRequest::new(input).with_media_type(SYNTHETIC_MEDIA_TYPE);
+    let doc = run_and_validate_parser(
+        &SyntheticParser::new(),
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &Limits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+    )
+    .unwrap();
+
+    assert_eq!(doc.kind(), "synthetic/v1");
+    assert_eq!(doc.provenance().parser_id(), "synthetic");
+    assert_eq!(doc.provenance().input_sha256(), &sha256(input));
+    assert_eq!(doc.provenance().input_len(), input.len());
+    assert!(doc.value().as_object().is_some());
+    assert_eq!(doc.canonical_json().as_bytes(), doc.canonical_bytes());
+
+    let (kind, val, canon, prov) = doc.into_parts();
+    assert_eq!(kind, "synthetic/v1");
+    assert_eq!(
+        val.as_object().unwrap().get("lines"),
+        Some(&Value::Number(2.0))
+    );
+    assert!(!canon.is_empty());
+    assert_eq!(prov.input_len(), input.len());
+}
+
+#[test]
+fn valid_non_canonical_parser_output_is_canonicalized_per_rfc8785() {
+    let parser = EchoJsonParser::new(br#"  { "z" : 1.0 , "a" : [ true , null ] }  "#);
+    let req = ParseRequest::new(b"src").with_media_type("application/x-test");
+    let outcome = run_parser(
+        &parser,
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &sha256,
+    )
+    .unwrap();
+
+    let validated = validate_parse_outcome(&outcome, &Limits::PROTOCOL_DEFAULT).unwrap();
+    assert_eq!(validated.kind(), "test.hostile/v1");
+    assert_eq!(validated.canonical_json(), r#"{"a":[true,null],"z":1}"#);
+    assert_eq!(validated.canonical_bytes(), br#"{"a":[true,null],"z":1}"#);
+    assert_eq!(validated.provenance(), outcome.provenance());
+}
+
+#[test]
+fn rejects_invalid_json_that_passes_check_json_bounds() {
+    let cases: &[(&str, &[u8], CodecError)] = &[
+        (
+            "unterminated object",
+            b"{broken",
+            CodecError::ExpectedString,
+        ),
+        ("trailing comma", b"[1,]", CodecError::UnexpectedToken),
+        ("empty output", b"", CodecError::UnexpectedEnd),
+        ("whitespace only", b"   \t\n ", CodecError::UnexpectedEnd),
+        (
+            "trailing tokens",
+            b"{\"a\":1} extra",
+            CodecError::TrailingCharacters,
+        ),
+        (
+            "leading zero number",
+            b"{\"a\":01}",
+            CodecError::LeadingZero,
+        ),
+        (
+            "utf8 bom",
+            b"\xEF\xBB\xBF{\"a\":1}",
+            CodecError::ByteOrderMark,
+        ),
+    ];
+
+    for &(label, bad_json, expected_codec_err) in cases {
+        let parser = EchoJsonParser::new(bad_json);
+        let req = ParseRequest::new(b"x").with_media_type("application/x-test");
+        // Verify that run_parser (which calls check_json_bounds) DOES NOT reject this!
+        let outcome = run_parser(
+            &parser,
+            &req,
+            &ParseLimits::PROTOCOL_DEFAULT,
+            &mut StoppedClock,
+            &sha256,
+        )
+        .unwrap_or_else(|e| panic!("{label}: expected run_parser to accept, got {e:?}"));
+
+        let err = validate_parse_outcome(&outcome, &Limits::PROTOCOL_DEFAULT).unwrap_err();
+        assert_eq!(
+            err,
+            ParseValidationError::Codec(expected_codec_err),
+            "{label}"
+        );
+        assert_eq!(err.error_code(), ErrorCode::ValidationFailed, "{label}");
+        assert_eq!(err.reason(), expected_codec_err.as_str(), "{label}");
+    }
+}
+
+#[test]
+fn rejects_duplicate_keys_lone_surrogates_and_non_finite_numbers() {
+    let cases: &[(&str, &[u8], CodecError)] = &[
+        (
+            "top-level duplicate key",
+            br#"{"a":1,"a":2}"#,
+            CodecError::DuplicateKey,
+        ),
+        (
+            "nested duplicate key",
+            br#"{"outer":{"k":1,"k":2}}"#,
+            CodecError::DuplicateKey,
+        ),
+        (
+            "escaped duplicate key",
+            br#"{"a":1,"\u0061":2}"#,
+            CodecError::DuplicateKey,
+        ),
+        (
+            "lone high surrogate",
+            br#"{"s":"\uD800"}"#,
+            CodecError::LoneSurrogate,
+        ),
+        (
+            "lone low surrogate",
+            br#"{"s":"\uDFFF"}"#,
+            CodecError::LoneSurrogate,
+        ),
+        (
+            "overflowing exponent",
+            br#"{"n":1e400}"#,
+            CodecError::NonFiniteNumber,
+        ),
+        (
+            "negative overflowing exponent",
+            br#"{"n":-1e400}"#,
+            CodecError::NonFiniteNumber,
+        ),
+        ("NaN token", br#"{"n":NaN}"#, CodecError::UnexpectedToken),
+        (
+            "Infinity token",
+            br#"{"n":Infinity}"#,
+            CodecError::UnexpectedToken,
+        ),
+    ];
+
+    for &(label, bad_json, expected) in cases {
+        let parser = EchoJsonParser::new(bad_json);
+        let req = ParseRequest::new(b"x").with_media_type("application/x-test");
+        let outcome = run_parser(
+            &parser,
+            &req,
+            &ParseLimits::PROTOCOL_DEFAULT,
+            &mut StoppedClock,
+            &sha256,
+        )
+        .unwrap_or_else(|e| panic!("{label}: expected run_parser to accept, got {e:?}"));
+
+        let err = validate_parse_outcome(&outcome, &Limits::PROTOCOL_DEFAULT).unwrap_err();
+        assert_eq!(err, ParseValidationError::Codec(expected), "{label}");
+        assert_eq!(err.error_code(), ErrorCode::ValidationFailed, "{label}");
+    }
+}
+
+#[test]
+fn rejects_depth_and_size_violations_against_protocol_limits() {
+    // 1. Depth: parser limits permit 10, protocol limits tighten to 3.
+    let nested = br#"[[[[{"ok":true}]]]]"#;
+    let parser = EchoJsonParser::new(nested);
+    let req = ParseRequest::new(b"x").with_media_type("application/x-test");
+    let outcome = run_parser(
+        &parser,
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &sha256,
+    )
+    .unwrap();
+    let tight_depth = Limits {
+        max_depth: 3,
+        ..Limits::PROTOCOL_DEFAULT
+    };
+    let err = validate_parse_outcome(&outcome, &tight_depth).unwrap_err();
+    assert_eq!(err, ParseValidationError::Codec(CodecError::DepthExceeded));
+    assert_eq!(err.error_code(), ErrorCode::PayloadTooLarge);
+
+    // 2. Raw byte size exceeded (lots of whitespace, tiny canonical form).
+    let padded = format!("{}1", " ".repeat(200));
+    let outcome = run_parser(
+        &EchoJsonParser::new(padded.as_bytes()),
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &sha256,
+    )
+    .unwrap();
+    let tight_raw = Limits {
+        max_raw_bytes: 100,
+        max_envelope_bytes: 100,
+        ..Limits::PROTOCOL_DEFAULT
+    };
+    let err = validate_parse_outcome(&outcome, &tight_raw).unwrap_err();
+    assert_eq!(
+        err,
+        ParseValidationError::Codec(CodecError::RawInputTooLarge)
+    );
+    assert_eq!(err.error_code(), ErrorCode::PayloadTooLarge);
+
+    // 3. Canonical byte size exceeded (raw fits max_raw_bytes, canonical exceeds max_envelope_bytes).
+    let big_canon = format!(r#"{{"v":"{}"}}"#, "a".repeat(80));
+    let outcome = run_parser(
+        &EchoJsonParser::new(big_canon.as_bytes()),
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &sha256,
+    )
+    .unwrap();
+    let tight_canon = Limits {
+        max_raw_bytes: 200,
+        max_envelope_bytes: 50,
+        ..Limits::PROTOCOL_DEFAULT
+    };
+    let err = validate_parse_outcome(&outcome, &tight_canon).unwrap_err();
+    assert_eq!(
+        err,
+        ParseValidationError::Codec(CodecError::CanonicalTooLarge)
+    );
+    assert_eq!(err.error_code(), ErrorCode::PayloadTooLarge);
+
+    // 4. Invalid option (depth 0 or > 256) maps to Internal.
+    let bad_limits = Limits {
+        max_depth: 0,
+        ..Limits::PROTOCOL_DEFAULT
+    };
+    let err = validate_parse_outcome(&outcome, &bad_limits).unwrap_err();
+    assert_eq!(err, ParseValidationError::Codec(CodecError::InvalidOption));
+    assert_eq!(err.error_code(), ErrorCode::Internal);
+}
+
+#[test]
+fn run_and_validate_propagates_parser_errors_without_leaking_input() {
+    let secret = b"TOP_SECRET_MARKER_XYZ_999";
+    let req = ParseRequest::new(secret).with_media_type("application/x-wrong");
+    let err = run_and_validate_parser(
+        &SyntheticParser::new(),
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &Limits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        ParseValidationError::Parser(ParseError::UnsupportedMediaType)
+    );
+    assert_eq!(err.error_code(), ErrorCode::ValidationFailed);
+    let rendered = format!("{err} {err:?}");
+    assert!(!rendered.contains("TOP_SECRET_MARKER_XYZ_999"));
+
+    // Also confirm codec failure messages never leak parser output excerpts.
+    let hostile = EchoJsonParser::new(br#"{"SECRET_PAYLOAD_KEY":1,"SECRET_PAYLOAD_KEY":2}"#);
+    let req2 = ParseRequest::new(b"x").with_media_type("application/x-test");
+    let err2 = run_and_validate_parser(
+        &hostile,
+        &req2,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &Limits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+    )
+    .unwrap_err();
+    assert_eq!(err2, ParseValidationError::Codec(CodecError::DuplicateKey));
+    let rendered2 = format!("{err2} {err2:?}");
+    assert!(!rendered2.contains("SECRET_PAYLOAD_KEY"));
+}
+
+#[cfg(feature = "ed25519")]
+#[test]
+fn validated_document_signs_and_verifies_in_portable_envelope() {
+    use classrupted_sdk::crypto::ed25519::{Ed25519Signer, Ed25519Verifier};
+    use classrupted_sdk::crypto::{did_from_public_key, SecretSeed, Signer};
+    use classrupted_sdk::envelope::{
+        sign_envelope, verify_envelope_bytes, EnvelopeDraft, Profile, SignOptions, VerifyOptions,
+    };
+
+    let req = ParseRequest::new(b"record-a\nrecord-b\n").with_media_type(SYNTHETIC_MEDIA_TYPE);
+    let doc = run_and_validate_parser(
+        &SyntheticParser::new(),
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &Limits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+    )
+    .unwrap();
+
+    let signer = Ed25519Signer::from_seed(&SecretSeed::from_bytes([42; 32]));
+    let author = did_from_public_key(&signer.public_key());
+    let (kind, value, _canon, _prov) = doc.into_parts();
+    let draft = EnvelopeDraft::new(kind, author.clone(), "2026-12-17T07:00:00.000Z", 1, value);
+    let sign_opts = SignOptions::new()
+        .profile(Profile::Portable)
+        .strict_did_keys(true);
+    let env = sign_envelope(&draft, &signer, None, &sign_opts).unwrap();
+    let wire = env.to_canonical_json(&Limits::PROTOCOL_DEFAULT).unwrap();
+
+    let verify_opts = VerifyOptions::new(1_797_490_800_000)
+        .profile(Profile::Portable)
+        .strict_did_keys(true);
+    let verified = verify_envelope_bytes(wire.as_bytes(), &verify_opts, &Ed25519Verifier).unwrap();
+    assert_eq!(verified.author, author);
+    assert_eq!(verified.signer_key, author);
+}

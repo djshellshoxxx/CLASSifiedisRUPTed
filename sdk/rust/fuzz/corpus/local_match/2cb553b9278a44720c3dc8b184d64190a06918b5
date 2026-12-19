@@ -1,0 +1,1 @@
+{"criteria":{"price":{"currency":"CAD","min":1}},"candidates":[{"ingId":"0195aaaa-07000-8000-000000.01","remoteRevision":1,"cid":"cid-1","ends":["cid-2"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

@@ -1,0 +1,52 @@
+%% implemented
+%% Mutiny cycle discovery: validation -> DFS enumeration -> ranking -> greedy disjoint selection (CR-PROTO-0004 sections 7 to 10).
+%% Source: mutiny/src/cycle_matching/index.ts discoverCycles (E:99-179). Every box names its rule id (CRP-CYC-nnn).
+%% The first failing validation step decides the single error; no partial result is ever returned (CRP-CYC-080).
+%% Budgets are NOT errors: they set stats.truncated and the search returns what it has (CRP-CYC-141).
+%% Not drawn (Spec-only, KD-17, KD-26): SCC pruning, reverse-BFS depth pruning, L1 partitioning, tolerance, trust scoring.
+flowchart TD
+  IN["edges[] + options + injected clock"] --> V1
+  subgraph VAL["Validation, fixed order (CRP-CYC-080)"]
+    direction TB
+    V1{"now, lmax, expansionBudget,<br/>timeBudgetMs, maxSuggestions,<br/>localPrincipal valid?"}
+    V1 -- no --> E1["MUTINY_INVALID_NOW / _LMAX / _EXPANSION_BUDGET /<br/>_TIME_BUDGET / _SUGGESTION_LIMIT / _LOCAL_PRINCIPAL"]
+    V1 -- yes --> V2{"edges <= 20000?"}
+    V2 -- no --> E2["MUTINY_GRAPH_TOO_LARGE"]
+    V2 -- yes --> V3{"each edge, in INPUT order:<br/>identity, then money, then distance bucket,<br/>then want timestamp (<= now)"}
+    V3 -- bad --> E3["MUTINY_INVALID_EDGE_IDENTITY / _EDGE_MONEY /<br/>_DISTANCE_BUCKET / _WANT_TIMESTAMP"]
+    V3 -- ok --> V4["sort edges by (giverId, receiverId)<br/>UTF-16 code unit order (CRP-CYC-050)"]
+    V4 --> V5{"distinct nodes <= 2000?"}
+    V5 -- no --> E2
+    V5 -- yes --> V6{"adjacent sorted edges<br/>with equal (giver, receiver)?"}
+    V6 -- yes --> E4["MUTINY_DUPLICATE_DIRECTED_EDGE"]
+    V6 -- no --> V7["inputHash = SHA-256 of JCS of parameters<br/>and sorted edges (CRP-CYC-131)"]
+    V7 --> V8{"clock() finite at start?"}
+    V8 -- no --> E5["MUTINY_INVALID_MONOTONIC_CLOCK"]
+  end
+  V8 -- yes --> S0
+  subgraph DFS["Enumeration (CRP-CYC-090..098)"]
+    direction TB
+    S0["for each start node in sorted order"] --> ST{"stopped()?<br/>time check first, then expansion budget<br/>(one clock call per evaluation)"}
+    ST -- "yes" --> TR["truncated = time | expansions<br/>(first cause wins) -> unwind"]
+    ST -- no --> ED["for each outgoing edge, ascending receiverId:<br/>stopped()? then expansions += 1"]
+    ED --> R{"rule a: receiver < start or item used?<br/>rule b: currency differs from ring currency?"}
+    R -- skip --> ED
+    R -- keep --> C{"receiver == start?<br/>(closes a ring)"}
+    C -- yes --> F["cyclesFound += 1 (before the filters)<br/>drop if receiverOfferingListingCid mismatch<br/>or localPrincipal not in ring"]
+    F --> K{"500 candidates?"}
+    K -- yes --> TR2["truncated = results"]
+    K -- no --> ED
+    C -- no --> D{"path + 1 < lmax and receiver unseen?"}
+    D -- yes --> REC["push edge, recurse into receiver"] --> ED
+    D -- no --> ED
+  end
+  TR --> RK
+  TR2 --> RK
+  ED -- "edges exhausted: next start node" --> S0
+  S0 -- "no start node left" --> RK
+  subgraph OUT["Ranking and selection (CRP-CYC-110..122)"]
+    direction TB
+    RK["score each candidate:<br/>participants, imbalancePermille (ceil, exact integers),<br/>maxDistanceBucket, oldestWantAgeDays"] --> SO["sort by participants DESC, ceil(imbalance/10) ASC,<br/>maxDistanceBucket ASC, oldestWantAgeDays DESC,<br/>cycleKey ASC (base64url text)"]
+    SO --> G["greedy: take a candidate only if none of its givers<br/>or items is used; stop at maxSuggestions"]
+    G --> RES["result: suggestions, inputHash, stats<br/>(nodes, edges, expansions, durationMs, cyclesFound, truncated)"]
+  end

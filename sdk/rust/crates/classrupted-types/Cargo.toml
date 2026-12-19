@@ -1,0 +1,20 @@
+[package]
+name = "classrupted-types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Protocol constants, limits, error-code catalog, version types. Zero dependencies."
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+
+
+[dev-dependencies]
+serde_json.workspace = true

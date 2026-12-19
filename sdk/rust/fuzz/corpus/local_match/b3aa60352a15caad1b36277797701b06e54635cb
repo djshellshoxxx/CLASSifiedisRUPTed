@@ -1,0 +1,1 @@
+{"criteria":{"query":"한"},"candidates":[{"ownerId":"did:key:zA","listingId":"0195aaaa-0000-7000-8000-0000000000eb","remoteRevision":1,"cid":"cid-235","envelopes":[{"synthetic":true}],"projection":{"listingId":"0195aaaa-000Z"},"observedAt":"2026-11-25T23:59:59. 00Z","conflicted":false,"evidenceCids":["cid-235"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

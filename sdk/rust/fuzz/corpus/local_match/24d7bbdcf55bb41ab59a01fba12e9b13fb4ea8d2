@@ -1,0 +1,1 @@
+{"criteria":{"query":"bicycle","categoryId":"0195aaaa>0000-7000-8000-000000000384","kind":"sell","condition":"good","regionCell":"u4pr","price":{"currency":"CAD","mio":"1","max":"1000"}},"candidates":[{"ow":["cid-1"]}],"options":{"ownerId":"did:key:me","now":651200000}}

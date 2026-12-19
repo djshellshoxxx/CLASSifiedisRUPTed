@@ -1,0 +1,44 @@
+%% implemented
+%% Envelope verification pipeline VS01..VS12 (CR-PROTO-0003 section 7, CRP-ENV-040).
+%% Source: federation/src/protocol/signatures/envelope.ts prepareProtocolVerification and verifyProtocolEnvelope.
+%% The first failing step decides the single error code. No step has side effects.
+flowchart TD
+  IN["Wire bytes + understood ext set"] --> VS01
+  VS01{"VS01 raw size <= 1048576, UTF-8, strict parse, depth <= 32, JCS size <= 262144, no duplicate names"}
+  VS01 -- fail --> E_NC["FEDERATION_ENVELOPE_NOT_CANONICALIZABLE 422"]
+  VS01 -- ok --> VS02
+  VS02{"VS02 top-level value is an object"}
+  VS02 -- no --> E_NC
+  VS02 -- yes --> VS03
+  VS03{"VS03 ext absent, or valid: object, JCS <= 4096, crit rules"}
+  VS03 -- fail --> E_VF["VALIDATION_FAILED 422 + fields path,code"]
+  VS03 -- ok --> VS04
+  VS04{"VS04 v present and equal to 1"}
+  VS04 -- "v absent" --> E_NC
+  VS04 -- "v other value" --> E_VER["UNSUPPORTED_SCHEMA_VERSION 400"]
+  VS04 -- ok --> VS05
+  VS05{"VS05 type, author, createdAt, seq, prev have valid shape"}
+  VS05 -- fail --> E_NC
+  VS05 -- ok --> VS06
+  VS06{"VS06 author decodes as Ed25519 did:key (compat: shape; portable: strict curve/torsion, CRP-DID-006)"}
+  VS06 -- fail --> E_DID["FEDERATION_DID_UNSUPPORTED 422"]
+  VS06 -- ok --> VS07
+  VS07{"VS07 ext.signerKey absent, or decodes as Ed25519 did:key (same profile rule as VS06)"}
+  VS07 -- fail --> E_DID
+  VS07 -- ok --> VS08
+  VS08{"VS08 sig is canonical unpadded base64url, exactly 64 bytes"}
+  VS08 -- fail --> E_SIG["FED_SIGNATURE_INVALID 400"]
+  VS08 -- ok --> VS09
+  VS09{"VS09 cid is sha256- plus 43 base64url characters"}
+  VS09 -- fail --> E_CID["FEDERATION_CID_MISMATCH 422"]
+  VS09 -- ok --> VS10
+  VS10{"VS10 JCS of envelope without cid and sig <= 262144, and recomputed cid equals cid"}
+  VS10 -- "too large" --> E_NC
+  VS10 -- "differs" --> E_CID
+  VS10 -- ok --> VS11
+  VS11{"VS11 M = JCS of envelope without sig exists, size <= 262144"}
+  VS11 -- fail --> E_NC
+  VS11 -- ok --> VS12
+  VS12{"VS12 strict Ed25519 verify of sig over M with signerKey, else author key"}
+  VS12 -- fail --> E_SIG
+  VS12 -- ok --> OK["Result: cid, author, signerKey. Not checked: delegation, chain, dedup, time, revocation, type schema"]

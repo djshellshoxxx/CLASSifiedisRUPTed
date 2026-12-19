@@ -1,0 +1,21 @@
+[package]
+name = "classrupted-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Strict JSON parse, RFC 8785 JCS canonicalization, base64url. Pure, deterministic."
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+classrupted-types.workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+proptest.workspace = true

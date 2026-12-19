@@ -1,0 +1,517 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:classrup:protocol:schema:request-signature:1",
+  "title": "ClassRupted RFC 9421 request signature contract (CR-PROTO-0008)",
+  "description": "Machine-readable contract for RFC 9421 HTTP request signature inputs, emitted headers, parsed Signature-Input parameters, and verification outcomes per CR-PROTO-0008 and RFC 9530.",
+  "$comment": "Spec CR-PROTO-0008 (CRP-SIG-040..075) and CR-PROTO-0003 (CRP-SIG-001..005). Status: Implemented-TS (library) and Rust SDK (`classrupted-core::request`); schema Proposed. Not expressible in JSON Schema and therefore enforced only by the signer/verifier: (1) case-insensitive duplicate header ambiguity and ECMAScript `trim` of the 25 whitespace code points (CRP-SIG-049); (2) normal-form `http`/`https` `@target-uri` grammar without dot segments, default ports, user-info, or IPv6 (CRP-SIG-070, KD-57); (3) RFC 9530 `Content-Digest` comma-separated parsing and constant-time SHA-256 verification against body bytes (CRP-SIG-040..041); (4) `Signature-Input` RFC 8941 inner-list/parameter grammar, UTF-16 length <= 4096, and verbatim `<params>` capture (CRP-SIG-044..046); (5) clock window `|nowMs - created*1000| <= 300000`, `created < expires <= created + 300`, and `nowMs <= expires*1000` (CRP-SIG-060 RS07..RS08); (6) key resolution and profile/keyKind/tag/expires cross-checks (CRP-SIG-050..053, RS06, RS10); (7) signature base reconstruction and strict Ed25519 verification (CRP-SIG-043..044, CRP-SIG-048, CRP-SIG-072, RS11); (8) atomic `(keyid, nonce)` replay detection and 600 s TTL fail-closed NonceStore (CRP-SIG-061..062, RS12). Examples are derived solely from the synthetic golden `classrupDeviceRequest` fixture (`tests/fixtures/federation/rfc9421.json`); no secrets or seeds are stored here.",
+  "type": "object",
+  "additionalProperties": false,
+  "minProperties": 1,
+  "properties": {
+    "request": {
+      "$ref": "#/$defs/requestInput"
+    },
+    "signedHeaders": {
+      "$ref": "#/$defs/signedHeaders"
+    },
+    "parsedParameters": {
+      "$ref": "#/$defs/parsedParameters"
+    },
+    "outcome": {
+      "$ref": "#/$defs/verificationOutcome"
+    }
+  },
+  "$defs": {
+    "profile": {
+      "$comment": "CRP-SIG-050..052. Request signature profile (unrelated to envelope conformance profiles `portable`/`compat` of CRP-PRF-001).",
+      "enum": [
+        "device",
+        "relay"
+      ]
+    },
+    "keyKind": {
+      "$comment": "CRP-SIG-050..053. Closed key role enumeration returned by `KeyResolver`.",
+      "enum": [
+        "device",
+        "peer_relay"
+      ]
+    },
+    "headerPair": {
+      "$comment": "CRP-SIG-049. One HTTP `(name, value)` header pair. Lookup is case-insensitive; any duplicate name (in any spelling) is ambiguous and counts as absent.",
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "minItems": 2,
+      "maxItems": 2,
+      "items": false
+    },
+    "headers": {
+      "$comment": "CRP-SIG-049. Ordered sequence of `(name, value)` pairs (canonical model) or a JSON object mapping header names to string values.",
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/headerPair"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "contentDigestHeader": {
+      "$comment": "CRP-SIG-040, CRP-SIG-041, CRP-SER-033. Signer emits exactly `sha-256=:` + 44-char canonical padded base64 of 32-byte SHA-256 + `:`. Verifier accepts comma-separated multi-algorithm headers containing exactly one valid `sha-256` member.",
+      "type": "string",
+      "minLength": 54,
+      "pattern": "^sha-256=:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=:$"
+    },
+    "signatureInputHeader": {
+      "$comment": "CRP-SIG-045, CRP-SIG-046, CRP-SIG-074. Verifier accepts 1..4096 UTF-16 code units before trimming (JSON Schema maxLength counts code points, which is a lower bound on UTF-16 units).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "signatureHeader": {
+      "$comment": "CRP-SIG-047, CRP-SER-033. Verifier accepts 1..1024 UTF-16 code units before trimming; after trimming, `<label>=:` + 88-char canonical padded base64 of 64-byte Ed25519 signature (85 chars + one of `AQgw` + `==`) + `:`.",
+      "type": "string",
+      "minLength": 93,
+      "maxLength": 1024,
+      "pattern": "^[A-Za-z0-9_.*-]+=:([A-Za-z0-9+/]{85}[AQgw]==):$"
+    },
+    "requestInput": {
+      "$comment": "CRP-SIG-043, CRP-SIG-049, CRP-SIG-054, CRP-SIG-060 RS01, CRP-SIG-065, CRP-SIG-070, CRP-SIG-073, CRP-SIG-075. HTTP request input to signing or verification. Verifiers MUST supply their own configured canonical `targetUri` and NEVER derive it from `Host` or forwarding headers (CRP-SIG-065).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "targetUri"
+      ],
+      "properties": {
+        "method": {
+          "$comment": "CRP-SIG-043, CRP-SIG-072, CRP-SIG-075. Non-empty HTTP method (upper-cased without trimming for `@method`; RFC 9110 token SHOULD be enforced at signing, Proposed, KD-61).",
+          "type": "string",
+          "minLength": 1
+        },
+        "targetUri": {
+          "$comment": "CRP-SIG-043, CRP-SIG-065, CRP-SIG-070, KD-57. Absolute `http` or `https` URI in WHATWG normal form (lower-case scheme/host, no default port, no user-info, path starts with `/`, no dot segments, no fragment).",
+          "type": "string",
+          "pattern": "^https?://[^\\s/#?@]+/[^\\s#]*$"
+        },
+        "headers": {
+          "$ref": "#/$defs/headers"
+        },
+        "body": {
+          "$comment": "CRP-SIG-040. UTF-8 string request body (empty string when absent).",
+          "type": "string"
+        },
+        "bodyHex": {
+          "$comment": "CRP-SIG-040. Alternative hex encoding for arbitrary binary request bodies.",
+          "type": "string",
+          "pattern": "^([0-9a-fA-F]{2})*$"
+        },
+        "nowMs": {
+          "$comment": "CRP-SIG-045, CRP-SIG-060 RS01/RS07/RS08, CRP-SIG-073. Injected clock instant in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "profile": {
+          "$ref": "#/$defs/profile"
+        },
+        "expiresLifetimeSec": {
+          "$comment": "CRP-SIG-050, CRP-SIG-054, CRP-SIG-064. Signer-only relative lifetime in whole seconds (1..300; default 300 for `device`, omitted by default for `relay`).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300
+        }
+      },
+      "not": {
+        "required": [
+          "body",
+          "bodyHex"
+        ]
+      }
+    },
+    "signedHeaders": {
+      "$comment": "CRP-SIG-040, CRP-SIG-042, CRP-SIG-045, CRP-SIG-047. The three HTTP headers emitted by `sign_request`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "Content-Digest",
+        "Signature-Input",
+        "Signature"
+      ],
+      "properties": {
+        "Content-Digest": {
+          "$ref": "#/$defs/contentDigestHeader"
+        },
+        "Signature-Input": {
+          "$ref": "#/$defs/signatureInputHeader"
+        },
+        "Signature": {
+          "$ref": "#/$defs/signatureHeader"
+        }
+      }
+    },
+    "parsedParameters": {
+      "$comment": "CRP-SIG-043..046, CRP-SIG-050..052, CRP-SIG-060 RS03..RS06, CRP-SIG-064. Parsed fields of a conforming `Signature-Input` header.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "coveredComponents",
+        "created",
+        "keyid",
+        "nonce",
+        "alg"
+      ],
+      "properties": {
+        "label": {
+          "$comment": "CRP-SIG-045, CRP-SIG-046. Signature label (`sig1` for signers; `[A-Za-z0-9_.*-]+` for verifiers).",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.*-]+$"
+        },
+        "coveredComponents": {
+          "$comment": "CRP-SIG-043, CRP-SIG-044, CRP-SIG-060 RS04, CRP-SIG-071..072. Signers emit exactly `[\"@method\", \"@target-uri\", \"content-digest\"]`; verifiers require at least those three, with no duplicates and no `@signature-params`.",
+          "type": "array",
+          "minItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "const": "@signature-params"
+            }
+          },
+          "allOf": [
+            {
+              "contains": {
+                "const": "@method"
+              }
+            },
+            {
+              "contains": {
+                "const": "@target-uri"
+              }
+            },
+            {
+              "contains": {
+                "const": "content-digest"
+              }
+            }
+          ]
+        },
+        "created": {
+          "$comment": "CRP-SIG-045, CRP-SIG-046, CRP-SIG-060 RS07. Unsigned integer Unix epoch seconds (`0..2^53-1`, within ±300 s of `nowMs`).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expires": {
+          "$comment": "CRP-SIG-050..052, CRP-SIG-060 RS08. Unsigned integer Unix epoch seconds; required when `tag` is present or profile is `device`; must satisfy `created < expires <= created + 300` (not expressible here).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "keyid": {
+          "$comment": "CRP-SIG-045, CRP-SIG-046, CRP-SIG-060 RS10. Non-empty key identifier passed to `KeyResolver` (typically an Ed25519 `did:key`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "nonce": {
+          "$comment": "CRP-SIG-045, CRP-SIG-046, CRP-SIG-061..062, CRP-SIG-073. Non-empty replay-protection nonce; paired with `keyid` in `NonceStore` for 600 s (`NONCE_TTL_SEC`).",
+          "type": "string",
+          "minLength": 1
+        },
+        "alg": {
+          "$comment": "CRP-SIG-045, CRP-SIG-046, CRP-SIG-048. Pure Ed25519 only.",
+          "const": "ed25519"
+        },
+        "tag": {
+          "$comment": "CRP-SIG-050..052, CRP-SIG-064. Must equal `classrup/relay-request/v1` when present; required for `device`, forbidden for `relay`.",
+          "const": "classrup/relay-request/v1"
+        },
+        "signatureParamsRaw": {
+          "$comment": "CRP-SIG-044, CRP-SIG-046. Verbatim trimmed `<params>` tail after `<label>=`, signed as the `@signature-params` line.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "if": {
+        "required": [
+          "tag"
+        ]
+      },
+      "then": {
+        "required": [
+          "expires"
+        ]
+      }
+    },
+    "requestReason": {
+      "$comment": "CRP-SIG-060, protocol/schemas/error-codes.json `requestReasons`. Exact 12 diagnostic `params.reason` slugs for `FEDERATION_REQUEST_SIGNATURE_INVALID`.",
+      "enum": [
+        "missing_expires",
+        "created_window",
+        "expires_bound",
+        "expired",
+        "content_digest",
+        "key_resolution",
+        "unknown_key",
+        "profile_key_mismatch",
+        "tag_key_mismatch",
+        "missing_device_tag",
+        "bad_signature",
+        "replay"
+      ]
+    },
+    "verificationOutcome": {
+      "$comment": "CRP-SIG-060..062, CRP-SEC-031, protocol/schemas/error-codes.json `requestReasons`. Verification either succeeds with resolved key metadata, fails with `FEDERATION_REQUEST_SIGNATURE_INVALID` (HTTP 401) + outcome (`invalid`/`stale`/`replayed`) + optional reason, or fails closed with `DEPENDENCY_UNAVAILABLE` (HTTP 503) when the nonce store is unavailable.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok",
+            "outcome",
+            "keyid",
+            "keyKind",
+            "nonce",
+            "created"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "outcome": {
+              "const": "valid"
+            },
+            "keyid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "keyKind": {
+              "$ref": "#/$defs/keyKind"
+            },
+            "nonce": {
+              "type": "string",
+              "minLength": 1
+            },
+            "created": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "expires": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "tag": {
+              "const": "classrup/relay-request/v1"
+            },
+            "label": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.*-]+$"
+            },
+            "coveredComponents": {
+              "type": "array",
+              "minItems": 3,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok",
+            "code",
+            "outcome",
+            "reason"
+          ],
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "code": {
+              "const": "FEDERATION_REQUEST_SIGNATURE_INVALID"
+            },
+            "outcome": {
+              "const": "stale"
+            },
+            "reason": {
+              "enum": [
+                "created_window",
+                "expired"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok",
+            "code",
+            "outcome",
+            "reason"
+          ],
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "code": {
+              "const": "FEDERATION_REQUEST_SIGNATURE_INVALID"
+            },
+            "outcome": {
+              "const": "replayed"
+            },
+            "reason": {
+              "const": "replay"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok",
+            "code",
+            "outcome"
+          ],
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "code": {
+              "const": "FEDERATION_REQUEST_SIGNATURE_INVALID"
+            },
+            "outcome": {
+              "const": "invalid"
+            },
+            "reason": {
+              "$comment": "Omitted for RS01..RS06 (except `missing_expires` in unspecified profile) and RS11 base-build failures (CRP-SIG-060, CRP-SIG-072).",
+              "enum": [
+                "missing_expires",
+                "expires_bound",
+                "content_digest",
+                "key_resolution",
+                "unknown_key",
+                "profile_key_mismatch",
+                "tag_key_mismatch",
+                "missing_device_tag",
+                "bad_signature"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ok",
+            "code",
+            "outcome"
+          ],
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "code": {
+              "const": "DEPENDENCY_UNAVAILABLE"
+            },
+            "outcome": {
+              "const": "dependency_unavailable"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "examples": [
+    {
+      "request": {
+        "method": "POST",
+        "targetUri": "https://relay-a.example/fed/v1/inbox",
+        "headers": [
+          [
+            "Content-Digest",
+            "sha-256=:AOEXwLZnrsbHKviJqQPCAcwx+yPJR7fJUJruY07/ick=:"
+          ],
+          [
+            "Signature-Input",
+            "sig1=(\"@method\" \"@target-uri\" \"content-digest\");created=1793786400;expires=1793786700;keyid=\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\";nonce=\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\";alg=\"ed25519\";tag=\"classrup/relay-request/v1\""
+          ],
+          [
+            "Signature",
+            "sig1=:YGgOT/BPxO/WZEqIWUeUTZaYC9Jbe6KFxUSB1OqIjBS20Ocuchw/h/dSb1O9rvd1E1w0jxLRStkv4wviu3FDAQ==:"
+          ]
+        ],
+        "body": "{\"envelopes\":[]}",
+        "nowMs": 1793786400000,
+        "profile": "device"
+      },
+      "signedHeaders": {
+        "Content-Digest": "sha-256=:AOEXwLZnrsbHKviJqQPCAcwx+yPJR7fJUJruY07/ick=:",
+        "Signature-Input": "sig1=(\"@method\" \"@target-uri\" \"content-digest\");created=1793786400;expires=1793786700;keyid=\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\";nonce=\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\";alg=\"ed25519\";tag=\"classrup/relay-request/v1\"",
+        "Signature": "sig1=:YGgOT/BPxO/WZEqIWUeUTZaYC9Jbe6KFxUSB1OqIjBS20Ocuchw/h/dSb1O9rvd1E1w0jxLRStkv4wviu3FDAQ==:"
+      },
+      "parsedParameters": {
+        "label": "sig1",
+        "coveredComponents": [
+          "@method",
+          "@target-uri",
+          "content-digest"
+        ],
+        "created": 1793786400,
+        "expires": 1793786700,
+        "keyid": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "nonce": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+        "alg": "ed25519",
+        "tag": "classrup/relay-request/v1",
+        "signatureParamsRaw": "(\"@method\" \"@target-uri\" \"content-digest\");created=1793786400;expires=1793786700;keyid=\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\";nonce=\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\";alg=\"ed25519\";tag=\"classrup/relay-request/v1\""
+      },
+      "outcome": {
+        "ok": true,
+        "outcome": "valid",
+        "keyid": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "keyKind": "device",
+        "nonce": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+        "created": 1793786400,
+        "expires": 1793786700,
+        "tag": "classrup/relay-request/v1",
+        "label": "sig1",
+        "coveredComponents": [
+          "@method",
+          "@target-uri",
+          "content-digest"
+        ]
+      }
+    },
+    {
+      "outcome": {
+        "ok": false,
+        "code": "FEDERATION_REQUEST_SIGNATURE_INVALID",
+        "outcome": "replayed",
+        "reason": "replay"
+      }
+    }
+  ]
+}

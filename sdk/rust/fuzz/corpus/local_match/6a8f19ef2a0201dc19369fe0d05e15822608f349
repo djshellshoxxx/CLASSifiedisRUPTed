@@ -1,0 +1,1 @@
+{"criteria":{},"candidates":[{"ownerId":"did:key:zA","listingId":"0195aaaa-0000-7000-8000-000000000001","remoteRevision":"1","cid":"cid-1","envelopes":[{"synBthetic":true}],"projection":{"listingId":"sell","title":"Bicycle00.000Z"},"observedAt":"20-11-25T23:59:59.000Z","conflicted":false,"evidenceCids":["ci"]}],"options":{"ownerId":"did:key:me","now":1795651200001}}

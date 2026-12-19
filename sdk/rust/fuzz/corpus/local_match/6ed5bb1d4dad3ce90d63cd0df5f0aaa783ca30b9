@@ -1,0 +1,1 @@
+{"criteria":{"price":{"currency":"CAD","min":"100","max":"99999999999999999!99"}},"candidates":[{"ownerId":"did:key:zA","teRevision":1,"cid":"cid-1","envelopes":[{"synthetic":true}],"projecticonflicted":false,"evidenceCids":["cid-1"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

@@ -1,0 +1,371 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:classrup:protocol:schema:local-match-input:1",
+  "title": "match_local_candidates input (CR-PROTO-0005 sections 2.2 to 2.5)",
+  "description": "Criteria, at most 128 candidates and options. `options.signal` is a non-JSON cancellation token; the harness form \"aborted\" of the test vectors is allowed here.",
+  "$comment": "CRP-LOC-010..018, CRP-LOC-030. Status: Implemented-TS (matcher), schema Proposed. Not expressible in JSON Schema and therefore checked only by the matcher: NFC and Cc/Cf rules and the UTF-16 bound of `query`; real calendar validity of timestamps; candidate evidence consistency, projection bindings and uniqueness of (ownerId, listingId) (CRP-LOC-014, 015, 032); the order of error precedence (CRP-LOC-030). A document that validates here is not thereby accepted. Where a vector expects an error although the document validates, one of those rules is the cause. Note: validators built on Python `re` let `$` match before a final newline, so a value with a trailing newline can validate there although the protocol rejects it; ECMA-262 validators reject it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "criteria",
+    "candidates",
+    "options"
+  ],
+  "$defs": {
+    "projection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "listingId",
+        "ownerId",
+        "revision",
+        "kind",
+        "title",
+        "description",
+        "categoryId",
+        "tags",
+        "locale",
+        "regionCell",
+        "barterOptIn",
+        "availability",
+        "expiresAt"
+      ],
+      "properties": {
+        "listingId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^did:key:"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "kind": {
+          "enum": [
+            "sell",
+            "wanted",
+            "giveaway"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "$comment": "NFC and no General_Category Cc/Cf code point (CRP-LOC-022): not expressible"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 5000,
+          "$comment": "No NFC and no Cc/Cf rule applies to description (CRP-LOC section 2.4)."
+        },
+        "categoryId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "condition": {
+          "enum": [
+            "new",
+            "like_new",
+            "good",
+            "fair",
+            "poor",
+            "for_parts"
+          ]
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 30,
+            "$comment": "NFC and no General_Category Cc/Cf code point (CRP-LOC-022): not expressible"
+          }
+        },
+        "locale": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 35
+        },
+        "regionCell": {
+          "type": "string",
+          "pattern": "^[0123456789bcdefghjkmnpqrstuvwxyz]{4,5}$"
+        },
+        "barterOptIn": {
+          "type": "boolean"
+        },
+        "availability": {
+          "enum": [
+            "available",
+            "unavailable"
+          ]
+        },
+        "value": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "amount",
+            "currency"
+          ],
+          "properties": {
+            "amount": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,77})$",
+              "maxLength": 78
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9]{2,9}$"
+            }
+          }
+        },
+        "expiresAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+          "$comment": "CRP-LOC-025. Must also be a real calendar instant (month/day/leap-year/hour 24/second 60); not expressible."
+        }
+      },
+      "allOf": [
+        {
+          "$comment": "kind == wanted OR condition present",
+          "if": {
+            "not": {
+              "properties": {
+                "kind": {
+                  "const": "wanted"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            }
+          },
+          "then": {
+            "required": [
+              "condition"
+            ]
+          }
+        },
+        {
+          "$comment": "kind != sell OR value present",
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "sell"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "value"
+            ]
+          }
+        }
+      ]
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "listingId",
+        "remoteRevision",
+        "cid",
+        "envelopes",
+        "projection",
+        "observedAt",
+        "conflicted",
+        "evidenceCids"
+      ],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 128,
+          "pattern": "^did:key:",
+          "$comment": "CRP-LOC section 2.1 `Did`. Lengths in code points (JSON Schema counts code points: equal to the protocol)."
+        },
+        "listingId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "remoteRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "cid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "$comment": "`Cid`: 1..200 code points."
+        },
+        "envelopes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "$comment": "Opaque: elements are never examined (any JSON value)."
+        },
+        "projection": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/projection"
+            }
+          ]
+        },
+        "observedAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+          "$comment": "CRP-LOC-025. Must also be a real calendar instant (month/day/leap-year/hour 24/second 60); not expressible."
+        },
+        "conflicted": {
+          "type": "boolean"
+        },
+        "evidenceCids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "$comment": "`Cid`: 1..200 code points."
+          }
+        }
+      },
+      "$comment": "CRP-LOC-014/015. Not expressible: len(evidenceCids) == len(envelopes); evidenceCids[0] == cid; conflicted == (two different evidence cids); projection ownerId/listingId/revision bindings."
+    },
+    "criteria": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string",
+          "maxLength": 120,
+          "$comment": "CRP-LOC-013. Protocol: at most 120 UTF-16 units (stricter than 120 code points), NFC, no Cc/Cf; not expressible. null is invalid. Default \"\"."
+        },
+        "categoryId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "kind": {
+          "enum": [
+            "sell",
+            "wanted",
+            "giveaway"
+          ]
+        },
+        "condition": {
+          "enum": [
+            "new",
+            "like_new",
+            "good",
+            "fair",
+            "poor",
+            "for_parts"
+          ]
+        },
+        "regionCell": {
+          "type": "string",
+          "pattern": "^[0123456789bcdefghjkmnpqrstuvwxyz]{4,5}$"
+        },
+        "price": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "currency"
+          ],
+          "properties": {
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9]{2,9}$"
+            },
+            "min": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,77})$",
+              "maxLength": 78
+            },
+            "max": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,77})$",
+              "maxLength": 78
+            }
+          },
+          "$comment": "min <= max as integers when both are present (not expressible)."
+        }
+      }
+    }
+  },
+  "properties": {
+    "criteria": {
+      "$ref": "#/$defs/criteria"
+    },
+    "candidates": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "$ref": "#/$defs/candidate"
+      },
+      "$comment": "More than 128: PAYLOAD_TOO_LARGE (CRP-LOC-033), checked before everything else."
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerId",
+        "now"
+      ],
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 128,
+          "pattern": "^did:key:",
+          "$comment": "CRP-LOC section 2.1 `Did`. Lengths in code points (JSON Schema counts code points: equal to the protocol)."
+        },
+        "now": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8640000000000000
+        },
+        "blockedOwners": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "type": "string",
+            "minLength": 9,
+            "maxLength": 128,
+            "pattern": "^did:key:",
+            "$comment": "CRP-LOC section 2.1 `Did`. Lengths in code points (JSON Schema counts code points: equal to the protocol)."
+          }
+        },
+        "signal": {
+          "const": "aborted",
+          "$comment": "Harness encoding of an already-cancelled token (vectors only)."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "criteria": {},
+      "candidates": [],
+      "options": {
+        "ownerId": "did:key:zMe",
+        "now": 1795651200000
+      }
+    }
+  ]
+}

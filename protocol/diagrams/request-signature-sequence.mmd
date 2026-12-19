@@ -1,0 +1,43 @@
+%% implemented
+%% RFC 9421 request signing, verification (RS01..RS12), and atomic nonce store (CR-PROTO-0008).
+%% Source: packages/federation/src/protocol/signatures/http-sig.ts (signRequest, verifyRequest, createInMemoryNonceStore) and sdk/rust/crates/classrupted-core/src/request/.
+%% Library primitives are implemented; HTTP transport (/fed/v1/inbox) and durable shared NonceStore are Spec-only (CRP-SEC-031, KD-15, KD-59).
+sequenceDiagram
+  autonumber
+  participant S as Sender (device or peer relay)
+  participant H as SHA-256 / Ed25519
+  participant N as Untrusted channel
+  participant V as Verifier (RS01..RS12)
+  participant K as KeyResolver
+  participant NS as NonceStore (atomic)
+
+  Note over S: CRP-SIG-042/054/070/073 validate keyid, nonce, nowMs, lifetime 1..300, normal-form target URI, strip caller Content-Digest
+  S->>H: SHA-256(body bytes)
+  H-->>S: Content-Digest sha-256=:<44 padded base64>: (CRP-SIG-040)
+  Note over S: Build Signature-Input (sig1, @method @target-uri content-digest, created, [expires], keyid, nonce, alg=ed25519, [tag]) and 4-line base (CRP-SIG-043..045)
+  S->>H: Ed25519 sign(secret key, UTF-8 signature base) (deterministic, CRP-SIG-048)
+  H-->>S: Signature sig1=:<88 padded base64>: (CRP-SIG-047)
+  S->>N: HTTP request + Content-Digest, Signature-Input, Signature
+
+  N->>V: Received HTTP request (verifier uses its own configured canonical target URI, CRP-SIG-065)
+  Note over V: RS01..RS06 request/nowMs finite, 3 headers present and unambiguous, parse Signature-Input <=4096 and Signature <=1024, required components, profile/tag/expires
+  Note over V: RS07..RS08 |nowMs - created*1000| <= 300s (created_window), created < expires <= created+300 (expires_bound), nowMs <= expires*1000 (expired)
+  V->>H: RS09 parse Content-Digest and constant-time verify SHA-256(body) (CRP-SIG-041)
+  H-->>V: digest ok (else content_digest)
+  V->>K: RS10 resolveKey(keyid)
+  K-->>V: ResolvedKey(publicKey, kind) (else unknown_key or key_resolution)
+  Note over V: RS10 enforce profile vs kind and tag/expires rules (profile_key_mismatch, tag_key_mismatch, missing_device_tag, missing_expires)
+  V->>H: RS11 rebuild signature base from received request (CRP-SIG-070..072) and verify_strict(pk, base, sig)
+  H-->>V: valid (else bad_signature)
+  Note over V: RS12 runs ONLY after RS11 succeeds so unauthenticated traffic cannot poison the store (CRP-SIG-061)
+  V->>NS: RS12 checkAndInsert((keyid, nonce), nowMs, created*1000 + 600000)
+  alt Fresh nonce inserted
+    NS-->>V: true (recorded for 600 s)
+    Note over V: Verified keyid, kind, nonce, created, expires, tag
+  else Unexpired pair seen or store full (fail closed, CRP-SIG-062)
+    NS-->>V: false (no eviction of other keys)
+    Note over V: Reject FEDERATION_REQUEST_SIGNATURE_INVALID 401 reason=replay (outcome replayed)
+  else NonceStore unavailable or error
+    NS-->>V: store error
+    Note over V: Fail closed DEPENDENCY_UNAVAILABLE 503 (CRP-SIG-062, CRP-SEC-031)
+  end

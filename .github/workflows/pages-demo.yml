@@ -2,9 +2,9 @@ name: Pages demo
 on:
   push:
     branches: [main]
-    paths-ignore: ['**/*.md', 'docs/**']
+    paths-ignore: ['**/*.md', 'docs/**', 'sdk/**', 'protocol/**']
   pull_request:
-    paths-ignore: ['**/*.md', 'docs/**']
+    paths-ignore: ['**/*.md', 'docs/**', 'sdk/**', 'protocol/**']
   workflow_dispatch:
     inputs:
       commit_sha:

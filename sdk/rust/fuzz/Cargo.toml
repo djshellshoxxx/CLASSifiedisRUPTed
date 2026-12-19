@@ -1,0 +1,112 @@
+# Standalone cargo-fuzz crate. The empty [workspace] table keeps it OUT of the sdk/rust workspace
+# (so `cargo test --workspace` never builds libFuzzer and nightly-only flags never leak in).
+# Run from this directory: `cargo +nightly fuzz run <target>`; see ../docs/FUZZING.md.
+[package]
+name = "classrupted-fuzz"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+description = "Fuzz targets and invariants for the ClassRupted Rust SDK (not shipped; not a workspace member)."
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[features]
+# `libfuzzer` links the libFuzzer runtime (nightly + cargo-fuzz). Without it only the invariant
+# library and the stable `cargo test --no-default-features` replay of corpus/regressions are built.
+default = ["libfuzzer"]
+libfuzzer = ["dep:libfuzzer-sys"]
+
+[dependencies]
+# Pinned: verified by compiling in this crate (cargo +nightly fuzz build).
+# libfuzzer-sys licence: (MIT OR Apache-2.0) AND NCSA (LLVM runtime); arbitrary: MIT OR Apache-2.0.
+libfuzzer-sys = { version = "=0.4.13", optional = true }
+arbitrary = { version = "=1.5.0" }
+classrupted-types = { path = "../crates/classrupted-types" }
+classrupted-codec = { path = "../crates/classrupted-codec" }
+classrupted-crypto = { path = "../crates/classrupted-crypto", features = ["ed25519"] }
+classrupted-core = { path = "../crates/classrupted-core", features = ["ed25519"] }
+classrupted-matching = { path = "../crates/classrupted-matching", features = ["nfc"] }
+classrupted-parser-api = { path = "../crates/classrupted-parser-api" }
+
+[profile.release]
+debug = 1
+
+# Plain `cargo test --no-default-features` replays thousands of corpus inputs; keep it quick.
+[profile.test]
+opt-level = 2
+
+[[bin]]
+name = "codec_parse"
+path = "fuzz_targets/codec_parse.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "base64url_roundtrip"
+path = "fuzz_targets/base64url_roundtrip.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "did_key"
+path = "fuzz_targets/did_key.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "ed25519_verify"
+path = "fuzz_targets/ed25519_verify.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "envelope_verify"
+path = "fuzz_targets/envelope_verify.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "request_verify"
+path = "fuzz_targets/request_verify.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "cycle_discover"
+path = "fuzz_targets/cycle_discover.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "local_match"
+path = "fuzz_targets/local_match.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
+name = "parser_registry"
+path = "fuzz_targets/parser_registry.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]

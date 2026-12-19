@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:classrup:protocol:schema:match-edge:1",
+  "title": "Mutiny match edge (CR-PROTO-0004 section 2.1)",
+  "description": "One admitted directed edge \"giver gives an item to receiver\" as consumed by discover_cycles. A document that validates here is not thereby accepted: see the root $comment.",
+  "$comment": "CRP-CYC-010..015. Status: Implemented-TS (engine), schema Proposed. Closed object (additionalProperties false) is the PROPOSED strictness of CRP-CYC-012; the TS engine accepts unknown members and copies them into legs and hashes (KD-30). Not expressible in JSON Schema: id length in UTF-16 units (CRP-CYC-011), lone surrogate rejection (CRP-CYC-015), giverId != receiverId, wantCreatedAt <= now, uniqueness of (giverId, receiverId), node-count limits (CRP-CYC-040/080), receiverOfferingListingCid equality with the next leg (CRP-CYC-090/100). Note: validators built on Python `re` let `$` match before a final newline, so a value with a trailing newline can validate there although the protocol rejects it; ECMA-262 validators reject it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "giverId",
+    "receiverId",
+    "inventoryItemId",
+    "listingCid",
+    "wantCid",
+    "valueMinor",
+    "currency",
+    "distanceBucket",
+    "wantCreatedAt"
+  ],
+  "properties": {
+    "giverId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "$comment": "CRP-CYC-010/011. The protocol limit is 512 UTF-16 code units; JSON Schema maxLength counts code points, so this schema accepts ids of 257..512 supplementary characters that the protocol rejects. Not expressible here."
+    },
+    "receiverId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "$comment": "CRP-CYC-010/011. Must differ from giverId (not expressible). The protocol limit is 512 UTF-16 code units; JSON Schema maxLength counts code points, so this schema accepts ids of 257..512 supplementary characters that the protocol rejects. Not expressible here."
+    },
+    "inventoryItemId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "$comment": "CRP-CYC-011. The protocol limit is 512 UTF-16 code units; JSON Schema maxLength counts code points, so this schema accepts ids of 257..512 supplementary characters that the protocol rejects. Not expressible here."
+    },
+    "listingCid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "$comment": "CRP-CYC-011. The protocol limit is 512 UTF-16 code units; JSON Schema maxLength counts code points, so this schema accepts ids of 257..512 supplementary characters that the protocol rejects. Not expressible here."
+    },
+    "wantCid": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "$comment": "CRP-CYC-011. The protocol limit is 512 UTF-16 code units; JSON Schema maxLength counts code points, so this schema accepts ids of 257..512 supplementary characters that the protocol rejects. Not expressible here."
+    },
+    "receiverOfferingListingCid": {
+      "type": "string",
+      "$comment": "CRP-CYC-013, CRP-CYC-015. Optional. The reference accepts any string (empty or >512 units allowed; a value unequal to the next leg listingCid drops the ring). Proposed: MUST be a JSON string with no lone surrogates (non-strings rejected as MUTINY_INVALID_EDGE_IDENTITY, KD-31, KD-62)."
+    },
+    "valueMinor": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,29})$",
+      "$comment": "CRP-CYC-010. Non-negative integer minor units, at most 30 digits, no leading zeros."
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "$comment": "CRP-CYC-010. Exactly three upper-case ASCII letters (admission allows 3..10 [A-Z0-9], KD-34)."
+    },
+    "distanceBucket": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4,
+      "$comment": "CRP-CYC-010."
+    },
+    "wantCreatedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "$comment": "CRP-CYC-010. Must also be <= options.now (not expressible)."
+    }
+  },
+  "examples": [
+    {
+      "giverId": "party-a",
+      "receiverId": "party-b",
+      "inventoryItemId": "item:party-a",
+      "listingCid": "listing:party-a",
+      "wantCid": "want:party-b",
+      "valueMinor": "100",
+      "currency": "CAD",
+      "distanceBucket": 0,
+      "wantCreatedAt": 1999913600000
+    }
+  ]
+}

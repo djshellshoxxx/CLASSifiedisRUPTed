@@ -1,0 +1,1 @@
+{"criteria":{"price":{"currency":"CA%W","max":"00"}},"candidates":[{"ownerId":"did:key:zA","listingId":"0195aaaa-0d-1","envelopes":[{"synthetic":true}],"projection":{"erIexpiresAt":"2026-11-26T0001::00.000Z"},"obrvet":"2026-11-25T23:59:29.000Z","conflicted":false,"evidenceCids":["cid-1"]}],"options":{"ownerId":"did:key:me","now":1795651200000}}

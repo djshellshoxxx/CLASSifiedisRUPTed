@@ -1,0 +1,27 @@
+%% implemented
+%% BlindMatch private local intent lifecycle (CR-PROTO-0005 section 9, CRP-STM-001..019).
+%% Source: blindmatch/src/intents/local/index.ts createLocalIntentStore. Machine: protocol/state-machines/blindmatch-intent.json.
+%% Four states: the row's own `state` (draft, active, paused) plus `absent` (no row). There is no `erased` state and no tombstone:
+%% erasing deletes the row (KD-47). Every successful write adds 1 to the stored revision and needs the caller's expectedRevision (CAS).
+%% Self-transitions revise/activate/pause also bump the revision (KD-38). Nothing happens at expiresAt: expiry is checked only on
+%% create, revise, activate and at match admission. The feature is disabled by default; activate, revise and create need `enabled`.
+stateDiagram-v2
+  [*] --> absent
+  absent --> draft: create (enabled, expiresAt in future, < 50 rows) / revision 1
+  absent --> draft: restore (backup; always draft)
+  draft --> draft: revise (enabled, new expiresAt in future) / rev + 1
+  active --> draft: revise
+  paused --> draft: revise
+  draft --> active: activate (enabled, stored expiresAt in future) / rev + 1
+  paused --> active: activate
+  active --> active: activate (self, rev + 1)
+  draft --> paused: pause (no enabled check) / rev + 1
+  active --> paused: pause
+  paused --> paused: pause (self, rev + 1)
+  draft --> absent: erase (row removed)
+  active --> absent: erase
+  paused --> absent: erase
+  note right of active
+    Only an active intent can be matched
+    (session admission reads it twice).
+  end note

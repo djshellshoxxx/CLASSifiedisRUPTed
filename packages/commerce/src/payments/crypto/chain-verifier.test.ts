@@ -268,6 +268,156 @@ describe('CTR-COM-001:COM-5 ChainVerifierPort', () => {
     expect(wrongContract.matchResult).toBe('wrong_asset');
   });
 
+  it('rejects invalid expectedAmount values without throwing', () => {
+    const tip = { height: 871210, hash: '0'.repeat(64) };
+    const tx: import('./index.ts').ChainTxObservation = {
+      found: true,
+      toAddress: BTC_ADDR,
+      amount: '125000',
+      asset: 'BTC',
+      blockHeight: 871201,
+      blockHash: '1'.repeat(64),
+      reverted: false,
+    };
+    for (const badAmount of ['', '-1', '1.5', '100abc', ' 100', 'NaN']) {
+      const res = evaluateChainFinality({
+        chainId: 'bitcoin-mainnet',
+        expectedAddress: BTC_ADDR,
+        expectedAmount: badAmount,
+        expectedAsset: 'BTC',
+        verifierConfigured: true,
+        tip,
+        tx,
+      });
+      expect(res.status, badAmount).toBe('failed');
+      expect(res.matchResult, badAmount).toBe('none');
+    }
+  });
+
+  it('compares EVM addresses and contracts case-insensitively and rejects unexpected tx.contract', () => {
+    const tip = { height: 21000010, hash: '0x' + '1'.repeat(64) };
+    const fin = { height: 21000005, hash: '0x' + '2'.repeat(64) };
+    const lowerMatch = evaluateChainFinality({
+      chainId: 'ethereum-mainnet',
+      expectedAddress: EVM_ADDR,
+      expectedAmount: '45000000',
+      expectedAsset: 'USDC',
+      expectedContract: USDC_CONTRACT,
+      chainTipAtCreation: 20999999,
+      verifierConfigured: true,
+      tip,
+      finalizedCheckpoint: fin,
+      tx: {
+        found: true,
+        toAddress: EVM_ADDR.toLowerCase(),
+        amount: '45000000',
+        asset: 'USDC',
+        contract: USDC_CONTRACT.toLowerCase(),
+        blockHeight: 21000005,
+        blockHash: '0x' + '2'.repeat(64),
+        reverted: false,
+      },
+    });
+    expect(lowerMatch.status).toBe('final');
+    expect(lowerMatch.matchResult).toBe('match');
+
+    const unexpectedContract = evaluateChainFinality({
+      chainId: 'ethereum-mainnet',
+      expectedAddress: EVM_ADDR,
+      expectedAmount: '45000000',
+      expectedAsset: 'ETH',
+      chainTipAtCreation: 20999999,
+      verifierConfigured: true,
+      tip,
+      finalizedCheckpoint: fin,
+      tx: {
+        found: true,
+        toAddress: EVM_ADDR,
+        amount: '45000000',
+        asset: 'ETH',
+        contract: USDC_CONTRACT,
+        blockHeight: 21000005,
+        blockHash: '0x' + '2'.repeat(64),
+        reverted: false,
+      },
+    });
+    expect(unexpectedContract.status).toBe('failed');
+    expect(unexpectedContract.matchResult).toBe('wrong_asset');
+  });
+
+  it('uses Object.hasOwn for chain finality policy lookup', () => {
+    expect(getChainFinalityPolicy('toString')).toBeUndefined();
+    expect(getChainFinalityPolicy('constructor')).toBeUndefined();
+    expect(getChainFinalityPolicy('__proto__')).toBeUndefined();
+  });
+
+  it('rejects invalid blockHeight and tip.height values', () => {
+    const baseTx: import('./index.ts').ChainTxObservation = {
+      found: true,
+      toAddress: BTC_ADDR,
+      amount: '125000',
+      asset: 'BTC',
+      blockHeight: 871201,
+      blockHash: '1'.repeat(64),
+      reverted: false,
+    };
+    const badTip = evaluateChainFinality({
+      chainId: 'bitcoin-mainnet',
+      expectedAddress: BTC_ADDR,
+      expectedAmount: '125000',
+      expectedAsset: 'BTC',
+      verifierConfigured: true,
+      tip: { height: -1, hash: '0'.repeat(64) },
+      tx: baseTx,
+    });
+    expect(badTip.status).toBe('failed');
+    expect(badTip.matchResult).toBe('none');
+
+    const badTipFloat = evaluateChainFinality({
+      chainId: 'bitcoin-mainnet',
+      expectedAddress: BTC_ADDR,
+      expectedAmount: '125000',
+      expectedAsset: 'BTC',
+      verifierConfigured: true,
+      tip: { height: Number.NaN, hash: '0'.repeat(64) },
+      tx: baseTx,
+    });
+    expect(badTipFloat.status).toBe('failed');
+
+    const badBlock = evaluateChainFinality({
+      chainId: 'bitcoin-mainnet',
+      expectedAddress: BTC_ADDR,
+      expectedAmount: '125000',
+      expectedAsset: 'BTC',
+      verifierConfigured: true,
+      tip: { height: 871210, hash: '0'.repeat(64) },
+      tx: { ...baseTx, blockHeight: -5 },
+    });
+    expect(badBlock.status).toBe('failed');
+    expect(badBlock.matchResult).toBe('none');
+
+    const badCheckpoint = evaluateChainFinality({
+      chainId: 'ethereum-mainnet',
+      expectedAddress: EVM_ADDR,
+      expectedAmount: '45000000',
+      expectedAsset: 'ETH',
+      chainTipAtCreation: 20999999,
+      verifierConfigured: true,
+      tip: { height: 21000010, hash: '0x' + '1'.repeat(64) },
+      finalizedCheckpoint: { height: Number.POSITIVE_INFINITY, hash: '0x' + '2'.repeat(64) },
+      tx: {
+        found: true,
+        toAddress: EVM_ADDR,
+        amount: '45000000',
+        asset: 'ETH',
+        blockHeight: 21000005,
+        blockHash: '0x' + '2'.repeat(64),
+        reverted: false,
+      },
+    });
+    expect(badCheckpoint.status).toBe('confirmed');
+  });
+
   it('uses no browser-only or Node-only globals in runtime source files', () => {
     for (const file of ['chain-verifier.ts', 'index.ts']) {
       const src = readFileSync(join(HERE, file), 'utf8');

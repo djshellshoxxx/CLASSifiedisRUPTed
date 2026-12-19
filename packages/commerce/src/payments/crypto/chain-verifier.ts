@@ -32,7 +32,7 @@ export const CHAIN_FINALITY_POLICIES: Readonly<Record<string, ChainFinalityPolic
 });
 
 export function getChainFinalityPolicy(chainId: string): ChainFinalityPolicy | undefined {
-  return CHAIN_FINALITY_POLICIES[chainId];
+  return Object.hasOwn(CHAIN_FINALITY_POLICIES, chainId) ? CHAIN_FINALITY_POLICIES[chainId] : undefined;
 }
 
 export const cryptoVerifierErrors = defineErrors({
@@ -130,6 +130,12 @@ export interface EvaluateChainFinalityResult {
   readonly label: string;
 }
 
+const UNSIGNED_INT_RE = /^\d+$/;
+
+function isValidBlockHeight(height: number): boolean {
+  return Number.isSafeInteger(height) && height >= 0;
+}
+
 function comparePositiveBigInt(a: string, b: string): number {
   const ba = BigInt(a);
   const bb = BigInt(b);
@@ -163,6 +169,28 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
       label: 'claimed (unverified)',
     };
   }
+  if (!UNSIGNED_INT_RE.test(input.expectedAmount)) {
+    return {
+      status: 'failed',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'none',
+      label: 'invalid expected amount',
+    };
+  }
+  if (!isValidBlockHeight(input.tip.height)) {
+    return {
+      status: 'failed',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'none',
+      label: 'invalid block height',
+    };
+  }
 
   const tx = input.tx;
   if (!tx.found) {
@@ -187,7 +215,11 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
       label: 'transaction does not match request',
     };
   }
-  if (tx.toAddress !== input.expectedAddress) {
+  const isEvm = policy.finalityPolicy === 'evm-finalized-tag';
+  const addressMatches = isEvm
+    ? tx.toAddress?.toLowerCase() === input.expectedAddress.toLowerCase()
+    : tx.toAddress === input.expectedAddress;
+  if (!addressMatches) {
     return {
       status: 'failed',
       verificationSource: 'chain',
@@ -198,7 +230,13 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
       label: 'transaction does not match request',
     };
   }
-  if (tx.asset !== input.expectedAsset || (input.expectedContract !== undefined && tx.contract !== input.expectedContract)) {
+  const contractMatches =
+    input.expectedContract === undefined
+      ? tx.contract === undefined
+      : isEvm
+        ? tx.contract?.toLowerCase() === input.expectedContract.toLowerCase()
+        : tx.contract === input.expectedContract;
+  if (tx.asset !== input.expectedAsset || !contractMatches) {
     return {
       status: 'failed',
       verificationSource: 'chain',
@@ -209,7 +247,7 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
       label: 'transaction does not match request',
     };
   }
-  if (tx.amount === undefined || !/^\d+$/.test(tx.amount) || comparePositiveBigInt(tx.amount, input.expectedAmount) < 0) {
+  if (tx.amount === undefined || !UNSIGNED_INT_RE.test(tx.amount) || comparePositiveBigInt(tx.amount, input.expectedAmount) < 0) {
     return {
       status: 'failed',
       verificationSource: 'chain',
@@ -229,6 +267,17 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
       requiredConfirmations: policy.requiredConfirmations,
       matchResult: 'match',
       label: 'pending confirmation',
+    };
+  }
+  if (!isValidBlockHeight(tx.blockHeight)) {
+    return {
+      status: 'failed',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'none',
+      label: 'invalid block height',
     };
   }
   if (input.chainTipAtCreation !== undefined && tx.blockHeight <= input.chainTipAtCreation) {
@@ -267,7 +316,10 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
     };
   }
 
-  const isFinalized = input.finalizedCheckpoint !== undefined && tx.blockHeight <= input.finalizedCheckpoint.height;
+  const isFinalized =
+    input.finalizedCheckpoint !== undefined &&
+    isValidBlockHeight(input.finalizedCheckpoint.height) &&
+    tx.blockHeight <= input.finalizedCheckpoint.height;
   if (isFinalized) {
     return {
       status: 'final',

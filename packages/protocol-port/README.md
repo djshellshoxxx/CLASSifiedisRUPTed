@@ -297,8 +297,7 @@ or move the hook behind a test-only entry (see "Interface requests").
 
 ### Interface requests (not fixable inside `packages/protocol-port`)
 - **federation**: freeze `federationCryptoOps` (or move it behind a test-only entry). The adapter fails closed meanwhile.
-- **federation**: `prepareProtocolVerification` copies members with `unsignedBody[k] = envObj[k]`, which drops an own `__proto__`
-  from the cid and signed bytes. Use `Object.defineProperty` or a null-prototype body. The adapter rejects such wires meanwhile.
+- **federation (fixed for IR-014 / KD-56)**: `parseStrictRaw`, `prepareProtocolVerification`, `cidOf`, and `signProtocolEnvelope` now reject an own top-level `__proto__` (`FEDERATION_ENVELOPE_NOT_CANONICALIZABLE`, `reason: 'reserved_member'`), and `prepareProtocolVerification` builds `unsignedBody` with `Object.create(null)`. The adapter keeps its pre-check as defense in depth.
 - **federation / CTR-FED-001 owner**: is `payload` required on verify? The CTR is silent; the port pins the sign/verify asymmetry (above).
 - **federation**: the strict wire decoder uses a default `TextDecoder`, which strips a leading UTF-8 BOM: BOM **bytes** verify, a BOM **string** is
   rejected. Reject BOM-prefixed bytes (`ignoreBOM: true`) so string and bytes agree. Not pinned until then.

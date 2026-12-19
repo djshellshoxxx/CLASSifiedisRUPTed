@@ -244,6 +244,11 @@ function parseStrictRaw(
     return err(extRes.error);
   }
 
+  // Reserved top-level member (IR-014 / KD-56 / OD-34 Option B): after strict parse and ext checks, before version/structure.
+  if (Object.hasOwn(parsed, '__proto__')) {
+    return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE', { params: { reason: 'reserved_member' } }));
+  }
+
   if (!freezeOutput) {
     return ok(parsed);
   }
@@ -262,6 +267,9 @@ export function parseStrict(
 export function cidOf(envelope: Readonly<Record<string, unknown>>): Result<string, AppError> {
   if (!isPlainObject(envelope)) {
     return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'));
+  }
+  if (Object.hasOwn(envelope, '__proto__')) {
+    return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE', { params: { reason: 'reserved_member' } }));
   }
   const unsignedBody: Record<string, unknown> = {};
   for (const k of Object.keys(envelope)) {
@@ -292,6 +300,9 @@ export function signProtocolEnvelope(
 ): Result<ProtocolEnvelope, AppError> {
   if (!isPlainObject(draft)) {
     return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'));
+  }
+  if (Object.hasOwn(draft, '__proto__')) {
+    return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE', { params: { reason: 'reserved_member' } }));
   }
   if (!(signingKey instanceof Uint8Array) || signingKey.length !== 32) {
     return err(federationSignatureErrors.make('FED_SIGNATURE_INVALID'));
@@ -463,6 +474,14 @@ function prepareProtocolVerification(
     });
   }
 
+  // Reserved top-level member (IR-014 / KD-56 / OD-34 Option B): reject before version/structure checks.
+  if (Object.hasOwn(envObj, '__proto__')) {
+    return err({
+      error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE', { params: { reason: 'reserved_member' } }),
+      envObj,
+    });
+  }
+
   // Schema version & required structure
   if (envObj['v'] === undefined) {
     return err({ error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'), envObj });
@@ -523,7 +542,7 @@ function prepareProtocolVerification(
     return err({ error: federationSignatureErrors.make('FEDERATION_CID_MISMATCH'), envObj });
   }
 
-  const unsignedBody: Record<string, unknown> = {};
+  const unsignedBody: Record<string, unknown> = Object.create(null);
   let allStandardKeys = true;
   const keys = Object.keys(envObj);
   for (let i = 0; i < keys.length; i++) {

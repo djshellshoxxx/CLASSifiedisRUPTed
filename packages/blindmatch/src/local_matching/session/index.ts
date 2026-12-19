@@ -44,8 +44,9 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
   let active: AbortController | undefined;
 
   function cancel(): void {
-    active?.abort();
+    const previous = active;
     active = undefined;
+    previous?.abort();
   }
 
   function current(): boolean {
@@ -59,9 +60,18 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
     return undefined;
   }
 
-  function admissionTime(data: PrivateIntent): Result<number, AppError> {
+  function readClock(): Result<number, AppError> {
     const now = clock.now();
     if (!Number.isSafeInteger(now) || now < 0 || now > 8_640_000_000_000_000) return err(appError('VALIDATION_FAILED'));
+    return ok(now);
+  }
+
+  function admissionTime(data: PrivateIntent, minimum: number): Result<number, AppError> {
+    const sampled = readClock();
+    if (!sampled.ok) return sampled;
+    const now = sampled.value;
+    // An observed clock rollback cannot make previously expired evidence eligible.
+    if (now < minimum) return err(appError('PRECONDITION_FAILED'));
     if (Date.parse(data.expiresAt) <= now) return err(appError('EXPIRED'));
     return ok(now);
   }
@@ -87,31 +97,49 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
   return {
     cancel,
     async match(input, callOptions) {
-      cancel();
-      if (!enabled) return err(appError('FEATURE_DISABLED'));
-      if (!current()) return err(appError('FORBIDDEN'));
-      let parsed: ReturnType<typeof requestSchema.safeParse>;
-      try { parsed = requestSchema.safeParse(input); }
-      catch { return err(appError('VALIDATION_FAILED')); }
-      if (!parsed.success) return err(appError('VALIDATION_FAILED'));
-      if (parsed.data.mode !== 'local') return err(appError('DEPENDENCY_UNAVAILABLE'));
-      if (callOptions?.signal?.aborted) return err(appError('PRECONDITION_FAILED'));
+      // Install this invocation before aborting the previous one. Abort listeners
+      // run synchronously and may explicitly start or cancel a newer job.
+      const previous = active;
       const controller = new AbortController();
       active = controller;
+      const alive = () => active === controller && !controller.signal.aborted;
       const abort = () => controller.abort();
-      callOptions?.signal?.addEventListener('abort', abort, { once: true });
-      const epoch = intents.epoch();
-      const admitted = () => current() && active === controller && !controller.signal.aborted && intents.epoch() === epoch;
+      let signal: AbortSignal | undefined;
+      let epoch: object | undefined;
+      const admitted = () => {
+        try {
+          return alive() && current() && epoch !== undefined && intents.epoch() === epoch && alive();
+        } catch { return false; }
+      };
       try {
+        previous?.abort();
+        if (!alive()) return err(appError('PRECONDITION_FAILED'));
+        if (!enabled) return err(appError('FEATURE_DISABLED'));
+        if (!current()) return err(appError('FORBIDDEN'));
+        let parsed: ReturnType<typeof requestSchema.safeParse>;
+        try { parsed = requestSchema.safeParse(input); }
+        catch { return err(appError('VALIDATION_FAILED')); }
+        if (!parsed.success) return err(appError('VALIDATION_FAILED'));
+        if (parsed.data.mode !== 'local') return err(appError('DEPENDENCY_UNAVAILABLE'));
+        signal = callOptions?.signal;
+        if (!alive() || signal?.aborted) return err(appError('PRECONDITION_FAILED'));
+        signal?.addEventListener('abort', abort, { once: true });
+        epoch = intents.epoch();
+        if (!alive()) return err(appError('PRECONDITION_FAILED'));
+        // Establish a per-job lower bound before the first asynchronous read.
+        const started = readClock();
+        if (!started.ok) return started;
         const before = await waitFor(controller, () => intents.read(parsed.data.id));
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
         if (!before.ok) return before;
         const beforeError = intentStateError(before.value.data, before.value.revision, parsed.data.expectedRevision);
         if (beforeError) return err(beforeError);
-        const beforeTime = admissionTime(before.value.data);
+        const beforeTime = admissionTime(before.value.data, started.value);
         if (!beforeTime.ok) return beforeTime;
         const snapshot = await waitFor(controller, () => loadCandidates({ signal: controller.signal, limit: 128 }));
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
+        const loadedTime = admissionTime(before.value.data, beforeTime.value);
+        if (!loadedTime.ok) return loadedTime;
         // A second controller may have changed the durable intent; check both
         // revision and local epoch immediately before releasing references.
         const after = await waitFor(controller, () => intents.read(parsed.data.id));
@@ -119,22 +147,29 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
         if (!after.ok) return after;
         const afterError = intentStateError(after.value.data, after.value.revision, parsed.data.expectedRevision);
         if (afterError) return err(afterError);
+        const afterTime = admissionTime(after.value.data, loadedTime.value);
+        if (!afterTime.ok) return afterTime;
         // The policy read can take time. Admit the intent and its listings at the same instant.
         const blocked = blockedOwners ? blockedOwners() : [];
         if (!Array.isArray(blocked)) return err(appError('DEPENDENCY_UNAVAILABLE'));
-        const matchTime = admissionTime(after.value.data);
+        const matchTime = admissionTime(after.value.data, afterTime.value);
         if (!matchTime.ok) return matchTime;
         const matched = matchLocalCandidates(after.value.data.criteria, snapshot, {
           ownerId: principal, now: matchTime.value, signal: controller.signal,
           blockedOwners: blocked,
         });
         if (!matched.ok) return matched;
+        // Synchronous filtering can outlive the intent's remaining lifetime.
+        // Reject observed expiry or rollback before releasing the snapshot references.
+        const releaseTime = admissionTime(after.value.data, matchTime.value);
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
+        if (!releaseTime.ok) return releaseTime;
         return ok({ mode: 'local', intentRevision: after.value.revision, items: matched.value });
       } catch {
-        return err(appError(admitted() ? 'DEPENDENCY_UNAVAILABLE' : 'PRECONDITION_FAILED'));
+        const stillCurrent = epoch === undefined ? alive() && current() && alive() : admitted();
+        return err(appError(stillCurrent ? 'DEPENDENCY_UNAVAILABLE' : 'PRECONDITION_FAILED'));
       } finally {
-        callOptions?.signal?.removeEventListener('abort', abort);
+        signal?.removeEventListener('abort', abort);
         if (active === controller) active = undefined;
       }
     },

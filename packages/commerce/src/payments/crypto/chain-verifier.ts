@@ -1,0 +1,350 @@
+import { defineErrors, err, ok, type AppError, type Result } from '@classrup/kernel';
+
+export const CRYPTO_MODULE = 'F09.S01.M03' as const;
+
+export const DEFAULT_CHAIN_IDS = ['bitcoin-mainnet', 'ethereum-mainnet'] as const;
+export type DefaultChainId = (typeof DEFAULT_CHAIN_IDS)[number];
+
+export type FinalityPolicyId = 'btc-6-conf' | 'evm-finalized-tag';
+
+export interface ChainFinalityPolicy {
+  readonly chainId: string;
+  readonly finalityPolicy: FinalityPolicyId;
+  /** Bitcoin uses 6 confirmations; EVM uses the finalized tag (0 = checkpoint tag, never N of 0). */
+  readonly requiredConfirmations: number;
+  readonly enabled: boolean;
+}
+
+/** CTR-COM-001:COM-5 default finality policies; all other chains disabled until configured. */
+export const CHAIN_FINALITY_POLICIES: Readonly<Record<string, ChainFinalityPolicy>> = Object.freeze({
+  'bitcoin-mainnet': Object.freeze({
+    chainId: 'bitcoin-mainnet',
+    finalityPolicy: 'btc-6-conf',
+    requiredConfirmations: 6,
+    enabled: true,
+  }),
+  'ethereum-mainnet': Object.freeze({
+    chainId: 'ethereum-mainnet',
+    finalityPolicy: 'evm-finalized-tag',
+    requiredConfirmations: 0,
+    enabled: true,
+  }),
+});
+
+export function getChainFinalityPolicy(chainId: string): ChainFinalityPolicy | undefined {
+  return CHAIN_FINALITY_POLICIES[chainId];
+}
+
+export const cryptoVerifierErrors = defineErrors({
+  COMMERCE_CRYPTO_CHAIN_DISABLED: { status: 422, retryable: false },
+  COMMERCE_CRYPTO_NO_VERIFIER: { status: 409, retryable: false },
+});
+
+export interface ChainBlockRef {
+  readonly height: number;
+  readonly hash: string;
+}
+
+export interface ChainTxObservation {
+  readonly found: boolean;
+  readonly toAddress?: string;
+  readonly amount?: string;
+  readonly asset?: string;
+  readonly contract?: string;
+  readonly blockHeight?: number;
+  readonly blockHash?: string;
+  readonly reverted?: boolean;
+}
+
+/**
+ * CTR-COM-001:COM-5 / PS-068-04 ChainVerifierPort.
+ * Adapters: own-node, esplora, evm-jsonrpc, relay. With no verifier configured, crypto claims stay
+ * `claimed` (honest unverified) and are never auto-confirmed.
+ */
+export interface ChainVerifierPort {
+  readonly verifierId: string;
+  tip(chainId: string): Promise<Result<ChainBlockRef, AppError>>;
+  tx(chainId: string, txid: string): Promise<Result<ChainTxObservation, AppError>>;
+  finalized(chainId: string): Promise<Result<ChainBlockRef, AppError>>;
+}
+
+/** Fail-closed default stub when no ChainVerifierPort adapter is configured. */
+export function createUnconfiguredChainVerifier(): ChainVerifierPort {
+  const refuse = (chainId: string): Result<never, AppError> => {
+    if (!getChainFinalityPolicy(chainId)?.enabled) {
+      return err(cryptoVerifierErrors.make('COMMERCE_CRYPTO_CHAIN_DISABLED', { params: { chainId } }));
+    }
+    return err(cryptoVerifierErrors.make('COMMERCE_CRYPTO_NO_VERIFIER', { params: { chainId } }));
+  };
+  return {
+    verifierId: '',
+    async tip(chainId) {
+      return refuse(chainId);
+    },
+    async tx(chainId) {
+      return refuse(chainId);
+    },
+    async finalized(chainId) {
+      return refuse(chainId);
+    },
+  };
+}
+
+export type CryptoMatchResult =
+  | 'none'
+  | 'match'
+  | 'underpaid'
+  | 'wrong_address'
+  | 'wrong_asset'
+  | 'before_request'
+  | 'reverted'
+  | 'absent';
+
+export type CryptoClaimStatus =
+  | 'claimed'
+  | 'pending_confirmation'
+  | 'confirmed'
+  | 'final'
+  | 'failed';
+
+export interface EvaluateChainFinalityInput {
+  readonly chainId: string;
+  readonly expectedAddress: string;
+  readonly expectedAmount: string;
+  readonly expectedAsset: string;
+  readonly expectedContract?: string;
+  readonly chainTipAtCreation?: number;
+  readonly verifierConfigured: boolean;
+  readonly tip?: ChainBlockRef;
+  readonly tx?: ChainTxObservation;
+  readonly finalizedCheckpoint?: ChainBlockRef;
+}
+
+export interface EvaluateChainFinalityResult {
+  readonly status: CryptoClaimStatus;
+  readonly verificationSource: 'self' | 'chain';
+  readonly finalityPolicy?: FinalityPolicyId;
+  readonly confirmations: number;
+  readonly requiredConfirmations: number;
+  readonly matchResult: CryptoMatchResult;
+  readonly label: string;
+}
+
+function comparePositiveBigInt(a: string, b: string): number {
+  const ba = BigInt(a);
+  const bb = BigInt(b);
+  return ba < bb ? -1 : ba > bb ? 1 : 0;
+}
+
+/**
+ * Pure COM-5 / COM-7 finality evaluator. Without a configured verifier, returns honest unverified
+ * `claimed` with `verificationSource: 'self'`.
+ */
+export function evaluateChainFinality(input: EvaluateChainFinalityInput): EvaluateChainFinalityResult {
+  const policy = getChainFinalityPolicy(input.chainId);
+  if (!policy || !policy.enabled) {
+    return {
+      status: 'failed',
+      verificationSource: 'self',
+      confirmations: 0,
+      requiredConfirmations: 0,
+      matchResult: 'none',
+      label: 'chain disabled',
+    };
+  }
+  if (!input.verifierConfigured || !input.tx || !input.tip) {
+    return {
+      status: 'claimed',
+      verificationSource: 'self',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'none',
+      label: 'claimed (unverified)',
+    };
+  }
+
+  const tx = input.tx;
+  if (!tx.found) {
+    return {
+      status: 'failed',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'absent',
+      label: 'transaction does not match request',
+    };
+  }
+  if (tx.reverted) {
+    return {
+      status: 'failed',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'reverted',
+      label: 'transaction does not match request',
+    };
+  }
+  if (tx.toAddress !== input.expectedAddress) {
+    return {
+      status: 'failed',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'wrong_address',
+      label: 'transaction does not match request',
+    };
+  }
+  if (tx.asset !== input.expectedAsset || (input.expectedContract !== undefined && tx.contract !== input.expectedContract)) {
+    return {
+      status: 'failed',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'wrong_asset',
+      label: 'transaction does not match request',
+    };
+  }
+  if (tx.amount === undefined || !/^\d+$/.test(tx.amount) || comparePositiveBigInt(tx.amount, input.expectedAmount) < 0) {
+    return {
+      status: 'failed',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'underpaid',
+      label: 'transaction does not match request',
+    };
+  }
+  if (tx.blockHeight === undefined) {
+    return {
+      status: 'pending_confirmation',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'match',
+      label: 'pending confirmation',
+    };
+  }
+  if (input.chainTipAtCreation !== undefined && tx.blockHeight <= input.chainTipAtCreation) {
+    return {
+      status: 'failed',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations: 0,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'before_request',
+      label: 'transaction does not match request',
+    };
+  }
+
+  const confirmations = Math.max(0, input.tip.height - tx.blockHeight + 1);
+  if (policy.finalityPolicy === 'btc-6-conf') {
+    if (confirmations >= policy.requiredConfirmations) {
+      return {
+        status: 'final',
+        verificationSource: 'chain',
+        finalityPolicy: policy.finalityPolicy,
+        confirmations,
+        requiredConfirmations: policy.requiredConfirmations,
+        matchResult: 'match',
+        label: 'final per your verifier',
+      };
+    }
+    return {
+      status: confirmations > 0 ? 'confirmed' : 'pending_confirmation',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations,
+      requiredConfirmations: policy.requiredConfirmations,
+      matchResult: 'match',
+      label: `confirmed ${confirmations} of ${policy.requiredConfirmations} per your verifier`,
+    };
+  }
+
+  const isFinalized = input.finalizedCheckpoint !== undefined && tx.blockHeight <= input.finalizedCheckpoint.height;
+  if (isFinalized) {
+    return {
+      status: 'final',
+      verificationSource: 'chain',
+      finalityPolicy: policy.finalityPolicy,
+      confirmations,
+      requiredConfirmations: 0,
+      matchResult: 'match',
+      label: 'final per your verifier',
+    };
+  }
+  return {
+    status: 'confirmed',
+    verificationSource: 'chain',
+    finalityPolicy: policy.finalityPolicy,
+    confirmations,
+    requiredConfirmations: 0,
+    matchResult: 'match',
+    label: 'awaiting finalized checkpoint',
+  };
+}
+
+export interface MockChainVerifierFixtures {
+  readonly verifierId?: string;
+  readonly tips?: Readonly<Record<string, ChainBlockRef>>;
+  readonly finalized?: Readonly<Record<string, ChainBlockRef>>;
+  readonly txs?: Readonly<Record<string, ChainTxObservation>>;
+}
+
+export interface MockChainVerifier extends ChainVerifierPort {
+  setTip(chainId: string, ref: ChainBlockRef): void;
+  setFinalized(chainId: string, ref: ChainBlockRef): void;
+  setTx(chainId: string, txid: string, obs: ChainTxObservation): void;
+}
+
+/** Deterministic in-memory ChainVerifierPort test adapter (pure TS, no network or Node globals). */
+export function createMockChainVerifier(fixtures: MockChainVerifierFixtures = {}): MockChainVerifier {
+  const tips = new Map<string, ChainBlockRef>(Object.entries(fixtures.tips ?? {}));
+  const finalized = new Map<string, ChainBlockRef>(Object.entries(fixtures.finalized ?? {}));
+  const txs = new Map<string, ChainTxObservation>(Object.entries(fixtures.txs ?? {}));
+
+  const ensureEnabled = (chainId: string): Result<ChainFinalityPolicy, AppError> => {
+    const policy = getChainFinalityPolicy(chainId);
+    if (!policy?.enabled) {
+      return err(cryptoVerifierErrors.make('COMMERCE_CRYPTO_CHAIN_DISABLED', { params: { chainId } }));
+    }
+    return ok(policy);
+  };
+
+  return {
+    verifierId: fixtures.verifierId ?? 'mock-chain-verifier@1.0',
+    setTip(chainId, ref) {
+      tips.set(chainId, ref);
+    },
+    setFinalized(chainId, ref) {
+      finalized.set(chainId, ref);
+    },
+    setTx(chainId, txid, obs) {
+      txs.set(`${chainId}:${txid}`, obs);
+    },
+    async tip(chainId) {
+      const enabled = ensureEnabled(chainId);
+      if (!enabled.ok) return enabled;
+      const found = tips.get(chainId);
+      return found ? ok(found) : err(cryptoVerifierErrors.make('COMMERCE_CRYPTO_NO_VERIFIER', { params: { chainId } }));
+    },
+    async tx(chainId, txid) {
+      const enabled = ensureEnabled(chainId);
+      if (!enabled.ok) return enabled;
+      const found = txs.get(`${chainId}:${txid}`);
+      return ok(found ?? { found: false });
+    },
+    async finalized(chainId) {
+      const enabled = ensureEnabled(chainId);
+      if (!enabled.ok) return enabled;
+      const found = finalized.get(chainId);
+      return found ? ok(found) : err(cryptoVerifierErrors.make('COMMERCE_CRYPTO_NO_VERIFIER', { params: { chainId } }));
+    },
+  };
+}

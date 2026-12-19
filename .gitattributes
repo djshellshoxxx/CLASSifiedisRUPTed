@@ -2,3 +2,7 @@
 /planning/modules.yaml text eol=lf
 **/module.spec.yaml text eol=lf
 /packages/platform/src/configuration/feature/registry.generated.ts text eol=lf
+
+# Vector files participate in manifest SHA-256 and byte-size checks (prevent Windows CRLF checkout mismatch).
+/protocol/test-vectors/** text eol=lf
+/tests/fixtures/federation/** text eol=lf

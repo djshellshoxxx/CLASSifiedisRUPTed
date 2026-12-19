@@ -134,8 +134,33 @@ jobs:
         working-directory: sdk/rust
         run: cargo test --locked --workspace --all-features --jobs 3
 
+  cross-exec-i686:
+    name: Execute tests on 32-bit (i686) target
+    if: github.event_name != 'pull_request'
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Toolchain, target and multilib linker
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -t i686-unknown-linux-gnu
+          rustup default "$RUST_TOOLCHAIN"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-multilib
+      - name: i686 (32-bit) native
+        working-directory: sdk/rust
+        run: |
+          for c in types codec crypto core matching parser-api; do
+            cargo test --locked --jobs 3 --target i686-unknown-linux-gnu -p "classrupted-$c" --all-features
+          done
+          cargo test --locked --jobs 3 --target i686-unknown-linux-gnu -p classrupted-sdk --all-features --lib --tests
+
   cross-exec:
-    name: Execute tests on 32-bit, big-endian and WASI targets
+    name: Execute tests on big-endian (s390x) and WASI targets
     if: github.event_name != 'pull_request'
     needs: gate
     runs-on: ubuntu-latest
@@ -147,18 +172,11 @@ jobs:
           persist-credentials: false
       - name: Toolchain, targets, cross linkers and emulator
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -t i686-unknown-linux-gnu -t s390x-unknown-linux-gnu -t wasm32-wasip1
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -t s390x-unknown-linux-gnu -t wasm32-wasip1
           rustup default "$RUST_TOOLCHAIN"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-multilib gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user
+          sudo apt-get install -y -qq gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user
           python3 -m venv "$RUNNER_TEMP/wt" && "$RUNNER_TEMP/wt/bin/pip" install -q wasmtime
-      - name: i686 (32-bit) native
-        working-directory: sdk/rust
-        run: |
-          for c in types codec crypto core matching parser-api; do
-            cargo test --locked --jobs 3 --target i686-unknown-linux-gnu -p "classrupted-$c" --all-features
-          done
-          cargo test --locked --jobs 3 --target i686-unknown-linux-gnu -p classrupted-sdk --all-features --lib --tests
       - name: s390x (big-endian) under qemu-user
         working-directory: sdk/rust
         env:

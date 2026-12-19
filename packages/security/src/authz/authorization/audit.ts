@@ -186,7 +186,27 @@ export function signAuditAnchorStatement(
   };
 }
 
-export function verifyAuditAnchorSignature(statement: AuditAnchorStatement): boolean {
+export const UNSIGNED_LOCAL_ANCHOR_SIGNATURE = 'unsigned-local-anchor-placeholder';
+
+export interface VerifyAnchorSignerOptions {
+  readonly expectedSignerDid?: string;
+  readonly trustedSigners?: readonly string[] | ReadonlySet<string>;
+}
+
+function isTrustedAnchorSigner(signerDid: string, options?: VerifyAnchorSignerOptions): boolean {
+  if (options?.expectedSignerDid !== undefined && signerDid !== options.expectedSignerDid) return false;
+  if (options?.trustedSigners !== undefined) {
+    const trusted = options.trustedSigners instanceof Set ? options.trustedSigners : new Set(options.trustedSigners);
+    if (!trusted.has(signerDid)) return false;
+  }
+  return true;
+}
+
+export function verifyAuditAnchorSignature(
+  statement: AuditAnchorStatement,
+  options?: VerifyAnchorSignerOptions,
+): boolean {
+  if (!isTrustedAnchorSigner(statement.signerDid, options)) return false;
   try {
     const pub = publicKeyFromDid(statement.signerDid);
     const sig = decodeBase64url(statement.signature, 64);
@@ -214,7 +234,10 @@ export interface VerifyChainOptions {
   readonly expectedFirstSeq?: number;
   readonly expectedPrevHash?: string;
   readonly anchors?: readonly AuditAnchor[];
-  readonly verifyAnchorSignatures?: boolean | 'auto';
+  readonly verifyAnchorSignatures?: boolean;
+  readonly allowUnsignedLocalAnchors?: boolean;
+  readonly expectedSignerDid?: string;
+  readonly trustedSigners?: readonly string[] | ReadonlySet<string>;
   readonly logger?: Logger;
 }
 
@@ -370,23 +393,36 @@ export function verifyAuditChain(
       if (rootAtSeqTo !== anchor.rootHash) {
         return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_root_mismatch' };
       }
-      const shouldVerifySig =
-        options.verifyAnchorSignatures === true ||
-        (options.verifyAnchorSignatures === 'auto' && anchor.signature !== 'unsigned-local-anchor-placeholder');
+      const shouldVerifySig = options.verifyAnchorSignatures !== false;
       if (shouldVerifySig) {
-        const validSig = verifyAuditAnchorSignature({
-          schema: 'classrup.security.audit_anchor/v1',
-          id: anchor.statementId,
-          seqFrom: anchor.seqFrom,
-          seqTo: anchor.seqTo,
-          rootHash: anchor.rootHash,
-          ...(anchor.prevAnchorHash !== undefined ? { prevAnchorHash: anchor.prevAnchorHash } : {}),
-          publishedAt: anchor.publishedAt,
-          signerDid: anchor.signerDid,
-          signature: anchor.signature,
-        });
-        if (!validSig) {
+        if (!isTrustedAnchorSigner(anchor.signerDid, options)) {
           return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_signature_invalid' };
+        }
+        if (anchor.signature === UNSIGNED_LOCAL_ANCHOR_SIGNATURE) {
+          if (options.allowUnsignedLocalAnchors !== true) {
+            return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_signature_invalid' };
+          }
+        } else {
+          const validSig = verifyAuditAnchorSignature(
+            {
+              schema: 'classrup.security.audit_anchor/v1',
+              id: anchor.statementId,
+              seqFrom: anchor.seqFrom,
+              seqTo: anchor.seqTo,
+              rootHash: anchor.rootHash,
+              ...(anchor.prevAnchorHash !== undefined ? { prevAnchorHash: anchor.prevAnchorHash } : {}),
+              publishedAt: anchor.publishedAt,
+              signerDid: anchor.signerDid,
+              signature: anchor.signature,
+            },
+            {
+              ...(options.expectedSignerDid !== undefined ? { expectedSignerDid: options.expectedSignerDid } : {}),
+              ...(options.trustedSigners !== undefined ? { trustedSigners: options.trustedSigners } : {}),
+            },
+          );
+          if (!validSig) {
+            return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_signature_invalid' };
+          }
         }
       }
       prevAnchorRoot = anchor.rootHash;
@@ -493,7 +529,14 @@ export interface AuditService {
   ): Result<{ readonly items: readonly AuditAnchor[]; readonly nextCursor?: string }, AppError>;
   verifyStoredChain(
     scope: ReadScope,
-    options?: { readonly seqFrom?: number; readonly seqTo?: number; readonly verifyAnchors?: boolean },
+    options?: {
+      readonly seqFrom?: number;
+      readonly seqTo?: number;
+      readonly verifyAnchors?: boolean;
+      readonly allowUnsignedLocalAnchors?: boolean;
+      readonly expectedSignerDid?: string;
+      readonly trustedSigners?: readonly string[] | ReadonlySet<string>;
+    },
   ): Result<VerifyChainResult, AppError>;
   enforceRetention(
     tx: WriteScope,
@@ -725,7 +768,7 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
     const publishedAt = clock.iso();
     const statementId = `anc_${nextFrom}_${tail.seq}_${nextId()}`;
     const signerDid = options.anchorSigner?.signerDid ?? 'did:key:z6MkiY62766b1L4v9Q8L3k4x5B6c7D8e9F1g2H3j4K5m6N7';
-    let signature = 'unsigned-local-anchor-placeholder';
+    let signature = UNSIGNED_LOCAL_ANCHOR_SIGNATURE;
     if (options.anchorSigner) {
       const signed = signAuditAnchorStatement(
         {
@@ -892,7 +935,19 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
       verifyAuditChain(entries, {
         ...(verifyOpts.seqFrom !== undefined ? { seqFrom: verifyOpts.seqFrom } : {}),
         ...(verifyOpts.seqTo !== undefined ? { seqTo: verifyOpts.seqTo } : {}),
-        ...(anchors ? { anchors, verifyAnchorSignatures: options.anchorSigner ? true : 'auto' } : {}),
+        ...(anchors
+          ? {
+              anchors,
+              verifyAnchorSignatures: true,
+              ...(verifyOpts.allowUnsignedLocalAnchors === true ? { allowUnsignedLocalAnchors: true } : {}),
+              ...(verifyOpts.expectedSignerDid !== undefined
+                ? { expectedSignerDid: verifyOpts.expectedSignerDid }
+                : options.anchorSigner
+                  ? { expectedSignerDid: options.anchorSigner.signerDid }
+                  : {}),
+              ...(verifyOpts.trustedSigners !== undefined ? { trustedSigners: verifyOpts.trustedSigners } : {}),
+            }
+          : {}),
         logger: options.logger,
       }),
     );

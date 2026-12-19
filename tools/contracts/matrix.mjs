@@ -5,7 +5,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readStringLiteral, stripComments } from './source.mjs';
+import { readStringLiteral } from './source.mjs';
+import { strippedReadings } from './strip-comments.mjs';
 
 export const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 export const MATRIX_PATH = 'planning/compliance/compliance-matrix.json';
@@ -79,26 +80,98 @@ function lineCount(text) {
 /** Short rule id from a requirement id: CTR-FED-001:FED-2 -> FED-2. */
 const shortId = (requirementId) => requirementId.split(':').pop();
 
-/** Regex that matches a rule id only as a whole token: FED-1 matches `FED-1` and `FED-1-x` but not FED-10, XFED-1 or FED-1a. */
+/**
+ * Regex that matches a rule id only as a whole token: FED-1 matches `FED-1`, `FED-1-x` and `FED-1.` (end of sentence) but
+ * not FED-10, FED-1.5 (a sub-number), XFED-1 or FED-1a. The id's own digits cannot be extended by `-<digit>` or `.<digit>`.
+ */
 export function ruleIdToken(id) {
   const escaped = String(id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_]|-\\d)`);
+  return new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_]|[-.]\\d)`);
 }
 
 // The lookbehind keeps a chain like `it.it.it.` from starting a match at every `it` (that was quadratic).
-const TEST_CALL = /(?<![.\w$])(?:it|test|describe|suite)(?:\.[A-Za-z]+(?:\([^()\n]*\))?)*\s*\(\s*(?=["'`])/g;
+// Group 1 = callee (an `x` prefix is jest's xit/xtest/xdescribe), group 2 = the modifier chain (.only, .skip, .skipIf(c), .each([...]) ...).
+const TEST_CALL = /(?<![.\w$])(x?(?:it|test|describe|suite))((?:\.[A-Za-z]+(?:\([^()\n]*\))?)*)\s*\(\s*(?=["'`])/g;
+// A test that never runs (or is expected to fail) proves nothing about the rule it names.
+const NOT_RUN = /\.(?:skip|todo|skipIf|fails|fail|failing|fixme)\b/;
 const PY_TITLE_LINE = /^[ \t]*(?:@|(?:async[ \t]+)?def[ \t]+test|class[ \t]+Test)[^\n]*/gm;
+const SKIP_REGEX_PRECEDERS = /[(,=:[!&|?{};*%<>~^+\-]$/;
+const SKIP_REGEX_KEYWORDS = /(?:^|[^\w$])(?:return|typeof|case|in|of|delete|void|throw|new|else|do|yield|await|default|instanceof|extends)$/;
+
+/** Index of the `)` that closes the `(` at `open`, skipping string and regex literals; text.length when it never closes (fail-safe: the rest counts as inside). */
+function closingParen(code, open) {
+  let depth = 0;
+  let sig = '';
+  const push = (ch) => {
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029') {
+      if (sig !== '' && !sig.endsWith(' ')) sig += ' ';
+    } else {
+      sig = `${sig}${ch}`.slice(-40);
+    }
+  };
+  for (let i = open; i < code.length; i += 1) {
+    const c = code[i];
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      while (j < code.length && code[j] !== c && !(c !== '`' && (code[j] === '\n' || code[j] === '\r'))) j += code[j] === '\\' ? 2 : 1;
+      i = j;
+      push(c);
+    } else if (c === '/') {
+      const before = sig.trimEnd();
+      if (before === '' || SKIP_REGEX_PRECEDERS.test(before) || SKIP_REGEX_KEYWORDS.test(before)) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < code.length && code[j] !== '\n' && code[j] !== '\r' && (inClass || code[j] !== '/')) {
+          if (code[j] === '\\') j += 1;
+          else if (code[j] === '[') inClass = true;
+          else if (code[j] === ']') inClass = false;
+          j += 1;
+        }
+        i = j;
+        push('/');
+      } else {
+        push(c);
+      }
+    } else if (c === '(') {
+      depth += 1;
+      push(c);
+    } else if (c === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+      push(c);
+    } else {
+      push(c);
+    }
+  }
+  return code.length;
+}
 
 /**
- * Test and describe titles in a test file: the first string literal of each it/test/describe/suite call (JS and TS,
- * modifiers such as .only and .skip allowed, comments ignored). For .py files a "title" is a decorator, a
- * `def test*` or a `class Test*` line. Titles from `it.each` tables with multi-line arguments are not seen.
+ * Titles of the tests that run, in a test file: the first string literal of each it/test/describe/suite call (JS and TS,
+ * modifiers such as .only and .each allowed, comments ignored). Skipped and todo tests (`.skip`, `.todo`, `.skipIf`, `.fails`,
+ * `.fixme`, `xit`, `xtest`, `xdescribe`) are NOT titles, and neither is anything inside the callback of a skipped describe.
+ * For .py files a "title" is a decorator, a `def test*` or a `class Test*` line. Limits: titles from `it.each` tables with
+ * multi-line arguments are not seen; a test disabled by other means (an early `return`, a conditional `if (false)`, a runtime
+ * `ctx.skip()`) still counts, because that cannot be seen without running the file.
  */
 export function testTitles(text, file = '') {
   if (/\.py$/.test(file)) return [...String(text).matchAll(PY_TITLE_LINE)].map((m) => m[0].trim());
-  const code = stripComments(String(text));
+  // `/` after `)` `]` `}` is division or a regex literal and only a parser can tell. A title counts only when every reading of
+  // the file shows it live: a regex literal holding a quote or backtick must not turn a commented-out `it('FED-2 ...')` into a title.
+  const [first, ...others] = strippedReadings(String(text)).map(titlesOfCode);
+  const agreed = others.map((titles) => new Set(titles));
+  return first.filter((t) => agreed.every((set) => set.has(t)));
+}
+
+function titlesOfCode(code) {
   const titles = [];
+  let skippedUntil = -1; // end of the skipped call that is currently open; later matches inside it are skipped too (keeps this linear)
   for (const m of code.matchAll(TEST_CALL)) {
+    if (m.index < skippedUntil) continue;
+    if (m[1].startsWith('x') || NOT_RUN.test(m[2])) {
+      skippedUntil = closingParen(code, m.index + m[0].lastIndexOf('('));
+      continue;
+    }
     const lit = readStringLiteral(code, m.index + m[0].length);
     if (lit) titles.push(lit.value);
   }
@@ -185,7 +258,7 @@ export function validateMatrix(m, { root = ROOT, titleExempt = LEGACY_UNTITLED }
         if (text === null) {
           errors.push(`${where}: compliant requires an existing verification test path, got ${e.verification}`);
         } else {
-          const id = shortId(e.requirement_id);
+          const id = typeof e.requirement_id === 'string' ? shortId(e.requirement_id) : String(e.requirement_id); // a non-string id is already an error above
           const token = ruleIdToken(id);
           const titled = testTitles(text, e.verification).some((t) => token.test(t));
           if (titleExempt.has(e.requirement_id)) {
@@ -241,7 +314,7 @@ export function validateCoverage(m, { root = ROOT } = {}) {
       }
     }
   }
-  const rows = new Set((m.entries ?? []).map((e) => e.requirement_id).filter((id) => id.startsWith('CTR-')));
+  const rows = new Set((m.entries ?? []).map((e) => e?.requirement_id).filter((id) => typeof id === 'string' && id.startsWith('CTR-')));
   const missingRows = [...bullets.keys()].filter((id) => !rows.has(id)).sort().map((id) => `contract bullet without matrix row: ${id}`);
   const missingBullets = [...rows].filter((id) => !bullets.has(id)).sort().map((id) => `matrix row without contract bullet: ${id}`);
   const aliases = [...bullets.entries()].filter(([, v]) => v.alias !== null).map(([id, v]) => ({ bullet: id, alias: v.alias }));

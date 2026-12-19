@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -212,6 +212,14 @@ test('ruleIdToken matches only whole tokens', () => {
   assert.ok(ruleIdToken('DIV-03').test('DIV-03-cid-encoding legacy cid'));
 });
 
+test('ruleIdToken is symmetric: neither a -digit nor a .digit suffix extends the id into another rule (FED-2 vs FED-2-1, FED-2.1)', () => {
+  const re = ruleIdToken('FED-2');
+  for (const bad of ['FED-2-1', 'FED-2-1 sub-rule', 'FED-2.1', 'FED-2.10 x', '(FED-2.3)']) assert.ok(!re.test(bad), bad);
+  for (const ok of ['FED-2.', 'FED-2. Next sentence', 'FED-2, FED-3', 'FED-2-x', 'FED-2-x1', 'FED-2 .1']) assert.ok(re.test(ok), ok);
+  assert.ok(ruleIdToken('DIV-03').test('DIV-03.'), 'a trailing dot is punctuation');
+  assert.ok(!ruleIdToken('DIV-03').test('DIV-03.4'));
+});
+
 test('testTitles extracts it/test/describe titles (quotes, modifiers, multi-line) and ignores comments and bodies', () => {
   const text = [
     "describe('A-1 suite', () => {",
@@ -231,8 +239,67 @@ test('testTitles extracts it/test/describe titles (quotes, modifiers, multi-line
     '',
   ].join('\n');
   const titles = testTitles(text, 'x.test.ts');
-  assert.deepEqual(titles, ['A-1 suite', 'B-2 double quoted', 'C-3 template', 'D-4 skipped', 'E-5 on the next line', "F-6 it\\'s escaped"]);
+  assert.deepEqual(titles, ['A-1 suite', 'B-2 double quoted', 'C-3 template', 'E-5 on the next line', "F-6 it\\'s escaped"]); // D-4 is skipped, so it is not a title
   assert.deepEqual(testTitles("def test_x():\n    pass\n@pytest.mark.rule('FED-2')\ndef test_y():\n    pass\n", 'a.py'), ['def test_x():', "@pytest.mark.rule('FED-2')", 'def test_y():']);
+});
+
+test('testTitles drops tests that never run: .skip, .todo, .skipIf, .fails, .fixme, xit/xtest/xdescribe, and everything inside a skipped describe', () => {
+  const text = [
+    "it.skip('S-1 skipped', () => {});",
+    "test.todo('S-2 todo');",
+    "it.skipIf(process.env.CI)('S-3 conditionally skipped', () => {});",
+    "it.fails('S-4 expected to fail', () => {});",
+    "it.fixme('S-5 fixme', () => {});",
+    "xit('S-6 jest xit', () => {});",
+    "xtest('S-7 jest xtest', () => {});",
+    "xdescribe('S-8 jest xdescribe', () => { it('S-9 inside xdescribe', () => {}); });",
+    "describe.skip('S-10 skipped block', () => {",
+    "  it('S-11 inside the skipped block (also (parens) and \")\" strings)', () => { expect(f(')')).toBe(1); });",
+    "  describe('S-12 nested', () => { it('S-13 deep', () => {}); });",
+    '});',
+    "describe.concurrent.skip('S-14 chained modifiers', () => { it('S-15 inside', () => {}); });",
+    "it.only('R-1 only still runs', () => {});",
+    "it.each([[1, 2]])('R-2 each runs %s', () => {});",
+    "describe.runIf(true)('R-3 runIf runs', () => { it('R-4 inside', () => {}); });",
+    "it('R-5 after the skipped blocks', () => {});",
+    '',
+  ].join('\n');
+  assert.deepEqual(testTitles(text, 'x.test.ts'), ['R-1 only still runs', 'R-2 each runs %s', 'R-3 runIf runs', 'R-4 inside', 'R-5 after the skipped blocks']);
+  // An unterminated skipped call hides the rest of the file: fewer titles, never more (fail closed).
+  assert.deepEqual(testTitles("describe.skip('S-1', () => {\n it('S-2', () => {});\n", 'x.test.ts'), []);
+});
+
+test('testTitles: a regex literal holding a backtick or quote cannot turn a commented-out title into a live one', () => {
+  const hostile = [
+    "const r = /`/;\n// it('FED-2 fake', () => {});\nconst s = `x`;\n",
+    "const r = /'/;\n/* it('FED-2 fake', () => {}); */\n",
+    "if (ok) /`/.test(s);\n// it('FED-2 fake', () => {});\nconst s = `x`;\n",
+    "const f = (a) => a / 2; const r = /\\/\\//;\n// it('FED-2 fake', () => {});\n",
+  ];
+  for (const text of hostile) assert.deepEqual(testTitles(text, 'x.test.ts'), [], text);
+  // Real titles around the same constructs still count.
+  assert.deepEqual(testTitles("const r = /`/;\nit('FED-2 real', () => {});\nconst s = `x`;\n", 'x.test.ts'), ['FED-2 real']);
+  assert.deepEqual(testTitles("const a = (x + y) / 2;\nit('FED-2 real', () => { const b = (a) / 3; });\n", 'x.test.ts'), ['FED-2 real']);
+});
+
+test('a compliant row cannot be proven by a skipped or todo test (only a title of a test that runs counts)', () => {
+  const root = tmpRoot();
+  try {
+    const q = { requirement_id: 'CTR-Q-001:Q-1', verification: 'tests/a.test.ts' };
+    for (const body of [
+      "it.skip('Q-1 works', () => {});",
+      "test.todo('Q-1 works');",
+      "describe.skip('Q-1 suite', () => { it('works', () => {}); });",
+      "xit('Q-1 works', () => {});",
+      "it.skipIf(true)('Q-1 works', () => {});",
+    ]) {
+      put(root, 'tests/a.test.ts', `${body}\n`);
+      const errs = validateMatrix(matrix([entry(q)]), { root, titleExempt: new Map() });
+      assert.ok(errs.some((e) => /names no test or describe title with rule Q-1/.test(e)), `${body}: ${errs.join('\n')}`);
+    }
+    put(root, 'tests/a.test.ts', "it.skip('Q-1 skipped', () => {});\nit('Q-1 runs', () => {});\n");
+    assert.deepEqual(validateMatrix(matrix([entry(q)]), { root, titleExempt: new Map() }), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('legacy untitled rows pass by cited symbol or comment; the exemption is explicit, reasoned, and goes stale', () => {
@@ -314,11 +381,48 @@ test('coverage: every contract bullet has a row and every CTR row has a bullet (
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('coverage does not crash on an entry whose requirement_id is missing or not a string (validateMatrix reports it instead)', () => {
+  const root = tmpRoot();
+  try {
+    put(root, 'planning/contracts/CTR-X-001.md', '- **X-1** first rule.\n');
+    const bad = matrix([entry({ requirement_id: 'CTR-X-001:X-1' }), entry({ requirement_id: 42 }), entry({ requirement_id: undefined }), null]);
+    let cov;
+    assert.doesNotThrow(() => { cov = validateCoverage(bad, { root }); });
+    assert.deepEqual(cov.errors, []);
+    assert.ok(validateMatrix(bad, { root }).some((e) => /requirement_id/.test(e)));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('committed matrix: coverage is complete (0 missing rows, 0 missing bullets) and the 5 FED aliases resolve', () => {
   const cov = validateCoverage(loadMatrix(REPO), { root: REPO });
   assert.deepEqual(cov.errors, []);
   assert.equal(cov.aliases.length, 5);
   assert.ok(cov.aliases.every((a) => /^CTR-FED-001:FED-(7|8|9|10|11)$/.test(a.bullet)), JSON.stringify(cov.aliases));
+});
+
+test('W8 R2 E-R2-6 / E2-5: closingParen handles regex literals holding unbalanced parens inside skipped describe', () => {
+  assert.deepEqual(
+    testTitles("describe.skip('suite', () => {\n  const re = /\\)/;\n  it('FED-2 inside skipped', () => {});\n});\n", 'x.test.ts'),
+    [],
+  );
+  assert.deepEqual(
+    testTitles("describe.skip('suite', () => {\n  const re = /\\(/;\n  it('FED-2 inside skipped', () => {});\n});\n", 'x.test.ts'),
+    [],
+  );
+  assert.deepEqual(
+    testTitles("describe.skip('suite', () => {\n  const re = /\\)/;\n  it('FED-2 inside skipped', () => {});\n});\nit('FED-2 live', () => {});\n", 'x.test.ts'),
+    ['FED-2 live'],
+  );
+});
+
+test('W8 R2 E-R2-9 / E2-4: postfix !, ++, and -- before / do not leak commented-out test titles', () => {
+  for (const src of [
+    "const r = total! / count; // it('FED-2 fake', () => {});\n",
+    "let n = i++ / 2; // it('FED-2 fake', () => {});\n",
+    "let n = i-- / 2; /* it('FED-2 fake', () => {}); */\n",
+  ]) {
+    assert.deepEqual(testTitles(src, 'x.test.ts'), [], src);
+  }
 });
 
 test('testTitles and stripComments run in linear time on hostile 200k-character inputs', () => {

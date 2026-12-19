@@ -227,3 +227,8 @@ test('importSpecifiers runs in linear time on hostile 200k-character inputs', ()
     assert.ok(ms < 1500, `${text.slice(0, 24)}...: ${ms.toFixed(0)} ms (budget 1500)`);
   }
 });
+
+test('W8 R2 E-R2-8: a regex literal holding // on the same line does not hide a following export/import', () => {
+  assert.deepEqual(importSpecifiers("const r = /\\/\\//; export * from './oracles/x.ts';\n"), ['./oracles/x.ts']);
+  assert.deepEqual(importSpecifiers("// comment\rexport * from './oracles/x.ts';\n"), ['./oracles/x.ts']);
+});

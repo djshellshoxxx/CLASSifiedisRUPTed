@@ -18,7 +18,7 @@ import { join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, runMain } from './args.mjs';
 import { ROOT } from './matrix.mjs';
-import { stripComments } from './source.mjs';
+import { strippedReadings } from './strip-comments.mjs';
 
 export const PORT_PACKAGE = 'packages/protocol-port';
 const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'];
@@ -40,9 +40,7 @@ const SIDE_EFFECT = /\bimport\s*(['"])([^'"\n]+)\1/g;
 const DYNAMIC = /\b(?:import|require)\s*\(\s*(['"])([^'"\n]+)\1/g;
 const KEYWORD = /\b(?:import|export)\b/g;
 
-/** Runtime module specifiers in a source text, in source order, de-duplicated. Type-only forms are skipped. */
-export function importSpecifiers(text) {
-  const code = stripComments(String(text));
+function specifiersOfCode(code) {
   const keywords = [...code.matchAll(KEYWORD)].map((m) => m.index);
   const found = [];
   for (const m of code.matchAll(FROM)) {
@@ -59,7 +57,14 @@ export function importSpecifiers(text) {
   }
   for (const re of [SIDE_EFFECT, DYNAMIC]) for (const m of code.matchAll(re)) found.push({ index: m.index, spec: m[2] });
   found.sort((a, b) => a.index - b.index);
-  return [...new Set(found.map((f) => f.spec))];
+  return found;
+}
+
+/** Runtime module specifiers in a source text, in source order, de-duplicated across both regex/division readings. */
+export function importSpecifiers(text) {
+  const all = strippedReadings(String(text)).flatMap(specifiersOfCode);
+  all.sort((a, b) => a.index - b.index);
+  return [...new Set(all.map((f) => f.spec))];
 }
 
 /** 'file' for a regular file, 'symlink' for a symbolic link (never followed), null otherwise. */

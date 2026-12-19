@@ -172,18 +172,34 @@ it('reports explicit PWA matching cancellation as ordinary status instead of an 
   const message = vi.fn(); const command = vi.fn(async () => ({}));
   const mount = mountBarter({ container: new NodeStub() as unknown as HTMLElement,
     session: { principal: 'local' } as UnlockedVault, command,
-    query: async () => ({ listings: [], retained: [], wants: [], listingStatements: [], wantStatements: [] }),
+    query: async name => {
+      if (name === 'mutiny.coordination.list') return { items: [] };
+      if (name === 'mutiny.alpha.inputs') return { listings: [], retained: [], wants: [], holds: [], listingStatements: [], wantStatements: [], unsentListingIds: [] };
+      throw new Error(`Unexpected test query: ${name}`);
+    },
     action(fn) { const task = Promise.resolve().then(fn).catch(error => { failures.push(error); }); tasks.push(task); return task; },
     message, download: vi.fn(), refreshListings: async () => {}, setMatchingPolicy: vi.fn(),
   });
   nodes.find(n => n.type === 'checkbox')!.checked = true;
-  nodes.find(n => n.textContent === 'Discover compatible cycles')!.click();
+  const discover = nodes.find(n => n.textContent === 'Discover compatible cycles')!;
+  expect(discover.hidden).toBe(true);
+  discover.click(); // A programmatic/stale event must not bypass the initialization gate.
+  await Promise.all(tasks);
+  expect(failures).toHaveLength(1);
+  expect(failures[0]).toMatchObject({ message: 'Refresh ordinary barter records successfully before matching or creating commitments.' });
+  expect(worker.requests).toHaveLength(0);
+  expect(command).not.toHaveBeenCalled();
+  failures.length = 0;
+  await mount.refresh();
+  expect(discover.hidden).toBe(false);
+  expect(command).toHaveBeenCalledExactlyOnceWith('mutiny.coordination.refresh', {});
+  discover.click();
   await vi.waitFor(() => expect(worker.requests).toHaveLength(1));
   nodes.find(n => n.textContent === 'Cancel matching')!.click();
   await Promise.all(tasks);
   expect(failures).toEqual([]);
   expect(message).toHaveBeenCalledWith('Matching was cancelled. No proposal or inventory commitment was created.');
-  expect(command).not.toHaveBeenCalled(); expect(worker.terminated).toBe(true);
+  expect(command).toHaveBeenCalledExactlyOnceWith('mutiny.coordination.refresh', {}); expect(worker.terminated).toBe(true);
   expect(nodes.some(n => n.textContent === 'Matching stopped. Discover again to retry.')).toBe(true);
   mount.destroy();
 });

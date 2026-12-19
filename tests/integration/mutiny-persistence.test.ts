@@ -44,7 +44,7 @@ interface Peer {
   readonly storage: Storage;
   restart(): Promise<void>;
 }
-async function scenario(size: number, failRelease: () => boolean = () => false, independentClocks = false) {
+async function scenario(size: number, failRelease: () => boolean = () => false, independentClocks = false, graphUnavailable: () => boolean = () => false, graphFeasible: () => boolean = () => true) {
   const clock = createFakeClock(NOW - HOUR);
   const sharedClock = clock;
   const factory = new IDBFactory();
@@ -64,6 +64,7 @@ async function scenario(size: number, failRelease: () => boolean = () => false, 
         return item !== undefined && ownReservationExists(ctx, proposal.snapshot.subjectId, proposal.revisionHash, item, proposal.snapshot.consentDeadline + proposal.snapshot.executionWindowMs);
       },
       async checkFeasibility(ctx, proposal) {
+        if (graphUnavailable()) throw new Error('Injected unrelated graph read failure');
         const publications = ctx.tx.repo(publicationRepo).query({ limit: 500 });
         const retained = ctx.tx.repo(retainedListingRepo).query({ limit: 500 });
         const wants = ctx.tx.repo(wantRepo).query({ limit: 500 });
@@ -72,7 +73,7 @@ async function scenario(size: number, failRelease: () => boolean = () => false, 
           ...publications.value.items.map(r => r.data.envelope).filter(e => e['type'] === 'classrup.bazaar.listing/v1' || e['type'] === 'classrup.alpha.tombstone/v1'),
           ...retained.value.items.flatMap(r => r.data.envelopes),
         ], wants.value.items.map(r => r.data.envelope), { now: clock.now(), localPrincipal: identity.principal, optedIn: true, includeUnknownIdentities: true });
-        return { revisionHash: proposal.revisionHash, checkedAt: clock.now(), feasible: proposal.snapshot.legs.every(leg => graph.edges.some(edge => canonicalJson(edge) === canonicalJson(leg))) };
+        return { revisionHash: proposal.revisionHash, checkedAt: clock.now(), feasible: graphFeasible() && proposal.snapshot.legs.every(leg => graph.edges.some(edge => canonicalJson(edge) === canonicalJson(leg))) };
       },
       releaseLocalReservations(ctx: CommandContext, subjectId: string) {
         const repo = ctx.tx.repo(inventoryHoldRepo);
@@ -176,6 +177,203 @@ async function expectLocalFreezeToRemainStable(peer: Peer, subjectId: string, ho
 }
 
 describe('independent durable signed Mutiny verification', () => {
+  it('keeps withdrawal and atomic hold release available when unrelated graph reads fail', async () => {
+    let graphUnavailable = false, failRelease = false, graphAttempts = 0, releaseAttempts = 0;
+    const f = await scenario(2, () => { releaseAttempts++; return failRelease; }, false, () => { graphAttempts++; return graphUnavailable; });
+    const { reservations, holds } = await f.reserveAll();
+    await f.broadcast(reservations);
+    const peer = f.peers[0]!;
+    const subjectId = f.proposal.snapshot.subjectId;
+    const readHold = () => peer.storage.read(tx => tx.records.get(peer.identity.principal, inventoryHoldRepo.type, holds[0]!));
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    graphUnavailable = true;
+    const attempts = graphAttempts;
+    await peer.must('mutiny.coordination.refresh', {});
+    expect((await peer.record(subjectId))?.state.status).toBe('proposed');
+    expect(graphAttempts).toBe(attempts);
+    const withdrawal = await f.peers[1]!.sign(WITHDRAWAL_TYPE, { subjectId, revisionHash: f.proposal.revisionHash, revisionNo: 1, reason: 'dropout' });
+    const before = await peer.record(subjectId);
+    failRelease = true;
+    const releasesBeforeFailure = releaseAttempts;
+    const failed = await peer.command('mutiny.coordination.ingest', { envelope: withdrawal, expectedRevision: before!.revision });
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error.code).toBe('VALIDATION_FAILED');
+    expect(releaseAttempts).toBe(releasesBeforeFailure + 1);
+    expect(graphAttempts).toBe(attempts);
+    expect(await peer.record(subjectId)).toEqual(before);
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    failRelease = false;
+    await peer.ingest(withdrawal);
+    const saved = (await peer.record(subjectId))!.state;
+    expect(saved.status).toBe('cancelled');
+    expect(saved.evidence.at(-1)?.envelope.cid).toBe(withdrawal.cid);
+    expect((await readHold())?.data).toMatchObject({ state: 'released' });
+    await peer.restart();
+    await peer.must('mutiny.coordination.refresh', {});
+    expect((await peer.record(subjectId))?.state).toEqual(saved);
+    expect((await readHold())?.data).toMatchObject({ state: 'released' });
+    expect(graphAttempts).toBe(attempts);
+  });
+
+  it('still requires fresh feasibility for the final consent and rolls back a failed graph read', async () => {
+    let graphUnavailable = false, graphAttempts = 0;
+    const f = await scenario(2, () => false, false, () => { graphAttempts++; return graphUnavailable; });
+    const { reservations, holds } = await f.reserveAll();
+    await f.broadcast(reservations);
+    const consent = await f.consents();
+    await f.broadcast([consent[0]!]);
+    const peer = f.peers[0]!;
+    const subjectId = f.proposal.snapshot.subjectId;
+    const before = (await peer.record(subjectId))!;
+    expect(before.state.status).toBe('proposed');
+    graphUnavailable = true;
+    const attempts = graphAttempts;
+    const failed = await peer.command('mutiny.coordination.ingest', { envelope: consent[1]!, expectedRevision: before.revision });
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error.code).toBe('VALIDATION_FAILED');
+    expect(graphAttempts).toBe(attempts + 1);
+    expect(await peer.record(subjectId)).toEqual(before);
+    const readHold = () => peer.storage.read(tx => tx.records.get(peer.identity.principal, inventoryHoldRepo.type, holds[0]!));
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    graphUnavailable = false;
+    await peer.ingest(consent[1]!);
+    const saved = (await peer.record(subjectId))!.state;
+    expect(saved.status).toBe('committed');
+    expect(saved.commitFeasibility?.feasible).toBe(true);
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    graphUnavailable = true;
+    const committedAttempts = graphAttempts;
+    await peer.restart();
+    await peer.must('mutiny.coordination.refresh', {});
+    expect((await peer.record(subjectId))?.state).toEqual(saved);
+    expect(graphAttempts).toBe(committedAttempts);
+  });
+
+  it('releases holds at consent timeout with complete evidence even when the graph is unavailable', async () => {
+    let graphUnavailable = false, failRelease = false, graphAttempts = 0, releaseAttempts = 0;
+    const f = await scenario(2, () => { releaseAttempts++; return failRelease; }, false, () => { graphAttempts++; return graphUnavailable; }, () => false);
+    const { reservations, holds } = await f.reserveAll();
+    await f.broadcast(reservations);
+    await f.broadcast(await f.consents());
+    const peer = f.peers[0]!;
+    const subjectId = f.proposal.snapshot.subjectId;
+    const before = (await peer.record(subjectId))!;
+    const readHold = () => peer.storage.read(tx => tx.records.get(peer.identity.principal, inventoryHoldRepo.type, holds[0]!));
+    expect(before.state.status).toBe('proposed');
+    expect(Object.keys(before.state.consentCids)).toHaveLength(2);
+    expect(Object.keys(before.state.reservationCids)).toHaveLength(2);
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    graphUnavailable = true;
+    const graphBefore = graphAttempts;
+    const notYetExpired = await peer.command('mutiny.coordination.refresh', {});
+    expect(notYetExpired.ok).toBe(false);
+    if (!notYetExpired.ok) expect(notYetExpired.error.code).toBe('VALIDATION_FAILED');
+    expect(graphAttempts).toBe(graphBefore + 1);
+    expect(await peer.record(subjectId)).toEqual(before);
+    f.clock.advance(HOUR);
+    const attempts = graphAttempts;
+    const releases = releaseAttempts;
+    failRelease = true;
+    const failed = await peer.command('mutiny.coordination.refresh', {});
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error.code).toBe('VALIDATION_FAILED');
+    expect(graphAttempts).toBe(attempts);
+    expect(releaseAttempts).toBe(releases + 1);
+    expect(await peer.record(subjectId)).toEqual(before);
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    await peer.restart();
+    expect(await peer.record(subjectId)).toEqual(before);
+    expect((await readHold())?.data).toMatchObject({ state: 'active' });
+    failRelease = false;
+    await peer.must('mutiny.coordination.refresh', {});
+    const saved = (await peer.record(subjectId))!.state;
+    expect(saved).toMatchObject({ status: 'cancelled', reason: 'consent_timeout', committedLocallyAt: null, commitFeasibility: null, lastObservedAt: f.proposal.snapshot.consentDeadline });
+    expect((await readHold())?.data).toMatchObject({ state: 'released' });
+    await peer.restart();
+    await peer.must('mutiny.coordination.refresh', {});
+    expect((await peer.record(subjectId))?.state).toEqual(saved);
+    expect((await readHold())?.data).toMatchObject({ state: 'released' });
+    expect(graphAttempts).toBe(attempts);
+  });
+
+  it('recovers an expired proposal independently of an unrelated graph failure without promoting live proposals', async () => {
+    let graphUnavailable = false, failRelease = false, graphAttempts = 0;
+    const f = await scenario(2, () => failRelease, false, () => { graphAttempts++; return graphUnavailable; }, () => false);
+    const { reservations, holds } = await f.reserveAll();
+    await f.broadcast(reservations);
+    await f.broadcast(await f.consents());
+    const peer = f.peers[0]!;
+    const expiredSubject = f.proposal.snapshot.subjectId;
+    // Use distinct published items and genuine signed claims in the same vaults.
+    const secondListings = await Promise.all(f.peers.map(async (p, i) => {
+      const listingId = p.ids.next();
+      await p.must('bazaar.listing.create', { listingId, kind: 'sell', title: `Recovery item ${i}`, description: `Second public item ${i}`, categoryId: CATEGORY, condition: 'good', regionCell: 'c2b2q', barterOptIn: true, value: { amount: '100', currency: 'CAD' } });
+      const published = await p.must('bazaar.listing.publish', { listingId, expectedRevision: 1 }) as { envelope: unknown };
+      return { listingId, envelope: await verifyEnvelope(published.envelope, { now: f.clock.now() }) };
+    }));
+    const wants = await Promise.all(f.peers.map((p, i) => p.sign(WANT_TYPE, { offeringListingCid: secondListings[i]!.envelope.cid, requestedListingCid: secondListings[(i + 1) % 2]!.envelope.cid, expiresAt: new Date(NOW + 7 * DAY).toISOString() })));
+    for (const p of f.peers) {
+      for (const listing of secondListings) await p.must('discovery.listing.retain', { envelope: listing.envelope });
+      for (const want of wants) await p.must('mutiny.want.retain', { envelope: want });
+    }
+    f.clock.advance(HOUR / 2);
+    const now = f.clock.now();
+    const graph = await admitSignedGraph(secondListings.map(l => l.envelope), wants, { now, localPrincipal: peer.identity.principal, optedIn: true, includeUnknownIdentities: true });
+    const matching = await discoverCycles(graph.edges, { now, monotonicNow: () => 0 });
+    expect(matching.suggestions).toHaveLength(1);
+    const live = await prepareProposal({ subjectId: peer.ids.next(), coordinatorId: peer.identity.principal, revisionNo: 1, previousHash: null, legs: matching.suggestions[0]!.legs, createdAt: now, consentDeadline: now + HOUR, executionWindowMs: DAY }, now);
+    await f.broadcast([await peer.sign(PROPOSAL_TYPE, live.snapshot)]);
+    const liveHolds: string[] = [];
+    for (const [i, p] of f.peers.entries()) {
+      const holdId = p.ids.next(); liveHolds.push(holdId);
+      const result = await p.must('bazaar.inventory.reserve', { listingId: secondListings[i]!.listingId, expectedRevision: 2, holdId, subjectId: live.snapshot.subjectId, revisionHash: live.revisionHash, expiresAt: new Date(live.snapshot.consentDeadline + live.snapshot.executionWindowMs).toISOString() }) as { envelope: unknown };
+      await f.broadcast([await verifyEnvelope(result.envelope, { now: f.clock.now() })]);
+    }
+    await f.broadcast(await f.consents(live));
+    const liveSubject = live.snapshot.subjectId;
+    const beforeExpired = (await peer.record(expiredSubject))!;
+    const beforeLive = (await peer.record(liveSubject))!;
+    for (const before of [beforeExpired, beforeLive]) {
+      expect(before.state.status).toBe('proposed');
+      expect(Object.keys(before.state.consentCids)).toHaveLength(2);
+      expect(Object.keys(before.state.reservationCids)).toHaveLength(2);
+    }
+    const readHold = (id: string) => peer.storage.read(tx => tx.records.get(peer.identity.principal, inventoryHoldRepo.type, id));
+    f.clock.advance(HOUR / 2);
+    graphUnavailable = true;
+    const graphBefore = graphAttempts;
+    const failed = await peer.command('mutiny.coordination.refresh', {});
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error.code).toBe('VALIDATION_FAILED');
+    expect(graphAttempts).toBe(graphBefore + 1);
+    expect(await peer.record(expiredSubject)).toEqual(beforeExpired);
+    expect(await peer.record(liveSubject)).toEqual(beforeLive);
+    const attempts = graphAttempts;
+    failRelease = true;
+    const rollback = await peer.command('mutiny.coordination.refresh', { recoveryOnly: true });
+    expect(rollback.ok).toBe(false);
+    expect(graphAttempts).toBe(attempts);
+    expect(await peer.record(expiredSubject)).toEqual(beforeExpired);
+    expect(await peer.record(liveSubject)).toEqual(beforeLive);
+    expect((await readHold(holds[0]!))?.data).toMatchObject({ state: 'active' });
+    expect((await readHold(liveHolds[0]!))?.data).toMatchObject({ state: 'active' });
+    await peer.restart();
+    failRelease = false;
+    await peer.must('mutiny.coordination.refresh', { recoveryOnly: true });
+    const expired = (await peer.record(expiredSubject))!.state;
+    const pending = (await peer.record(liveSubject))!.state;
+    expect(expired).toMatchObject({ status: 'cancelled', reason: 'consent_timeout', committedLocallyAt: null, commitFeasibility: null });
+    expect(pending).toMatchObject({ status: 'proposed', committedLocallyAt: null, commitFeasibility: null });
+    expect(pending.evidence).toEqual(beforeLive.state.evidence);
+    expect((await readHold(holds[0]!))?.data).toMatchObject({ state: 'released' });
+    expect((await readHold(liveHolds[0]!))?.data).toMatchObject({ state: 'active' });
+    await peer.restart();
+    await peer.must('mutiny.coordination.refresh', { recoveryOnly: true });
+    expect((await peer.record(expiredSubject))?.state).toEqual(expired);
+    expect((await peer.record(liveSubject))?.state).toEqual(pending);
+    expect(graphAttempts).toBe(attempts);
+  });
+
   it('routes only newly verified peer evidence to the local inbox and resumes without duplicate alerts', async () => {
     const f = await scenario(2);
     const [alice, bob] = f.peers as [Peer, Peer];

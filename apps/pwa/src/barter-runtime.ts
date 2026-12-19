@@ -2,22 +2,59 @@ import { canonicalJson, defineQuery, defineCommand, appError, err, z, type ReadS
 import { ok } from '../../../packages/kernel/src/index.ts';
 import { listingRepo, publicationRepo, inventoryHoldRepo, ownReservationExists, releaseSubjectReservations, unsentPublicFields } from '../../../packages/bazaar/src/index.ts';
 import { retainedListingRepo } from '../../../packages/discovery/src/index.ts';
-import { signEnvelope, verifyEnvelope } from '../../../packages/federation/src/index.ts';
+import { signEnvelope, strictCanonicalJson, verifyEnvelope } from '../../../packages/federation/src/index.ts';
 import { backupCodec, type UnlockedVault } from '../../../packages/vault/src/index.ts';
 import { coordinationRepo, wantRepo, mutinyDefinitions, validateCoordinationRecord, normalizeCoordinationRecord, validateWantRecord, parseWant, WANT_TYPE, CONSENT_TYPE, admitSignedGraph, type Proposal } from '../../../packages/mutiny/src/index.ts';
 
 function records<T, K extends string>(scope: ReadScope, repo: RepoDef<T, K>, maximum: number): StoredRecord<T>[] {
   const output: StoredRecord<T>[] = [];
+  const seenCursors = new Set<string>();
   let cursor: string | undefined;
   do {
     const page = scope.repo(repo).query({ limit: 500, ...(cursor ? { cursor } : {}) });
     if (!page.ok) throw new Error('Could not read barter records');
-    output.push(...page.value.items);
-    if (output.length > maximum) throw new Error('Barter record limit exceeded');
-    cursor = page.value.nextCursor;
-  } while (cursor);
+    const { items, nextCursor } = page.value;
+    // The repository emits a continuation only for a full page. Reject broken
+    // pagination instead of collecting partial evidence or looping indefinitely.
+    if (items.length > 500 || (nextCursor !== undefined &&
+      (typeof nextCursor !== 'string' || nextCursor.length === 0 || items.length !== 500 || seenCursors.has(nextCursor)))) {
+      throw new Error('Invalid barter pagination');
+    }
+    if (output.length + items.length > maximum || (nextCursor !== undefined && output.length + items.length === maximum)) {
+      throw new Error('Barter record limit exceeded');
+    }
+    output.push(...items);
+    if (nextCursor !== undefined) seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  } while (cursor !== undefined);
   return output;
 }
+/** Bounded local management read, independent of signed matching evidence. */
+export function recoveryHolds(scope: ReadScope, principal: string, now: number) {
+  const output: StoredRecord<ReturnType<typeof inventoryHoldRepo.schema.parse>>[] = [];
+  const expiry = new Date(now).toISOString();
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+  // Keep the existing 10,000-hold ceiling. Bound pagination itself as well as
+  // retained output so a failed or incomplete scan cannot imply an empty vault.
+  for (let pageNo = 0; pageNo < 20; pageNo++) {
+    const page = scope.repo(inventoryHoldRepo).query({ where: { state: 'active', expiry: { gt: expiry } }, limit: 500, ...(cursor ? { cursor } : {}) });
+    if (!page.ok) return page;
+    const { items, nextCursor } = page.value;
+    if (items.length > 500 || (nextCursor !== undefined &&
+      (typeof nextCursor !== 'string' || nextCursor.length === 0 || items.length !== 500 || seenCursors.has(nextCursor) || pageNo === 19))) {
+      return err(appError('PRECONDITION_FAILED'));
+    }
+    for (const row of items) {
+      if (row.data.ownerId === principal && row.data.state === 'active' && Date.parse(row.data.expiresAt) > now) output.push(row);
+    }
+    if (nextCursor === undefined) return ok(output);
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  return err(appError('PRECONDITION_FAILED'));
+}
+
 export function barterInputs(scope: ReadScope) {
   const listings = records(scope, listingRepo, 2000);
   const publications = records(scope, publicationRepo, 4000);
@@ -25,25 +62,35 @@ export function barterInputs(scope: ReadScope) {
   const wants = records(scope, wantRepo, 500);
   const holds = records(scope, inventoryHoldRepo, 10000);
   const signedById = new Map(publications.map(r => [r.id, r.data]));
-  const currentLocalCids = new Set<string>();
+  // Retain all distinct signed evidence. A claimed CID is only a comparison hint:
+  // the complete canonical envelope (including signature) must agree before a copy
+  // can be omitted. The remaining representative still goes through admission.
+  // Keep at most one comparison representative per CID; conflicting variants are
+  // retained rather than searching an unbounded collision bucket.
+  const firstByCid = new Map<string, unknown>();
   const listingStatements: unknown[] = [];
-  for (const l of listings) {
-    const cid = l.data.publicationCid;
-    if (!cid || currentLocalCids.has(cid)) continue;
-    const pub = signedById.get(cid);
-    if (!pub) continue;
-    if (pub.envelope.type === 'classrup.bazaar.listing/v1' || pub.envelope.type === 'classrup.alpha.tombstone/v1') {
-      currentLocalCids.add(cid);
-      listingStatements.push(pub.envelope);
+  function append(input: unknown): void {
+    const cid = input !== null && typeof input === 'object'
+      ? Object.getOwnPropertyDescriptor(input, 'cid')?.value : undefined;
+    if (typeof cid === 'string' && /^sha256-[a-f0-9]{64}$/.test(cid)) {
+      if (firstByCid.has(cid)) {
+        if (strictCanonicalJson(firstByCid.get(cid)) === strictCanonicalJson(input)) return;
+      } else {
+        firstByCid.set(cid, input);
+      }
     }
+    listingStatements.push(input);
+  }
+  for (const r of publications) {
+    const e = r.data.envelope;
+    if (e.type === 'classrup.bazaar.listing/v1' || e.type === 'classrup.alpha.tombstone/v1') append(e);
   }
   for (const r of retained) {
-    for (const env of r.data.envelopes) {
-      const cid = (env as { cid?: unknown } | null)?.cid;
-      if (typeof cid === 'string' && currentLocalCids.has(cid)) continue;
-      if (typeof cid === 'string') currentLocalCids.add(cid);
-      listingStatements.push(env);
-    }
+    // The retained repository schema permits at most two signed evidence records.
+    // Combined with the existing row caps this bounds raw comparison work to 8,000
+    // inputs; the graph and worker's existing 4,000 emitted-input cap is unchanged.
+    if (r.data.envelopes.length > 2) throw new Error('Barter retained evidence limit exceeded');
+    for (const e of r.data.envelopes) append(e);
   }
   // Published rows whose public fields differ from their signed projection: their CID no longer names the local terms.
   const unsentListingIds = listings.filter(r => {
@@ -101,7 +148,13 @@ export function createBarterRuntime(session: Pick<UnlockedVault, 'principal' | '
     },
   });
   const inputs = defineQuery({ name: 'mutiny.alpha.inputs', module: 'F02.S02.M04', capability: 'mutiny.coordination.read', input: z.strictObject({}), handler(ctx) { return ok(barterInputs(ctx.tx)); } });
-  return { definitions: [...domains.all, inputs, consent], isBlocked: (did: string) => policy.blockedOwners.includes(did), setMatchingPolicy(next: MatchingPolicy) {
+  const recovery = defineQuery({ name: 'mutiny.alpha.recovery_holds', module: 'F02.S02.M04', capability: 'mutiny.coordination.read', input: z.strictObject({}),
+    handler(ctx) {
+      if (ctx.actor.kind !== 'user' || ctx.actor.id !== principal) return err(appError('FORBIDDEN'));
+      return recoveryHolds(ctx.tx, principal, ctx.clock.now());
+    },
+  });
+  return { definitions: [...domains.all, inputs, recovery, consent], isBlocked: (did: string) => policy.blockedOwners.includes(did), setMatchingPolicy(next: MatchingPolicy) {
     if (typeof next.enabled !== 'boolean' || next.blockedOwners.length > 2000) throw new Error('Invalid matching policy');
     policy = { enabled: next.enabled, blockedOwners: [...next.blockedOwners] };
   } };

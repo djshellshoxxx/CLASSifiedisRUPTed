@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 const password = 'correct horse local alpha 2026';
 async function create(page: Page, name: string) {
   await page.goto('/');
@@ -343,6 +345,10 @@ test('listing edits preserve exact amounts, publish public fields, and clear dra
   await page.getByLabel('Edit title', { exact: true }).fill('Revised guitar');
   await page.getByLabel('Edit condition', { exact: true }).selectOption('good');
   await page.getByRole('button', { name: 'Save listing changes', exact: true }).click();
+  // Saving refreshes and replaces listing cards before closing the editor. Do not
+  // open revision history on the stale card while that refresh is in flight.
+  await expect(page.locator('#listing-editor')).toBeHidden();
+  await expect(page.locator('#listings').getByRole('heading', { name: 'Revised guitar', exact: true })).toBeVisible();
   const history = page.locator('#listings > article > details').filter({ has: page.getByText('Local revision history', { exact: true }) });
   await history.getByText('Local revision history', { exact: true }).click();
   await history.getByRole('button', { name: 'Load revision history', exact: true }).click();
@@ -660,6 +666,22 @@ for (const count of [2, 3, 4]) {
         for (const [j, buffer] of reservations.entries()) if (i !== j) await importBarter(page, buffer);
         await expect(page.getByRole('heading', { name: /Proposal .* · proposed/ })).toBeVisible();
       }
+      if (count === 2) {
+        await coordinator.getByRole('button', { name: 'Open recovery-only controls', exact: true }).click();
+        await expect(coordinator.locator('#barter [role="status"]')).toContainText('Recovery only:');
+        await expect(coordinator.getByRole('button', { name: 'I consent to this exact proposal' })).toHaveCount(0);
+        await expect(coordinator.getByRole('button', { name: 'Reserve my item and download signed claim' })).toHaveCount(0);
+        await expect(coordinator.getByRole('button', { name: 'Sign and download this want' })).toBeHidden();
+        await expect(coordinator.getByRole('button', { name: 'Discover compatible cycles' })).toBeHidden();
+        await expect(coordinator.getByRole('button', { name: 'Download all signed evidence files' })).toBeVisible();
+        await expect(coordinator.getByRole('button', { name: 'Withdraw and release my hold' })).toBeVisible();
+        await coordinator.getByLabel('Import a signed want, proposal, consent, reservation, reservation release or withdrawal JSON file', { exact: true }).setInputFiles({ name: 'want.json', mimeType: 'application/json', buffer: wants[0]! });
+        await expect(coordinator.locator('#error')).toContainText('Recovery-only mode accepts signed withdrawals and reservation releases only.');
+        await coordinator.getByRole('button', { name: 'Refresh barter records', exact: true }).click();
+        await expect(coordinator.locator('#barter [role="status"]')).toContainText('Recovery only:');
+        await coordinator.getByRole('button', { name: 'Return to ordinary matching', exact: true }).click();
+        await expect(coordinator.getByRole('button', { name: 'I consent to this exact proposal' })).toBeVisible();
+      }
       const consents: Buffer[] = [];
       for (const page of pages) consents.push(await downloadedAction(page, 'I consent to this exact proposal'));
       for (const [i, page] of pages.entries()) {
@@ -674,7 +696,16 @@ for (const count of [2, 3, 4]) {
         await expect(pages[1]!.locator('#notification-count')).toHaveText('0 unread notifications.');
         await pages[1]!.getByLabel('Show notifications', { exact: true }).selectOption('all');
         await expect(pages[1]!.locator('#notification-list')).toContainText('Read');
-        const withdrawal = await downloadedAction(coordinator, 'Withdraw from this proposal');
+        await coordinator.getByRole('button', { name: 'Open recovery-only controls', exact: true }).click();
+        await expect(coordinator.getByRole('heading', { name: /Proposal .* · committed/ })).toBeVisible();
+        const withdrawal = await downloadedAction(coordinator, 'Withdraw and release my hold');
+        await expect(coordinator.locator('#barter [role="status"]')).toContainText('Recovery only:');
+        await expect(coordinator.getByRole('button', { name: 'Withdraw and release my hold' })).toHaveCount(0);
+        await coordinator.getByRole('button', { name: 'Lock vault', exact: true }).click();
+        await expect(coordinator.getByRole('button', { name: 'Open recovery-only controls', exact: true })).toHaveCount(0);
+        await unlock(coordinator, 'party0');
+        await expect(coordinator.getByRole('heading', { name: /Proposal .* · cancelled/ })).toBeVisible();
+        await expect(coordinator.getByRole('button', { name: 'Withdraw and release my hold' })).toHaveCount(0);
         await importBarter(pages[1]!, withdrawal);
         await expect(pages[1]!.locator('#notification-count')).toHaveText('1 unread notification.');
         await pages[1]!.getByRole('button', { name: 'Mark as read', exact: true }).click();
@@ -699,3 +730,262 @@ for (const count of [2, 3, 4]) {
     } finally { await Promise.all(contexts.map(context => context.close())); }
   });
 }
+
+test('reopened signed publication history reaches the native matching worker and cancellation creates no proposal', async ({ browser }) => {
+  test.setTimeout(180000);
+  const contexts = await Promise.all([0, 1].map(() => browser.newContext({ baseURL: 'http://127.0.0.1:4173' })));
+  try {
+    const [owner, peer] = await Promise.all(contexts.map(context => context.newPage()));
+    const a = owner!, b = peer!;
+    const start = Date.now();
+    const cid = (file: Buffer): string => JSON.parse(file.toString('utf8')).cid as string;
+    async function importPeer(page: Page, buffer: Buffer) {
+      await page.locator('#peer-file').setInputFiles({ name: 'history-statement.json', mimeType: 'application/json', buffer });
+      await expect(page.locator('#status')).toHaveText('Peer statement verified and retained locally.');
+      await expect(page.locator('#error')).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Refresh barter records', exact: true })).toBeEnabled();
+    }
+    async function want(page: Page, offered: Buffer, requested: Buffer) {
+      await page.getByLabel('I offer my published item').selectOption(cid(offered));
+      await page.getByLabel('I want this retained peer item').selectOption(cid(requested));
+      return downloadedAction(page, 'Sign and download this want');
+    }
+    for (const [i, page] of [a, b].entries()) {
+      await page.clock.setFixedTime(new Date(start));
+      await create(page, 'history-party' + i);
+      await listing(page, 'History cycle item ' + i);
+    }
+    const old = await downloadedAction(a, 'Publish signed file');
+    const other = await downloadedAction(b, 'Publish signed file');
+    await importPeer(a, other);
+    await importPeer(b, old);
+    const oldWantA = await want(a, old, other);
+    const oldWantB = await want(b, other, old);
+    await importBarter(a, oldWantB);
+    await importBarter(b, oldWantA);
+    const tombstone = await downloadedAction(a, 'Unpublish');
+    await importPeer(b, tombstone);
+    const current = await downloadedAction(a, 'Publish signed file');
+    expect(cid(current)).not.toBe(cid(old));
+    await importPeer(b, current);
+    // Retaining an exact copy through ordinary import must not consume another slot.
+    await importPeer(a, current);
+    const newWantA = await want(a, current, other);
+    const newWantB = await want(b, other, current);
+    await importBarter(a, newWantB);
+    await importBarter(b, newWantA);
+    await a.clock.setFixedTime(new Date(start + 16 * 60000));
+    await a.getByRole('button', { name: 'Lock vault', exact: true }).click();
+    await expect(a.locator('#workspace')).toBeHidden();
+    await a.reload();
+    await a.clock.setFixedTime(new Date(start + 16 * 60000));
+    await unlock(a, 'history-party0');
+    await a.getByLabel('Include unfamiliar signing identities', { exact: false }).check();
+
+    // Observe only synthetic CIDs on the actual native Worker transport.
+    // Exercise early cancellation before dispatch, then cancel the first real postMessage.
+    const peerAuthor = JSON.parse(other.toString('utf8')).author as string;
+    await a.evaluate(author => {
+      const state = {
+        early: null as 'cancel' | 'trust' | 'block' | null,
+        earlyStops: [] as string[],
+        cancelNext: true, cancellations: 0,
+        requests: [] as Array<{ listings: string[]; wants: string[] }>,
+      };
+      (window as Window & { __historyWorker?: typeof state }).__historyWorker = state;
+      const section = document.querySelector('section[aria-label="Local barter coordination"]')!;
+      // A native MutationObserver runs before the next timer task, without replacing
+      // the storage query or the Worker. The pre-dispatch reading state is required.
+      const observer = new MutationObserver(() => {
+        const mode = state.early;
+        if (!mode || section.querySelector('[role="status"]')?.textContent !== 'Reading signed records for matching…') return;
+        const cancel = Array.from(section.querySelectorAll('button')).find(button => button.textContent === 'Cancel matching');
+        if (!cancel || cancel.disabled) return;
+        state.early = null;
+        if (mode === 'cancel') cancel.click();
+        else if (mode === 'trust') section.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+        else {
+          const blocked = section.querySelector<HTMLTextAreaElement>('textarea')!;
+          blocked.value = author;
+          blocked.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        state.earlyStops.push(mode);
+      });
+      observer.observe(section, { childList: true, subtree: true, characterData: true });
+      const nativePost = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (this: Worker, value: unknown, ...rest: unknown[]) {
+        const request = value as { v?: number; kind?: string; listings?: unknown[]; wants?: unknown[] } | null;
+        if (request?.v === 1 && request.kind === 'match' && Array.isArray(request.listings) && Array.isArray(request.wants)) {
+          const read = (values: unknown[]) => values.map(encoded => String(JSON.parse(String(encoded)).cid)).sort();
+          state.requests.push({ listings: read(request.listings), wants: read(request.wants) });
+          Reflect.apply(nativePost, this, [value, ...rest]);
+          if (state.cancelNext) {
+            state.cancelNext = false;
+            const cancel = Array.from(document.querySelectorAll('button')).find(button => button.textContent === 'Cancel matching');
+            if (!cancel || cancel.disabled) throw new Error('Native worker cancellation control unavailable');
+            state.cancellations++;
+            cancel.click();
+          }
+          return;
+        }
+        Reflect.apply(nativePost, this, [value, ...rest]);
+      };
+    }, peerAuthor);
+    const observe = () => a.evaluate(() => (window as Window & { __historyWorker?: {
+      earlyStops: string[]; cancellations: number; requests: Array<{ listings: string[]; wants: string[] }>;
+    } }).__historyWorker);
+    const armEarlyStop = (mode: 'cancel' | 'trust' | 'block') => a.evaluate(value => {
+      (window as Window & { __historyWorker?: { early: string | null } }).__historyWorker!.early = value;
+    }, mode);
+    const expected = {
+      listings: [old, tombstone, current, other].map(cid).sort(),
+      wants: [oldWantA, oldWantB, newWantA, newWantB].map(cid).sort(),
+    };
+    const discover = a.getByRole('button', { name: 'Discover compatible cycles', exact: true });
+    const modes = ['cancel', 'trust', 'block'] as const;
+    for (const [index, mode] of modes.entries()) {
+      await armEarlyStop(mode);
+      await discover.click();
+      await expect.poll(async () => (await observe())?.earlyStops).toEqual(modes.slice(0, index + 1));
+      await expect(discover).toBeEnabled();
+      await expect(a.locator('#status')).toContainText('Matching was cancelled. No proposal or inventory commitment was created.');
+      await expect(a.locator('#error')).toBeHidden();
+      expect((await observe())?.requests).toEqual([]);
+      await expect(a.getByRole('button', { name: 'Propose this exact cycle', exact: true })).toHaveCount(0);
+      if (mode === 'trust') await a.getByLabel('Include unfamiliar signing identities', { exact: false }).check();
+      if (mode === 'block') {
+        await a.getByLabel('Blocked signing identities', { exact: false }).fill('');
+        await a.getByLabel('Blocked signing identities', { exact: false }).blur();
+      }
+    }
+    await discover.click();
+    await expect(a.locator('#status')).toContainText('Matching was cancelled. No proposal or inventory commitment was created.');
+    await expect(discover).toBeEnabled();
+    await expect(a.getByRole('button', { name: 'Propose this exact cycle', exact: true })).toHaveCount(0);
+    await expect(a.locator('#barter')).toContainText('No proposals.');
+    const cancelled = await observe();
+    expect(cancelled?.cancellations).toBe(1);
+    expect(cancelled?.requests).toEqual([expected]);
+
+    await discover.click();
+    await expect(a.locator('section[aria-label="Local barter coordination"] [role="status"]')).toContainText('1 matching suggestions found');
+    await expect(a.locator('section[aria-label="Local barter coordination"] [role="status"]')).toContainText('2 wants excluded');
+    await expect(a.getByRole('heading', { name: '2-party cycle', exact: true })).toHaveCount(1);
+    await armEarlyStop('cancel');
+    const propose = a.getByRole('button', { name: 'Propose this exact cycle', exact: true });
+    await propose.click();
+    await expect.poll(async () => (await observe())?.earlyStops).toEqual([...modes, 'cancel']);
+    await expect(propose).toBeEnabled();
+    await expect(a.locator('#status')).toContainText('Matching was cancelled. No proposal or inventory commitment was created.');
+    await expect(a.locator('#barter')).toContainText('No proposals.');
+    expect((await observe())?.requests).toEqual([expected, expected]);
+    const proposal = await downloadedAction(a, 'Propose this exact cycle');
+    const legs = JSON.parse(proposal.toString('utf8')).payload.legs as Array<{ listingCid: string; wantCid: string }>;
+    expect(legs.map(leg => leg.listingCid).sort()).toEqual([cid(current), cid(other)].sort());
+    expect(legs.map(leg => leg.wantCid).sort()).toEqual([cid(newWantA), cid(newWantB)].sort());
+    expect((await observe())?.requests).toEqual([expected, expected, expected]);
+    await expect(a.getByRole('heading', { name: /Proposal .* · proposed/ })).toHaveCount(1);
+  } finally { await Promise.all(contexts.map(context => context.close())); }
+});
+
+test('recovery controls stay independent of unavailable matching reads and reject incomplete management data', async ({ page }) => {
+  // Real view and browser DOM; deliberately synthetic query/command ports. The
+  // signed two-party journey above separately exercises native encrypted storage.
+  const compiled = await build({ stdin: { contents: `
+import { mountBarter } from './apps/pwa/src/barter.ts';
+const fixture = {
+  calls: [], graphUnavailable: true, incomplete: false, holdRevision: 1,
+  error: '', destroyed: false, pauseHolds: false, resumeHolds: undefined,
+};
+const view = mountBarter({
+  container: document.getElementById('mount'),
+  session: { principal: 'synthetic-owner' },
+  async command(name, input) { fixture.calls.push({ name, input }); return {}; },
+  async query(name, input) {
+    fixture.calls.push({ name, input });
+    if (name === 'mutiny.alpha.inputs') {
+      if (fixture.graphUnavailable) throw new Error('Synthetic matching read failure');
+      return { listings: [], retained: [], wants: [], holds: [], listingStatements: [], wantStatements: [], unsentListingIds: [] };
+    }
+    if (name === 'mutiny.coordination.list') return { items: [], ...(fixture.incomplete ? { nextCursor: 'more' } : {}) };
+    if (name === 'mutiny.alpha.recovery_holds') {
+      if (fixture.pauseHolds) await new Promise(resolve => { fixture.resumeHolds = resolve; });
+      return [{ id: 'synthetic-hold', revision: fixture.holdRevision, data: { ownerId: 'synthetic-owner',
+        state: 'active', expiresAt: new Date(Date.now() + 3600000).toISOString(),
+        listingId: 'synthetic-item', subjectId: 'synthetic-subject' } }];
+    }
+    throw new Error('Unexpected query');
+  },
+  async action(fn) { fixture.error = ''; try { await fn(); } catch (error) { fixture.error = String(error); } },
+  message() {}, download() {}, refreshListings: async () => {}, setMatchingPolicy() {},
+});
+fixture.destroy = () => { view.destroy(); fixture.destroyed = true; };
+window.__recoveryControls = fixture;
+view.refresh().catch(error => { fixture.error = String(error); });
+`, loader: 'ts', resolveDir: fileURLToPath(new URL('../../', import.meta.url)) },
+    bundle: true, platform: 'browser', target: 'es2022', format: 'iife', write: false,
+    define: { 'import.meta.url': 'document.baseURI' } });
+  const production = await page.request.get('/');
+  expect(production.ok()).toBe(true);
+  const policy = production.headers()['content-security-policy'];
+  expect(policy).toContain("script-src 'self'");
+  const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><script defer src="/__recovery_controls_test.js"></script></head><body><main id="mount"></main></body></html>';
+  await page.route('**/__recovery_controls_test.html', route => route.fulfill({ status: 200,
+    headers: { ...production.headers(), 'content-length': String(Buffer.byteLength(html)) }, body: html }));
+  await page.route('**/__recovery_controls_test.js', route => route.fulfill({ contentType: 'application/javascript', body: compiled.outputFiles[0]!.text }));
+  await page.goto('/__recovery_controls_test.html');
+  type Fixture = { calls: { name: string; input: unknown }[]; error: string; graphUnavailable: boolean;
+    incomplete: boolean; holdRevision: number; pauseHolds: boolean; resumeHolds?: () => void; destroy(): void };
+  const read = () => page.evaluate(() => {
+    const f = (window as unknown as { __recoveryControls: Fixture }).__recoveryControls;
+    return { calls: f.calls, error: f.error, pending: Boolean(f.resumeHolds) };
+  });
+  const change = (value: Partial<Pick<Fixture, 'graphUnavailable' | 'incomplete' | 'holdRevision' | 'pauseHolds'>>) =>
+    page.evaluate(v => { Object.assign((window as unknown as { __recoveryControls: Fixture }).__recoveryControls, v); }, value);
+  const recovery = page.getByRole('button', { name: 'Open recovery-only controls', exact: true });
+  const ordinary = page.getByRole('button', { name: 'Return to ordinary matching', exact: true });
+  const release = page.getByRole('button', { name: 'Release orphaned local hold', exact: true });
+  const discover = page.getByRole('button', { name: 'Discover compatible cycles', exact: true });
+  await expect.poll(async () => (await read()).error).toContain('Synthetic matching read failure');
+  await expect(discover).toBeHidden();
+  const before = (await read()).calls.length;
+  await recovery.focus();
+  await recovery.press('Enter');
+  await expect(release).toBeVisible();
+  expect((await read()).calls.slice(before)).toEqual([
+    { name: 'mutiny.coordination.refresh', input: { recoveryOnly: true } },
+    { name: 'mutiny.coordination.list', input: {} },
+    { name: 'mutiny.alpha.recovery_holds', input: {} },
+  ]);
+  await expect(discover).toBeHidden();
+  await change({ holdRevision: 2 });
+  await release.click();
+  await expect.poll(async () => (await read()).error).toContain('Reservation or proposal changed');
+  expect((await read()).calls.some(call => call.name === 'bazaar.inventory.release')).toBe(false);
+  await change({ incomplete: true });
+  await recovery.click();
+  await expect.poll(async () => (await read()).error).toContain('Coordination list is incomplete');
+  await expect(release).toHaveCount(0);
+  await change({ incomplete: false });
+  await ordinary.click();
+  await expect.poll(async () => (await read()).error).toContain('Synthetic matching read failure');
+  await expect(discover).toBeHidden();
+  await expect(ordinary).toBeVisible();
+  await recovery.click();
+  await expect(release).toBeVisible();
+  await change({ graphUnavailable: false });
+  await ordinary.click();
+  await expect(discover).toBeVisible();
+  await expect(ordinary).toBeHidden();
+  await change({ pauseHolds: true });
+  await recovery.click();
+  await expect.poll(async () => (await read()).pending).toBe(true);
+  await expect(release).toHaveCount(0);
+  await page.evaluate(() => {
+    const f = (window as unknown as { __recoveryControls: Fixture }).__recoveryControls;
+    f.destroy(); f.resumeHolds?.();
+  });
+  await expect.poll(async () => (await read()).error).toContain('This vault is locked');
+  await expect(page.locator('#mount')).toBeEmpty();
+  expect((await read()).calls.some(call => call.name === 'bazaar.inventory.release')).toBe(false);
+});

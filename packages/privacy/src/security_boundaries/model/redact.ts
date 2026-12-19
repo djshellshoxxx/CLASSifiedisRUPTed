@@ -205,8 +205,57 @@ function scrubIpv6(s: string): string {
   return out + s.slice(last);
 }
 
+function parseCoordAt(s: string, start: number): { readonly value: number; readonly end: number; readonly decimals: number } | undefined {
+  let i = start;
+  const len = s.length;
+  if (i < len && (s.charCodeAt(i) === 45 || s.charCodeAt(i) === 43)) i++;
+  const intStart = i;
+  while (i < len && isDigit(s.charCodeAt(i))) i++;
+  if (i === intStart || i - intStart > 3 || i >= len || s.charCodeAt(i) !== 46) return undefined;
+  i++;
+  const fracStart = i;
+  while (i < len && isDigit(s.charCodeAt(i))) i++;
+  const decimals = i - fracStart;
+  if (decimals < 3) return undefined;
+  const value = Number(s.slice(start, i));
+  if (!Number.isFinite(value)) return undefined;
+  return { value, end: i, decimals };
+}
+
+function scrubCoords(s: string): string {
+  if (!s.includes(',') || !s.includes('.')) return s;
+  let out = '';
+  let last = 0;
+  let i = 0;
+  const len = s.length;
+  while (i < len) {
+    const ch = s.charCodeAt(i);
+    const prevOk = i === 0 || (!isDigit(s.charCodeAt(i - 1)) && s.charCodeAt(i - 1) !== 46);
+    if (prevOk && (isDigit(ch) || ch === 45 || ch === 43)) {
+      const lat = parseCoordAt(s, i);
+      if (lat && Math.abs(lat.value) <= 90) {
+        let j = lat.end;
+        while (j < len && s.charCodeAt(j) === 32) j++;
+        if (j < len && s.charCodeAt(j) === 44) {
+          j++;
+          while (j < len && s.charCodeAt(j) === 32) j++;
+          const lon = parseCoordAt(s, j);
+          if (lon && Math.abs(lon.value) <= 180) {
+            out += `${s.slice(last, i)}[coords]`;
+            last = lon.end;
+            i = lon.end;
+            continue;
+          }
+        }
+      }
+    }
+    i++;
+  }
+  return out + s.slice(last);
+}
+
 function scrub(s: string): string {
-  return scrubPhones(scrubEmails(scrubIpv6(s.replace(IPV4_RE, (m) => truncateIp(m) ?? m))));
+  return scrubCoords(scrubPhones(scrubEmails(scrubIpv6(s.replace(IPV4_RE, (m) => truncateIp(m) ?? m)))));
 }
 
 function cloneJson(v: unknown, sink: Sink): unknown {

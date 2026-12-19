@@ -365,4 +365,38 @@ describe('F13.S01.M03 in-app notifications', () => {
     await e.k.drainOutbox();
     expect(await allRows(e)).toEqual([]);
   });
+
+  it('routes comms.meetup.no_show using canonical targetDid and reportedByDid fields', async () => {
+    const e = setup();
+    const noShow = route('comms.meetup.no_show');
+    expect(noShow.to).toEqual(['targetDid']);
+    expect(noShow.actor).toBe('reportedByDid');
+
+    // Canonical payload delivers to targetDid and ignores legacy accusedId/claimantId.
+    val(await emitEvent(e, 'comms.meetup.no_show', {
+      meetupId: 'm-canon',
+      threadId: e.k.ids.next(),
+      targetDid: didOf(e.me),
+      reportedByDid: didOf(e.other),
+      claim: true,
+      origin: 'local',
+    }));
+    val(await emitEvent(e, 'comms.meetup.no_show', {
+      meetupId: 'm-legacy',
+      threadId: e.k.ids.next(),
+      accusedId: didOf(e.me),
+      claimantId: didOf(e.other),
+    }));
+    // Self-report must be suppressed by actor === localPrincipal.
+    val(await emitEvent(e, 'comms.meetup.no_show', {
+      meetupId: 'm-self',
+      threadId: e.k.ids.next(),
+      targetDid: didOf(e.me),
+      reportedByDid: didOf(e.me),
+    }));
+    await e.k.drainOutbox();
+    const rows = await allRows(e);
+    expect(rows.map(r => r.data['collapseKey'])).toEqual(['m-canon']);
+  });
 });
+

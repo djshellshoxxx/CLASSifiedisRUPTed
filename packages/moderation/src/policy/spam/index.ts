@@ -7,9 +7,9 @@ import {
   type ReadScope, type Result, type WriteScope,
 } from '@classrup/kernel';
 import {
-  DEFAULT_THRESHOLDS, RULES_VERSION, SHADOW_RULES_VERSION, SIMHASH_MAX_DISTANCE, clampSpamThresholds, computeLinkDensity,
-  computeSimhash64, detectRepetitionRatio, evaluatePureHeuristics, hammingDistance64Ints, hmacSha256Hex,
-  normalizeTextNfkc, normalizedSha256, parseSimhash64, validateSpamThresholds,
+  DEFAULT_THRESHOLDS, RULES_VERSION, SHADOW_RULES_VERSION, SIMHASH_MAX_DISTANCE, canonicalizeForSpam, clampSpamThresholds,
+  computeLinkDensityFromCanon, computeSimhash64FromCanon, detectRepetitionRatioFromCanon, evaluatePureHeuristics,
+  hammingDistance64Ints, hmacSha256Hex, normalizeTextNfkc, normalizedSha256, parseSimhash64, validateSpamThresholds,
   type HeuristicMatch, type SnapshotFingerprint, type SpamThresholds,
 } from './heuristics.ts';
 
@@ -569,10 +569,12 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
     const receivedAtMs = Date.parse(input.receivedAt);
     const claimedCreatedAtMs = input.claimedCreatedAt !== undefined ? Date.parse(input.claimedCreatedAt) : undefined;
     const keyHash = keyHashOf(input.subjectKey);
-    const sha = normalizedSha256(norm.value.nfkc);
-    const simhash = computeSimhash64(norm.value.nfkc);
-    const linkDensity = computeLinkDensity(norm.value.nfkc, norm.value.codePoints, input.links ?? []);
-    const repetitionRatio = detectRepetitionRatio(norm.value.nfkc);
+    const canon = canonicalizeForSpam(norm.value.nfkc);
+    const isAscii = canon.length === norm.value.codePoints && !/[^\x00-\x7f]/.test(canon);
+    const sha = normalizedSha256(canon, true);
+    const simhash = computeSimhash64FromCanon(canon, isAscii);
+    const linkDensity = computeLinkDensityFromCanon(canon, norm.value.nfkc.length, norm.value.codePoints, input.links ?? []);
+    const repetitionRatio = detectRepetitionRatioFromCanon(canon, isAscii);
 
     let degraded = opts.degradedOverride ?? false;
     if (!degraded) {
@@ -765,8 +767,9 @@ export function evaluateAndCommitSpam(
   if (!norm.ok) return norm;
 
   const keyHash = evaluator.keyHashOf(input.subjectKey);
-  const sha = normalizedSha256(norm.value.nfkc);
-  const simhash = computeSimhash64(norm.value.nfkc);
+  const canon = canonicalizeForSpam(norm.value.nfkc);
+  const sha = normalizedSha256(canon, true);
+  const simhash = computeSimhash64FromCanon(canon);
   const receivedAtMs = Date.parse(input.receivedAt);
 
   // Dedupe by targetCid if already persisted in repo.

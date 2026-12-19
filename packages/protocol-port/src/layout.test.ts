@@ -69,9 +69,28 @@ describe('package layout vs dup-protocol ratchet', () => {
 
   it('the known deliberately-independent oracles moved there', () => {
     const text = oracles.map((f) => readFileSync(f, 'utf8')).join('\n');
-    for (const name of ['stableStringify', 'didKeyFromMulticodec', 'jcsCodePointOrder', 'textbookEd25519Verify']) {
+    for (const name of ['stableStringify', 'didKeyFromMulticodec', 'jcsCodePointOrder', 'textbookEd25519Verify', 'ed25519VerifyVariant', 'classifyPointEncoding']) {
       expect(text, name).toMatch(new RegExp(`function ${name}\\b`));
     }
+  });
+
+  it('every oracle file is exactly the pinned set (adding or removing one is a reviewed edit of this list)', () => {
+    expect(oracles.map((f) => relative(SRC, f).split('\\').join('/')).sort()).toEqual([
+      'oracles/did-key.ts',
+      'oracles/ed25519-textbook.ts',
+      'oracles/ed25519-variants.ts',
+      'oracles/ed25519.ts',
+      'oracles/engine-verify.ts',
+      'oracles/jcs-codepoint-order.ts',
+      'oracles/stable-stringify.ts',
+    ]);
+  });
+
+  it('only harness files import src/oracles/**: the adapter, the contract and the port never do (production code shares nothing with its oracles)', () => {
+    const importsOracle = (f: string): boolean => /from\s*'(?:\.{1,2}\/)+oracles\//.test(readFileSync(f, 'utf8'));
+    const importers = production.filter(importsOracle).map((f) => relative(SRC, f).split('\\').join('/')).sort();
+    expect(importers).toEqual(['conformance.ts', 'differential.ts', 'mutants.ts', 'vectors-base.ts', 'vectors-boundary.ts', 'vectors-forgery.ts', 'vectors.ts']);
+    for (const f of production.filter((x) => /(^|[\\/])(adapters|index|port|errors)(\.ts|[\\/])/.test(relative(SRC, x)))) expect(importsOracle(f), relative(SRC, f)).toBe(false);
   });
 
   it('production code imports base64url from @classrup/security, never a local codec', () => {

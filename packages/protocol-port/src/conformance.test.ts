@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createLegacyTsPort, type ProtocolPort } from './index.ts';
-import { AREA_MIN_CASES, COMMITTED_CORPUS_DIGEST, PORT_MUTANTS, runConformance, type ConformanceCorpus, type ConformanceReport } from './testing.ts';
+import { AREA_MIN_CASES, COMMITTED_CORPUS_DIGEST, EQUIVALENT_PORT_MUTANTS, PORT_MUTANTS, diffPorts, runConformance, type ConformanceCorpus, type ConformanceReport } from './testing.ts';
 import { buildVerifyVectors } from './vectors.ts';
 
 const FIXTURES = join(import.meta.dirname, '..', '..', '..', 'tests', 'fixtures', 'federation');
@@ -276,6 +276,9 @@ describe('contract pins: ext rules, wire verdicts, input mutation, aliasing', ()
 const REQUIRED_DETECTION: Record<string, readonly string[]> = {
   'verify-nonstrict-textbook': ['tamper/small-order-key/', 'tamper/small-order-r/', 'tamper/mixed-order/key-pinned-wire'],
   'verify-nonstrict-cofactored': ['tamper/small-order-key/', 'tamper/small-order-r/', 'tamper/mixed-order/key-pinned-wire', 'tamper/mixed-order/r-pinned-wire'],
+  'verify-cofactored-accepts-mixed-order-r': ['tamper/mixed-order/r-pinned-wire'],
+  'verify-no-scalar-bound-check': ['tamper/sig-malleable-S-plus-L'],
+  'verify-no-torsion-check': ['tamper/mixed-order/key-pinned-wire'],
   'verify-accepts-identity-key-forgery': ['tamper/small-order-key/'],
   'verify-signer-is-author-always-true': ['verify/impersonation/'],
   'ext-rejection-mislabelled-invalid-input': ['verify/ext-'],
@@ -318,9 +321,11 @@ const REQUIRED_DETECTION: Record<string, readonly string[]> = {
 };
 
 describe('mutation proof: the suite bites', () => {
-  it('ships at least 20 distinct mutants with unique ids', () => {
-    expect(PORT_MUTANTS.length).toBeGreaterThanOrEqual(20);
+  // Pinned EXACTLY (not a floor): deleting a mutant must be a deliberate, reviewed edit of this number, never a silent shrink.
+  it('ships exactly 53 distinct mutants with unique ids (10 visibleToDiff:false)', () => {
+    expect(PORT_MUTANTS.length).toBe(53);
     expect(new Set(PORT_MUTANTS.map((m) => m.id)).size).toBe(PORT_MUTANTS.length);
+    expect(PORT_MUTANTS.filter((m) => !m.visibleToDiff)).toHaveLength(10);
   });
 
   it('every review-driven mutant exists and declares (at least) the detection it must have', () => {
@@ -383,6 +388,55 @@ describe('mutation proof: the suite bites', () => {
     };
     expect(await run('verify-nonstrict-textbook')).toEqual(['tamper/mixed-order/key-pinned-wire']);
     expect((await run('verify-nonstrict-cofactored')).sort()).toEqual(['tamper/mixed-order/key-pinned-wire', 'tamper/mixed-order/r-pinned-wire']);
+  });
+
+  it('the strict-minus-one mutants each accept exactly ONE forged vector (their detectedBy case) and no other wire-side forgery', async () => {
+    const vectors = (await buildVerifyVectors(loadCorpus(), legacy)).filter((v) => v.expect === 'PORT_SIGNATURE_INVALID');
+    expect(vectors.length).toBeGreaterThan(20);
+    const ids = ['verify-cofactored-accepts-mixed-order-r', 'verify-no-scalar-bound-check', 'verify-no-torsion-check'] as const;
+    for (const id of ids) {
+      const m = PORT_MUTANTS.find((x) => x.id === id);
+      expect(m, id).toBeDefined();
+      if (!m) return;
+      const broken = m.mutate(legacy);
+      const accepted: string[] = [];
+      for (const v of vectors) if ((await broken.verifyEnvelope(await v.wire())).ok) accepted.push(v.name);
+      expect(accepted, `${id} accepts exactly its own forgery`).toEqual([...m.detectedBy]);
+      expect(failing(await runConformance(broken, loadCorpus(), { only: ['tamper/'] })), `${id} failing cases`).toEqual([...m.detectedBy]);
+    }
+  });
+
+  it('the strict-minus-one mutants are not stood in for by the textbook mutants: no textbook mutant is caught by the S >= L case, and the cofactorless one misses the mixed-order R wire', async () => {
+    // verify-nonstrict-textbook / -cofactored (engine free) keep the RFC-mandated S < L, so the S+L twin is invisible to them and
+    // only verify-no-scalar-bound-check exposes a missing bound check. Non-vacuous: the case must have run for each mutant.
+    const sPlusL = 'tamper/sig-malleable-S-plus-L';
+    for (const id of ['verify-nonstrict-textbook', 'verify-nonstrict-cofactored']) {
+      const m = PORT_MUTANTS.find((x) => x.id === id);
+      expect(m, id).toBeDefined();
+      if (!m) return;
+      const report = await runConformance(m.mutate(legacy), loadCorpus(), { only: ['tamper/'] });
+      expect(report.results.map((r) => r.name), `${id}: the S+L case ran`).toContain(sPlusL);
+      expect(report.results.find((r) => r.name === sPlusL)?.ok, `${id} passes (is blind to) the S+L case`).toBe(true);
+      const names = failing(report);
+      expect(names.length, `${id} still fails its own forged cases`).toBeGreaterThan(0);
+      expect(names).not.toContain(sPlusL);
+    }
+    const textbook = PORT_MUTANTS.find((m) => m.id === 'verify-nonstrict-textbook');
+    const textbookNames = failing(await runConformance(textbook!.mutate(legacy), loadCorpus(), { only: ['tamper/'] }));
+    expect(textbookNames).not.toContain('tamper/mixed-order/r-pinned-wire');
+    expect(textbookNames).toContain('tamper/mixed-order/key-pinned-wire');
+  });
+
+  it('equivalent mutants: lenient point decoding survives the whole suite and every diff, by design (not forgeable)', async () => {
+    expect(EQUIVALENT_PORT_MUTANTS.map((m) => m.id)).toEqual(['verify-lenient-point-decoding']);
+    for (const m of EQUIVALENT_PORT_MUTANTS) {
+      expect(PORT_MUTANTS.some((x) => x.id === m.id), `${m.id} must not be listed as detectable`).toBe(false);
+      expect(m.whyEquivalent, m.id).toMatch(/small-order or mixed-order/);
+      expect(m.whyEquivalent, m.id).toMatch(/DECODED point/);
+      const broken = m.mutate(legacy);
+      expect(failing(await runConformance(broken, loadCorpus())), m.id).toEqual([]);
+      expect(await diffPorts(legacy, broken, loadCorpus()), m.id).toEqual([]);
+    }
   });
 
   it('a port that throws on every method fails every case and the runner itself does not reject', async () => {

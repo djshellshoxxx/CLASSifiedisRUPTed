@@ -20,7 +20,7 @@ swaps from today's TypeScript (`packages/{federation,security}`) to the Rust SDK
 | `src/adapters/snapshot.ts` | The one-pass own-descriptor snapshot the adapter validates AND serialises from (see "One snapshot"). |
 | `src/conformance.ts` | `runConformance(port, corpus, options?)`: 318 cases against the committed corpus, returns data (incl. `corpusDigest`), never throws. `options.only` = case-name prefixes (mutation tests only; a gate passes no options), `options.expectedCorpusDigest` pins the corpus. |
 | `src/differential.ts` | `diffPorts(a, b, corpus, options?)` / `diffPortsReport`: identical inputs, compare outputs (319 comparisons). `options.ops` / `options.only` narrow the set (harness tests only; a gate passes no options). |
-| `src/mutants.ts` | `PORT_MUTANTS`: 50 deliberately broken ports (10 `visibleToDiff:false`); prove the suite bites. Non-strict-verify mutants use the pure-JS textbook oracle, never the host engine. |
+| `src/mutants.ts` | `PORT_MUTANTS`: 53 deliberately broken ports (10 `visibleToDiff:false`; the count is pinned exactly in `conformance.test.ts`); prove the suite bites. Non-strict-verify mutants use the pure-JS textbook oracle (or the strict-minus-one oracle built on it), never the host engine. `EQUIVALENT_PORT_MUTANTS`: relaxations proven undetectable on purpose. |
 | `src/vectors.ts`, `vectors-base.ts`, `vectors-forgery.ts`, `vectors-boundary.ts` | One vector source for conformance (asserts) and diff (compares). Forged-signature vectors, ext/size/did-syntax/impersonation pins. |
 | `src/unpinned.ts` | `UNPINNED_LEGACY_BEHAVIOURS`: legacy laxness that is deliberately NOT contract (data, not hidden). |
 | `src/corpus.ts` | `ConformanceCorpus` shape. Caller loads JSON (no fs here: ADR-0016 isomorphic core). |
@@ -214,6 +214,35 @@ on honest/tampered signatures, its own curve algebra (`[L]B = identity`, orders 
 | `verify-nonstrict-cofactored` | ZIP-215 `[8][S]B == [8]R + [8][k]A` | the 12 above plus `mixed-order/r-pinned-wire` (13) |
 | `verify-accepts-identity-key-forgery` | none (byte compare, no point math) | only the canonical identity-key vector `small-order-key/01000000..00000000` |
 
+#### Strict-minus-one mutants: one verification property at a time
+
+The two textbook mutants above drop every strictness property at once, so they cannot say which single check a suite needs. The oracle
+`src/oracles/ed25519-variants.ts` (validated in `ed25519-variants.test.ts`) is built ON the textbook oracle (no second copy of the point math):
+it rejects S >= L, small-order keys and R, mixed-order keys and R and non-canonical encodings, and a `VerifyRelaxation` switches off ONE of those
+(or switches to the cofactored equation). Small-order keys and R are never relaxed, so these mutants stay vulnerable to one forgery shape only:
+
+| Mutant | Relaxation | Accepts (so conformance must fail) |
+|---|---|---|
+| `verify-cofactored-accepts-mixed-order-r` | cofactored equation + mixed-order R tolerated | only `tamper/mixed-order/r-pinned-wire` |
+| `verify-no-scalar-bound-check` | S >= L accepted (reduced mod L) | only `tamper/sig-malleable-S-plus-L` (the textbook mutants keep S < L, so they are blind to it) |
+| `verify-no-torsion-check` | no mixed-order check on key or R, cofactorless | only `tamper/mixed-order/key-pinned-wire` (its torsion-cancelling R is itself mixed-order, so key AND R must be tolerated) |
+
+`ed25519-variants.test.ts` pins the oracle three ways. (1) With no relaxation it agrees with `ed25519VerifyStrict` on honest, bit-flipped,
+wrong-key and wrong-message inputs. (2) Small-order rejection is exercised by real forgeries that the textbook oracle ACCEPTS: for each of the 10
+small-order keys (8 canonical + 2 non-canonical identity) `R = [a]B`, `S = a`, and a message ground until the challenge `k % 8 == 0` makes
+`[k]A` the identity; and, for each of the 7 non-identity small-order points as R under an honest key, `S = k*a mod L` under the cofactored equation.
+The variant oracle rejects all of them with no relaxation, with each single relaxation and with all relaxations on. (3) With the torsion and
+canonical checks off, it agrees exactly with the textbook oracle (cofactorless and cofactored) on every input that contains no small-order point.
+
+#### Equivalent mutant: lenient point decoding
+
+`verify-lenient-point-decoding` (`EQUIVALENT_PORT_MUTANTS`, not in `PORT_MUTANTS`) relaxes the canonical-encoding property alone. It survives the whole
+conformance suite and every diff on purpose: every non-canonical alias of a point (`y + p < 2^255`, i.e. y in 0..18, or the x = 0 sign-bit twin) decodes to a
+small-order or mixed-order point, never a prime-order one, so a verifier that keeps the small-order and mixed-order checks rejects every alias anyway
+(`ed25519-variants.test.ts` enumerates them). The argument assumes the small-order check runs on the DECODED point. A verifier that blocklists the 8
+canonical byte strings instead would accept the two non-canonical identity keys; `tamper/small-order-key/noncanonical-*` catch that, and the test asserts
+those two encodings are not in the 8-string list, so the note cannot go stale.
+
 `oracles.test.ts` ends with ONE informational engine probe (`console.info`): which forged vectors this host's WebCrypto accepts, next to the
 textbook / cofactored / strict columns. It documents the Node build the suite ran on (visible with `vitest run --silent=false`); its only assertion is that the probe ran.
 
@@ -313,6 +342,7 @@ defines none: base64url comes from `@classrup/security` (`encodeBase64url`/`deco
 `// independent test oracle: intentionally not shared with production code`: `stable-stringify.ts`, `did-key.ts`
 (`didKeyFromMulticodec`), `jcs-codepoint-order.ts` (the wrong-on-purpose key sort of a mutant), `ed25519.ts` (BigInt/SHA-512 forgery math),
 `ed25519-textbook.ts` (pure-JS non-strict verifier: the reference of the non-strict mutants and of the forgery vectors),
+`ed25519-variants.ts` (strict-minus-one verifier built on the textbook oracle: the reference of the single-property mutants),
 `engine-verify.ts` (raw `crypto.subtle` verify, used ONLY by the informational engine probe, never for a verdict or a mutant).
 `src/layout.test.ts` guards this layout; oracles are validated against independent implementations in `src/oracles.test.ts`.
 

@@ -9,6 +9,7 @@ import { decodeBase64url } from '@classrup/security';
 import { bytesToHex, utf8 } from './bytes.ts';
 import { IDENTITY_POINT_ENCODING } from './oracles/ed25519.ts';
 import { textbookEd25519Verify, type TextbookOptions } from './oracles/ed25519-textbook.ts';
+import { ed25519VerifyVariant, type VerifyRelaxation } from './oracles/ed25519-variants.ts';
 import { jcsCodePointOrder } from './oracles/jcs-codepoint-order.ts';
 import type { EnvelopeDraft, PortResult, PortVerifiedEnvelope, ProtocolPort, SignedEnvelope } from './port.ts';
 import { portErr, portOk } from './port.ts';
@@ -125,6 +126,19 @@ const withNonStrictFallback = (base: ProtocolPort, opts: TextbookOptions): Proto
     return input !== null && (await textbookEd25519Verify(input.sig, input.message, input.key, opts)) ? (trustWire(raw) ?? r) : r;
   });
 
+/**
+ * Like withNonStrictFallback, but the fallback verifier is the strict one MINUS exactly the one verification property named by
+ * `relax` (src/oracles/ed25519-variants.ts, built on the textbook oracle). Small-order keys and R stay rejected, so each such
+ * mutant is vulnerable to one forgery shape only and the conformance case that catches it can be named exactly.
+ */
+const strictMinusOne = (base: ProtocolPort, relax: VerifyRelaxation): ProtocolPort =>
+  withVerify(base, async (raw, o) => {
+    const r = await base.verifyEnvelope(raw, o);
+    if (r.ok || r.error.code !== 'PORT_SIGNATURE_INVALID') return r;
+    const input = await signatureInputs(base, raw);
+    return input !== null && (await ed25519VerifyVariant(input.sig, input.message, input.key, relax)) ? (trustWire(raw) ?? r) : r;
+  });
+
 const KNOWN_DRAFT_KEYS = ['v', 'type', 'author', 'createdAt', 'seq', 'prev', 'payload', 'ext'] as const;
 
 export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
@@ -161,6 +175,30 @@ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
     detectedBy: ['tamper/small-order-key/', 'tamper/small-order-r/', 'tamper/mixed-order/key-pinned-wire', 'tamper/mixed-order/r-pinned-wire'],
     visibleToDiff: true,
     mutate: (base) => withNonStrictFallback(base, { cofactored: true }),
+  },
+  {
+    id: 'verify-cofactored-accepts-mixed-order-r',
+    description:
+      'signature step falls back to strict-minus-one: the cofactored equation [8][S]B == [8]R + [8][k]A with a mixed-order R tolerated (small-order keys and R, mixed-order keys and S >= L stay rejected): accepts only the mixed-order R wire',
+    detectedBy: ['tamper/mixed-order/r-pinned-wire'],
+    visibleToDiff: true,
+    mutate: (base) => strictMinusOne(base, { cofactored: true, acceptMixedOrderR: true }),
+  },
+  {
+    id: 'verify-no-scalar-bound-check',
+    description:
+      'signature step falls back to strict-minus-one: S >= L is accepted (S is reduced mod L), everything else strict: accepts the malleable S+L twin of a valid signature and nothing else',
+    detectedBy: ['tamper/sig-malleable-S-plus-L'],
+    visibleToDiff: true,
+    mutate: (base) => strictMinusOne(base, { acceptScalarAtOrAboveOrder: true }),
+  },
+  {
+    id: 'verify-no-torsion-check',
+    description:
+      'signature step falls back to strict-minus-one: no mixed-order (torsion) check on the key or on R, cofactorless equation, small-order points still rejected: accepts only the mixed-order key wire',
+    detectedBy: ['tamper/mixed-order/key-pinned-wire'],
+    visibleToDiff: true,
+    mutate: (base) => strictMinusOne(base, { acceptMixedOrderKey: true, acceptMixedOrderR: true }),
   },
   {
     id: 'verify-accepts-identity-key-forgery',
@@ -671,5 +709,31 @@ export const PORT_MUTANTS: readonly PortMutant[] = Object.freeze([
     detectedBy: ['did/invalid-input/didKeyEncode-number-array'],
     visibleToDiff: true,
     mutate: (base) => wrapPort(base, { didKeyEncode: (k) => base.didKeyEncode(asBytes(k) as Uint8Array) }),
+  },
+]);
+
+/**
+ * Mutants that are provably NOT detectable by any conformance case or differential, and say why. They are listed so a reader
+ * does not mistake the absence of a detecting case for a gap: each relaxes one verification property whose relaxation cannot
+ * change a verdict while the remaining checks are in place. They are not in PORT_MUTANTS (that list asserts "every entry is
+ * killed"); conformance.test.ts asserts the opposite for these (the whole suite and every diff stay green).
+ */
+export interface EquivalentPortMutant {
+  readonly id: string;
+  readonly description: string;
+  /** Why no signature can distinguish it, including the assumption the argument rests on. */
+  readonly whyEquivalent: string;
+  mutate(base: ProtocolPort): ProtocolPort;
+}
+
+export const EQUIVALENT_PORT_MUTANTS: readonly EquivalentPortMutant[] = Object.freeze([
+  {
+    id: 'verify-lenient-point-decoding',
+    description: 'signature step falls back to strict-minus-one with non-canonical point encodings (y >= p, x = 0 with the sign bit set) accepted when decoding the key and R',
+    whyEquivalent:
+      'Relaxing the canonical-encoding property alone is not forgeable: every non-canonical alias of a point (y + p < 2^255, so y in 0..18, or the x = 0 sign-bit twin) decodes to a small-order or mixed-order point, never a prime-order one ' +
+      '(ed25519-variants.test.ts enumerates all of them), and the retained small-order and mixed-order checks reject those. The argument assumes the small-order rejection is applied to the DECODED point: ' +
+      'a verifier that blocklists the 8 canonical byte strings instead would accept the two non-canonical identity keys, and tamper/small-order-key/noncanonical-* exist to catch exactly that (a different mutant, not this one).',
+    mutate: (base) => strictMinusOne(base, { acceptNonCanonicalEncodings: true }),
   },
 ]);

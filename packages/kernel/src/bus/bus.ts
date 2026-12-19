@@ -161,8 +161,10 @@ export function createBus(o: BusOptions): Bus {
         ...(r.ok ? {} : { code: r.error.code }),
         correlationId: call.correlationId,
       });
-    } catch (e) {
-      log.error('audit.write_failed', { correlationId: call.correlationId, module: def.module, error: e });
+    } catch {
+      // Audit already has best-effort semantics; diagnostic failures must not replace the outcome.
+      try { log.error('audit.write_failed', { correlationId: call.correlationId, module: def.module }); }
+      catch { /* diagnostic port failure */ }
     }
   }
 
@@ -227,11 +229,23 @@ export function createBus(o: BusOptions): Bus {
     const module = def?.module ?? 'unknown';
     const outcome = outcomeLabel(r);
     const code = r.ok ? 'OK' : r.error.code;
-    (kind === 'command' ? cmdTotal : qTotal)?.inc({ module, outcome, code });
-    (kind === 'command' ? cmdDuration : qDuration)?.observe({ module, outcome }, durationMs);
+    // Observability runs after settlement. A failed metric must not turn a committed
+    // command into a rejected promise or replace an existing domain error.
+    let counterFailed = false, durationFailed = false;
+    try { (kind === 'command' ? cmdTotal : qTotal)?.inc({ module, outcome, code }); }
+    catch { counterFailed = true; }
+    try { (kind === 'command' ? cmdDuration : qDuration)?.observe({ module, outcome }, durationMs); }
+    catch { durationFailed = true; }
+    if (counterFailed || durationFailed) {
+      // Preserve a bounded diagnostic without raw metric exception details.
+      try { log.error('metrics.record_failed', { correlationId: call.correlationId, module, counterFailed, durationFailed }); }
+      catch { /* a failed diagnostic port cannot change settlement */ }
+    }
     const fields = { correlationId: call.correlationId, module, code, durationMs, operation: def?.name, outcome, ...(e === undefined ? {} : { error: e }) };
-    if (e !== undefined) log.error(`${kind}.failed`, fields);
-    else log.info(`${kind}.completed`, fields);
+    try {
+      if (e !== undefined) log.error(`${kind}.failed`, fields);
+      else log.info(`${kind}.completed`, fields);
+    } catch { /* completion diagnostics cannot change settlement */ }
   }
 
   const callOf = (ctx: DispatchContext): Call => ({ ctx, correlationId: ctx.correlationId ?? o.ids.next(), origin: ctx.origin ?? 'local' });
@@ -241,8 +255,10 @@ export function createBus(o: BusOptions): Bus {
     if (!o.eventSink || events.length === 0) return;
     try {
       o.eventSink.publish(events);
-    } catch (e) {
-      log.error('event_sink.failed', { correlationId: call.correlationId, module: def?.module ?? 'unknown', operation: def?.name, count: events.length, error: e });
+    } catch {
+      // The transactional outbox already committed. Never surface a notification/diagnostic failure.
+      try { log.error('event_sink.failed', { correlationId: call.correlationId, module: def?.module ?? 'unknown', operation: def?.name, count: events.length }); }
+      catch { /* diagnostic port failure */ }
     }
   }
 

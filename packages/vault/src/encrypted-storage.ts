@@ -47,7 +47,9 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
   let closeSettlement: Promise<void> | undefined;
   let preparedHeader: object | undefined;
   let inventory = new Map<string, string>();
-  const check = (): void => { if (state === 'closed' || invalidation.aborted) throw new Error('Vault closed'); };
+  const inFlightPersists = new Set<Promise<void>>();
+  const checkOpen = (): void => { if (state === 'closed' || invalidation.aborted) throw new Error('Vault closed'); };
+  const check = (): void => { checkOpen(); if (state === 'rotating') throw new Error('Vault storage rotating'); };
   const rootOnly = (snapshot: Snapshot): Storage => createStorage(createMemoryDriver({ kind: 'indexeddb',
     snapshot: { records: (snapshot.records ?? []).filter(([id]) => id === IDENTITY) } }), { invalidation });
   function discardSecrets(): void {
@@ -65,41 +67,40 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
     throw error;
   }
 
-  async function address(table: TableName, id: string): Promise<string> {
-    if (!addressKey) throw new Error('Vault storage locked');
-    return encodeBase64url(new Uint8Array(await crypto.subtle.sign('HMAC', addressKey, aad(options.name, table, id))));
+  async function address(table: TableName, id: string, usedAddressKey = addressKey): Promise<string> {
+    if (!usedAddressKey) throw new Error('Vault storage locked');
+    return encodeBase64url(new Uint8Array(await crypto.subtle.sign('HMAC', usedAddressKey, aad(options.name, table, id))));
   }
-  async function encrypt(table: TableName, id: string, durableId: string, row: object): Promise<EncryptedRow> {
-    const usedKey = key;
+  async function encrypt(table: TableName, id: string, durableId: string, row: object, usedKey = key): Promise<EncryptedRow> {
     if (!usedKey) throw new Error('Vault storage locked');
     const nonce = crypto.getRandomValues(new Uint8Array(12));
     const bytes = encodeRow(table, id, row);
     try {
       const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad(options.name, table, durableId) }, usedKey, bytes);
-      check();
+      checkOpen();
       return { format: FORMAT, nonce: encodeBase64url(nonce), ciphertext: encodeBase64url(new Uint8Array(ciphertext)) };
     } finally { bytes.fill(0); }
   }
-  async function encryptedChanges(changes: readonly Change[]): Promise<Change[]> {
+  async function encryptedChanges(changes: readonly Change[], usedKey = key, usedAddressKey = addressKey): Promise<Change[]> {
     const result: Change[] = [];
     for (const change of changes) {
       if (identityRow(change.table, change.key)) { result.push(change); continue; }
-      const durableId = await address(change.table, change.key);
-      result.push({ ...change, key: durableId, row: change.row === undefined ? undefined : await encrypt(change.table, change.key, durableId, change.row) });
+      const durableId = await address(change.table, change.key, usedAddressKey);
+      result.push({ ...change, key: durableId, row: change.row === undefined ? undefined : await encrypt(change.table, change.key, durableId, change.row, usedKey) });
     }
     return result;
   }
   const inventoryId = (table: TableName, id: string): string => JSON.stringify([table, id]);
   const digest = async (row: object): Promise<string> => encodeBase64url(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(row)))));
-  async function persistAuthenticated(changes: readonly Change[]): Promise<void> {
+  async function persistAuthenticated(changes: readonly Change[], usedKey = key): Promise<void> {
     const next = new Map(inventory);
     for (const change of changes) {
       if (change.table === 'meta' && change.key === HEADER) continue;
       const id = inventoryId(change.table, change.key);
       if (change.row === undefined) next.delete(id); else next.set(id, await digest(change.row));
     }
-    const manifest = await encrypt('meta', INVENTORY, INVENTORY, { entries: [...next].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0) });
-    check();
+    const manifest = await encrypt('meta', INVENTORY, INVENTORY, { entries: [...next].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0) }, usedKey);
+    checkOpen();
     await connection.persist([...changes, { table: 'meta', key: INVENTORY, row: manifest }]);
     // Preserve the actual durable outcome, but do not restore closed in-memory state.
     if (state !== 'closed') inventory = next;
@@ -107,9 +108,9 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
   const storage: Storage = {
     kind: 'indexeddb',
     invalidation,
-    transaction(fn, opts) { check(); if (state === 'rotating') throw new Error('Vault storage rotating'); if (state !== 'ready') throw new Error('Vault storage locked'); return current!.transaction(fn, opts); },
-    read(fn) { check(); return current!.read(fn); },
-    ping() { if (invalidation.aborted) return Promise.resolve(false); check(); return state === 'ready' ? current!.ping() : Promise.resolve(false); },
+    transaction(fn, opts) { check(); if (state !== 'ready') throw new Error('Vault storage locked'); return current!.transaction(fn, opts); },
+    read(fn) { checkOpen(); return current!.read(fn); },
+    ping() { if (invalidation.aborted) return Promise.resolve(false); checkOpen(); return state === 'ready' ? current!.ping() : Promise.resolve(false); },
     close() {
       if (closeSettlement) return closeSettlement;
       state = 'closed';
@@ -150,6 +151,7 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
         const verified = await unseal(preparedHeader, passphrase);
         verified.fill(0);
         check();
+        if (replacement !== undefined) throw new Error('Cannot replace identity while vault is already unlocked');
         return;
       }
       state = 'opening';
@@ -205,12 +207,15 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
           inventory = candidateInventory;
         } else inventory = new Map();
         const snapshot: Snapshot = {};
+        let replacedIdentity: Change | undefined;
         for (const table of TABLES) {
           const entries: Array<readonly [string, object]> = [];
           for (const [id, stored] of persisted[table] ?? []) {
             if (table === 'meta' && (id === HEADER || id === INVENTORY)) continue;
             if (identityRow(table, id)) {
-              entries.push([id, replacement ? { ...stored, data: JSON.stringify(replacement) } : stored]);
+              const nextRow = replacement ? { ...stored, data: JSON.stringify(replacement) } : stored;
+              if (header && replacement) replacedIdentity = { table, key: id, row: nextRow };
+              entries.push([id, nextRow]);
               continue;
             }
             if (!header) {
@@ -244,13 +249,22 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
             await persistAuthenticated(pendingMigration);
             pendingMigration = [];
           } else if (migration.length !== 0) throw new Error('Uninitialized vault contains orphaned data');
+        } else if (replacedIdentity) {
+          await persistAuthenticated([replacedIdentity]);
         }
         check();
         working = createStorage(createMemoryDriver({ kind: 'indexeddb', snapshot, persist: async changes => {
-          const encrypted = await encryptedChanges(changes);
           check();
-          await persistAuthenticated([...pendingMigration, ...encrypted]);
-          pendingMigration = [];
+          const usedKey = key;
+          const usedAddressKey = addressKey;
+          const work = (async () => {
+            const encrypted = await encryptedChanges(changes, usedKey, usedAddressKey);
+            checkOpen();
+            await persistAuthenticated([...pendingMigration, ...encrypted], usedKey);
+            pendingMigration = [];
+          })();
+          inFlightPersists.add(work);
+          try { await work; } finally { inFlightPersists.delete(work); }
         } }), { invalidation });
         candidate = working;
         // Initialization has no public read/write admission to the decrypted store.
@@ -286,17 +300,22 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
       }
     },
     async rotate(currentPassphrase, nextPassphrase, buildIdentityRow) {
-      check();
+      checkOpen();
       if (state !== 'ready' || !key || !addressKey || !preparedHeader) throw new Error('Vault storage locked');
       state = 'rotating';
       const oldKey = key;
       const oldAddressKey = addressKey;
       const oldHeader = preparedHeader;
       try {
+        while (inFlightPersists.size > 0) {
+          await Promise.allSettled([...inFlightPersists]);
+        }
+        checkOpen();
+
         // Confirm current passphrase unlocks existing storage header before generating new keys.
         const currentMaterial = await unseal(oldHeader, currentPassphrase);
         currentMaterial.fill(0);
-        check();
+        checkOpen();
 
         // Generate fresh 32-byte storage root key and seal under nextPassphrase (validates passphrase strength).
         const nextMaterial = crypto.getRandomValues(new Uint8Array(32));
@@ -305,7 +324,7 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
         let nextAddressKey: CryptoKey;
         try {
           nextHeader = await seal(nextMaterial, nextPassphrase);
-          check();
+          checkOpen();
           const derivation = await crypto.subtle.importKey('raw', nextMaterial.slice(), 'HKDF', false, ['deriveKey']);
           const parameters = { name: 'HKDF', hash: 'SHA-256', salt: encoder.encode('classrup.storage/v1') };
           nextKey = await crypto.subtle.deriveKey({ ...parameters, info: encoder.encode('row encryption') }, derivation, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
@@ -313,7 +332,7 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
         } finally {
           nextMaterial.fill(0);
         }
-        check();
+        checkOpen();
 
         const deriveAddress = async (k: CryptoKey, table: TableName, id: string): Promise<string> =>
           encodeBase64url(new Uint8Array(await crypto.subtle.sign('HMAC', k, aad(options.name, table, id))));
@@ -322,16 +341,16 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
           const bytes = encodeRow(table, id, row);
           try {
             const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad(options.name, table, durableId) }, k, bytes);
-            check();
+            checkOpen();
             return { format: FORMAT, nonce: encodeBase64url(nonce), ciphertext: encodeBase64url(new Uint8Array(ciphertext)) };
           } finally { bytes.fill(0); }
         };
 
         const persisted = await connection.snapshot();
-        check();
+        checkOpen();
 
         const nextIdentityData = buildIdentityRow ? await buildIdentityRow(nextPassphrase) : undefined;
-        check();
+        checkOpen();
 
         const changes: Change[] = [];
         const nextInventory = new Map<string, string>();
@@ -342,7 +361,7 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
             if (table === 'meta' && (id === HEADER || id === INVENTORY)) continue;
             seenCount++;
             const actualDigest = await digest(stored);
-            check();
+            checkOpen();
             if (inventory.get(inventoryId(table, id)) !== actualDigest) {
               throw new Error('Encrypted storage inventory mismatch');
             }
@@ -382,7 +401,7 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
         });
         changes.push({ table: 'meta', key: HEADER, row: nextHeader });
         changes.push({ table: 'meta', key: INVENTORY, row: nextManifest });
-        check();
+        checkOpen();
 
         // Single atomic IndexedDB transaction: old keys survive any failure or crash.
         await connection.persist(changes);

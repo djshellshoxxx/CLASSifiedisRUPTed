@@ -1,6 +1,8 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from '@classrup/kernel';
+import { createIdentity } from '@classrup/identity';
+import { openEncryptedStorage } from './encrypted-storage.ts';
 import { openVault, verifyBackupRecovery, type BackupCodec } from './index.ts';
 
 const oldPassphrase = 'original strong vault passphrase';
@@ -202,5 +204,133 @@ describe('vault passphrase/key rotation and recovery verification', () => {
       verifyBackupRecovery(backup, oldPassphrase, { codecs: [rejectingCodec] }),
     ).rejects.toThrow('Domain validation failed');
     expect(rejectingCodec.validate).toHaveBeenCalledTimes(1);
+  }, 60_000);
+
+  it('drains an in-flight persist before rotate() snapshots and preserves the write under the rotated key', async () => {
+    const indexedDB = new IDBFactory();
+    const name = 'rotate-inflight';
+    const vault = await openVault({ name, indexedDB, codecs: [secretCodec] });
+    const session = await vault.create(oldPassphrase);
+    const principal = session.principal;
+
+    await session.storage.transaction(tx =>
+      tx.records.put({
+        tenant: principal,
+        type: 'test.note',
+        id: 'note-1',
+        data: { text: 'before-race' },
+        idx: ['before-race', null, null, null],
+        expectedRevision: 0,
+        now: Date.now(),
+      }),
+    );
+    await session.lock();
+
+    const enc = await openEncryptedStorage({ name: `classrup-vault:${name}`, indexedDB });
+    await enc.unlock(oldPassphrase, true);
+
+    let enteredResolve!: () => void;
+    let releaseResolve!: () => void;
+    const entered = new Promise<void>(resolve => { enteredResolve = resolve; });
+    const release = new Promise<void>(resolve => { releaseResolve = resolve; });
+
+    const origEncrypt = crypto.subtle.encrypt;
+    const decoder = new TextDecoder();
+    let armed = true;
+    const spy = vi.spyOn(crypto.subtle, 'encrypt').mockImplementation(async (...args) => {
+      const result = await origEncrypt.apply(crypto.subtle, args);
+      const aad = (args[0] as AesGcmParams).additionalData;
+      if (armed && aad && decoder.decode(aad).includes('vault.inventory/v1')) {
+        armed = false;
+        enteredResolve();
+        await release;
+      }
+      return result;
+    });
+
+    const inFlightWrite = enc.storage.transaction(tx =>
+      tx.records.put({
+        tenant: principal,
+        type: 'test.note',
+        id: 'note-inflight',
+        data: { text: 'inflight-canary' },
+        idx: ['inflight-canary', null, null, null],
+        expectedRevision: 0,
+        now: Date.now(),
+      }),
+    );
+
+    let rotatePromise: Promise<void> | undefined;
+    try {
+      await entered;
+      rotatePromise = enc.rotate(oldPassphrase, newPassphrase);
+      // rotate() sets state = 'rotating' synchronously before awaiting passphrase checks / drain.
+      expect(() =>
+        enc.storage.transaction(tx =>
+          tx.records.put({
+            tenant: principal,
+            type: 'test.note',
+            id: 'note-during',
+            data: { text: 'should-reject' },
+            idx: ['should-reject', null, null, null],
+            expectedRevision: 0,
+            now: Date.now(),
+          }),
+        ),
+      ).toThrow('Vault storage rotating');
+
+      releaseResolve();
+      await Promise.all([inFlightWrite, rotatePromise]);
+    } finally {
+      releaseResolve();
+      await Promise.allSettled([inFlightWrite, ...(rotatePromise ? [rotatePromise] : [])]);
+      spy.mockRestore();
+      await enc.storage.close();
+    }
+
+    const reopened = await openEncryptedStorage({ name: `classrup-vault:${name}`, indexedDB });
+    try {
+      await reopened.unlock(newPassphrase, true);
+      expect(await reopened.storage.read(tx => tx.records.get(principal, 'test.note', 'note-1')?.data)).toEqual({
+        text: 'before-race',
+      });
+      expect(await reopened.storage.read(tx => tx.records.get(principal, 'test.note', 'note-inflight')?.data)).toEqual({
+        text: 'inflight-canary',
+      });
+    } finally {
+      await reopened.storage.close();
+    }
+  }, 60_000);
+
+  it('persists replacement identity and updates inventory atomically when header already exists on unlock()', async () => {
+    const indexedDB = new IDBFactory();
+    const name = 'unlock-replacement-header';
+    const vault = await openVault({ name, indexedDB, codecs: [secretCodec] });
+    const session = await vault.create(oldPassphrase);
+    const originalPrincipal = session.principal;
+    await session.lock();
+
+    const fresh = await createIdentity(oldPassphrase);
+    const replacement = { format: 'replaced-identity-marker', principal: fresh.identity.principal };
+    fresh.identity.lock();
+
+    const enc = await openEncryptedStorage({ name: `classrup-vault:${name}`, indexedDB });
+    try {
+      await enc.unlock(oldPassphrase, true, replacement);
+      const inMem = await enc.storage.read(tx => tx.records.get('local-vault', 'vault.identity', 'root'));
+      expect(inMem?.data).toEqual(replacement);
+    } finally {
+      await enc.storage.close();
+    }
+
+    const reopened = await openEncryptedStorage({ name: `classrup-vault:${name}`, indexedDB });
+    try {
+      await reopened.unlock(oldPassphrase, true);
+      const persisted = await reopened.storage.read(tx => tx.records.get('local-vault', 'vault.identity', 'root'));
+      expect(persisted?.data).toEqual(replacement);
+      expect((persisted?.data as { principal?: string } | undefined)?.principal).not.toBe(originalPrincipal);
+    } finally {
+      await reopened.storage.close();
+    }
   }, 60_000);
 });

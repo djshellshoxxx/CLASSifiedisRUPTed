@@ -39,7 +39,12 @@ const CID_RE = /^sha256-[A-Za-z0-9_-]{43}$/;
 export const REVOKE_REASONS = ['lost', 'stolen', 'retired', 'compromised', 'recovery', 'superseded'] as const;
 export type RevokeReason = (typeof REVOKE_REASONS)[number];
 
-const isoTimestamp = z.string().regex(ISO_UTC_RE).refine(v => Number.isFinite(Date.parse(v)));
+const isoTimestamp = z.string().regex(ISO_UTC_RE).refine(v => {
+  const ms = Date.parse(v);
+  if (!Number.isFinite(ms)) return false;
+  const canonical = new Date(ms).toISOString();
+  return v === canonical || (v.length === 20 && `${v.slice(0, 19)}.000Z` === canonical);
+});
 
 export const deviceKeyEntrySchema = z.strictObject({
   publicKey: z.string().regex(B64URL_32_RE),
@@ -245,15 +250,23 @@ export function verifyPortableDoc(
     return err(appError('VALIDATION_FAILED'));
   }
 
-  // V04: issuedAt <= now + 10 min and expiresAt === issuedAt + 180 days.
+  // V04: issuedAt <= now + 10 min, expiresAt === issuedAt + 180 days, and not expired.
   const issuedMs = Date.parse(issuedAt);
   const expiresMs = Date.parse(expiresAt);
   if (issuedMs > nowMs + CLOCK_SKEW_MS || expiresMs !== issuedMs + EXPIRY_MS) {
     return err(appError('VALIDATION_FAILED'));
   }
+  if (nowMs >= expiresMs) {
+    return err(appError('EXPIRED'));
+  }
 
-  // V13: every revoked entry carries a valid revokesEffectiveAt timestamp.
+  // V13: every revoked entry carries a valid revokesEffectiveAt timestamp, and deviceKeys has unique publicKeys.
+  const seenDeviceKeys = new Set<string>();
   for (const entry of deviceKeys) {
+    if (seenDeviceKeys.has(entry.publicKey)) {
+      return err(appError('VALIDATION_FAILED'));
+    }
+    seenDeviceKeys.add(entry.publicKey);
     if (entry.status === 'revoked' && !entry.revokesEffectiveAt) {
       return err(appError('VALIDATION_FAILED'));
     }

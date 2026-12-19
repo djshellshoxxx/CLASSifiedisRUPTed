@@ -175,6 +175,11 @@ export async function verifyRecoveryNotice(input: unknown): Promise<Result<Recov
   if (notice.author !== notice.payload.did) {
     return err(recoveryErrors.make('IDENTITY_RECOVERY_STATEMENT_INVALID'));
   }
+  const notBeforeMs = Date.parse(notice.payload.notBeforeClaim);
+  const issuedMs = Date.parse(notice.payload.issuedAt);
+  if (!Number.isFinite(notBeforeMs) || !Number.isFinite(issuedMs) || notBeforeMs < issuedMs) {
+    return err(recoveryErrors.make('IDENTITY_RECOVERY_STATEMENT_INVALID'));
+  }
   try {
     const pub = publicKeyFromDid(notice.payload.did);
     const { cid: _cid, sig, ...unsigned } = notice;
@@ -221,7 +226,7 @@ export async function signRecoveryDispute(
 /** V09: Dispute must be signed by an active device key that is NOT the new recovery device key. */
 export async function verifyRecoveryDispute(
   input: unknown,
-  options: { readonly activeDeviceDids: ReadonlySet<string>; readonly newDeviceDid: string },
+  options: { readonly activeDeviceDids: ReadonlySet<string>; readonly newDeviceDid: string; readonly expectedDid?: string },
 ): Promise<Result<RecoveryDisputeStatement, AppError>> {
   const parsed = recoveryDisputeSchema.safeParse(input);
   if (!parsed.success) return err(recoveryErrors.make('IDENTITY_RECOVERY_STATEMENT_INVALID'));
@@ -229,7 +234,8 @@ export async function verifyRecoveryDispute(
   if (
     dispute.author !== dispute.payload.signerDid ||
     dispute.author === options.newDeviceDid ||
-    !options.activeDeviceDids.has(dispute.author)
+    !options.activeDeviceDids.has(dispute.author) ||
+    (options.expectedDid !== undefined && dispute.payload.did !== options.expectedDid)
   ) {
     return err(recoveryErrors.make('IDENTITY_RECOVERY_STATEMENT_INVALID'));
   }
@@ -273,6 +279,9 @@ export function createRecoveryBackoff(now: () => number = () => Date.now()) {
 
 /** CTR-ID-001:ID-8: Public (P0) UUIDv7 with embedded timestamp floored to the hour using F10.S02.M03 publicTime. */
 export function createHourlyPublicUuidV7(nowMs: number = Date.now()): string {
+  if (!Number.isFinite(nowMs) || nowMs < 0) {
+    throw new RangeError('Invalid timestamp for hourly public UUIDv7');
+  }
   const floored = metadata.publicTime(new Date(nowMs).toISOString());
   const hourMs = floored.ok ? Date.parse(floored.value) : Math.floor(nowMs / HOUR_MS) * HOUR_MS;
   const bytes = crypto.getRandomValues(new Uint8Array(16));

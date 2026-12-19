@@ -100,7 +100,10 @@ interface DidState {
   readonly pendingKeys: Set<string>;
   readonly recoveryNotices: Map<string, RecoveryNoticeRecord>;
   readonly gapBuffered: Map<string, StoredPortableDoc>;
-  readonly recoveryBuffered: Map<string, { doc: StoredPortableDoc; noticeCid?: string }>;
+  readonly recoveryBuffered: Map<
+    string,
+    { doc: StoredPortableDoc; noticeCids: readonly string[]; hasMissingNoticeCid: boolean }
+  >;
 }
 
 function getOrCreate(states: Map<string, DidState>, did: string, firstSeenAt: string): DidState {
@@ -213,6 +216,19 @@ function setCurrentContested(state: DidState, stored: StoredPortableDoc, reason:
   }
 }
 
+function markSuperseded(state: DidState, doc: StoredPortableDoc | undefined): void {
+  if (!doc || doc.status === 'superseded') return;
+  const superseded: StoredPortableDoc = { ...doc, status: 'superseded' };
+  state.docsByCid.set(superseded.cid, superseded);
+  const seqList = state.docsBySeq.get(superseded.seq);
+  if (seqList) {
+    state.docsBySeq.set(
+      superseded.seq,
+      seqList.map(d => (d.cid === superseded.cid ? superseded : d)),
+    );
+  }
+}
+
 export function createPortableDocStore() {
   const states = new Map<string, DidState>();
 
@@ -322,55 +338,68 @@ export function createPortableDocStore() {
       return ok({ docId: stored.cid, did: stored.did, seq: stored.seq, status: 'history' });
     }
 
-    // Recovery-driven revocations: enforce 72h wait from local notice first sight.
+    // Recovery-driven revocations: validate chain/prev, check ALL notices, and hold without promoting state.current.
     if (recoveryEntries.length > 0) {
-      const noticeCid = recoveryEntries.find(e => e.recoveryNoticeCid)?.recoveryNoticeCid;
-      const notice = noticeCid ? state.recoveryNotices.get(noticeCid) : undefined;
-      if (notice && Date.parse(doc.payload.issuedAt) < Date.parse(notice.notBeforeClaim)) {
-        const stored: StoredPortableDoc = {
-          document: doc,
-          cid: doc.cid,
-          did: doc.author,
-          seq: doc.seq,
-          status: 'contested',
-          contestReason: 'early_revocation',
-          gap: false,
-          earliestEvidenceAt: evidenceAt,
-          firstSeenAt: state.firstSeenAt,
-          provenance,
-        };
-        recordBySeq(state, stored);
-        setCurrentContested(state, stored, 'early_revocation');
-        return ok({
-          docId: stored.cid,
-          did: stored.did,
-          seq: stored.seq,
-          status: 'contested',
-          contestReason: 'early_revocation',
-        });
+      if (doc.seq !== state.current.seq + 1 || doc.prev !== state.current.cid) {
+        return err(portableDocErrors.make('IDENTITY_DOC_CHAIN_INVALID'));
       }
-      if (notice && notice.disputeCids.length > 0) {
-        const stored: StoredPortableDoc = {
-          document: doc,
-          cid: doc.cid,
-          did: doc.author,
-          seq: doc.seq,
-          status: 'contested',
-          contestReason: 'recovery_disputed',
-          gap: false,
-          earliestEvidenceAt: evidenceAt,
-          firstSeenAt: state.firstSeenAt,
-          provenance,
-        };
-        recordBySeq(state, stored);
-        setCurrentContested(state, stored, 'recovery_disputed');
-        return ok({
-          docId: stored.cid,
-          did: stored.did,
-          seq: stored.seq,
-          status: 'contested',
-          contestReason: 'recovery_disputed',
-        });
+      const noticeCids: string[] = [];
+      let hasMissingNoticeCid = false;
+      for (const entry of recoveryEntries) {
+        if (!entry.recoveryNoticeCid) {
+          hasMissingNoticeCid = true;
+          continue;
+        }
+        if (!noticeCids.includes(entry.recoveryNoticeCid)) {
+          noticeCids.push(entry.recoveryNoticeCid);
+        }
+        const notice = state.recoveryNotices.get(entry.recoveryNoticeCid);
+        if (notice && Date.parse(doc.payload.issuedAt) < Date.parse(notice.notBeforeClaim)) {
+          const stored: StoredPortableDoc = {
+            document: doc,
+            cid: doc.cid,
+            did: doc.author,
+            seq: doc.seq,
+            status: 'contested',
+            contestReason: 'early_revocation',
+            gap: false,
+            earliestEvidenceAt: evidenceAt,
+            firstSeenAt: state.firstSeenAt,
+            provenance,
+          };
+          recordBySeq(state, stored);
+          setCurrentContested(state, stored, 'early_revocation');
+          return ok({
+            docId: stored.cid,
+            did: stored.did,
+            seq: stored.seq,
+            status: 'contested',
+            contestReason: 'early_revocation',
+          });
+        }
+        if (notice && notice.disputeCids.length > 0) {
+          const stored: StoredPortableDoc = {
+            document: doc,
+            cid: doc.cid,
+            did: doc.author,
+            seq: doc.seq,
+            status: 'contested',
+            contestReason: 'recovery_disputed',
+            gap: false,
+            earliestEvidenceAt: evidenceAt,
+            firstSeenAt: state.firstSeenAt,
+            provenance,
+          };
+          recordBySeq(state, stored);
+          setCurrentContested(state, stored, 'recovery_disputed');
+          return ok({
+            docId: stored.cid,
+            did: stored.did,
+            seq: stored.seq,
+            status: 'contested',
+            contestReason: 'recovery_disputed',
+          });
+        }
       }
       const stored: StoredPortableDoc = {
         document: doc,
@@ -384,11 +413,10 @@ export function createPortableDocStore() {
         provenance,
       };
       recordBySeq(state, stored);
-      state.recoveryBuffered.set(stored.cid, { doc: stored, ...(noticeCid ? { noticeCid } : {}) });
+      state.recoveryBuffered.set(stored.cid, { doc: stored, noticeCids, hasMissingNoticeCid });
       for (const entry of doc.payload.deviceKeys) {
         if (entry.status === 'active') state.pendingKeys.add(entry.publicKey);
       }
-      state.current = stored;
       return ok({ docId: stored.cid, did: stored.did, seq: stored.seq, status: 'recovery_pending' });
     }
 
@@ -423,8 +451,7 @@ export function createPortableDocStore() {
 
     absorbRevocations(state, doc, evidenceAt);
     recordActiveFirstSeen(state, doc, evidenceAt);
-    const previous: StoredPortableDoc = { ...state.current, status: 'superseded' };
-    state.docsByCid.set(previous.cid, previous);
+    markSuperseded(state, state.current);
     const stored: StoredPortableDoc = {
       document: doc,
       cid: doc.cid,
@@ -451,7 +478,12 @@ export function createPortableDocStore() {
     if (!state || !state.contested) {
       return err(appError('CONFLICT_STATE'));
     }
-    if (!doc.prev || !state.docsByCid.has(doc.prev)) {
+    const prev = doc.prev ? state.docsByCid.get(doc.prev) : undefined;
+    if (!prev) {
+      return err(portableDocErrors.make('IDENTITY_DOC_CHAIN_INVALID'));
+    }
+    const maxCompetedSeq = Math.max(0, ...state.docsBySeq.keys());
+    if (doc.seq <= maxCompetedSeq || doc.seq !== prev.seq + 1) {
       return err(portableDocErrors.make('IDENTITY_DOC_CHAIN_INVALID'));
     }
     if (!docCarriesAllRevocations(state, doc)) {
@@ -462,6 +494,10 @@ export function createPortableDocStore() {
     }
     absorbRevocations(state, doc, evidenceAt);
     recordActiveFirstSeen(state, doc, evidenceAt);
+    state.gapBuffered.clear();
+    state.recoveryBuffered.clear();
+    state.pendingKeys.clear();
+    markSuperseded(state, state.current);
     state.contested = false;
     state.contestReason = undefined;
     const stored: StoredPortableDoc = {
@@ -492,11 +528,27 @@ export function createPortableDocStore() {
     readonly disputeCid: string;
     readonly signerKey: string;
     readonly noticeCid?: string;
-  }): void {
+  }): Result<void, AppError> {
     const state = states.get(params.did);
-    if (!state) return;
+    if (!state) return err(appError('NOT_FOUND'));
+    let signerHash: string;
+    try {
+      signerHash = revokedKeyHash(params.signerKey);
+    } catch {
+      return err(appError('FORBIDDEN'));
+    }
+    if (
+      !state.keyFirstSeen.has(params.signerKey) ||
+      state.revokedByHash.has(signerHash) ||
+      state.pendingKeys.has(params.signerKey)
+    ) {
+      return err(appError('FORBIDDEN'));
+    }
     if (params.noticeCid) {
       const notice = state.recoveryNotices.get(params.noticeCid);
+      if (notice && notice.newDevicePublicKey === params.signerKey) {
+        return err(appError('FORBIDDEN'));
+      }
       if (notice && !notice.disputeCids.includes(params.disputeCid) && notice.disputeCids.length < 8) {
         state.recoveryNotices.set(params.noticeCid, {
           ...notice,
@@ -504,14 +556,18 @@ export function createPortableDocStore() {
         });
       }
     }
-    if (state.current && state.current.status === 'recovery_pending') {
-      state.recoveryBuffered.delete(state.current.cid);
-      setCurrentContested(state, state.current, 'recovery_disputed');
+    for (const [cid, entry] of [...state.recoveryBuffered.entries()]) {
+      if (!params.noticeCid || entry.noticeCids.includes(params.noticeCid)) {
+        state.recoveryBuffered.delete(cid);
+        setCurrentContested(state, entry.doc, 'recovery_disputed');
+      }
     }
+    return ok(undefined);
   }
 
   function advanceTimers(now: string | number): StoredPortableDoc[] {
     const nowMs = typeof now === 'number' ? now : Date.parse(now);
+    if (!Number.isFinite(nowMs)) return [];
     const nowIso = new Date(nowMs).toISOString();
     const promoted: StoredPortableDoc[] = [];
 
@@ -521,6 +577,7 @@ export function createPortableDocStore() {
         if (nowMs - Date.parse(buffered.earliestEvidenceAt) >= GAP_BUFFER_MS) {
           state.gapBuffered.delete(cid);
           if (!state.current || buffered.seq > state.current.seq) {
+            markSuperseded(state, state.current);
             recordActiveFirstSeen(state, buffered.document, nowIso);
             const activeDoc: StoredPortableDoc = { ...buffered, status: 'current', gap: true };
             state.docsByCid.set(cid, activeDoc);
@@ -531,23 +588,27 @@ export function createPortableDocStore() {
       }
 
       for (const [cid, entry] of [...state.recoveryBuffered.entries()]) {
-        const notice = entry.noticeCid ? state.recoveryNotices.get(entry.noticeCid) : undefined;
-        if (!notice) {
+        if (state.contested) continue;
+        const notices = entry.noticeCids.map(nCid => state.recoveryNotices.get(nCid));
+        const hasMissing = entry.hasMissingNoticeCid || notices.some(n => !n);
+        if (hasMissing) {
           if (nowMs - Date.parse(entry.doc.earliestEvidenceAt) >= RECOVERY_MISSING_NOTICE_MS) {
             state.recoveryBuffered.delete(cid);
             setCurrentContested(state, entry.doc, 'missing_notice');
           }
           continue;
         }
-        if (notice.disputeCids.length > 0) {
+        const presentNotices = notices as RecoveryNoticeRecord[];
+        if (presentNotices.some(n => n.disputeCids.length > 0)) {
           state.recoveryBuffered.delete(cid);
           setCurrentContested(state, entry.doc, 'recovery_disputed');
           continue;
         }
-        if (nowMs - Date.parse(notice.firstSeenAt) >= RECOVERY_WAIT_MS) {
+        if (presentNotices.every(n => nowMs - Date.parse(n.firstSeenAt) >= RECOVERY_WAIT_MS)) {
           state.recoveryBuffered.delete(cid);
           absorbRevocations(state, entry.doc.document, nowIso);
           recordActiveFirstSeen(state, entry.doc.document, nowIso);
+          markSuperseded(state, state.current);
           const activeDoc: StoredPortableDoc = { ...entry.doc, status: 'current' };
           state.docsByCid.set(cid, activeDoc);
           state.current = activeDoc;
@@ -561,10 +622,28 @@ export function createPortableDocStore() {
   function keyStatus(did: string, publicKeyB64: string, at?: string): KeyStatusResult | undefined {
     const state = states.get(did);
     if (!state) return undefined;
-    const atMs = at ? Date.parse(at) : undefined;
-    const keyHash = revokedKeyHash(publicKeyB64);
-    const revoked = state.revokedByHash.get(keyHash);
     const recoveryPending = state.recoveryBuffered.size > 0;
+    let keyHash: string;
+    try {
+      keyHash = revokedKeyHash(publicKeyB64);
+    } catch {
+      return {
+        status: 'unknown',
+        learnedAt: state.firstSeenAt,
+        contested: state.contested,
+        recoveryPending,
+      };
+    }
+    const atMs = at !== undefined ? Date.parse(at) : undefined;
+    if (atMs !== undefined && !Number.isFinite(atMs)) {
+      return {
+        status: 'unknown',
+        learnedAt: state.firstSeenAt,
+        contested: state.contested,
+        recoveryPending,
+      };
+    }
+    const revoked = state.revokedByHash.get(keyHash);
     const keyFirstSeenAt = state.keyFirstSeen.get(publicKeyB64);
 
     if (revoked) {
@@ -619,6 +698,11 @@ export function createPortableDocStore() {
   }
 
   function findByKey(publicKeyB64: string): Array<{ did: string; status: 'active' | 'revoked' | 'pending' | 'contested'; seq: number }> {
+    try {
+      revokedKeyHash(publicKeyB64);
+    } catch {
+      return [];
+    }
     const out: Array<{ did: string; status: 'active' | 'revoked' | 'pending' | 'contested'; seq: number }> = [];
     for (const [did, state] of states.entries()) {
       const ks = keyStatus(did, publicKeyB64);

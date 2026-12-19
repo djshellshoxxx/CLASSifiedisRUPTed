@@ -699,4 +699,224 @@ describe('F07.S02.M01 portable identity', () => {
     expect(store.linked(rootA.did, rootB.did)).toBe(true);
     expect(decodeBase64url(shared.pubB64, 32)).toEqual(shared.pub);
   });
+
+  it('rejects expired docs, duplicate deviceKeys entries, and calendar rollover timestamps', () => {
+    const t0 = '2026-11-04T10:00:00.000Z';
+    const root = makeKey(20);
+    const d1 = makeKey(201);
+    const doc = makeDoc(root, {
+      seq: 1,
+      prev: null,
+      issuedAt: t0,
+      deviceKeys: [makeActiveEntry(root.did, d1, t0)],
+    });
+
+    // At expiresAt (and after), verifyPortableDoc must reject
+    expect(verifyPortableDoc(doc, { now: doc.payload.expiresAt }).ok).toBe(false);
+    expect(verifyPortableDoc(doc, { now: Date.parse(doc.payload.expiresAt) + 1 }).ok).toBe(false);
+
+    // Duplicate/conflicting publicKey entries in deviceKeys must be rejected
+    const dupDoc = makeDoc(root, {
+      seq: 1,
+      prev: null,
+      issuedAt: t0,
+      deviceKeys: [
+        makeActiveEntry(root.did, d1, t0, 'n1'),
+        {
+          publicKey: d1.pubB64,
+          status: 'revoked',
+          addedAt: t0,
+          linkNonce: 'n2',
+          revokedAt: t0,
+          revokesEffectiveAt: t0,
+          revokeReason: 'retired',
+        },
+      ],
+    });
+    expect(verifyPortableDoc(dupDoc, { now: t0 }).ok).toBe(false);
+
+    // Calendar rollover timestamp (Feb 30) must be rejected
+    const rolloverDoc = makeDoc(root, {
+      seq: 1,
+      prev: null,
+      issuedAt: '2026-02-30T00:00:00.000Z',
+      expiresAt: new Date(Date.parse('2026-02-30T00:00:00.000Z') + 180 * 86_400_000).toISOString(),
+      deviceKeys: [makeActiveEntry(root.did, d1, t0)],
+    });
+    expect(verifyPortableDoc(rolloverDoc, { now: '2026-03-02T00:00:00.000Z' }).ok).toBe(false);
+  });
+
+  it('validates recovery chain/prev, defers state.current promotion until 72h, and checks ALL recovery notices', () => {
+    const t0 = '2026-11-04T10:00:00.000Z';
+    const root = makeKey(21);
+    const d1 = makeKey(211);
+    const d2 = makeKey(212);
+    const dNew = makeKey(213);
+    const notice1 = `sha256-${encodeBase64url(hexToBytes('31'.repeat(32)))}`;
+    const notice2 = `sha256-${encodeBase64url(hexToBytes('32'.repeat(32)))}`;
+
+    const doc1 = makeDoc(root, {
+      seq: 1,
+      prev: null,
+      issuedAt: t0,
+      deviceKeys: [makeActiveEntry(root.did, d1, t0), makeActiveEntry(root.did, d2, t0)],
+    });
+
+    // Broken prev or gap seq on recovery doc must fail IDENTITY_DOC_CHAIN_INVALID
+    const storeBad = createPortableDocStore();
+    storeBad.receive(doc1, { receivedAt: t0, via: ['r1'] });
+    storeBad.recordRecoveryNotice({ did: root.did, noticeCid: notice1, newDevicePublicKey: dNew.pubB64, notBeforeClaim: t0, firstSeenAt: t0 });
+    const badPrevRec = makeDoc(root, {
+      seq: 2,
+      prev: `sha256-${encodeBase64url(hexToBytes('aa'.repeat(32)))}`,
+      issuedAt: addHours(t0, 1),
+      deviceKeys: [
+        { publicKey: d1.pubB64, status: 'revoked', addedAt: t0, linkNonce: 'n1', revokedAt: addHours(t0, 1), revokesEffectiveAt: addHours(t0, 1), revokeReason: 'recovery', recoveryNoticeCid: notice1 },
+        makeActiveEntry(root.did, dNew, addHours(t0, 1)),
+      ],
+    });
+    expect(storeBad.receive(badPrevRec, { receivedAt: addHours(t0, 1), via: ['r1'] })).toMatchObject({
+      ok: false,
+      error: { code: 'IDENTITY_DOC_CHAIN_INVALID' },
+    });
+    const gapRec = makeDoc(root, {
+      seq: 4,
+      prev: doc1.cid,
+      issuedAt: addHours(t0, 1),
+      deviceKeys: [
+        { publicKey: d1.pubB64, status: 'revoked', addedAt: t0, linkNonce: 'n1', revokedAt: addHours(t0, 1), revokesEffectiveAt: addHours(t0, 1), revokeReason: 'recovery', recoveryNoticeCid: notice1 },
+        makeActiveEntry(root.did, dNew, addHours(t0, 1)),
+      ],
+    });
+    expect(storeBad.receive(gapRec, { receivedAt: addHours(t0, 1), via: ['r1'] })).toMatchObject({
+      ok: false,
+      error: { code: 'IDENTITY_DOC_CHAIN_INVALID' },
+    });
+
+    // Does NOT overwrite state.current during 72h hold; marks doc1 superseded upon promotion
+    const storeHold = createPortableDocStore();
+    storeHold.receive(doc1, { receivedAt: t0, via: ['r1'] });
+    storeHold.recordRecoveryNotice({ did: root.did, noticeCid: notice1, newDevicePublicKey: dNew.pubB64, notBeforeClaim: t0, firstSeenAt: t0 });
+    storeHold.recordRecoveryNotice({ did: root.did, noticeCid: notice2, newDevicePublicKey: dNew.pubB64, notBeforeClaim: t0, firstSeenAt: addHours(t0, 10) });
+    const multiRec = makeDoc(root, {
+      seq: 2,
+      prev: doc1.cid,
+      issuedAt: addHours(t0, 1),
+      deviceKeys: [
+        { publicKey: d1.pubB64, status: 'revoked', addedAt: t0, linkNonce: 'n1', revokedAt: addHours(t0, 1), revokesEffectiveAt: addHours(t0, 1), revokeReason: 'recovery', recoveryNoticeCid: notice1 },
+        { publicKey: d2.pubB64, status: 'revoked', addedAt: t0, linkNonce: 'n2', revokedAt: addHours(t0, 1), revokesEffectiveAt: addHours(t0, 1), revokeReason: 'recovery', recoveryNoticeCid: notice2 },
+        makeActiveEntry(root.did, dNew, addHours(t0, 1)),
+      ],
+    });
+    expect(storeHold.receive(multiRec, { receivedAt: addHours(t0, 1), via: ['r1'] })).toMatchObject({
+      ok: true,
+      value: { status: 'recovery_pending' },
+    });
+    expect(storeHold.getCurrent(root.did)?.cid).toBe(doc1.cid);
+    // At t0+72h notice1 has matured, but notice2 (seen at t0+10h) has NOT matured yet!
+    expect(storeHold.advanceTimers(addHours(t0, 72))).toHaveLength(0);
+    expect(storeHold.getCurrent(root.did)?.cid).toBe(doc1.cid);
+    // At t0+82h both notices have matured -> promotes and supersedes doc1
+    expect(storeHold.advanceTimers(addHours(t0, 82))).toHaveLength(1);
+    expect(storeHold.getCurrent(root.did)?.cid).toBe(multiRec.cid);
+    expect(storeHold.getHistory(root.did).find(d => d.cid === doc1.cid)?.status).toBe('superseded');
+
+    // Second recovery entry with missing notice -> missing_notice after 24h
+    const storeMiss = createPortableDocStore();
+    storeMiss.receive(doc1, { receivedAt: t0, via: ['r1'] });
+    storeMiss.recordRecoveryNotice({ did: root.did, noticeCid: notice1, newDevicePublicKey: dNew.pubB64, notBeforeClaim: t0, firstSeenAt: t0 });
+    storeMiss.receive(multiRec, { receivedAt: addHours(t0, 1), via: ['r1'] });
+    storeMiss.advanceTimers(addHours(t0, 26));
+    expect(storeMiss.getCurrent(root.did)?.status).toBe('contested');
+    expect(storeMiss.getCurrent(root.did)?.contestReason).toBe('missing_notice');
+  });
+
+  it('enforces resolve seq rules, clears buffers, rejects unauthorized disputes, and blocks recovery promotion when contested', () => {
+    const t0 = '2026-11-04T10:00:00.000Z';
+    const root = makeKey(22);
+    const d1 = makeKey(221);
+    const d2 = makeKey(222);
+    const dNew = makeKey(223);
+    const stranger = makeKey(224);
+    const noticeCid = `sha256-${encodeBase64url(hexToBytes('41'.repeat(32)))}`;
+
+    const store = createPortableDocStore();
+    const doc1 = makeDoc(root, { seq: 1, prev: null, issuedAt: t0, deviceKeys: [makeActiveEntry(root.did, d1, t0)] });
+    store.receive(doc1, { receivedAt: t0, via: ['r1'] });
+    store.recordRecoveryNotice({ did: root.did, noticeCid, newDevicePublicKey: dNew.pubB64, notBeforeClaim: t0, firstSeenAt: t0 });
+    const recDoc = makeDoc(root, {
+      seq: 2,
+      prev: doc1.cid,
+      issuedAt: addHours(t0, 1),
+      deviceKeys: [
+        { publicKey: d1.pubB64, status: 'revoked', addedAt: t0, linkNonce: 'n1', revokedAt: addHours(t0, 1), revokesEffectiveAt: addHours(t0, 1), revokeReason: 'recovery', recoveryNoticeCid: noticeCid },
+        makeActiveEntry(root.did, dNew, addHours(t0, 1)),
+      ],
+    });
+    store.receive(recDoc, { receivedAt: addHours(t0, 1), via: ['r1'] });
+
+    // Unauthorized caller (stranger or new recovery device) must be rejected without contesting
+    store.recordRecoveryDispute({ did: root.did, disputeCid: `sha256-${encodeBase64url(hexToBytes('42'.repeat(32)))}`, signerKey: stranger.pubB64, noticeCid });
+    store.recordRecoveryDispute({ did: root.did, disputeCid: `sha256-${encodeBase64url(hexToBytes('43'.repeat(32)))}`, signerKey: dNew.pubB64, noticeCid });
+    expect(store.getCurrent(root.did)?.status).toBe('current');
+    expect(store.listContested()).toHaveLength(0);
+
+    // Fork at seq 2 contests the DID -> advanceTimers must NOT promote recoveryBuffered
+    const forkDoc = makeDoc(root, {
+      seq: 2,
+      prev: doc1.cid,
+      issuedAt: addHours(t0, 1),
+      pseudonym: 'ForkedName',
+      deviceKeys: [makeActiveEntry(root.did, d1, t0), makeActiveEntry(root.did, d2, addHours(t0, 1))],
+    });
+    store.receive(forkDoc, { receivedAt: addHours(t0, 1), via: ['r2'] });
+    expect(store.listContested()).toHaveLength(1);
+    expect(store.advanceTimers(addHours(t0, 100))).toHaveLength(0);
+
+    // resolve() rejecting bad seq (equal to maxCompetedSeq or != prev.seq + 1)
+    const badSeqResolve = makeDoc(root, {
+      seq: 2,
+      prev: doc1.cid,
+      issuedAt: addHours(t0, 2),
+      deviceKeys: [
+        { publicKey: d1.pubB64, status: 'revoked', addedAt: t0, linkNonce: 'n1', revokedAt: addHours(t0, 1), revokesEffectiveAt: addHours(t0, 1), revokeReason: 'lost' },
+        makeActiveEntry(root.did, d2, addHours(t0, 1)),
+      ],
+    });
+    expect(store.resolve(badSeqResolve, { receivedAt: addHours(t0, 2), via: ['r1'] })).toMatchObject({
+      ok: false,
+      error: { code: 'IDENTITY_DOC_CHAIN_INVALID' },
+    });
+    const skipSeqResolve = makeDoc(root, {
+      seq: 5,
+      prev: forkDoc.cid,
+      issuedAt: addHours(t0, 2),
+      deviceKeys: [
+        { publicKey: d1.pubB64, status: 'revoked', addedAt: t0, linkNonce: 'n1', revokedAt: addHours(t0, 1), revokesEffectiveAt: addHours(t0, 1), revokeReason: 'lost' },
+        makeActiveEntry(root.did, d2, addHours(t0, 1)),
+      ],
+    });
+    expect(store.resolve(skipSeqResolve, { receivedAt: addHours(t0, 2), via: ['r1'] })).toMatchObject({
+      ok: false,
+      error: { code: 'IDENTITY_DOC_CHAIN_INVALID' },
+    });
+
+    // Valid resolve clears recoveryBuffered so later advanceTimers does not re-promote
+    const goodResolve = makeDoc(root, {
+      seq: 3,
+      prev: forkDoc.cid,
+      issuedAt: addHours(t0, 2),
+      deviceKeys: [
+        { publicKey: d1.pubB64, status: 'revoked', addedAt: t0, linkNonce: 'n1', revokedAt: addHours(t0, 1), revokesEffectiveAt: addHours(t0, 1), revokeReason: 'lost' },
+        makeActiveEntry(root.did, d2, addHours(t0, 1)),
+      ],
+    });
+    expect(store.resolve(goodResolve, { receivedAt: addHours(t0, 2), via: ['r1'] }).ok).toBe(true);
+    expect(store.advanceTimers(addHours(t0, 200))).toHaveLength(0);
+    expect(store.getCurrent(root.did)?.cid).toBe(goodResolve.cid);
+
+    // Malformed keyStatus / findByKey inputs do not throw
+    expect(store.keyStatus(root.did, 'not-valid-base64!!!', 'invalid-date')?.status).toBe('unknown');
+    expect(store.findByKey('not-valid-base64!!!')).toEqual([]);
+  });
 });

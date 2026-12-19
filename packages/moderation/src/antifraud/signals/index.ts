@@ -224,23 +224,26 @@ export function purgeExpiredSignals(ctx: SignalsMaintenanceContext): Result<{ pu
     if (!page.ok) return page;
     if (page.value.items.length === 0) break;
     for (const rec of page.value.items) {
-      const rollupDay = rec.data.expiresAt.slice(0, 10);
-      const id = `${rec.data.subjectKey}${sep}${rec.data.kind}${sep}${rollupDay}`;
-      const prior = rollups.get(id);
-      const priorLive = prior !== undefined && Date.parse(prior.data.expiresAt) > nowMs;
-      const bucketExpiresMs = Math.min(Date.parse(rec.data.expiresAt) + MAX_LIFETIME_DAYS * DAY_MS, nowMs + MAX_LIFETIME_DAYS * DAY_MS);
-      const nextExpiresAt = priorLive
-        ? new Date(Math.min(Date.parse(prior.data.expiresAt), bucketExpiresMs)).toISOString()
-        : new Date(bucketExpiresMs).toISOString();
-      const row = {
-        subjectKey: rec.data.subjectKey,
-        kind: rec.data.kind,
-        count: (priorLive ? prior.data.count : 0) + 1,
-        updatedAt: nowIso,
-        expiresAt: nextExpiresAt,
-      };
-      const put = rollups.put(id, row, { expectedRevision: prior?.revision ?? 0 });
-      if (!put.ok) return put;
+      const rollupExpiryMs = Date.parse(rec.data.expiresAt) + MAX_LIFETIME_DAYS * DAY_MS;
+      if (nowMs < rollupExpiryMs) {
+        const rollupDay = rec.data.expiresAt.slice(0, 10);
+        const id = `${rec.data.subjectKey}${sep}${rec.data.kind}${sep}${rollupDay}`;
+        const prior = rollups.get(id);
+        const priorLive = prior !== undefined && Date.parse(prior.data.expiresAt) > nowMs;
+        const bucketExpiresMs = Math.min(rollupExpiryMs, nowMs + MAX_LIFETIME_DAYS * DAY_MS);
+        const nextExpiresAt = priorLive
+          ? new Date(Math.min(Date.parse(prior.data.expiresAt), bucketExpiresMs)).toISOString()
+          : new Date(bucketExpiresMs).toISOString();
+        const row = {
+          subjectKey: rec.data.subjectKey,
+          kind: rec.data.kind,
+          count: (priorLive ? prior.data.count : 0) + 1,
+          updatedAt: nowIso,
+          expiresAt: nextExpiresAt,
+        };
+        const put = rollups.put(id, row, { expectedRevision: prior?.revision ?? 0 });
+        if (!put.ok) return put;
+      }
       const removed = repo.remove(rec.id, { expectedRevision: rec.revision });
       if (!removed.ok) return removed;
       purged += 1;
@@ -496,6 +499,7 @@ export function signalsDefinitions(options: SignalsOptions = {}) {
       if (input.supersedesSignalId !== undefined) {
         const target = ctx.tx.repo(signalRepo).get(input.supersedesSignalId);
         if (!target || target.data.subjectKey !== input.subjectKey || target.data.kind === 'compensation') return err(appError('NOT_FOUND'));
+        if (target.data.capped === true) return bad('supersedesSignalId');
         if (input.weight !== -target.data.weight) return bad('weight');
         weight = -target.data.weight;
         halfLifeDays = target.data.halfLifeDays;
@@ -605,6 +609,7 @@ export function signalsDefinitions(options: SignalsOptions = {}) {
       const page = ctx.tx.repo(signalRepo).query({ where: { ref: caseId }, limit: 100 });
       if (!page.ok) return page;
       for (const rec of page.value.items.filter((r) => r.data.kind === 'dispute_opened')) {
+        if (respondentPrevailed && rec.data.capped === true) continue;
         const r = respondentPrevailed
           // A compensation cancels the opened signal exactly; both stay visible.
           ? insertSignal(ctx, {

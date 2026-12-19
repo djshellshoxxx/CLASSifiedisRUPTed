@@ -174,6 +174,7 @@ export interface CandidateQuery {
   readonly keyHash: string;
   readonly sinceMs: number;
   readonly velocitySinceMs: number;
+  readonly nowMs?: number;
   readonly includeNear: boolean;
 }
 
@@ -184,7 +185,7 @@ export interface SpamIndex {
   hasTargetCid(targetCid: string): boolean;
   getKeyObservation(keyHash: string): IndexedKeyObservation | undefined;
   recordKeyObservation(keyHash: string, observedAtMs: number): IndexedKeyObservation;
-  markEventEmitted(targetCid: string, rulesVersion: string): boolean;
+  markEventEmitted(targetCid: string, rulesVersion: string, expiresAtMs?: number): boolean;
   hasEventEmitted(targetCid: string, rulesVersion: string): boolean;
   purgeExpired(nowMs: number): number;
   clear(): void;
@@ -234,8 +235,13 @@ export function createMemorySpamIndex(): SpamIndex {
   const band2 = new Map<number, InternalIndexedEntry[]>();
   const band3 = new Map<number, InternalIndexedEntry[]>();
   const keyObs = new Map<string, IndexedKeyObservation>();
-  const emitted = new Set<string>();
+  const emitted = new Map<string, number>();
+  let lastClockMs: number | undefined;
   let degraded = false;
+
+  const trackClock = (ms: number): void => {
+    if (lastClockMs === undefined || ms > lastClockMs) lastClockMs = ms;
+  };
 
   function indexSecondary(internal: InternalIndexedEntry): void {
     pushBucket(bySha, internal.normalizedSha256, internal);
@@ -267,11 +273,12 @@ export function createMemorySpamIndex(): SpamIndex {
       return out;
     },
     queryCandidates(q) {
+      if (q.nowMs !== undefined) trackClock(q.nowMs);
       const seen = new Set<string>();
       const out: SnapshotFingerprint[] = [];
 
       const pushIfValid = (e: InternalIndexedEntry, cutoffMs: number): void => {
-        if (e.receivedAtMs < cutoffMs || e.expiresAtMs <= cutoffMs) return;
+        if (e.receivedAtMs < cutoffMs || e.expiresAtMs <= (q.nowMs ?? cutoffMs)) return;
         if (seen.has(e.targetCid)) return;
         seen.add(e.targetCid);
         out.push({
@@ -316,7 +323,7 @@ export function createMemorySpamIndex(): SpamIndex {
             if (!list) continue;
             for (let i = 0; i < list.length; i++) {
               const e = list[i]!;
-              if (e.receivedAtMs < q.sinceMs || e.expiresAtMs <= q.sinceMs) continue;
+              if (e.receivedAtMs < q.sinceMs || e.expiresAtMs <= (q.nowMs ?? q.sinceMs)) continue;
               if (e.normalizedSha256 === q.normalizedSha256) continue;
               if (hammingDistance64Ints(hiA, loA, e.simHi, e.simLo) <= SIMHASH_MAX_DISTANCE) {
                 pushIfValid(e, q.sinceMs);
@@ -329,6 +336,7 @@ export function createMemorySpamIndex(): SpamIndex {
       return out;
     },
     upsertFingerprint(entry) {
+      trackClock(entry.receivedAtMs);
       if (byCid.has(entry.targetCid)) return;
       const internal = toInternalEntry(entry);
       byCid.set(entry.targetCid, internal);
@@ -337,6 +345,7 @@ export function createMemorySpamIndex(): SpamIndex {
     hasTargetCid: (cid) => byCid.has(cid),
     getKeyObservation: (keyHash) => keyObs.get(keyHash),
     recordKeyObservation(keyHash, observedAtMs) {
+      trackClock(observedAtMs);
       const existing = keyObs.get(keyHash);
       const iso = new Date(observedAtMs).toISOString();
       const expiresAtMs = observedAtMs + RET_SHORT_DAYS * DAY_MS;
@@ -356,14 +365,16 @@ export function createMemorySpamIndex(): SpamIndex {
       keyObs.set(keyHash, next);
       return next;
     },
-    markEventEmitted(targetCid, rulesVersion) {
+    markEventEmitted(targetCid, rulesVersion, expiresAtMs) {
       const k = `${targetCid}\u0001${rulesVersion}`;
       if (emitted.has(k)) return false;
-      emitted.add(k);
+      const expiry = expiresAtMs ?? byCid.get(targetCid)?.expiresAtMs ?? ((lastClockMs ?? Date.now()) + RET_SHORT_DAYS * DAY_MS);
+      emitted.set(k, expiry);
       return true;
     },
     hasEventEmitted: (targetCid, rulesVersion) => emitted.has(`${targetCid}\u0001${rulesVersion}`),
     purgeExpired(nowMs) {
+      trackClock(nowMs);
       let removed = 0;
       let removedFp = false;
       for (const [cid, fp] of byCid.entries()) {
@@ -372,6 +383,9 @@ export function createMemorySpamIndex(): SpamIndex {
       if (removedFp) rebuildSecondary();
       for (const [kh, obs] of keyObs.entries()) {
         if (obs.expiresAtMs <= nowMs) { keyObs.delete(kh); removed += 1; }
+      }
+      for (const [k, exp] of emitted.entries()) {
+        if (exp <= nowMs) { emitted.delete(k); removed += 1; }
       }
       return removed;
     },
@@ -506,7 +520,26 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
     ? { rulesVersion: options.shadowRules.rulesVersion, thresholds: clampSpamThresholds(options.shadowRules.thresholds ?? thresholds) }
     : undefined;
   const index = options.index ?? createMemorySpamIndex();
+  const MAX_FALLBACK_EXACT_ENTRIES = 10_000;
   const fallbackExact = new Map<string, IndexedFingerprint>();
+
+  function pruneFallbackExact(nowMs: number): void {
+    for (const [k, v] of fallbackExact.entries()) {
+      if (v.expiresAtMs <= nowMs) fallbackExact.delete(k);
+    }
+  }
+
+  function recordFallbackExact(entry: IndexedFingerprint, nowMs: number): void {
+    pruneFallbackExact(nowMs);
+    if (!fallbackExact.has(entry.targetCid)) {
+      while (fallbackExact.size >= MAX_FALLBACK_EXACT_ENTRIES) {
+        const oldest = fallbackExact.keys().next().value;
+        if (oldest === undefined) break;
+        fallbackExact.delete(oldest);
+      }
+    }
+    fallbackExact.set(entry.targetCid, entry);
+  }
 
   const evalCounter = options.metrics?.counter({ name: 'classrup_moderation_spam_evaluations_total', help: 'Spam evaluations by outcome.', labels: ['module', 'outcome'] });
   const scoreHist = options.metrics?.histogram({ name: 'classrup_moderation_spam_score_points', help: 'Distribution of spam scores (0..100).', labels: ['outcome'], buckets: [0, 10, 25, 49, 50, 75, 100] });
@@ -519,11 +552,11 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
     return h;
   };
 
-  function emitNotice(notice: SpamDetectedNotice, targetCid: string | undefined, keyHash: string): boolean {
+  function emitNotice(notice: SpamDetectedNotice, targetCid: string | undefined, keyHash: string, expiresAtMs?: number): boolean {
     let shouldEmit = true;
     if (targetCid !== undefined) {
       try {
-        shouldEmit = index.markEventEmitted(targetCid, rulesVersion);
+        shouldEmit = index.markEventEmitted(targetCid, rulesVersion, expiresAtMs);
       } catch {
         shouldEmit = true;
       }
@@ -548,11 +581,11 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
         index.recordKeyObservation(info.keyHash, info.receivedAtMs);
         indexGauge?.set({ module: SPAM_MODULE }, index.size());
       } catch {
-        fallbackExact.set(info.entry.targetCid, info.entry);
+        recordFallbackExact(info.entry, info.receivedAtMs);
       }
     }
     if (info.detectedNotice) {
-      return emitNotice(info.detectedNotice, info.targetCid, info.keyHash);
+      return emitNotice(info.detectedNotice, info.targetCid, info.keyHash, info.entry?.expiresAtMs);
     }
     return false;
   }
@@ -599,6 +632,7 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
           keyHash,
           sinceMs: receivedAtMs - windowMs,
           velocitySinceMs: receivedAtMs - TEN_MIN_MS,
+          nowMs: receivedAtMs,
           includeNear: !degraded,
         });
         if (firstSeenAtMs === undefined) {
@@ -606,6 +640,7 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
           firstSeenAtMs = obs?.firstSeenAtMs;
         }
         if (degraded && fallbackExact.size > 0) {
+          pruneFallbackExact(receivedAtMs);
           const merged = [...prior];
           for (const f of fallbackExact.values()) {
             merged.push({ keyHash: f.keyHash, normalizedSha256: f.normalizedSha256, simhash64: f.simhash64, targetCid: f.targetCid, receivedAtMs: f.receivedAtMs });
@@ -614,6 +649,7 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
         }
       } catch {
         degraded = true;
+        pruneFallbackExact(receivedAtMs);
         prior = [...fallbackExact.values()].map((r) => ({ keyHash: r.keyHash, normalizedSha256: r.normalizedSha256, simhash64: r.simhash64, targetCid: r.targetCid, receivedAtMs: r.receivedAtMs }));
       }
     }
@@ -671,6 +707,7 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
 
     const writeAllowed = !opts.dryRun && input.mode !== 'author_presign';
     const cidKey = input.targetCid ?? `${keyHash}:${sha}:${receivedAtMs}`;
+    const entryExpiresAtMs = receivedAtMs + RET_SHORT_DAYS * DAY_MS;
     if (writeAllowed) {
       const entry: IndexedFingerprint = {
         keyHash,
@@ -680,8 +717,8 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
         receivedAt: input.receivedAt,
         receivedAtMs,
         ...(input.claimedCreatedAt !== undefined ? { claimedCreatedAt: input.claimedCreatedAt } : {}),
-        expiresAt: new Date(receivedAtMs + RET_SHORT_DAYS * DAY_MS).toISOString(),
-        expiresAtMs: receivedAtMs + RET_SHORT_DAYS * DAY_MS,
+        expiresAt: new Date(entryExpiresAtMs).toISOString(),
+        expiresAtMs: entryExpiresAtMs,
       };
       try {
         index.upsertFingerprint(entry);
@@ -689,7 +726,7 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
         indexGauge?.set({ module: SPAM_MODULE }, index.size());
       } catch {
         degraded = true;
-        fallbackExact.set(entry.targetCid, entry);
+        recordFallbackExact(entry, receivedAtMs);
       }
     }
 
@@ -711,7 +748,7 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
         rulesVersion,
         degraded,
       }));
-      emitNotice({ payload, event: payload }, input.targetCid, keyHash);
+      emitNotice({ payload, event: payload }, input.targetCid, keyHash, entryExpiresAtMs);
     }
 
     return ok({ ...result, degraded });
@@ -996,6 +1033,12 @@ export interface SpamDefinitionsOptions {
   readonly shadowRules?: { readonly rulesVersion: string; readonly thresholds?: Partial<SpamThresholds> };
   readonly index?: SpamIndex;
   readonly onDetected?: (notice: SpamDetectedNotice) => void;
+  /**
+   * Optional post-commit scheduler. Subscribers never mutate the in-memory SpamIndex or invoke onDetected
+   * synchronously before the surrounding transaction commits; when provided, this hook receives a callback
+   * to run only after commit succeeds.
+   */
+  readonly onPostCommit?: (apply: () => void) => void;
   readonly isFoldEnabled?: () => boolean;
   readonly logger?: Logger;
   readonly metrics?: MetricsRegistry;
@@ -1017,6 +1060,13 @@ export function spamDefinitions(options: SpamDefinitionsOptions = {}) {
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
     ...(options.metrics !== undefined ? { metrics: options.metrics } : {}),
   });
+
+  function deferPostCommits(postCommits: readonly (() => void)[]): void {
+    if (postCommits.length === 0 || !options.onPostCommit) return;
+    options.onPostCommit(() => {
+      for (const fn of postCommits) fn();
+    });
+  }
 
   /** In-process SpamEvaluator query (N19); surface 'vault' guarantees it is never routable over HTTP. */
   const evaluate = defineQuery({
@@ -1096,7 +1146,7 @@ export function spamDefinitions(options: SpamDefinitionsOptions = {}) {
       const postCommits: (() => void)[] = [];
       const res = upsertKeyObs(ctx, env.payload.did, postCommits);
       if (!res.ok) return res;
-      for (const fn of postCommits) fn();
+      deferPostCommits(postCommits);
       return ok(undefined);
     },
   });
@@ -1162,7 +1212,7 @@ export function spamDefinitions(options: SpamDefinitionsOptions = {}) {
           }
         }
       }
-      for (const fn of postCommits) fn();
+      deferPostCommits(postCommits);
       return ok(undefined);
     },
   });

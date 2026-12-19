@@ -872,4 +872,114 @@ describe('authorization, chaos, performance, and contracts', () => {
       degraded: false,
     }).success).toBe(false);
   });
+
+  it('prunes expired SpamIndex.emitted entries and caps/prunes fallbackExact', () => {
+    const idx = createMemorySpamIndex();
+    const fp = {
+      keyHash: 'a'.repeat(64),
+      normalizedSha256: 'b'.repeat(64),
+      simhash64: '0000000000000000',
+      targetCid: 'cid-emit-1',
+      receivedAt: START,
+      receivedAtMs: NOW,
+      expiresAt: new Date(NOW + 30 * DAY).toISOString(),
+      expiresAtMs: NOW + 30 * DAY,
+    };
+    idx.upsertFingerprint(fp);
+    expect(idx.markEventEmitted('cid-emit-1', RULES_VERSION)).toBe(true);
+    expect(idx.hasEventEmitted('cid-emit-1', RULES_VERSION)).toBe(true);
+    expect(idx.markEventEmitted('cid-emit-1', RULES_VERSION)).toBe(false);
+    // Purging after expiry removes emitted marker alongside fingerprint.
+    const removed = idx.purgeExpired(NOW + 31 * DAY);
+    expect(removed).toBeGreaterThanOrEqual(2);
+    expect(idx.hasEventEmitted('cid-emit-1', RULES_VERSION)).toBe(false);
+    expect(idx.markEventEmitted('cid-emit-1', RULES_VERSION)).toBe(true);
+
+    // fallbackExact caps/prunes when upsertFingerprint repeatedly throws.
+    const failIdx = createMemorySpamIndex();
+    failIdx.upsertFingerprint = () => { throw new Error('index down'); };
+    failIdx.queryCandidates = () => { throw new Error('index down'); };
+    const ev = createSpamEvaluator({ keyedHash: hmac, storeSalt: 'cap', index: failIdx });
+    // Insert an expired entry via evaluate, then later entry should not see it.
+    ev.evaluate(evalInput({ text: 'unique alpha beta gamma', targetCid: 'cid-fb-exp', receivedAt: new Date(NOW).toISOString() }));
+    const later = ev.evaluate(evalInput({ text: 'unique alpha beta gamma', targetCid: 'cid-fb-later', receivedAt: new Date(NOW + 31 * DAY).toISOString() }));
+    expect(later.ok).toBe(true);
+    if (later.ok) {
+      expect(later.value.collisions).toBeUndefined();
+    }
+  });
+
+  it('queryCandidates skips entries with expiresAtMs <= nowMs even when expiresAtMs > sinceMs', () => {
+    const idx = createMemorySpamIndex();
+    const sha = 'c'.repeat(64);
+    const keyHash = 'd'.repeat(64);
+    const fp = {
+      keyHash,
+      normalizedSha256: sha,
+      simhash64: '0000000000000000',
+      targetCid: 'cid-exp-cand',
+      receivedAt: START,
+      receivedAtMs: NOW,
+      expiresAt: new Date(NOW + 10 * DAY).toISOString(),
+      expiresAtMs: NOW + 10 * DAY,
+    };
+    idx.upsertFingerprint(fp);
+    // nowMs is NOW + 15d (> expiresAtMs NOW + 10d), while sinceMs is NOW - 1d (< expiresAtMs).
+    const res = idx.queryCandidates({
+      normalizedSha256: sha,
+      simhash64: '0000000000000001',
+      keyHash,
+      sinceMs: NOW - DAY,
+      velocitySinceMs: NOW - DAY,
+      nowMs: NOW + 15 * DAY,
+      includeNear: true,
+    } as Parameters<typeof idx.queryCandidates>[0]);
+    expect(res).toHaveLength(0);
+  });
+
+  it('defers postCommits in onSessionStarted and onRecordAccepted until after commit', async () => {
+    const postCommits: (() => void)[] = [];
+    const notices: SpamDetectedNotice[] = [];
+    const defs = spamDefinitions({
+      mode: 'vault',
+      principalKey: PRINCIPAL,
+      storeSalt: 'defer-salt',
+      keyedHash: hmac,
+      isFoldEnabled: () => true,
+      onDetected: (n) => notices.push(n),
+      onPostCommit: (fn) => postCommits.push(fn),
+    } as Parameters<typeof spamDefinitions>[0]);
+    const k = createTestKernel({ definitions: defs.all, authz: createRoleTableAuthz(SPAM_ROLES), start: START });
+    const spamPayload = {
+      authorKey: POSTER,
+      targetType: 'listing',
+      targetId: 'lst-defer',
+      targetCid: 'cid-defer-1',
+      text: 'FREE MONEY FREE MONEY FREE MONEY FREE MONEY FREE MONEY http://a.example http://b.example http://c.example',
+    };
+    expect(await k.outbox.deliver('moderation.spam_record_accepted', envelope(k.tenantId, 'federation.record.accepted', spamPayload))).toBe('delivered');
+    // Before postCommit runs, in-memory index and onDetected must NOT have mutated/fired.
+    expect(defs.evaluator.index.size()).toBe(0);
+    expect(notices).toHaveLength(0);
+    expect(postCommits.length).toBeGreaterThan(0);
+    while (postCommits.length > 0) postCommits.shift()!();
+    expect(defs.evaluator.index.size()).toBe(1);
+    expect(notices).toHaveLength(1);
+
+    // Relay onSessionStarted defers recordKeyObservation too.
+    const relayPosts: (() => void)[] = [];
+    const relayDefs = spamDefinitions({
+      mode: 'relay',
+      storeSalt: 'defer-relay',
+      keyedHash: hmac,
+      onPostCommit: (fn) => relayPosts.push(fn),
+    } as Parameters<typeof spamDefinitions>[0]);
+    const kr = createTestKernel({ definitions: relayDefs.all, authz: createRoleTableAuthz(SPAM_ROLES), start: START });
+    expect(await kr.outbox.deliver('moderation.spam_session_started', envelope(kr.tenantId, 'identity.session.started', { did: POSTER, kind: 'relay_token' }))).toBe('delivered');
+    expect(relayDefs.evaluator.index.observationsCount()).toBe(0);
+    expect(relayPosts.length).toBeGreaterThan(0);
+    while (relayPosts.length > 0) relayPosts.shift()!();
+    expect(relayDefs.evaluator.index.observationsCount()).toBe(1);
+  });
 });
+

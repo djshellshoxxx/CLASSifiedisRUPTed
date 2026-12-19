@@ -227,7 +227,8 @@ describe('consumed events', () => {
     // dispute resolution: opener prevailed marks the respondent, respondent prevailed compensates the opened signal
     expect(await deliver('dispute_resolved', 'commerce.dispute.resolved', { caseId: 'case1', resolution: 'refund_claimed' })).toBe('delivered');
     expect((await rows()).find((r) => r.data.kind === 'dispute_lost')?.data).toMatchObject({ subjectKey: B, weight: 20 });
-    expect(await deliver('dispute_opened', 'commerce.dispute.opened', { caseId: 'case2', openerId: A, respondentIds: [B] })).toBe('delivered');
+    // Use a distinct opener because A already reached SOURCE_CAP (3) via case1, no_show, and damage_claimed.
+    expect(await deliver('dispute_opened', 'commerce.dispute.opened', { caseId: 'case2', openerId: 'did:key:z6MkOpener2', respondentIds: [B] })).toBe('delivered');
     const resolved = { caseId: 'case2', resolution: 'no_fault_close' };
     expect(await deliver('dispute_resolved', 'commerce.dispute.resolved', resolved)).toBe('delivered');
     expect(await deliver('dispute_resolved', 'commerce.dispute.resolved', resolved)).toBe('delivered');
@@ -532,5 +533,56 @@ describe('purge, deletion, export and import', () => {
     const r = await v.k.ask('signals.rollup.miss', {}, { actor: v.principal });
     expect(r.ok && r.value.value).toEqual({ no_show: 1 });
   });
-});
 
+  it('rejects manual compensation and skips dispute compensation when target signal is capped', async () => {
+    const { k, moderator, deliver, rows } = relay();
+    // 4 no_show signals from same reporter: 4th is capped.
+    for (let i = 0; i < 4; i++) {
+      expect(await deliver('meetup_no_show', 'comms.meetup.no_show', { meetupId: `cap-m${i}`, targetDid: B, reportedByDid: OTHER })).toBe('delivered');
+    }
+    const cappedNoShow = (await rows()).find((r) => r.data.kind === 'no_show' && r.data.capped === true);
+    expect(cappedNoShow).toBeDefined();
+    const manComp = await k.cmd(
+      'moderation.signal.record_manual',
+      manual({ kind: 'compensation', weight: -cappedNoShow!.data.weight, supersedesSignalId: cappedNoShow!.id }),
+      { actor: moderator },
+    );
+    expect(manComp.ok).toBe(false);
+    if (!manComp.ok) expect(manComp.error.code).toBe('VALIDATION_FAILED');
+
+    // 4 dispute_opened signals from same opener: 4th is capped -> no_fault_close must skip compensating it.
+    const r2 = relay();
+    for (let i = 0; i < 4; i++) {
+      expect(await r2.deliver('dispute_opened', 'commerce.dispute.opened', { caseId: `cap-case-${i}`, openerId: OTHER, respondentIds: [B] })).toBe('delivered');
+    }
+    const cappedDispute = (await r2.rows()).find((r) => r.data.kind === 'dispute_opened' && r.data.capped === true);
+    expect(cappedDispute).toBeDefined();
+    const cappedCaseId = cappedDispute!.data.evidenceRef!;
+    expect(await r2.deliver('dispute_resolved', 'commerce.dispute.resolved', { caseId: cappedCaseId, resolution: 'no_fault_close' })).toBe('delivered');
+    const comps = (await r2.rows()).filter((r) => r.data.kind === 'compensation' && r.data.supersedesSignalId === cappedDispute!.id);
+    expect(comps).toHaveLength(0);
+  });
+
+  it('purgeExpiredSignals does not write already-expired rollups when nowMs >= expiresAt + 365d', async () => {
+    const v = vault();
+    const maintenance = defineCommand({
+      name: 'signals.maintenance.old', module: 'F12.S03.M02', capability: 'signals.maintenance.old', idempotent: false,
+      input: z.strictObject({}),
+      handler: (ctx) => { const r = purgeExpiredSignals(ctx); return r.ok ? ok(r.value) : r; },
+    });
+    const rawRollups = defineQuery({
+      name: 'signals.rollup.raw', module: 'F12.S03.M02', capability: 'signals.maintenance.old', input: z.strictObject({}),
+      handler: (ctx) => ok(readRollup(ctx.tx, B)),
+    });
+    v.k.registry.add(maintenance, rawRollups);
+
+    await v.deliver('meetup_no_show', 'comms.meetup.no_show', { meetupId: 'very-old-1', targetDid: B });
+    // no_show expires at NOW + 300d; rollup expires at NOW + 665d. Purge at NOW + 700d.
+    v.k.clock.set(NOW + 700 * DAY);
+    const purged = await v.k.cmd('signals.maintenance.old', {}, { actor: v.principal });
+    expect(purged.ok && purged.value.value).toEqual({ purged: 1, rollupsDropped: 0 });
+    expect(await v.rows()).toHaveLength(0);
+    const rollup = await v.k.ask('signals.rollup.raw', {}, { actor: v.principal });
+    expect(rollup.ok && rollup.value.value).toEqual({});
+  });
+});

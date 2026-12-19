@@ -102,6 +102,7 @@ function createHarness(options: {
   readonly useRelayAuthz?: boolean;
   readonly relayCacheTtlMs?: number;
   readonly knownTenants?: ReadonlySet<string>;
+  readonly noAnchorSigner?: boolean;
 } = {}) {
   const clock = createFakeClock('2026-12-10T10:00:00.000Z');
   const ids = createDeterministicIds({ seed: 42, now: () => clock.now() });
@@ -123,7 +124,7 @@ function createHarness(options: {
     clock,
     logger,
     metrics,
-    anchorSigner: { signerDid: RELAY_KEY.did, privateKey: RELAY_KEY.priv },
+    ...(options.noAnchorSigner ? {} : { anchorSigner: { signerDid: RELAY_KEY.did, privateKey: RELAY_KEY.priv } }),
     relayCacheTtlMs: options.relayCacheTtlMs,
     nextId: () => ids.next(),
     isKnownTenant: (tid) => (options.knownTenants ?? KNOWN_TENANTS).has(tid),
@@ -944,7 +945,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       };
 
       // Clean verification + residual window [6..10]:
-      const okCheck = verifyAuditChain(entries, { anchors: [anchor], verifyAnchorSignatures: 'auto' });
+      const okCheck = verifyAuditChain(entries, { anchors: [anchor] });
       expect(okCheck.status).toBe('ok');
       expect(okCheck.residualWindow).toEqual({ seqFrom: 6, seqTo: 10, count: 5 });
 
@@ -2182,4 +2183,103 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       return ok(undefined);
     });
   });
+
+  it('rejects unsigned-local-anchor-placeholder by default and enforces expectedSignerDid / trustedSigners', async () => {
+    const h = createHarness({ noAnchorSigner: true });
+    const entries: AuditEntry[] = [];
+    let unsignedAnchor!: AuditAnchor;
+    await h.runInTx((tx) => {
+      const a1 = h.bundle.audit.appendEntry(tx, {
+        actorIdentifier: ADMIN_1.did,
+        capability: 'security.roleassignment.assign',
+        outcome: 'allow',
+      });
+      if (!a1.ok) return a1;
+      entries.push(a1.value);
+      const anc = h.bundle.audit.maybePublishAnchor(tx, { force: true });
+      if (!anc.ok) return anc;
+      unsignedAnchor = anc.value!;
+      return ok(undefined);
+    });
+
+    expect(unsignedAnchor.signature).toBe('unsigned-local-anchor-placeholder');
+    // Default fails closed on unsigned placeholder:
+    const defaultCheck = verifyAuditChain(entries, { anchors: [unsignedAnchor] });
+    expect(defaultCheck.status).toBe('broken');
+    expect(defaultCheck.reason).toBe('anchor_signature_invalid');
+
+    // Explicit opt-in allows unsigned local anchor:
+    const optInCheck = verifyAuditChain(entries, {
+      anchors: [unsignedAnchor],
+      allowUnsignedLocalAnchors: true,
+    });
+    expect(optInCheck.status).toBe('ok');
+
+    // verifyStoredChain fails closed by default on unsigned local anchor:
+    await h.runInTx((tx) => {
+      const storedDefault = h.bundle.audit.verifyStoredChain(tx);
+      expect(storedDefault.ok).toBe(true);
+      if (storedDefault.ok) {
+        expect(storedDefault.value.status).toBe('broken');
+        expect(storedDefault.value.reason).toBe('anchor_signature_invalid');
+      }
+      const storedOptIn = h.bundle.audit.verifyStoredChain(tx, { allowUnsignedLocalAnchors: true });
+      expect(storedOptIn.ok).toBe(true);
+      if (storedOptIn.ok) {
+        expect(storedOptIn.value.status).toBe('ok');
+      }
+      return ok(undefined);
+    });
+
+    // Signed anchor signer pinning (expectedSignerDid & trustedSigners):
+    const signedStmt = signAuditAnchorStatement(
+      {
+        schema: 'classrup.security.audit_anchor/v1',
+        id: 'anc_signed_1',
+        seqFrom: 1,
+        seqTo: 1,
+        rootHash: entries[0]!.entryHash,
+        publishedAt: '2026-12-10T10:00:00.000Z',
+        signerDid: RELAY_KEY.did,
+      },
+      RELAY_KEY.priv,
+    );
+    const signedAnchor: AuditAnchor = {
+      id: signedStmt.id,
+      seqFrom: 1,
+      seqTo: 1,
+      rootHash: entries[0]!.entryHash,
+      publishedAt: signedStmt.publishedAt,
+      signerDid: signedStmt.signerDid,
+      signature: signedStmt.signature,
+      statementId: signedStmt.id,
+    };
+
+    expect((verifyAuditAnchorSignature as (s: typeof signedStmt, o?: { expectedSignerDid?: string; trustedSigners?: readonly string[] }) => boolean)(signedStmt, { expectedSignerDid: RELAY_KEY.did })).toBe(true);
+    expect((verifyAuditAnchorSignature as (s: typeof signedStmt, o?: { expectedSignerDid?: string; trustedSigners?: readonly string[] }) => boolean)(signedStmt, { expectedSignerDid: ADMIN_1.did })).toBe(false);
+    expect((verifyAuditAnchorSignature as (s: typeof signedStmt, o?: { expectedSignerDid?: string; trustedSigners?: readonly string[] }) => boolean)(signedStmt, { trustedSigners: [RELAY_KEY.did] })).toBe(true);
+    expect((verifyAuditAnchorSignature as (s: typeof signedStmt, o?: { expectedSignerDid?: string; trustedSigners?: readonly string[] }) => boolean)(signedStmt, { trustedSigners: [ADMIN_1.did] })).toBe(false);
+
+    const wrongExpected = verifyAuditChain(entries, {
+      anchors: [signedAnchor],
+      expectedSignerDid: ADMIN_1.did,
+    } as Parameters<typeof verifyAuditChain>[1]);
+    expect(wrongExpected.status).toBe('broken');
+    expect(wrongExpected.reason).toBe('anchor_signature_invalid');
+
+    const untrusted = verifyAuditChain(entries, {
+      anchors: [signedAnchor],
+      trustedSigners: [ADMIN_1.did],
+    } as Parameters<typeof verifyAuditChain>[1]);
+    expect(untrusted.status).toBe('broken');
+    expect(untrusted.reason).toBe('anchor_signature_invalid');
+
+    const trusted = verifyAuditChain(entries, {
+      anchors: [signedAnchor],
+      expectedSignerDid: RELAY_KEY.did,
+      trustedSigners: [RELAY_KEY.did],
+    } as Parameters<typeof verifyAuditChain>[1]);
+    expect(trusted.status).toBe('ok');
+  });
 });
+

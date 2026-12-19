@@ -45,6 +45,7 @@ export function runAllGates(root = ROOT, { baselineBase = null } = {}) {
         ...res.added.map((f) => `new duplicate definition: ${f.file} ${f.kind} ${f.symbol}`),
         ...res.vanished.map((f) => `baseline entry no longer found: ${f.file} ${f.kind} ${f.symbol}`),
         ...res.symlinks.map((l) => `symlink under a scanned tree: ${l}`),
+        ...(res.excludedMismatch ? ['baseline excluded_paths differs from EXCLUDED_PATHS'] : []),
       ];
       return { ok: res.ok, count: res.count, errors };
     }),

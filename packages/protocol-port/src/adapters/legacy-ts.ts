@@ -159,7 +159,7 @@ function whyWireRejected(raw: string | Uint8Array): PortErrorCode {
 const DRAFT_KEYS = ['v', 'type', 'author', 'createdAt', 'seq', 'prev', 'payload', 'ext'] as const;
 const DRAFT_KEY_SET: ReadonlySet<string> = new Set(DRAFT_KEYS);
 const REQUIRED_DRAFT_KEYS = ['v', 'type', 'author', 'createdAt', 'seq', 'prev', 'payload'] as const;
-/** Reserved top-level member: federation's verify copies members with a plain assignment, so an own "__proto__" would be dropped from cid and signed bytes. */
+/** Reserved top-level member (IR-014 / KD-56 / OD-34 Option B): rejected upstream in federation and kept here as defense in depth. */
 const RESERVED_KEYS: ReadonlySet<string> = new Set(['__proto__']);
 const CID_AND_SIG: ReadonlySet<string> = new Set(['cid', 'sig']);
 

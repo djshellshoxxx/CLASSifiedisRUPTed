@@ -1,5 +1,5 @@
-// THE live binding between the PWA and envelope verification. App modules import `appProtocol` from here and from nowhere
-// else: never the federation envelope code, never an adapter, never the port package.
+// Target live binding between the PWA and envelope verification. New PWA callers import `appProtocol` from here
+// (remaining direct federation callers — barter.ts, barter-runtime.ts, main.ts, matching-worker-protocol.ts — are pending migration).
 //
 // LIVE WIRE = `alpha-hex-cid` (TEMP_ADAPTERS T-02): hex CID, federation `verifyEnvelope`. Every stored record and every
 // signing path still emits it, and ProtocolPort cannot verify it (the port speaks the base64url-CID protocol envelope,

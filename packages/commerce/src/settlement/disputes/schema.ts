@@ -18,6 +18,7 @@ export const DISPUTE_OUTCOME_SCHEMA = 'classrup.commerce.dispute_outcome/v1' as 
 export const DISPUTE_OUTCOME_ACCEPT_SCHEMA = 'classrup.commerce.dispute_outcome_accept/v1' as const;
 export const DISPUTE_WITHDRAW_SCHEMA = 'classrup.commerce.dispute_withdraw/v1' as const;
 export const DISPUTE_EXPORT_SECTION = 'commerce.disputes' as const;
+export const DISPUTE_SIGN_CONTEXT = 'classrup/dispute/v1' as const;
 
 export const MAX_EVIDENCE_PER_PARTY = 20;
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -27,6 +28,7 @@ export const MAX_CAPTION_CODE_POINTS = 280;
 export const MAX_OUTCOME_ROUNDS = 3;
 export const MAX_CASES_PER_DAY = 5;
 export const MAX_EVIDENCE_PER_HOUR_PER_PARTY = 20;
+export const MAX_DISPUTE_INGEST_PER_HOUR_PER_PARTY = 20;
 export const DISPUTE_MAX_QUARANTINE_ENTRIES = 500;
 export const DISPUTE_MAX_QUARANTINE_BYTES = 5 * 1024 * 1024;
 
@@ -206,6 +208,30 @@ export const disputeDeadlinesSchema = z.strictObject({
 });
 export type DisputeDeadlines = z.output<typeof disputeDeadlinesSchema>;
 
+export const disputeSecurityEnvelopeSchema = z.strictObject({
+  v: z.literal(1),
+  ctx: z.string().min(1).max(128),
+  kid: z.string().min(1).max(256),
+  alg: z.literal('ed25519'),
+  signedAt: timestamp(),
+  payloadHash: z.string().regex(CID_RE),
+  payload: z.unknown().optional(),
+  sig: z.string().min(1).max(256),
+});
+export type DisputeSecurityEnvelope = z.output<typeof disputeSecurityEnvelopeSchema>;
+
+export const disputeResponseRecordSchema = z.strictObject({
+  respondentId: z.string().min(1).max(256),
+  response: z.enum(['accept_facts', 'contest', 'partial']),
+  description: z
+    .string()
+    .min(1)
+    .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
+    .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
+  respondedAt: timestamp(),
+});
+export type DisputeResponseRecord = z.output<typeof disputeResponseRecordSchema>;
+
 export const disputeCaseSchema = z.strictObject({
   id: z.string().regex(UUID_ANY_RE),
   vaultId: uuidv7(),
@@ -222,6 +248,7 @@ export const disputeCaseSchema = z.strictObject({
     .min(1)
     .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
     .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
+  responses: z.array(disputeResponseRecordSchema).max(19).optional(),
   evidence: z.array(disputeEvidenceItemSchema).max(400),
   mediator: disputeMediatorSchema.optional(),
   outcome: disputeOutcomeSchema.optional(),
@@ -283,6 +310,21 @@ export const disputeOpenedEvent = defineEvent(
     reason: disputeReasonSchema,
     serviceScope: disputeServiceScopeSchema.optional(),
     idempotencyRef: z.string().optional(),
+  }),
+);
+
+export const disputeRespondedEvent = defineEvent(
+  'commerce.dispute.responded',
+  1,
+  'P2',
+  z.strictObject({
+    caseId: z.string().regex(UUID_ANY_RE),
+    contextRef: disputeContextRefSchema,
+    respondentId: z.string(),
+    response: z.enum(['accept_facts', 'contest', 'partial']),
+    openerId: z.string(),
+    respondentIds: z.array(z.string()),
+    parties: z.array(disputePartySchema),
   }),
 );
 
@@ -394,6 +436,10 @@ export const DISPUTE_CLASSIFICATION_MAP: Parameters<typeof classification.regist
     'serviceScope.milestoneId': { class: 'P1' },
     idempotencyRef: { class: 'P1' },
     description: { class: 'P2' },
+    'responses[].respondentId': { class: 'P2' },
+    'responses[].response': { class: 'P1' },
+    'responses[].description': { class: 'P2' },
+    'responses[].respondedAt': { class: 'P1' },
     'evidence[].id': { class: 'P0' },
     'evidence[].authorId': { class: 'P2' },
     'evidence[].kind': { class: 'P0' },

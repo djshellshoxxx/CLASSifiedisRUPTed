@@ -5,10 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { unwrap, type Actor, type AppError, type Result } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
 import { classification } from '@classrup/privacy';
+import { ed25519GetPublicKey, ed25519Sign, encodeBase64url, jcs, sha256Base64url } from '@classrup/security';
 import {
   DEFAULT_DEAL_DISPOSITION,
   DISPUTES_MODULE,
   DISPUTE_SCHEMA,
+  DISPUTE_SIGN_CONTEXT,
   MAX_ATTACHMENT_BYTES,
   MAX_EVIDENCE_PER_PARTY,
   canTransitionDispute,
@@ -42,6 +44,18 @@ const BOB = 'did:key:z6MkBob00000000000000000000000000000002';
 const CAROL = 'did:key:z6MkCarol000000000000000000000000000003';
 const MEDIATOR = 'did:key:z6MkMed00000000000000000000000000000004';
 const STRANGER = 'did:key:z6MkStranger00000000000000000000000005';
+
+const BOB_SEED = Uint8Array.from({ length: 32 }, (_, i) => (0x21 + i) & 0xff);
+const BOB_PUB = ed25519GetPublicKey(BOB_SEED);
+const BOB_KID = 'kid-bob-1';
+
+function signDisputeEnvelope(payload: unknown, signedAt = FIXED_NOW_ISO) {
+  const enc = new TextEncoder();
+  const payloadHash = `sha256-${sha256Base64url(enc.encode(jcs(payload)))}`;
+  const header = { alg: 'ed25519' as const, ctx: DISPUTE_SIGN_CONTEXT, kid: BOB_KID, payloadHash, signedAt, v: 1 as const };
+  const sig = encodeBase64url(ed25519Sign(enc.encode(jcs(header)), BOB_SEED));
+  return { ...header, payload, sig };
+}
 
 function makeActor(did: string): Actor {
   return { kind: 'user', id: did, roles: ['member'] };
@@ -96,6 +110,7 @@ function setup(opts: {
   const disputeOpts: DisputeOptions = {
     vaultId: VAULT_ID,
     contextPort,
+    localPrincipal: () => ALICE,
     mediatorDirectory: {
       verifyEntry: (entry) => entry.relaySig === 'valid-relay-sig' && entry.relayId === 'relay-alpha' && Date.parse(entry.validUntil) > Date.parse(FIXED_NOW_ISO),
     },
@@ -104,6 +119,9 @@ function setup(opts: {
     },
     currencyPort: {
       isKnownCurrency: (code) => currencies.has(code),
+    },
+    keyStatus: {
+      getPublicKey: (kid) => (kid === BOB_KID ? BOB_PUB : undefined),
     },
   };
 
@@ -306,7 +324,7 @@ describe('F09.S02.M02 Disputes', () => {
     unwrap(await env.cmd('commerce.dispute.propose_outcome', {
       caseId: opened.caseId,
       expectedRevision: after7.case.revision,
-      type: 'no_fault_close',
+      type: 'refund_claimed',
     }, ALICE));
     env.kernel.clock.advance(7 * DAY_MS);
     unwrap(await env.cmd('commerce.dispute.sweep', {}, ALICE));
@@ -420,16 +438,29 @@ describe('F09.S02.M02 Disputes', () => {
     expect(retry.caseId).toBe(opened.caseId);
 
     // Blocked party statement on open case is stored with hiddenFromBlocked incremented
+    const respPayload = { response: 'contest', description: 'I was there.' };
+    const signedEnv = signDisputeEnvelope(respPayload);
     const ing = unwrap(await env.cmd<{ outcome: string }>('commerce.dispute.ingest', {
       caseId: opened.caseId,
       statementType: 'classrup.commerce.dispute_response/v1',
       authorId: BOB,
-      payload: { response: 'contest', description: 'I was there.' },
+      payload: respPayload,
+      envelope: signedEnv,
     }, BOB));
     expect(ing.outcome).toBe('stored_blocked');
     const detail = unwrap(await env.qry<{ case: { hiddenFromBlocked: number; noResponseReceivedHere: boolean } }>('commerce.dispute.get', { caseId: opened.caseId }));
     expect(detail.case.hiddenFromBlocked).toBe(1);
     expect(detail.case.noResponseReceivedHere).toBe(false);
+
+    // Duplicate ingest with same statement CID is deduplicated
+    const dup = unwrap(await env.cmd<{ outcome: string }>('commerce.dispute.ingest', {
+      caseId: opened.caseId,
+      statementType: 'classrup.commerce.dispute_response/v1',
+      authorId: BOB,
+      payload: respPayload,
+      envelope: signedEnv,
+    }, BOB));
+    expect(dup.outcome).toBe('duplicate');
   });
 
   it('TEST-PS-070-09.T25/T27 supports StatementHandlerPort, F10 export/deletion/retention, and classification coverage', async () => {
@@ -457,8 +488,351 @@ describe('F09.S02.M02 Disputes', () => {
     expect(after.case.openerId).toBe('pseudonym:d1');
 
     const retPort = createDisputeRetentionPurgePort(env.kernel.storage, VAULT_ID);
-    expect((await retPort.purge({ kind: 'commerce.dispute_case', olderThan: '2026-11-05T00:00:00.000Z', limit: 10 })).purged).toBe(0);
+    expect((await retPort.purge({ kind: 'commerce.dispute_case', olderThan: '2026-11-04T09:00:00.000Z', limit: 10 })).purged).toBe(0);
     expect((await retPort.purge({ kind: 'commerce.dispute_case', olderThan: '2029-01-01T00:00:00.000Z', limit: 10 })).purged).toBe(1);
+  });
+
+  it('persists forkDetected without rollback and rejects subsequent mutations (P1)', async () => {
+    const env = setup();
+    const opened = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Fork test.',
+    }, ALICE));
+    unwrap(await env.cmd('commerce.dispute.respond', {
+      caseId: opened.caseId,
+      expectedRevision: 1,
+      response: 'contest',
+      description: 'Resp.',
+    }, BOB));
+    unwrap(await env.cmd('commerce.dispute.propose_outcome', {
+      caseId: opened.caseId,
+      expectedRevision: 2,
+      type: 'refund_claimed',
+      advisoryRefund: { amount: '100', currency: 'EUR' },
+    }, ALICE));
+
+    const forkRes = unwrap(await env.cmd<{ outcome?: string; forkDetected?: boolean; revision: number }>('commerce.dispute.accept_outcome', {
+      caseId: opened.caseId,
+      expectedRevision: 3,
+      accept: true,
+      outcomeCid: `sha256-${'F'.repeat(43)}`,
+    }, BOB));
+    expect(forkRes.outcome).toBe('fork_detected');
+    expect(forkRes.forkDetected).toBe(true);
+
+    const detail = unwrap(await env.qry<{ case: { forkDetected: boolean; revision: number } }>('commerce.dispute.get', { caseId: opened.caseId }, ALICE));
+    expect(detail.case.forkDetected).toBe(true);
+
+    expect(errCode(await env.cmd('commerce.dispute.add_evidence', {
+      caseId: opened.caseId,
+      expectedRevision: detail.case.revision,
+      kind: 'note',
+      refCid: `sha256-${'1'.repeat(43)}`,
+    }, ALICE))).toBe('COMMERCE_DISPUTE_FORK');
+    expect(errCode(await env.cmd('commerce.dispute.withdraw', {
+      caseId: opened.caseId,
+      expectedRevision: detail.case.revision,
+    }, ALICE))).toBe('COMMERCE_DISPUTE_FORK');
+  });
+
+  it('scopes idempotencyRef lookup by actorId and contextRef to prevent IDOR (P1)', async () => {
+    const env = setup();
+    const aliceCase = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Alice case.',
+      idempotencyRef: 'shared-ref-1',
+    }, ALICE));
+
+    // Stranger using Alice's idempotencyRef must NOT receive Alice's case
+    const strangerAttempt = await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'other',
+      description: 'IDOR probe.',
+      idempotencyRef: 'shared-ref-1',
+    }, STRANGER);
+    expect(errCode(strangerAttempt)).toBe('COMMERCE_DISPUTE_CONTEXT_INVALID');
+
+    // Same actor on a DIFFERENT contextRef with the same idempotencyRef must NOT return the first context's case
+    const otherContext = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'booking', id: BOOKING_ID },
+      reason: 'no_show',
+      description: 'Different context.',
+      idempotencyRef: 'shared-ref-1',
+    }, ALICE));
+    expect(otherContext.caseId).not.toBe(aliceCase.caseId);
+  });
+
+  it('rejects selecting a dispute party as mediator (P1)', async () => {
+    const env = setup();
+    const opened = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Mediator conflict.',
+    }, ALICE));
+    expect(errCode(await env.cmd('commerce.dispute.select_mediator', {
+      caseId: opened.caseId,
+      expectedRevision: 1,
+      mediatorDid: BOB,
+      relayId: 'relay-alpha',
+    }, ALICE))).toBe('COMMERCE_DISPUTE_MEDIATOR_UNAVAILABLE');
+  });
+
+  it('enforces caller membership in get and list_mine and filters status before limit (P1)', async () => {
+    const env = setup();
+    const c1 = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Deal case.',
+    }, ALICE));
+    const c2 = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'booking', id: BOOKING_ID },
+      reason: 'no_show',
+      description: 'Booking case.',
+    }, ALICE));
+    // Withdraw c1 so there is 1 withdrawn and 1 open case
+    unwrap(await env.cmd('commerce.dispute.withdraw', { caseId: c1.caseId, expectedRevision: 1 }, ALICE));
+
+    expect(errCode(await env.qry('commerce.dispute.get', { caseId: c2.caseId }, STRANGER))).toBe('FORBIDDEN');
+
+    const strangerList = unwrap(await env.qry<{ items: unknown[] }>('commerce.dispute.list_mine', {}, STRANGER));
+    expect(strangerList.items).toHaveLength(0);
+
+    // Filter status='open' before limit=1 must still return the open case even if withdrawn comes first
+    const openOnly = unwrap(await env.qry<{ items: Array<{ id: string; status: string }> }>('commerce.dispute.list_mine', { status: 'open', limit: 1 }, ALICE));
+    expect(openOnly.items).toHaveLength(1);
+    expect(openOnly.items[0]!.id).toBe(c2.caseId);
+    expect(openOnly.items[0]!.status).toBe('opened');
+  });
+
+  it('requires sizeBytes when evidence kind is attachment (P1)', async () => {
+    const env = setup();
+    const opened = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Missing sizeBytes.',
+    }, ALICE));
+    expect(errCode(await env.cmd('commerce.dispute.add_evidence', {
+      caseId: opened.caseId,
+      expectedRevision: 1,
+      kind: 'attachment',
+      refCid: BLOB_REF,
+      stripped: true,
+    }, ALICE))).toBe('VALIDATION_FAILED');
+  });
+
+  it('persists respond data, clears noResponseReceivedHere, and emits commerce.dispute.responded (P1)', async () => {
+    const env = setup();
+    const opened = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Respond persistence.',
+    }, ALICE));
+    env.kernel.clock.advance(7 * DAY_MS);
+    unwrap(await env.cmd('commerce.dispute.sweep', {}, ALICE));
+    const afterSweep = unwrap(await env.qry<{ case: { noResponseReceivedHere: boolean; revision: number } }>('commerce.dispute.get', { caseId: opened.caseId }, ALICE));
+    expect(afterSweep.case.noResponseReceivedHere).toBe(true);
+
+    unwrap(await env.cmd('commerce.dispute.respond', {
+      caseId: opened.caseId,
+      expectedRevision: afterSweep.case.revision,
+      response: 'contest',
+      description: 'Delivered at station.',
+    }, BOB));
+    const afterResp = unwrap(await env.qry<{ case: { noResponseReceivedHere: boolean; responses?: Array<{ respondentId: string; response: string; description: string }> } }>('commerce.dispute.get', { caseId: opened.caseId }, ALICE));
+    expect(afterResp.case.noResponseReceivedHere).toBe(false);
+    expect(afterResp.case.responses).toEqual([
+      expect.objectContaining({ respondentId: BOB, response: 'contest', description: 'Delivered at station.' }),
+    ]);
+    const evt = env.kernel.events.find((e) => e.type === 'commerce.dispute.responded');
+    expect(evt).toBeDefined();
+  });
+
+  it('rejects unsigned or invalid-payload statements on disputes.ingest (P1)', async () => {
+    const env = setup();
+    const opened = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Ingest checks.',
+    }, ALICE));
+    // Invalid payload schema
+    expect(errCode(await env.cmd('commerce.dispute.ingest', {
+      caseId: opened.caseId,
+      statementType: 'classrup.commerce.dispute_response/v1',
+      authorId: BOB,
+      payload: { bogus: 123 },
+    }, BOB))).toBe('COMMERCE_DISPUTE_STATEMENT_INVALID');
+
+    // Unsigned statement fails closed
+    expect(errCode(await env.cmd('commerce.dispute.ingest', {
+      caseId: opened.caseId,
+      statementType: 'classrup.commerce.dispute_response/v1',
+      authorId: BOB,
+      payload: { response: 'contest', description: 'Unsigned attempt.' },
+    }, BOB))).toBe('COMMERCE_DISPUTE_STATEMENT_INVALID');
+  });
+
+  it('pseudonymizes all DID-bearing fields across evidence, mediator, outcome, and responses (P1)', async () => {
+    const env = setup();
+    const opened = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Full pseudonymization.',
+    }, ALICE));
+    unwrap(await env.cmd('commerce.dispute.add_evidence', {
+      caseId: opened.caseId,
+      expectedRevision: 1,
+      kind: 'note',
+      refCid: `sha256-${'2'.repeat(43)}`,
+    }, BOB));
+    unwrap(await env.cmd('commerce.dispute.respond', {
+      caseId: opened.caseId,
+      expectedRevision: 2,
+      response: 'contest',
+      description: 'Bob response.',
+    }, BOB));
+    unwrap(await env.cmd('commerce.dispute.select_mediator', {
+      caseId: opened.caseId,
+      expectedRevision: 3,
+      mediatorDid: MEDIATOR,
+      relayId: 'relay-alpha',
+      directoryEntry: verifiedDirEntry(MEDIATOR),
+    }, BOB));
+    unwrap(await env.cmd('commerce.dispute.accept_mediator', {
+      caseId: opened.caseId,
+      expectedRevision: 4,
+    }, ALICE));
+    unwrap(await env.cmd('commerce.dispute.propose_outcome', {
+      caseId: opened.caseId,
+      expectedRevision: 5,
+      type: 'refund_claimed',
+      advisoryRefund: { amount: '50', currency: 'EUR' },
+      disposition: { kind: 'settled', favouredDid: BOB, agreedAmount: { amount: '50', currency: 'EUR' } },
+    }, BOB));
+    unwrap(await env.cmd('commerce.dispute.accept_outcome', {
+      caseId: opened.caseId,
+      expectedRevision: 6,
+      accept: false,
+    }, ALICE));
+
+    const delPort = createDisputeDeletionPort(env.kernel.storage);
+    await delPort.pseudonymize({ requestId: 'd-bob', tenantId: VAULT_ID, did: BOB, pseudonym: 'pseudonym:bob' });
+    await delPort.pseudonymize({ requestId: 'd-med', tenantId: VAULT_ID, did: MEDIATOR, pseudonym: 'pseudonym:med' });
+    await delPort.pseudonymize({ requestId: 'd-alice', tenantId: VAULT_ID, did: ALICE, pseudonym: 'pseudonym:alice' });
+
+    const stored = await env.kernel.storage.read((tx) => tx.records.get<Record<string, unknown>>(VAULT_ID, 'commerce.dispute_case', opened.caseId));
+    const json = JSON.stringify(stored!.data);
+    expect(json).not.toContain(BOB);
+    expect(json).not.toContain(MEDIATOR);
+    expect(json).not.toContain(ALICE);
+  });
+
+  it('statement handler fails closed when unconfigured instead of returning blind applied (P1)', () => {
+    const env = setup();
+    const handler = createDisputeStatementHandler(env.disputeOpts);
+    const res = handler.apply({} as never, { cid: CONTEXT_CID } as never, {} as never);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error.code).toBe('DEPENDENCY_UNAVAILABLE');
+  });
+
+  it('enforces isMediatorOnlyType and proposalBy/lapseAt deadlines (P2)', async () => {
+    const env = setup();
+    const opened = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Deadline & role checks.',
+    }, ALICE));
+    unwrap(await env.cmd('commerce.dispute.respond', {
+      caseId: opened.caseId,
+      expectedRevision: 1,
+      response: 'contest',
+      description: 'Resp.',
+    }, BOB));
+
+    // Party cannot propose mediator-only outcome type
+    expect(errCode(await env.cmd('commerce.dispute.propose_outcome', {
+      caseId: opened.caseId,
+      expectedRevision: 2,
+      type: 'enforcement_referral',
+    }, ALICE))).toBe('FORBIDDEN');
+    expect(errCode(await env.cmd('commerce.dispute.propose_outcome', {
+      caseId: opened.caseId,
+      expectedRevision: 2,
+      type: 'no_fault_close',
+    }, ALICE))).toBe('FORBIDDEN');
+
+    // Propose valid party outcome, advance past proposalBy (7d) -> accept rejected with CONFLICT_STATE
+    unwrap(await env.cmd('commerce.dispute.propose_outcome', {
+      caseId: opened.caseId,
+      expectedRevision: 2,
+      type: 'refund_claimed',
+    }, ALICE));
+    env.kernel.clock.advance(7 * DAY_MS);
+    expect(errCode(await env.cmd('commerce.dispute.accept_outcome', {
+      caseId: opened.caseId,
+      expectedRevision: 3,
+      accept: true,
+    }, BOB))).toBe('CONFLICT_STATE');
+
+    // Advance past lapseAt (30d) -> mutations rejected with CONFLICT_STATE
+    env.kernel.clock.advance(25 * DAY_MS);
+    expect(errCode(await env.cmd('commerce.dispute.add_evidence', {
+      caseId: opened.caseId,
+      expectedRevision: 3,
+      kind: 'note',
+      refCid: `sha256-${'3'.repeat(43)}`,
+    }, ALICE))).toBe('CONFLICT_STATE');
+  });
+
+  it('paginates deletion subscriber and retention purge past 500 records and fixes purge cutoff (P1/P2)', async () => {
+    const env = setup();
+    const opened = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+      contextRef: { type: 'deal', id: DEAL_ID },
+      reason: 'not_received',
+      description: 'Pagination seed.',
+    }, ALICE));
+    const seedRec = (await env.kernel.storage.read((tx) => tx.records.get(VAULT_ID, 'commerce.dispute_case', opened.caseId)))!.data as Record<string, unknown>;
+    await env.kernel.storage.transaction((tx) => {
+      for (let i = 0; i < 505; i++) {
+        const id = `0192f4b0-${String(i).padStart(4, '0')}-7000-8000-000000000001`;
+        tx.records.put({
+          tenant: VAULT_ID,
+          type: 'commerce.dispute_case',
+          id,
+          data: { ...seedRec, id },
+          idx: [ALICE, `deal:${DEAL_ID}`, '', 'opened'],
+          expectedRevision: 0,
+          now: 0,
+        });
+      }
+      return { ok: true, value: undefined };
+    });
+
+    const delEvent = {
+      eventId: env.kernel.ids.next(),
+      type: 'privacy.deletion.completed',
+      version: 1,
+      tenantId: VAULT_ID,
+      privacy: 'P1' as const,
+      aggregate: { type: 'deletion', id: 'del-505' },
+      revision: 1,
+      actor: { kind: 'system' as const, id: 'privacy' },
+      occurredAt: FIXED_NOW_ISO,
+      causationId: env.kernel.ids.next(),
+      correlationId: env.kernel.ids.next(),
+      provenance: { origin: 'vault:test', sig: null },
+      payload: { requestId: 'del-505', did: ALICE, pseudonym: 'pseudonym:del-505' },
+    };
+    expect(await env.kernel.outbox.deliver('commerce.dispute_deletion_completed', delEvent)).toBe('delivered');
+    const last = await env.kernel.storage.read((tx) => tx.records.get<{ openerId: string }>(VAULT_ID, 'commerce.dispute_case', '0192f4b0-0504-7000-8000-000000000001'));
+    expect(last?.data.openerId).toBe('pseudonym:del-505');
+
+    const retPort = createDisputeRetentionPurgePort(env.kernel.storage, VAULT_ID);
+    const early = await retPort.purge({ kind: 'commerce.dispute_case', olderThan: '2026-11-04T09:59:59.000Z', limit: 600 });
+    expect(early.purged).toBe(0);
+    const all = await retPort.purge({ kind: 'commerce.dispute_case', olderThan: '2026-11-04T10:00:01.000Z', limit: 600 });
+    expect(all.purged).toBe(506);
   });
 
   it('uses no browser-only or Node-only globals in runtime source files', () => {

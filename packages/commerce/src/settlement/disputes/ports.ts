@@ -30,11 +30,27 @@ export interface AttachmentTransportPort {
   }>;
 }
 
+export interface DisputeKeyStatusPort {
+  getPublicKey?(keyId: string): Uint8Array | undefined;
+  isRevoked?(keyId: string): boolean;
+}
+
+export interface DisputeDeviceLinkVerifierPort {
+  verifyLink(input: {
+    readonly signerId: string;
+    readonly signingKeyId: string;
+    readonly keyLink?: Readonly<Record<string, unknown>>;
+  }): { readonly verified: boolean; readonly publicKey?: Uint8Array; readonly reason?: string };
+}
+
 export interface DisputeOptions {
   readonly vaultId: string;
   readonly contextPort: DisputeContextPort;
+  readonly localPrincipal?: () => string;
   readonly mediatorDirectory?: DisputeMediatorDirectoryPort;
   readonly blockPort?: DisputeBlockPort;
   readonly currencyPort?: DisputeCurrencyPort;
   readonly attachmentTransport?: AttachmentTransportPort;
+  readonly keyStatus?: DisputeKeyStatusPort;
+  readonly deviceLinkVerifier?: DisputeDeviceLinkVerifierPort;
 }

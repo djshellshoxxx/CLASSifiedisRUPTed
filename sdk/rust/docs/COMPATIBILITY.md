@@ -62,7 +62,7 @@ All 7 portable crates are `#![no_std]` + `alloc`. Without `ed25519` a caller mus
 * `0.y.z`: any `y` bump may break the Rust API; `z` is backwards compatible. The **wire formats and error codes** follow `CR-PROTO-0006` (error codes are append-only; removing or re-meaning one is a protocol major change).
 * The semver surface for applications is `classrupted-sdk` (and `classrupted-wasm` for JS/WASM hosts). Internal crates are re-exported; their own paths are not a stability promise before 1.0.
 * Adding a field to a non-exhaustive public struct or an enum variant to a documented non-exhaustive enum is not breaking. **2026-12-17 status (`AUDIT_REPORT.md` `AUD-11`):** `#[non_exhaustive]` has been added to `UnknownErrorCode`, `BomPolicy`, `FieldIssue`, `PayloadPresence`, `ParseValidationError`, `MatchLimits`, `MatchOptions`, `MatchStats`, `MatchResult`, `CycleSuggestion`, `CycleScore`, `Truncation`, `LocalMatchOptions`, `LocalMatchSuggestion`, `Kind`, `Condition`, `Capabilities`, `ParseRequest`, `ParserInfo`, and `ParseLimits`. Remaining open structs intentionally left literal-constructible in `0.1.0` (tracked for `0.2.0` pre-publication review): `Limits`, `ParseOptions`, `CanonOptions`, `MatchEdge`.
-* Deprecations stay for at least one minor release and are listed in `CHANGELOG.md` (not yet created; no release exists). See `sdk/rust/docs/MIGRATION.md` §6 for the mandatory breaking-change compatibility analysis gate.
+* Deprecations stay for at least one minor release and are listed in [`sdk/rust/CHANGELOG.md`](../CHANGELOG.md) (draft `0.1.0`, unreleased; no published release exists pending `OD-01`). See `sdk/rust/docs/MIGRATION.md` §6 for the mandatory breaking-change compatibility analysis gate.
 
 ## 6. Known platform caveats
 

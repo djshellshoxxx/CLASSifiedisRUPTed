@@ -114,7 +114,7 @@
       "compliance_status": "partially_compliant",
       "severity": "P2",
       "evidence": "packages/federation/src/protocol/signatures/envelope.ts:262",
-      "current_behavior": "Protocol path implements FED-7: cidOf computes sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))) and signature covers cid (verified by tests/compat/cid-hash-differential.test.ts, 27/27 pass; ext.signerKey covered by signatures.test.ts T19). Legacy federation/src/envelope.ts still emits hex CID (DIV-03).",
+      "current_behavior": "Protocol path implements FED-7: cidOf computes sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))) and signature covers cid (verified by tests/compat/cid-hash-differential.test.ts 27/27 pass; ext.signerKey covered by signatures.test.ts T19). PR #215 (IR-014 / KD-56) added top-level own __proto__ reservation (reserved_member), verified by proto-member.test.ts (7/7 pass) and tests/compat/matrix-evidence-a3-s2.test.ts. Note: envelope-differential.json and Rust SDK still carry pre-PR-#215 __proto__ expectations (6 failures in adapter_process). Legacy federation/src/envelope.ts still emits hex CID (DIV-03).",
       "expected_behavior": "cid = sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))); sig covers cid; ext.signerKey names device key.",
       "remediation": "Verify by execution: write or run a test that exercises the statement and cites FED-7. Scout status was a grep guess.",
       "owner": "federation",
@@ -216,15 +216,15 @@
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "commerce",
       "sdk_interface": "none-yet",
-      "compliance_status": "unverified",
+      "compliance_status": "partially_compliant",
       "severity": "P2",
-      "evidence": "packages/commerce/src/valuation/precision/index.ts:8",
-      "current_behavior": "packages/commerce/src/valuation/precision/index.ts (RoundingMode L8, rounded() L50-56, convert() default HALF_EVEN L118)",
+      "evidence": "packages/commerce/src/valuation/precision/index.ts:50",
+      "current_behavior": "packages/commerce/src/valuation/precision/index.ts implements HALF_EVEN rounding once at the end of convert() and capFee() without rounding upward (verified by tests/compat/matrix-evidence-a3-s2.test.ts and precision.test.ts 12/12 pass). Broader package call-site adoption remains unverified.",
       "expected_behavior": "HALF_EVEN default rounding; FLOOR only as per-operation override; round once at end of conversion.",
       "remediation": "Verify by execution: write or run a test that exercises the statement and cites MNY-3. Scout status was a grep guess.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-MNY-001:MNY-4",
@@ -263,13 +263,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/commerce/src/valuation/precision/index.ts:85",
-      "current_behavior": "packages/commerce/src/valuation/precision/index.ts (add/sub -> binary() L85-86 returns Result, not throw; mismatch path not verified)",
+      "evidence": "packages/commerce/src/valuation/precision/index.ts:47",
+      "current_behavior": "Corrected stale scout note: add, sub, cmp, sum, and convert in packages/commerce/src/valuation/precision/index.ts all call same() (or check quote.base) and throw TypeError(\"Money currency mismatch\") on mismatched currencies (verified by tests/compat/matrix-evidence-a3-s2.test.ts and precision.test.ts 12/12 pass). Throws TypeError rather than INTERNAL AppError; call sites outside precision unverified.",
       "expected_behavior": "Arithmetic across mismatched currencies without a quote is a programmer error (throws, INTERNAL).",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite MNY-6.",
       "owner": "commerce",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-ID-001:ID-1",
@@ -713,13 +713,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/kernel/src/bus/bus.ts:142",
-      "current_behavior": "packages/kernel/src/bus/bus.ts (def.capability, authorize L142-143); e.g. platform.access_token.login in packages/kernel/src/bus/access.ts L242; format not validated",
+      "evidence": "packages/security/src/authz/authorization/policy.ts:78",
+      "current_behavior": "PR #212 added DEFAULT_CAPABILITY_ENTRIES in packages/security/src/authz/authorization/policy.ts with <featureSlug>.<resource>.<action> capability names (verified by tests/compat/matrix-evidence-a3-s2.test.ts). Full coverage of all workspace commands/queries remains unverified.",
       "expected_behavior": "Capability ID <featureSlug>.<resource>.<action>; every command declares one capability; queries declare one read capability.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite CAP-1.",
       "owner": "kernel",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-CAP-001:CAP-2",
@@ -728,28 +728,28 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/kernel/src/bus/bus.ts:142",
-      "current_behavior": "packages/kernel/src/bus/bus.ts (authorize L142-143, before handler); default-deny policy implementation not located",
+      "evidence": "packages/security/src/authz/authorization/policy.ts:416",
+      "current_behavior": "PR #212 added pure, 0-I/O, fail-closed default-deny authorize() in packages/security/src/authz/authorization/policy.ts (verified by tests/compat/matrix-evidence-a3-s2.test.ts and authorization.test.ts 25/25 pass). Composition-root wiring across all buses remains unverified.",
       "expected_behavior": "authorize(actor, capability, resource?, context) -> Allow|Deny(code), default deny, pure; evaluated by bus before handler; handlers re-check guards in tx.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite CAP-2.",
       "owner": "kernel",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-CAP-001:CAP-3",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "cap",
       "sdk_interface": "none-yet",
-      "compliance_status": "unverified",
+      "compliance_status": "partially_compliant",
       "severity": "P2",
-      "evidence": "planning/contracts/CTR-CAP-001.md:8",
-      "current_behavior": "none found for the role enum or predicates",
+      "evidence": "packages/security/src/authz/authorization/types.ts:11",
+      "current_behavior": "PR #212 defines ROLES (member, moderator, operator, relay_operator, admin) and ROLE_RANK (including anonymous=0) in packages/security/src/authz/authorization/types.ts (verified by tests/compat/matrix-evidence-a3-s2.test.ts). Relationship predicate integration across all feature handlers remains unverified.",
       "expected_behavior": "Per-tenant roles anonymous/member/moderator/operator/admin; relationship predicates owner, participant, counterparty, blockedWith, notSuspended.",
       "remediation": "Verify by execution: write or run a test that exercises the statement and cites CAP-3. Scout status was a grep guess.",
       "owner": "kernel",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-CAP-001:CAP-4",
@@ -788,13 +788,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/kernel/src/bus/access.ts:166",
-      "current_behavior": "packages/kernel/src/bus/access.ts (lastUsedAt write throttle 60_000 ms L166 is not a grant cache); per-request role resolve in createRelayAccess (~L156)",
+      "evidence": "packages/security/src/authz/authorization/types.ts:62",
+      "current_behavior": "PR #212 caps role cache TTL at MAX_ROLE_CACHE_TTL_MS = 60_000 in packages/security/src/authz/authorization/types.ts (verified by tests/compat/matrix-evidence-a3-s2.test.ts); kernel relay access (packages/kernel/src/bus/access.ts:166) resolves roles per request (60s throttle is only for lastUsedAt writes).",
       "expected_behavior": "Revocation and role changes effective on next request; no cached grants older than 60 s.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite CAP-6.",
       "owner": "kernel",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-CAP-001:CAP-7",
@@ -803,13 +803,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/kernel/src/bus/bus.ts",
-      "current_behavior": "packages/kernel/src/bus/bus.ts (authorize path); audit writer not located",
+      "evidence": "packages/security/src/authz/authorization/types.ts:94",
+      "current_behavior": "PR #212 added tamper-evident hash-chained audit logging (auditEntrySchema omits arbitrary payload content) in packages/security/src/authz/authorization/ (verified by tests/compat/matrix-evidence-a3-s2.test.ts and authorization.test.ts 25/25 pass). Relay-wide bus integration remains unverified.",
       "expected_behavior": "Every Allow/Deny for state-changing commands written to audit log with actor, capability, resource ID, decision; no payload.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite CAP-7.",
       "owner": "kernel",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-CAP-001:CAP-8",
@@ -848,13 +848,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/kernel/src/bus/access.ts:135",
-      "current_behavior": "packages/kernel/src/bus/access.ts (createRelayAccess L135, loginMessage L95, challenge L50); nonce TTL 120s and SHA-256 token storage not verified",
+      "evidence": "packages/kernel/src/bus/access.ts:139",
+      "current_behavior": "packages/kernel/src/bus/access.ts enforces 120 s default nonce TTL (L139), classrup-login:v1:<relayId>:<nonce> message format (L95), and SHA-256 hashed token storage (L157), verified by tests/compat/matrix-evidence-a3-s2.test.ts and access.test.ts (4/4 pass). Client-side vault unlock UX remains unverified.",
       "expected_behavior": "Relay access tokens via challenge-response (32-byte nonce, signed classrup-login:v1 message); vault unlocked locally, no server.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite CAP-10.",
       "owner": "kernel",
-      "verification": "packages/kernel/src/bus/access.test.ts",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-IOX-001:IOX-1",
@@ -998,13 +998,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/privacy/src/security_boundaries/model/classes.ts:37",
-      "current_behavior": "packages/privacy/src/security_boundaries/model/classes.ts (canFlow matrix L37-41, P3 never federation/projection)",
+      "evidence": "packages/privacy/src/security_boundaries/model/classes.ts:35",
+      "current_behavior": "Static flow matrix denies P3 to log, federation, notification, projection, ui_public, and ui_participant, and canFlowTo denies non-owner P3 export (verified by tests/compat/matrix-evidence-a3-s2.test.ts and model.test.ts 25/25 pass). Full end-to-end enforcement across every package event/export remains unverified.",
       "expected_behavior": "Home addresses are P3; never in listing, index, event below P3, export to others, or federation.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite PRV-3.",
       "owner": "privacy",
-      "verification": "packages/privacy/src/security_boundaries/model/model.test.ts",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-PRV-001:PRV-4",
@@ -1028,13 +1028,13 @@
       "sdk_interface": "none-yet",
       "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "packages/privacy/src/security_boundaries/model/classes.ts",
-      "current_behavior": "packages/privacy/src/security_boundaries/model/classes.ts (PRV-5 ref); packages/kernel/src/storage/tx.ts (PRV-5 ref); E2E envelope code not located",
+      "evidence": "packages/privacy/src/security_boundaries/model/classes.ts:59",
+      "current_behavior": "canFlowTo restricts P2 event/notification/export to owner or encrypted envelopes and blocks all P4 sinks (verified by tests/compat/matrix-evidence-a3-s2.test.ts). Full E2E envelope transport wiring across relays remains unverified.",
       "expected_behavior": "P2 travels only as E2E encrypted envelopes; relays see ciphertext plus minimal routing; P3/P4 never leave vault except own export.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite PRV-5.",
       "owner": "privacy",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-PRV-001:PRV-6",
@@ -1059,27 +1059,27 @@
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/privacy/src/security_boundaries/metadata/image.ts:87",
-      "current_behavior": "packages/privacy/src/security_boundaries/metadata/image.ts (verifyImageClean L87; stripImage L58 caller side not verified)",
+      "current_behavior": "packages/privacy/src/security_boundaries/metadata/image.ts implements stripImage and fail-closed verifyImageClean (verified by tests/compat/matrix-evidence-a3-s2.test.ts and metadata.test.ts 21/21 pass). Relay upload endpoint wiring remains unverified.",
       "expected_behavior": "Vaults strip and re-encode before upload; relays run verifyImageClean only and never re-encode.",
       "remediation": "Close the missing part named in current_behavior; extend the verification test to cite PRV-7.",
       "owner": "privacy",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "tests/compat/matrix-evidence-a3-s2.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-PRV-001:PRV-8",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "prv",
       "sdk_interface": "none-yet",
-      "compliance_status": "not_implemented",
+      "compliance_status": "partially_compliant",
       "severity": "P1",
-      "evidence": "planning/contracts/CTR-PRV-001.md:48",
-      "current_behavior": "none found",
+      "evidence": "packages/moderation/src/antifraud/signals/index.ts:368",
+      "current_behavior": "PR #212 hardened RET-SIGNAL expiry clamping (365 days max) and counts-only rollup retention without extending earlier rollups or resurrecting expired rollups. Verified by PRV-8 RET-SIGNAL tests in packages/moderation/src/antifraud/signals/signals.test.ts (19/19 pass). Relay-wide scheduler deployment remains unverified.",
       "expected_behavior": "RET-SIGNAL: kept until expiresAt (max 365 d), then counts-only rollup kept 365 d.",
       "remediation": "Implement per expected_behavior; add a test that cites PRV-8.",
       "owner": "privacy",
-      "verification": "none",
-      "evidence_basis": "scout-grep-unverified"
+      "verification": "packages/moderation/src/antifraud/signals/signals.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-PRV-001:PRV-9",

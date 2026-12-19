@@ -160,6 +160,27 @@ describe('F07.S01.M03 account recovery contracts and CTR-ID-001:ID-8 hourly UUID
     expect(
       await verifyRecoveryDispute(revokedDispute, { activeDeviceDids: activeDids, newDeviceDid: newDevice.principal }),
     ).toMatchObject({ ok: false, error: { code: 'IDENTITY_RECOVERY_STATEMENT_INVALID' } });
+
+    // Notice with notBeforeClaim < issuedAt fails
+    const earlyNotice = await signRecoveryNotice(root, {
+      did: root.principal,
+      newDevicePublicKey: b64(32, 33),
+      notBeforeClaim: '2026-12-18T00:00:00.000Z',
+      issuedAt: '2026-12-19T00:00:00.000Z',
+    });
+    expect(await verifyRecoveryNotice(earlyNotice)).toMatchObject({
+      ok: false,
+      error: { code: 'IDENTITY_RECOVERY_STATEMENT_INVALID' },
+    });
+
+    // Dispute for wrong expectedDid fails
+    expect(
+      await verifyRecoveryDispute(dispute, {
+        activeDeviceDids: activeDids,
+        newDeviceDid: newDevice.principal,
+        expectedDid: makeSigner(99).principal,
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'IDENTITY_RECOVERY_STATEMENT_INVALID' } });
   });
 
   it('applies recovery backoff (60s doubling to 900s after 5 failures, V07)', () => {
@@ -194,5 +215,6 @@ describe('F07.S01.M03 account recovery contracts and CTR-ID-001:ID-8 hourly UUID
     const unfloored = `${unflooredHex.slice(0, 8)}-${unflooredHex.slice(8, 12)}-7000-8000-000000000001`;
     expect(isHourlyPublicUuidV7(unfloored)).toBe(false);
     expect(isHourlyPublicUuidV7('not-a-uuid')).toBe(false);
+    expect(() => createHourlyPublicUuidV7(Number.NaN)).toThrow();
   });
 });

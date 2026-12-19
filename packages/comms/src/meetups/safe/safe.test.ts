@@ -406,4 +406,158 @@ describe('F08.S03.M01 safe meetup guidance', () => {
       reason: 'unsafe',
     }, e.actors.member))).toBe('RATE_LIMITED');
   });
+
+  it('converts suggest window to venueTz, handles midnight-crossing windows, and rejects overly long windows', async () => {
+    const e = setupSafe();
+    val(await e.cmd('comms.curator_list.update', {
+      add: [{ curatorDid: e.curator1.principal, label: 'C1' }],
+      remove: [],
+      expectedVersion: 0,
+    }, e.actors.operator));
+
+    // Spot in America/New_York (UTC-5 on 2026-11-09, Monday dayOfWeek=1)
+    const dNy = val<{ spotId: string; revision: number }>(await e.cmd('comms.safe_spot.draft', {
+      name: 'Midtown Public Library',
+      kind: 'library',
+      l2Cell: 'u33db',
+      hours: [{ dayOfWeek: 1, open: '09:00', close: '17:00' }],
+      venueTz: 'America/New_York',
+    }, e.actors.curator1));
+    const sNy = val<{ statement: unknown }>(await e.cmd('comms.safe_spot.sign', { spotId: dNy.spotId, expectedRevision: dNy.revision }, e.actors.curator1));
+    val(await e.cmd('comms.safe_spot.publish', { statement: sNy.statement }, e.actors.curator1));
+
+    // 15:00-16:00 UTC = 10:00-11:00 EST -> withinHours: true
+    const inNy = val<{ items: Array<{ id: string; withinHours: boolean }> }>(await e.cmd('comms.safe_spot.suggest', {
+      l2Cell: 'u33db',
+      windowStart: '2026-11-09T15:00:00.000Z',
+      windowEnd: '2026-11-09T16:00:00.000Z',
+    }, e.actors.member));
+    expect(inNy.items.find(i => i.id === dNy.spotId)?.withinHours).toBe(true);
+
+    // 23:00 UTC Mon - 00:00 UTC Tue = 18:00-19:00 EST -> withinHours: false
+    const outNy = val<{ items: Array<{ id: string; withinHours: boolean }> }>(await e.cmd('comms.safe_spot.suggest', {
+      l2Cell: 'u33db',
+      windowStart: '2026-11-09T23:00:00.000Z',
+      windowEnd: '2026-11-10T00:00:00.000Z',
+    }, e.actors.member));
+    expect(outNy.items.find(i => i.id === dNy.spotId)?.withinHours).toBe(false);
+
+    // Overnight crossing window Sat 22:00Z -> Sun 01:00Z across adjacent UTC days
+    const dNight = val<{ spotId: string; revision: number }>(await e.cmd('comms.safe_spot.draft', {
+      name: 'Central Night Transit',
+      kind: 'transit_hub',
+      l2Cell: 'u33db',
+      hours: [
+        { dayOfWeek: 6, open: '20:00', close: '23:59' },
+        { dayOfWeek: 7, open: '00:00', close: '02:00' },
+      ],
+      venueTz: 'UTC',
+    }, e.actors.curator1));
+    const sNight = val<{ statement: unknown }>(await e.cmd('comms.safe_spot.sign', { spotId: dNight.spotId, expectedRevision: dNight.revision }, e.actors.curator1));
+    val(await e.cmd('comms.safe_spot.publish', { statement: sNight.statement }, e.actors.curator1));
+
+    const overnight = val<{ items: Array<{ id: string; withinHours: boolean }> }>(await e.cmd('comms.safe_spot.suggest', {
+      l2Cell: 'u33db',
+      windowStart: '2026-11-07T22:00:00.000Z',
+      windowEnd: '2026-11-08T01:00:00.000Z',
+    }, e.actors.member));
+    expect(overnight.items.find(i => i.id === dNight.spotId)?.withinHours).toBe(true);
+
+    // Window spanning > 7 days rejected
+    expect(code(await e.cmd('comms.safe_spot.suggest', {
+      l2Cell: 'u33db',
+      windowStart: '2026-11-07T10:00:00.000Z',
+      windowEnd: '2026-11-20T10:00:00.000Z',
+    }, e.actors.member))).toBe('VALIDATION_FAILED');
+  });
+
+  it('enforces curator ownership on draft/publish, rejects street addresses in name, and returns signed retirement proof', async () => {
+    const e = setupSafe();
+    val(await e.cmd('comms.curator_list.update', {
+      add: [
+        { curatorDid: e.curator1.principal, label: 'C1' },
+        { curatorDid: e.curator2.principal, label: 'C2' },
+      ],
+      remove: [],
+      expectedVersion: 0,
+    }, e.actors.operator));
+
+    // Street address in spot name rejected
+    expect(code(await e.cmd('comms.safe_spot.draft', {
+      name: '123 Main Street Cafe',
+      kind: 'cafe',
+      l2Cell: 'u33db',
+      hours: [{ dayOfWeek: 6, open: '08:00', close: '20:00' }],
+      venueTz: 'UTC',
+    }, e.actors.curator1))).toBe('VALIDATION_FAILED');
+
+    const d = val<{ spotId: ReturnType<typeof e.k.ids.next>; revision: number }>(await e.cmd('comms.safe_spot.draft', {
+      name: 'Community Hub North',
+      kind: 'community_centre',
+      l2Cell: 'u33db',
+      hours: [{ dayOfWeek: 6, open: '08:00', close: '20:00' }],
+      venueTz: 'UTC',
+    }, e.actors.curator1));
+
+    // Curator2 cannot overwrite curator1's draft
+    expect(code(await e.cmd('comms.safe_spot.draft', {
+      spotId: d.spotId,
+      name: 'Hijacked Hub',
+      kind: 'community_centre',
+      l2Cell: 'u33db',
+      hours: [{ dayOfWeek: 6, open: '08:00', close: '20:00' }],
+      venueTz: 'UTC',
+    }, { kind: 'user', id: e.curator2.principal, roles: ['member'] }))).toBe('FORBIDDEN');
+
+    const s = val<{ statement: unknown }>(await e.cmd('comms.safe_spot.sign', { spotId: d.spotId, expectedRevision: d.revision }, e.actors.curator1));
+    val(await e.cmd('comms.safe_spot.publish', { statement: s.statement }, e.actors.curator1));
+
+    // Curator2 cannot overwrite curator1's published spot with higher version
+    const hijackStmt = await signSafeSpot(e.curator2, {
+      spotId: d.spotId,
+      l2Cell: 'u33db',
+      name: 'Hijacked Published',
+      kind: 'cafe',
+      hours: [{ dayOfWeek: 6, open: '08:00', close: '20:00' }],
+      venueTz: 'UTC',
+      curatorDid: e.curator2.principal,
+      hostRelayId: e.relayId,
+      version: 2,
+      issuedAt: e.k.clock.iso(),
+    });
+    expect(code(await e.cmd('comms.safe_spot.publish', { statement: hijackStmt }, { kind: 'user', id: e.curator2.principal, roles: ['member'] }))).toBe('FORBIDDEN');
+
+    // Retire returns verifiable signed retirement proof
+    const retired = val<{ status: string; retirement: unknown }>(await e.cmd('comms.safe_spot.retire', {
+      spotId: d.spotId,
+      reason: 'closed',
+      expectedRevision: 1,
+    }, e.actors.curator1));
+    expect(retired.status).toBe('retired');
+    expect(retired.retirement).toBeDefined();
+    expect(
+      (await verifySafeSpotRetirement(retired.retirement, {
+        curatorDid: e.curator1.principal,
+        relayDid: e.relay.principal,
+        expectedSpotId: d.spotId,
+        expectedHostRelayId: e.relayId,
+      })).ok,
+    ).toBe(true);
+    expect(
+      (await verifySafeSpotRetirement(retired.retirement, {
+        curatorDid: e.curator1.principal,
+        relayDid: e.relay.principal,
+        expectedSpotId: '0192f3a4-0000-7000-8000-0000000000ff',
+        expectedHostRelayId: e.relayId,
+      })).ok,
+    ).toBe(false);
+    expect(
+      (await verifySafeSpotRetirement(retired.retirement, {
+        curatorDid: e.curator1.principal,
+        relayDid: e.relay.principal,
+        expectedSpotId: d.spotId,
+        expectedHostRelayId: 'other.relay',
+      })).ok,
+    ).toBe(false);
+  });
 });

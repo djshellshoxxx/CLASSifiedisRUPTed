@@ -22,9 +22,11 @@ import {
   assertSpotPublicCell,
   curatorListStatementSchema,
   hasHouseNumberOrAddress,
+  hasStreetAddress,
   hoursEntrySchema,
   isValidTimeZone,
   safeSpotErrors,
+  safeSpotRetirementStatementSchema,
   safeSpotStatementSchema,
   signCuratorList,
   signSafeSpot,
@@ -77,6 +79,7 @@ const publishedSpotRepo = defineRepo({
     version: z.int().min(1),
     status: z.enum(['active', 'retired']),
     retiredReason: z.enum(RETIRE_REASONS).optional(),
+    retirement: safeSpotRetirementStatementSchema.optional(),
     validUntil: timestamp().optional(),
     statement: safeSpotStatementSchema,
   }),
@@ -124,18 +127,92 @@ const suggestedEvent = defineEvent(
   }),
 );
 
+const retiredEvent = defineEvent(
+  'comms.safe_spot.retired',
+  1,
+  'P0',
+  z.strictObject({
+    spotId: uuidv7(),
+    reason: z.enum(RETIRE_REASONS),
+    retirement: safeSpotRetirementStatementSchema,
+  }),
+);
+
+const MAX_SUGGEST_WINDOW_MS = 7 * 86_400_000;
+const WEEKDAY_TO_ISO: Readonly<Record<string, number>> = {
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+  Sun: 7,
+};
+
 function venueKeyOf(name: string, l2Cell: string): string {
   return `${name.trim().toLowerCase().slice(0, 48)}@${l2Cell}`;
 }
 
-function windowCovered(hours: readonly HoursEntry[], startIso: string, endIso: string): boolean {
-  const start = new Date(startIso);
-  const end = new Date(endIso);
-  const utcDay = start.getUTCDay();
-  const dayOfWeek = utcDay === 0 ? 7 : utcDay;
-  const startHM = `${String(start.getUTCHours()).padStart(2, '0')}:${String(start.getUTCMinutes()).padStart(2, '0')}`;
-  const endHM = `${String(end.getUTCHours()).padStart(2, '0')}:${String(end.getUTCMinutes()).padStart(2, '0')}`;
-  return hours.some(h => h.dayOfWeek === dayOfWeek && h.open <= startHM && h.close >= endHM);
+function parseMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':');
+  return Number(h) * 60 + Number(m);
+}
+
+function localDayAndMinute(formatter: Intl.DateTimeFormat, ms: number): { dayOfWeek: number; minute: number } {
+  const parts = formatter.formatToParts(new Date(ms));
+  let weekday = '';
+  let hour = 0;
+  let minute = 0;
+  for (const part of parts) {
+    if (part.type === 'weekday') weekday = part.value;
+    else if (part.type === 'hour') hour = Number(part.value) % 24;
+    else if (part.type === 'minute') minute = Number(part.value);
+  }
+  return { dayOfWeek: WEEKDAY_TO_ISO[weekday] ?? 0, minute: hour * 60 + minute };
+}
+
+function windowCovered(hours: readonly HoursEntry[], startIso: string, endIso: string, venueTz: string): boolean {
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs || endMs - startMs > MAX_SUGGEST_WINDOW_MS) {
+    return false;
+  }
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: venueTz,
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    return false;
+  }
+  const coverEndFor = (ms: number): number | undefined => {
+    const { dayOfWeek, minute } = localDayAndMinute(formatter, ms);
+    let best: number | undefined;
+    for (const h of hours) {
+      if (h.dayOfWeek !== dayOfWeek) continue;
+      const openMin = parseMinutes(h.open);
+      const rawClose = parseMinutes(h.close);
+      // Treat 23:59 close as end-of-day (1440) so contiguous 23:59 -> 00:00 spans midnight cleanly.
+      const closeMin = h.close === '23:59' ? 1440 : rawClose;
+      if (openMin <= minute && minute < closeMin) {
+        if (best === undefined || closeMin > best) best = closeMin;
+      }
+    }
+    return best;
+  };
+  let cursor = startMs;
+  while (cursor < endMs) {
+    const coverEnd = coverEndFor(cursor);
+    if (coverEnd === undefined) return false;
+    const { minute } = localDayAndMinute(formatter, cursor);
+    const stepMs = Math.max(60_000, Math.min(endMs - cursor, (coverEnd - minute) * 60_000));
+    cursor += stepMs;
+  }
+  return coverEndFor(endMs - 1) !== undefined;
 }
 
 function checkCell(options: SafeSpotOptions, cell: string): Result<string, AppError> {
@@ -218,7 +295,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
       const cellRes = checkCell(options, input.l2Cell);
       if (!cellRes.ok) return cellRes;
-      if (input.name.length < 2 || input.name.length > 80 || !isValidTimeZone(input.venueTz)) {
+      if (input.name.length < 2 || input.name.length > 80 || hasStreetAddress(input.name) || !isValidTimeZone(input.venueTz)) {
         return err(appError('VALIDATION_FAILED'));
       }
       if (input.accessNote && hasHouseNumberOrAddress(input.accessNote)) {
@@ -230,6 +307,10 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       const spotId = input.spotId ?? ctx.ids.next();
       const repo = ctx.tx.repo(spotDraftRepo);
       const existing = repo.get(spotId);
+      if (existing) {
+        if (existing.data.curatorDid !== ctx.actor.id) return err(appError('FORBIDDEN'));
+        if (existing.data.status === 'retired') return err(appError('CONFLICT_STATE'));
+      }
       const version = (existing?.data.version ?? 0) + 1;
       const saved = repo.put(
         spotId,
@@ -314,6 +395,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       const repo = ctx.tx.repo(publishedSpotRepo);
       const existing = repo.get(statement.payload.spotId);
       if (existing) {
+        if (existing.data.curatorDid !== statement.payload.curatorDid) return err(appError('FORBIDDEN'));
         if (existing.data.status === 'retired') return err(appError('CONFLICT_STATE'));
         if (statement.payload.version <= existing.data.version) {
           return ok({ spotId: existing.id, version: existing.data.version, status: existing.data.status });
@@ -358,7 +440,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
         return err(appError('FORBIDDEN'));
       }
       const retirementSigner = options.isOperator(ctx.actor.id) ? options.relaySigner : options.signer();
-      await signSafeSpotRetirement(retirementSigner, {
+      const retirement = await signSafeSpotRetirement(retirementSigner, {
         spotId: input.spotId,
         hostRelayId: options.relayId,
         reason: input.reason,
@@ -366,11 +448,16 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       });
       const saved = repo.put(
         input.spotId,
-        { ...existing.data, status: 'retired', retiredReason: input.reason },
+        { ...existing.data, status: 'retired', retiredReason: input.reason, retirement },
         { expectedRevision: existing.revision },
       );
       if (!saved.ok) return saved;
-      return ok({ spotId: input.spotId, revision: saved.value.revision, status: 'retired' as const });
+      ctx.emit(retiredEvent, {
+        aggregate: { type: 'safe_spot', id: input.spotId },
+        revision: saved.value.revision,
+        payload: { spotId: input.spotId, reason: input.reason, retirement },
+      });
+      return ok({ spotId: input.spotId, revision: saved.value.revision, status: 'retired' as const, retirement });
     },
   });
 
@@ -516,7 +603,14 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
       const cellRes = checkCell(options, input.l2Cell);
       if (!cellRes.ok) return cellRes;
-      if (Date.parse(input.windowEnd) <= Date.parse(input.windowStart)) {
+      const windowStartMs = Date.parse(input.windowStart);
+      const windowEndMs = Date.parse(input.windowEnd);
+      if (
+        !Number.isFinite(windowStartMs) ||
+        !Number.isFinite(windowEndMs) ||
+        windowEndMs <= windowStartMs ||
+        windowEndMs - windowStartMs > MAX_SUGGEST_WINDOW_MS
+      ) {
         return err(appError('VALIDATION_FAILED'));
       }
       const nowMs = ctx.clock.now();
@@ -562,7 +656,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
           l2Cell: p.l2Cell,
           ...(p.accessNote !== undefined ? { accessNote: p.accessNote } : {}),
           hours: p.hours,
-          withinHours: windowCovered(p.hours, input.windowStart, input.windowEnd),
+          withinHours: windowCovered(p.hours, input.windowStart, input.windowEnd, p.venueTz),
           rank: isPinned ? 0 : 2,
           trustSource: isPinned
             ? { kind: 'pinned_curator', relayId: options.relayId, curatorDid: p.curatorDid, ...(label ? { curatorLabel: label } : {}) }
@@ -580,7 +674,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
           l2Cell: entry.l2Cell,
           ...(entry.accessNote !== undefined ? { accessNote: entry.accessNote } : {}),
           hours: entry.hours,
-          withinHours: windowCovered(entry.hours, input.windowStart, input.windowEnd),
+          withinHours: windowCovered(entry.hours, input.windowStart, input.windowEnd, entry.venueTz),
           rank: 1,
           trustSource: { kind: 'app_starter_list' },
         });

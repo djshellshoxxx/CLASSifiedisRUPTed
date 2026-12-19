@@ -290,6 +290,14 @@ export function validateMailboxPutGuard(
   state: MailboxPutState,
   req: MailboxPutRequest,
 ): Result<{ readonly duplicate: boolean }, AppError> {
+  if (
+    !Number.isFinite(req.nowMs) ||
+    !Number.isFinite(req.requestCreatedAtMs) ||
+    !Number.isFinite(req.size) ||
+    req.size < 0
+  ) {
+    return err(appError('VALIDATION_FAILED'));
+  }
   if (Math.abs(req.nowMs - req.requestCreatedAtMs) > REQUEST_CLOCK_WINDOW_MS) {
     return err(appError('UNAUTHENTICATED'));
   }
@@ -353,10 +361,11 @@ export async function verifyMessageReceipt(
   const parsed = messageReceiptSchema.safeParse(input);
   if (!parsed.success) return err(appError('VALIDATION_FAILED'));
   const receipt = parsed.data;
+  const deviceAuthorized = Boolean(options.keyFor) && receipt.author === receipt.payload.recipientDeviceId;
   if (
     receipt.payload.messageCid !== options.expectedMessageCid ||
     receipt.payload.recipientDid !== options.expectedRecipientDid ||
-    receipt.author !== options.expectedRecipientDid
+    (receipt.author !== options.expectedRecipientDid && !deviceAuthorized)
   ) {
     return err(privateMessageErrors.make('COMMS_MESSAGE_RECEIPT_MISMATCH'));
   }
@@ -425,6 +434,7 @@ export interface ChainPosition {
   readonly senderDeviceId: string;
   readonly seq: number;
   readonly cid: string;
+  readonly prev?: string | null;
 }
 
 export function checkDeviceChain(
@@ -434,22 +444,29 @@ export function checkDeviceChain(
   const scoped = existing.filter(e => e.threadId === incoming.threadId && e.senderDeviceId === incoming.senderDeviceId);
   const sameSeq = scoped.find(e => e.seq === incoming.seq);
   if (sameSeq) return sameSeq.cid === incoming.cid ? 'duplicate' : 'fork';
-  const prevRow = scoped.reduce<ChainPosition | undefined>(
-    (best, row) => (!best || row.seq > best.seq ? row : best),
-    undefined,
-  );
-  if (!prevRow) return incoming.seq === 1 ? 'ok' : 'gap';
-  if (incoming.seq === prevRow.seq + 1 && incoming.prev === prevRow.cid) return 'ok';
-  if (incoming.seq > prevRow.seq + 1) return 'gap';
-  return 'fork';
+  if (incoming.seq === 1 && incoming.prev !== null) return 'fork';
+  const pred = scoped.find(e => e.seq === incoming.seq - 1);
+  const succ = scoped.find(e => e.seq === incoming.seq + 1);
+  if (pred && incoming.prev !== pred.cid) return 'fork';
+  if (succ && succ.prev !== undefined && succ.prev !== incoming.cid) return 'fork';
+  if (pred) return 'ok';
+  if (incoming.seq === 1) return 'ok';
+  return 'gap';
 }
 
 export function sortMessagesForDisplay<T extends { readonly createdAtClaim: string; readonly senderDeviceId: string; readonly seq: number }>(
   messages: readonly T[],
 ): T[] {
   return [...messages].sort((a, b) => {
-    const tDiff = Date.parse(a.createdAtClaim) - Date.parse(b.createdAtClaim);
-    if (tDiff !== 0) return tDiff;
+    const ta = Date.parse(a.createdAtClaim);
+    const tb = Date.parse(b.createdAtClaim);
+    const aValid = Number.isFinite(ta);
+    const bValid = Number.isFinite(tb);
+    if (!aValid || !bValid) {
+      if (aValid !== bValid) return aValid ? -1 : 1;
+    } else if (ta !== tb) {
+      return ta - tb;
+    }
     if (a.senderDeviceId !== b.senderDeviceId) {
       return a.senderDeviceId < b.senderDeviceId ? -1 : 1;
     }

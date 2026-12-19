@@ -71,10 +71,6 @@ export function parseAllowlist(raw: unknown): Result<SecretScanAllowlist, AppErr
   return ok(parsed.data);
 }
 
-export function sha256HexOf(value: string): string {
-  return bytesToHex(sha256(TEXT_ENCODER.encode(value)));
-}
-
 export function createAllowlistEntry(params: {
   readonly path: string;
   readonly match: string;
@@ -84,7 +80,7 @@ export function createAllowlistEntry(params: {
 }): SecretScanAllowlistEntry {
   return {
     path: normalizeScanPath(params.path),
-    sha256: sha256HexOf(params.match),
+    sha256: bytesToHex(sha256(TEXT_ENCODER.encode(params.match))),
     ...(params.ruleId ? { ruleId: params.ruleId } : {}),
     reason: params.reason,
     ...(params.expiresAt ? { expiresAt: params.expiresAt } : {}),
@@ -275,7 +271,7 @@ function buildFinding(
   matchValue: string,
   message: string,
 ): SecretScanFinding {
-  const hash = sha256HexOf(matchValue);
+  const hash = bytesToHex(sha256(TEXT_ENCODER.encode(matchValue)));
   return {
     ruleId,
     rulesVersion,
@@ -330,7 +326,7 @@ export function scanLine(options: ScanLineOptions): {
       if (/^(.)\1{63}$/.test(captured)) continue;
     }
 
-    const hashHex = sha256HexOf(captured);
+    const hashHex = bytesToHex(sha256(TEXT_ENCODER.encode(captured)));
     if (!rule.neverAllowlist && isAllowlisted(options.allowlist, options.path, hashHex, rule.id, nowMs)) {
       allowlisted += 1;
       continue;
@@ -364,7 +360,7 @@ export function scanFiles(options: ScanFilesOptions): SecretScanResult {
   for (const file of options.files) {
     const normPath = normalizeScanPath(file.path);
     if (isForbiddenSecretFilename(normPath)) {
-      const hashHex = sha256HexOf(normPath);
+      const hashHex = bytesToHex(sha256(TEXT_ENCODER.encode(normPath)));
       if (isAllowlisted(options.allowlist, normPath, hashHex, 'SEC-FORBIDDEN-FILE', nowMs)) {
         allowlistedCount += 1;
       } else {
@@ -439,7 +435,7 @@ export function scanUnifiedDiff(options: {
         currentFile = normalizeScanPath(pathPart.replace(/^b\//, ''));
         seenFiles.add(currentFile);
         if (isForbiddenSecretFilename(currentFile)) {
-          const hashHex = sha256HexOf(currentFile);
+          const hashHex = bytesToHex(sha256(TEXT_ENCODER.encode(currentFile)));
           if (isAllowlisted(options.allowlist, currentFile, hashHex, 'SEC-FORBIDDEN-FILE', nowMs)) {
             allowlistedCount += 1;
           } else {

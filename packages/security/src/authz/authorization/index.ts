@@ -130,7 +130,6 @@ export {
   signRoleApproval,
   verifyRoleApprovalSignature,
   normalizeTenantScope,
-  isValidDidKey,
   createRoleService,
   type RoleRevokedEventPayload,
   type RoleAssignedEventPayload,

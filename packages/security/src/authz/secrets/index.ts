@@ -88,7 +88,6 @@ export {
   PRIOR_SCANNER_RULES_VERSION,
   SUPPORTED_SCANNER_RULES_VERSIONS,
   parseAllowlist,
-  sha256HexOf,
   createAllowlistEntry,
   normalizeScanPath,
   shannonEntropy,

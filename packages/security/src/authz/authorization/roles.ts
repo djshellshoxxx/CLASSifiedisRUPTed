@@ -200,16 +200,6 @@ export function normalizeTenantScope(tenantIdOrScope: string): string {
   return tenantIdOrScope.startsWith('tenant:') ? tenantIdOrScope : `tenant:${tenantIdOrScope}`;
 }
 
-export function isValidDidKey(did: string): boolean {
-  if (typeof did !== 'string' || !did.startsWith('did:key:z')) return false;
-  try {
-    const pub = publicKeyFromDid(did);
-    return pub.byteLength === 32;
-  } catch {
-    return false;
-  }
-}
-
 function defaultIdGen(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID();
@@ -390,7 +380,11 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
     if (!['moderator', 'operator', 'relay_operator', 'admin'].includes(params.role)) {
       return err(appError('VALIDATION_FAILED', { fields: [{ path: 'role', code: 'INVALID_ROLE' }] }));
     }
-    if (!isValidDidKey(params.subjectDid)) {
+    try {
+      if (typeof params.subjectDid !== 'string' || !params.subjectDid.startsWith('did:key:z') || publicKeyFromDid(params.subjectDid).byteLength !== 32) {
+        return err(appError('VALIDATION_FAILED', { fields: [{ path: 'subjectDid', code: 'INVALID_DID_KEY' }] }));
+      }
+    } catch {
       return err(appError('VALIDATION_FAILED', { fields: [{ path: 'subjectDid', code: 'INVALID_DID_KEY' }] }));
     }
 
@@ -1124,7 +1118,11 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
     }
 
     if (adminKey !== undefined) {
-      if (!isValidDidKey(adminKey)) {
+      try {
+        if (typeof adminKey !== 'string' || !adminKey.startsWith('did:key:z') || publicKeyFromDid(adminKey).byteLength !== 32) {
+          return err(appError('VALIDATION_FAILED', { fields: [{ path: 'adminKey', code: 'INVALID_DID_KEY' }] }));
+        }
+      } catch {
         return err(appError('VALIDATION_FAILED', { fields: [{ path: 'adminKey', code: 'INVALID_DID_KEY' }] }));
       }
       const existingAdmins = countActiveRole(tx, 'admin', 'relay');

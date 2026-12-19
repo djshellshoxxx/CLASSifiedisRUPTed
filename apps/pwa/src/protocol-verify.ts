@@ -150,7 +150,7 @@ function checkBounds(input: unknown): void {
       }
       for (let i = 0; i < v.length; i++) {
         const d = Object.getOwnPropertyDescriptor(v, String(i));
-        if (!d || !('value' in d) || !d.enumerable) limit('Invalid array element', 'PORT_CANONICALIZATION_FAILED');
+        if (!d || !('value' in d) || !d.enumerable) return limit('Invalid array element', 'PORT_CANONICALIZATION_FAILED');
         visit(d.value, depth + 1);
       }
     } else {

@@ -68,6 +68,8 @@ Notes:
 
 `tools/deps/deps.mjs` has `'protocol-port': 3` (L14). Workers A and B work (waves 1b and 1c) is merged to `main` as `8b470cbd` (PR #208). On 2026-12-16 the user ordered ClassRupted workers to finish their running jobs, push, leave handoff notes and stop; see [HANDOFF_20261216.md](HANDOFF_20261216.md). Application-side work continues only in draft PR #209 (separate session).
 
+Update 2026-12-19 (PR #215 merged to `main` at `2ef19c74`): `IR-014` / `KD-56` Option B (top-level own `__proto__` reservation in `packages/federation/src/protocol/signatures/envelope.ts`), `IR-013` (`packages/commerce/src/valuation/currency/snapshot.ts:71` uses `ed25519VerifyStrict`), W4 R2 port-wire P2s (`E-01`..`E-04`, `F3`), and W8 `tools/contracts/` gate hardening are on `main`. The PWA port wire (`protocol-b64url-cid`) remains **OFF** (`apps/pwa/src/protocol.ts` stays on `alpha-hex-cid`) pending `IR-002` / `OD-02`.
+
 ## 7. Required handoffs
 
 1. **B -> protocol owner**: when a strict-Ed25519 policy is decided (IR-001), `legacy-ts` must match it. Until then the `legacy-ts` verify and the federation envelope verify can disagree.
@@ -102,7 +104,7 @@ Source: `planning/compliance/compliance-matrix.json` (DIV rows, owner `protocol-
 
 | Row | Sev | Summary |
 |---|---|---|
-| DIV-01 | P1 | Ed25519 verify policy differs between envelope paths (WebCrypto vs strict). Legacy path is strict; the engine leg of `ed25519VerifyStrictAsync` is guarded by the S, R and A prechecks (`primitives.ts:628-633`), not by `publicKeyFromDid`, and mixed-order R is not rejected there (IR-012). `packages/commerce/src/valuation/currency/snapshot.ts:67-69` still uses raw WebCrypto (OPEN, IR-013). See IR-001, IR-010. |
+| DIV-01 | P1 | Ed25519 verify policy differs between envelope paths (WebCrypto vs strict). Legacy path is strict; the engine leg of `ed25519VerifyStrictAsync` is guarded by the S, R and A prechecks (`primitives.ts:628-633`), not by `publicKeyFromDid`, and mixed-order R is not rejected there (IR-012 / W7 pending owner sign-off). `packages/commerce/src/valuation/currency/snapshot.ts:71` now uses `ed25519VerifyStrict` (IR-013 fixed). See IR-001, IR-010. |
 | DIV-02 | P1 | Three signed-envelope formats plus a fourth signing scheme. |
 | DIV-03 | P1 | CID: same `sha256-` prefix, hex vs base64url. Pinned by a characterisation test. See IR-002. |
 | DIV-04 | P2 | JCS implemented twice (kernel `canonicalJson`, security `canonicalizeBytes`). Pinned by a characterisation test. See IR-005. |

@@ -179,7 +179,7 @@ function collectAliases(text, roots, { subtleParams = false } = {}) {
     for (const m of text.matchAll(assign)) names.add(m[1]);
     const rename = new RegExp(String.raw`\{[^{}]{0,300}?(?<![\w$])(?:${alt})\s*:\s*(${IDENT})[^{}]{0,300}\}\s*(?::[^=\n;]{1,200})?=`, 'g');
     for (const m of text.matchAll(rename)) names.add(m[1]);
-    if (subtleParams) for (const m of text.matchAll(new RegExp(String.raw`(?<![\w$.])(${IDENT})\s*\??\s*:\s*SubtleCrypto\b`, 'g'))) names.add(m[1]);
+    if (subtleParams) for (const m of text.matchAll(new RegExp(String.raw`(?<![\w$.])(${IDENT})(?:\s*\?)?\s*:\s*SubtleCrypto\b`, 'g'))) names.add(m[1]);
     if (names.size === before) break;
   }
   return names;
@@ -196,13 +196,17 @@ function webcryptoVerifyHits(text, mentionsEd25519) {
   const reach = new RegExp(String.raw`(?:(?<![\w$])subtle${alias.length ? `|(?<![\w$.])(?:this\s*\.\s*)?(?:${alt})` : ''})\s*\.\s*verify(?![\w$])`, 'g');
   const hits = [];
   for (const m of text.matchAll(reach)) {
+    const before = text.slice(Math.max(0, m.index - 24), m.index);
     const rest = text.slice(m.index + m[0].length);
     const isCall = /^\s*\(/.test(rest);
+    if (!isCall && (/\btypeof\s+$/.test(before) || /(?:===|!==|==|!=)\s*$/.test(before) || /^\s*(?:===|!==|==|!=)/.test(rest) || /^\s*\.\s*(?:name|length)(?![\w$])/.test(rest))) {
+      continue;
+    }
     const otherAlgorithm = isCall && NON_ED25519_ALGORITHM.test(rest);
     if (!otherAlgorithm || mentionsEd25519) hits.push(m.index);
   }
   const rootAlt = alternation(roots);
-  const destructured = new RegExp(String.raw`\{[^{}]*(?<![\w$])verify(?![\w$])[^{}]*\}\s*(?::[^=\n]+)?=\s*(?:${IDENT}\s*\.\s*)*(?:${rootAlt})(?![\w$])`, 'g');
+  const destructured = new RegExp(String.raw`\{[^{}]{0,300}(?<![\w$])verify(?![\w$])[^{}]{0,300}\}\s*(?::[^=\n;]{1,200})?=\s*(?:${IDENT}\s*\.\s*)*(?:${rootAlt})(?![\w$])`, 'g');
   for (const m of text.matchAll(destructured)) hits.push(m.index);
   return hits;
 }

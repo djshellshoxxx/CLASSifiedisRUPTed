@@ -566,34 +566,72 @@ test('known limits stay documented: what the scan does not see is listed in the 
   assert.deepEqual(scanText('packages/a/src/limit.ts', "export function f(p) { return p.then((s) => s.verify('Ed25519', k, sig, m)); }\n"), []);
 });
 
-test('the new detectors run in linear time on hostile 200k-character inputs', () => {
-  const hostile = {
-    'nested parens in method heads': `class A {\n${'  m((((((((((\n'.repeat(18000)}`,
-    'unterminated parameter lists': `class A {\n${'  canonicalJson('.repeat(15000)}`,
-    'property arrows': `${'  x = ('.repeat(30000)}`,
-    'chained access': `${'(a.a.a.a.a.a.a.a.a.'.repeat(10000)}`,
-    'parenthesised casts': `${'(a as b as c '.repeat(14000)}`,
-    'non-null runs': `${'a!'.repeat(100000)}`,
-    'prime prefixes': `${'2n ** 255n - 1'.repeat(14000)}`,
-    'digit runs': `${'5789604461865809771178549250434395392663499233282028201972879200395656481994'.repeat(2600)}`,
-    'hex runs': `0x7f${'f'.repeat(190000)}`,
-    'node crypto imports': `${"import { a, b } from 'node:crypto';\n".repeat(5000)}`,
-    'unterminated node crypto import': `import ${'a, '.repeat(60000)}`,
-    'bare import keywords': `${'import '.repeat(30000)}`,
-    'bare require braces': `${'const { '.repeat(25000)}`,
-    'alias assignments without a terminator': `${'  x = a '.repeat(25000)}`,
-    'type imports': `${'import type '.repeat(16000)}`,
-    'ambiguous slashes': `${') / ] / } / '.repeat(25000)}`,
-    'regex brackets': `${') /[['.repeat(40000)}`,
-    'E-R2-1 import whitespace run': `import${' '.repeat(20000)}`,
-    'E-R2-2 alias colon chain': `${'a:'.repeat(20000)}`,
-    'E-R2-2 prime whitespace run': `const P = 2n ** 255n${' '.repeat(40000)}`,
+test('the new detectors scale linearly on hostile inputs (CPU-time 4x ratio, E-R2-7)', () => {
+  const factories = {
+    'nested parens in method heads': (n) => `class A {\n${'  m((((((((((\n'.repeat(n)}`,
+    'unterminated parameter lists': (n) => `class A {\n${'  canonicalJson('.repeat(n)}`,
+    'property arrows': (n) => `${'  x = ('.repeat(n)}`,
+    'chained access': (n) => `${'(a.a.a.a.a.a.a.a.a.'.repeat(n)}`,
+    'parenthesised casts': (n) => `${'(a as b as c '.repeat(n)}`,
+    'non-null runs': (n) => `${'a!'.repeat(n * 4)}`,
+    'prime prefixes': (n) => `${'2n ** 255n - 1'.repeat(n)}`,
+    'digit runs': (n) => `${'5789604461865809771178549250434395392663499233282028201972879200395656481994'.repeat(Math.max(1, Math.floor(n / 4)))}`,
+    'hex runs': (n) => `0x7f${'f'.repeat(n * 4)}`,
+    'node crypto imports': (n) => `${"import { a, b } from 'node:crypto';\n".repeat(Math.max(1, Math.floor(n / 2)))}`,
+    'unterminated node crypto import': (n) => `import ${'a, '.repeat(n * 2)}`,
+    'bare import keywords': (n) => `${'import '.repeat(n * 2)}`,
+    'bare require braces': (n) => `${'const { '.repeat(n * 2)}`,
+    'alias assignments without a terminator': (n) => `${'  x = a '.repeat(n * 2)}`,
+    'type imports': (n) => `${'import type '.repeat(n)}`,
+    'ambiguous slashes': (n) => `${') / ] / } / '.repeat(n)}`,
+    'regex brackets': (n) => `${') /[['.repeat(n * 2)}`,
+    'E-R2-1 import whitespace run': (n) => `import${' '.repeat(n * 2)}`,
+    'E-R2-2 alias colon chain': (n) => `${'a:'.repeat(n)}`,
+    'E-R2-2 prime whitespace run': (n) => `const P = 2n ** 255n${' '.repeat(n * 2)}`,
   };
-  for (const [name, text] of Object.entries(hostile)) {
+  const minCpuMs = (text) => {
+    let best = Infinity;
+    for (let r = 0; r < 3; r += 1) {
+      const u0 = process.cpuUsage();
+      scanText('packages/a/src/hostile.ts', text);
+      const du = process.cpuUsage(u0);
+      const ms = (du.user + du.system) / 1000;
+      if (ms < best) best = ms;
+    }
+    return best;
+  };
+  const N = 1500;
+  for (const [name, make] of Object.entries(factories)) {
     const t0 = performance.now();
-    scanText('packages/a/src/hostile.ts', text);
-    const ms = performance.now() - t0;
-    assert.ok(ms < 6000, `${name}: scan took ${ms.toFixed(0)} ms (budget 6000; quadratic behaviour took 10 s and more, a loaded CI worker needs headroom)`);
+    const c1 = minCpuMs(make(N));
+    const c4 = minCpuMs(make(N * 4));
+    const wall = performance.now() - t0;
+    assert.ok(wall < 30_000, `${name}: absolute backstop exceeded (${wall.toFixed(0)} ms >= 30000 ms)`);
+    assert.ok(c4 <= 8 * c1 + 50, `${name}: superlinear CPU scaling (n=${N}: ${c1.toFixed(2)} ms, 4n=${N * 4}: ${c4.toFixed(2)} ms, limit ${(8 * c1 + 50).toFixed(2)} ms)`);
+  }
+});
+
+test('W8 R2 E2-1: non-call metadata/comparison reads of subtle.verify are not flagged, while calls and detached refs stay flagged', () => {
+  const clean = [
+    ['typeof', 'export function f(s: SubtleCrypto) { return typeof s.verify === "function"; }\n'],
+    ['equality rhs', 'export function f(s: SubtleCrypto, known: { verify: unknown }) { return known.verify === s.verify; }\n'],
+    ['equality lhs', 'export function f(s: SubtleCrypto, known: { verify: unknown }) { return s.verify !== known.verify; }\n'],
+    ['property name', 'export function f(s: SubtleCrypto) { return s.verify.name; }\n'],
+    ['property length', 'export function f(s: SubtleCrypto) { return s.verify.length; }\n'],
+  ];
+  for (const [label, src] of clean) {
+    const hits = scanText('packages/a/src/clean.ts', src).filter((h) => h.kind === 'ed25519-webcrypto-verify');
+    assert.deepEqual(hits, [], `${label}: expected no finding, got ${JSON.stringify(hits)}`);
+  }
+  const flagged = [
+    ['direct call', "export async function f(s: SubtleCrypto, k, sig, m) { return s.verify('Ed25519', k, sig, m); }\n"],
+    ['bound detach', 'export async function f(s: SubtleCrypto, k, sig, m) { const v = s.verify.bind(s); return v("Ed25519", k, sig, m); }\n'],
+    ['alias assign', 'export function f(s: SubtleCrypto) { const v = s.verify; return v; }\n'],
+    ['Reflect.apply', 'export async function f(s: SubtleCrypto, args: unknown[]) { const v = s.verify; return Reflect.apply(v, s, args); }\n'],
+  ];
+  for (const [label, src] of flagged) {
+    const hits = scanText('packages/a/src/real.ts', src).filter((h) => h.kind === 'ed25519-webcrypto-verify');
+    assert.ok(hits.length > 0, `${label}: expected finding`);
   }
 });
 

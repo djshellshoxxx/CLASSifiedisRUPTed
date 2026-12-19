@@ -1,0 +1,108 @@
+// Public exports for F16.S01.M02 (PS-127) secrets handling module.
+export { securitySecretErrors, type SecuritySecretErrorCode } from './errors.ts';
+
+export {
+  SECRET_REDACTED,
+  TOKEN_BYTES,
+  TOKEN_BASE64URL_LENGTH,
+  createSecret,
+  isSecret,
+  equalConstantTime,
+  bytesToHex,
+  hashToken,
+  hashTokenBytes,
+  generateToken,
+  type Secret,
+  type SecretKind,
+  type SecretMetadata,
+  type SecretSource,
+} from './secret.ts';
+
+export {
+  SECRET_DROP_KEYS,
+  SECRET_DROP_SUFFIXES,
+  SECRET_KEY_PREFIXES,
+  isSecretDeniedKey,
+  redactText,
+  redactSecrets,
+  createSecretRedactor,
+  type RedactOptions,
+  type SecretRedactor,
+} from './redact.ts';
+
+export {
+  SECRET_MANIFEST_VERSION,
+  RELAY_SECRET_PREFIX,
+  SECRET_SHORT_NAME_RE,
+  SECRET_ENV_NAME_RE,
+  DEFAULT_SECRET_MANIFEST,
+  normalizeSecretName,
+  exportSecretConfig,
+  importSecretManifest,
+  type SecretManifestEntry,
+  type SecretManifest,
+  type SecretConfigExportEntry,
+  type DataKeyVersionExport,
+  type SecretConfigExport,
+} from './manifest.ts';
+
+export {
+  MAX_SECRET_FILE_BYTES,
+  DEFAULT_OVERLAP_MS,
+  MAX_OVERLAP_MS,
+  MAX_TRANSIENT_IO_RETRIES,
+  DEFAULT_RETRY_SPACING_MS,
+  checkSecretFile,
+  checkSecretFileSync,
+  loadSecretSync,
+  loadSecret,
+  createSecretStore,
+  type SecretFileStat,
+  type SecretEnvFsPort,
+  type CheckSecretFileOptions,
+  type LoadSecretOptions,
+  type SecretStore,
+  type SecretStoreOptions,
+  type SecretStartupReport,
+} from './loader.ts';
+
+export {
+  DEFAULT_REWRAP_BATCH_SIZE,
+  wrapDataEncryptionKey,
+  unwrapDataEncryptionKey,
+  rotateDataKey,
+  verifyRewrap,
+  verifyStartupDataKeyCoverage,
+  createMemoryRewrapAdapter,
+  type WrappedObjectRecord,
+  type RewrapUpdateItem,
+  type RewrapStorageAdapter,
+  type RotateDataKeyOptions,
+  type RotateDataKeyResult,
+  type VerifyRewrapResult,
+  type MemoryRewrapAdapter,
+} from './rewrap.ts';
+
+export {
+  SCANNER_RULES_VERSION,
+  PRIOR_SCANNER_RULES_VERSION,
+  SUPPORTED_SCANNER_RULES_VERSIONS,
+  parseAllowlist,
+  sha256HexOf,
+  createAllowlistEntry,
+  normalizeScanPath,
+  shannonEntropy,
+  isForbiddenSecretFilename,
+  scanLine,
+  scanFiles,
+  scanUnifiedDiff,
+  formatScanReport,
+  type ScannerRulesVersion,
+  type SecretScanFinding,
+  type SecretScanAllowlistEntry,
+  type SecretScanAllowlist,
+  type SecretScanResult,
+  type ScanLineOptions,
+  type ScanFileInput,
+  type ScanFilesOptions,
+} from './scanner.ts';

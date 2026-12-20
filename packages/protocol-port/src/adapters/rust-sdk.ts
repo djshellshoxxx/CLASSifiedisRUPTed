@@ -173,7 +173,7 @@ export interface RustSdkErrorMapping {
 export const SDK_ERROR_MAP: readonly RustSdkErrorMapping[] = Object.freeze([
   Object.freeze({
     sdkCode: 'FED_SIGNATURE_INVALID',
-    reason: 'invalid_length',
+    reason: 'invalid_length|invalid_public_key_length',
     context: 'didKeyEncode',
     port: 'PORT_DID_UNSUPPORTED',
     note: 'didKeyEncode with a non-32-byte Uint8Array maps to PORT_DID_UNSUPPORTED per ProtocolPort contract.',
@@ -231,7 +231,7 @@ export const SDK_ERROR_MAP: readonly RustSdkErrorMapping[] = Object.freeze([
   }),
   Object.freeze({
     sdkCode: 'FEDERATION_ENVELOPE_NOT_CANONICALIZABLE',
-    reason: 'invalid_utf8|bom|unexpected_eof|unexpected_token|unterminated_string|control_char|invalid_escape|lone_surrogate|number_grammar|number_non_finite|duplicate_key|trailing_content',
+    reason: 'invalid_utf8|bom|byte_order_mark|unexpected_eof|unexpected_token|unterminated_string|control_char|invalid_escape|lone_surrogate|number_grammar|number_non_finite|duplicate_key|trailing_content',
     context: 'verify',
     port: 'PORT_NOT_CANONICAL',
     note: 'Wire input failed strict UTF-8 / RFC 8259 / duplicate-key parsing (VS01).',
@@ -253,9 +253,9 @@ export const SDK_ERROR_MAP: readonly RustSdkErrorMapping[] = Object.freeze([
   Object.freeze({
     sdkCode: 'CODEC_REJECTED',
     reason: 'lone_surrogate|non_finite_number|float_not_allowed',
-    context: 'canonicalize',
+    context: 'any',
     port: 'PORT_CANONICALIZATION_FAILED',
-    note: 'In-memory value outside RFC 8785 JSON domain (e.g. lone surrogate).',
+    note: 'In-memory value outside RFC 8785 JSON domain during canonicalize, cidOf, or signEnvelope (e.g. lone surrogate).',
   }),
   Object.freeze({
     sdkCode: 'INTERNAL',
@@ -773,9 +773,18 @@ export function createRustSdkPort(bindings: RustSdkWasmBindings, options: RustSd
       if (res.value === null || typeof res.value !== 'object') {
         return portErr('PORT_INTERNAL', 'rust-sdk signEnvelope returned malformed value');
       }
-      const parsed = parseVerifiedObject((res.value as RustSdkSignedEnvelopeValue).canonical);
-      if (parsed === null) {
-        return portErr('PORT_INTERNAL', 'rust-sdk signEnvelope returned invalid canonical envelope JSON');
+      const signedVal = res.value as RustSdkSignedEnvelopeValue;
+      if (typeof signedVal.cid !== 'string' || typeof signedVal.sig !== 'string') {
+        return portErr('PORT_INTERNAL', 'rust-sdk signEnvelope returned incomplete metadata');
+      }
+      const parsed = parseVerifiedObject(signedVal.canonical);
+      if (
+        parsed === null ||
+        parsed['cid'] !== signedVal.cid ||
+        parsed['sig'] !== signedVal.sig ||
+        Object.hasOwn(parsed, '__proto__')
+      ) {
+        return portErr('PORT_INTERNAL', 'rust-sdk signEnvelope returned inconsistent canonical envelope JSON');
       }
       return portOk(deepFreeze(parsed));
     });
@@ -799,7 +808,9 @@ export function createRustSdkPort(bindings: RustSdkWasmBindings, options: RustSd
         if (!(copy as unknown[]).every((x) => typeof x === 'string')) {
           return portErr('PORT_INVALID_INPUT', 'understoodExt must be an array of strings');
         }
-        understood = copy as string[];
+        // Valid UTF-8 wire ext keys can never match an unpaired UTF-16 surrogate; drop unmatchable entries
+        // before JSON-encoding options so Rust serde_json never rejects caller options with PORT_INTERNAL.
+        understood = (copy as string[]).filter((s) => !hasLoneSurrogate(s));
       }
 
       if (typeof raw === 'string') {
@@ -834,8 +845,14 @@ export function createRustSdkPort(bindings: RustSdkWasmBindings, options: RustSd
         return portErr('PORT_INTERNAL', 'rust-sdk verifyEnvelope returned incomplete metadata');
       }
       const envelope = parseVerifiedObject(v.canonical);
-      if (envelope === null) {
-        return portErr('PORT_INTERNAL', 'rust-sdk verifyEnvelope returned invalid canonical envelope JSON');
+      if (
+        envelope === null ||
+        envelope['cid'] !== v.cid ||
+        envelope['author'] !== v.author ||
+        typeof envelope['sig'] !== 'string' ||
+        Object.hasOwn(envelope, '__proto__')
+      ) {
+        return portErr('PORT_INTERNAL', 'rust-sdk verifyEnvelope returned inconsistent canonical envelope JSON');
       }
       return portOk(
         deepFreeze<PortVerifiedEnvelope>({

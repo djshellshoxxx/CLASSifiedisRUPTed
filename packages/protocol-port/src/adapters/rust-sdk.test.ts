@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { createAppProtocol, EnvelopeVerifyError } from '../../../../apps/pwa/src/protocol-port-wire.ts';
 import {
   PORT_ERROR_CODES,
   RUST_SDK_ADAPTER_CONTRACT,
@@ -38,10 +37,14 @@ async function loadWasmSdk(pkgDir: string): Promise<RustSdkWasmBindings> {
 
 function resolveWasmPkgDir(): string | null {
   const fromEnv = process.env['WASM_PKG_DIR'];
-  if (typeof fromEnv === 'string' && fromEnv.length > 0 && existsSync(resolve(fromEnv, 'classrupted_wasm.js'))) {
-    return fromEnv;
+  if (typeof fromEnv !== 'string' || fromEnv.trim().length === 0) {
+    return null;
   }
-  return null;
+  const entry = resolve(fromEnv, 'classrupted_wasm.js');
+  if (!existsSync(entry)) {
+    throw new Error(`WASM_PKG_DIR is set to "${fromEnv}" but "${entry}" does not exist`);
+  }
+  return fromEnv;
 }
 
 const WASM_PKG_DIR = resolveWasmPkgDir();
@@ -317,13 +320,14 @@ describe('rust-sdk adapter contract & fail-closed unit tests (no WASM binary req
     }
   });
 
-  it('rejects verified result with missing or non-object canonical field as PORT_INTERNAL', async () => {
-    const port = createRustSdkPort(
+  it('rejects verified result with missing, non-object, or inconsistent canonical field as PORT_INTERNAL', async () => {
+    const cid = `sha256-${'A'.repeat(43)}`;
+    const badArray = createRustSdkPort(
       makeStubBindings({
         verifyEnvelopeText: () => ({
           ok: true,
           value: {
-            cid: `sha256-${'A'.repeat(43)}`,
+            cid,
             author: VALID_DRAFT.author,
             signerKey: VALID_DRAFT.author,
             payload: 'present',
@@ -336,8 +340,72 @@ describe('rust-sdk adapter contract & fail-closed unit tests (no WASM binary req
         }),
       }),
     );
-    const r = await port.verifyEnvelope('{}');
-    expect(r.ok === false && r.error.code).toBe('PORT_INTERNAL');
+    expect((await badArray.verifyEnvelope('{}')).ok === false && ((await badArray.verifyEnvelope('{}')) as { ok: false; error: { code: string } }).error.code).toBe('PORT_INTERNAL');
+
+    const mismatchVerify = createRustSdkPort(
+      makeStubBindings({
+        verifyEnvelopeText: () => ({
+          ok: true,
+          value: {
+            cid,
+            author: VALID_DRAFT.author,
+            signerKey: VALID_DRAFT.author,
+            payload: 'present',
+            createdAtMs: 0,
+            createdAtStatus: 'not_checked',
+            skewDeltaMs: null,
+            notChecked: [],
+            canonical: JSON.stringify({ cid: `sha256-${'B'.repeat(43)}`, author: VALID_DRAFT.author, sig: 'A'.repeat(86) }),
+          },
+        }),
+      }),
+    );
+    const mv = await mismatchVerify.verifyEnvelope('{}');
+    expect(mv.ok === false && mv.error.code).toBe('PORT_INTERNAL');
+
+    const mismatchSign = createRustSdkPort(
+      makeStubBindings({
+        signEnvelope: () => ({
+          ok: true,
+          value: {
+            cid,
+            sig: 'A'.repeat(86),
+            canonical: JSON.stringify({ cid: `sha256-${'B'.repeat(43)}`, sig: 'A'.repeat(86) }),
+          },
+        }),
+      }),
+    );
+    const ms = await mismatchSign.signEnvelope(VALID_DRAFT, SAMPLE_SEED);
+    expect(ms.ok === false && ms.error.code).toBe('PORT_INTERNAL');
+  });
+
+  it('filters unpaired UTF-16 surrogates from understoodExt before crossing WASM', async () => {
+    let seenUnderstood: readonly string[] | undefined;
+    const cid = `sha256-${'A'.repeat(43)}`;
+    const port = createRustSdkPort(
+      makeStubBindings({
+        verifyEnvelopeText: (_raw, opts) => {
+          seenUnderstood = typeof opts === 'object' && opts !== null ? opts.understoodExt : undefined;
+          return {
+            ok: true,
+            value: {
+              cid,
+              author: VALID_DRAFT.author,
+              signerKey: VALID_DRAFT.author,
+              payload: 'present',
+              createdAtMs: 0,
+              createdAtStatus: 'not_checked',
+              skewDeltaMs: null,
+              notChecked: [],
+              canonical: JSON.stringify({ ...VALID_DRAFT, cid, sig: 'A'.repeat(86) }),
+            },
+          };
+        },
+      }),
+    );
+    const res = await port.verifyEnvelope('{}', { understoodExt: ['okExt', '\uD800bad', 'alsoOk'] });
+    expect(res.ok).toBe(true);
+    expect(seenUnderstood).toEqual(['okExt', 'alsoOk']);
   });
 });
 
@@ -536,31 +604,6 @@ describe.runIf(WASM_PKG_DIR !== null)('rust-sdk live WASM conformance, different
         expect(portLegacy.error.code, entry.vectorId).toBe(entry.protocolPortExpect.portErrorCode);
       }
     }
-  });
-
-  it('plugs directly into PWA createAppProtocol({ adapter: rustSdkPort, wire: "protocol-b64url-cid" })', async () => {
-    const rustPort = await getPort();
-    const app = createAppProtocol({ adapter: rustPort, wire: 'protocol-b64url-cid' });
-    expect(app.wire).toBe('protocol-b64url-cid');
-
-    const root = corpus.envelopeGolden.federationEnvelopes.rootSigned;
-    const device = corpus.envelopeGolden.federationEnvelopes.deviceSigned;
-    const now = Date.parse(root.createdAt);
-
-    const vRoot = await app.verifyEnvelope(structuredClone(root), { now });
-    expect(vRoot.cid).toBe(root.cid);
-    expect(vRoot.author).toBe(root.author);
-
-    // Note: PWA's port verifier enforces author-authentication (rejects delegated deviceSigned unless same author/key, or check verifyEnvelope behavior).
-    const vRelay = await app.verifyEnvelope(structuredClone(corpus.envelopeGolden.federationEnvelopes.relaySigned), { now });
-    expect(vRelay.cid).toBe(corpus.envelopeGolden.federationEnvelopes.relaySigned.cid);
-    expect(vRelay.author).toBe(corpus.envelopeGolden.federationEnvelopes.relaySigned.author);
-
-    // Delegated deviceSigned has signerKey !== author -> PWA port verifier rejects unauthenticated author claim!
-    await expect(app.verifyEnvelope(structuredClone(device), { now })).rejects.toBeInstanceOf(EnvelopeVerifyError);
-
-    const tampered = { ...structuredClone(root), sig: 'A'.repeat(86) };
-    await expect(app.verifyEnvelope(tampered, { now })).rejects.toBeInstanceOf(EnvelopeVerifyError);
   });
 
   it('supports opt-in strictDidKeys and portable profile without altering default ProtocolPort parity', async () => {

@@ -1,0 +1,146 @@
+diff --git a/sdk/rust/Cargo.toml b/sdk/rust/Cargo.toml
+index 09e930d7..3ee42212 100644
+--- a/sdk/rust/Cargo.toml
++++ b/sdk/rust/Cargo.toml
+@@ -6,7 +6,7 @@ members = ["crates/*"]
+ version = "0.1.0"
+ edition = "2021"
+ rust-version = "1.88"
+-publish = false # License/ownership is an OWNER DECISION (protocol/specifications/OWNER-DECISIONS.md); do not publish until resolved.
++license = "Apache-2.0" # Owner-selectable placeholder (OD-01); confirm SPDX licence, copyright holder, and LICENSE/NOTICE before publishing.
+ 
+ [workspace.dependencies]
+ classrupted-types = { path = "crates/classrupted-types", version = "0.1.0" }
+diff --git a/sdk/rust/crates/classrupted-bench/Cargo.toml b/sdk/rust/crates/classrupted-bench/Cargo.toml
+index 8117dc16..598ce6b4 100644
+--- a/sdk/rust/crates/classrupted-bench/Cargo.toml
++++ b/sdk/rust/crates/classrupted-bench/Cargo.toml
+@@ -3,7 +3,8 @@ name = "classrupted-bench"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
++publish = false
+ description = "Criterion benchmarks and their shared, vector-derived fixtures for the ClassRupted Rust SDK. Not shipped; no other crate depends on it."
+ 
+ [lints]
+diff --git a/sdk/rust/crates/classrupted-codec/Cargo.toml b/sdk/rust/crates/classrupted-codec/Cargo.toml
+index b4977b41..61f3fa05 100644
+--- a/sdk/rust/crates/classrupted-codec/Cargo.toml
++++ b/sdk/rust/crates/classrupted-codec/Cargo.toml
+@@ -3,7 +3,7 @@ name = "classrupted-codec"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
+ description = "Strict JSON parse, RFC 8785 JCS canonicalization, base64url. Pure, deterministic."
+ 
+ [lints]
+diff --git a/sdk/rust/crates/classrupted-conformance/Cargo.toml b/sdk/rust/crates/classrupted-conformance/Cargo.toml
+index 94faa82d..16381268 100644
+--- a/sdk/rust/crates/classrupted-conformance/Cargo.toml
++++ b/sdk/rust/crates/classrupted-conformance/Cargo.toml
+@@ -3,7 +3,8 @@ name = "classrupted-conformance"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
++publish = false
+ description = "Conformance runner for the ClassRupted protocol vectors (in-process SDK or any external implementation over the JSON-Lines adapter protocol), plus stress and concurrency tests. Not shipped to apps."
+ 
+ [lints]
+diff --git a/sdk/rust/crates/classrupted-core/Cargo.toml b/sdk/rust/crates/classrupted-core/Cargo.toml
+index d92b3dc4..5770899e 100644
+--- a/sdk/rust/crates/classrupted-core/Cargo.toml
++++ b/sdk/rust/crates/classrupted-core/Cargo.toml
+@@ -3,7 +3,7 @@ name = "classrupted-core"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
+ description = "Signed protocol envelope: build, sign, cid, verify, limits, error mapping."
+ 
+ [lints]
+diff --git a/sdk/rust/crates/classrupted-crypto/Cargo.toml b/sdk/rust/crates/classrupted-crypto/Cargo.toml
+index e42df0bc..8ce65713 100644
+--- a/sdk/rust/crates/classrupted-crypto/Cargo.toml
++++ b/sdk/rust/crates/classrupted-crypto/Cargo.toml
+@@ -3,7 +3,7 @@ name = "classrupted-crypto"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
+ description = "Hash/signature/RNG traits, did:key, strict Ed25519 over audited libraries. No protocol logic."
+ 
+ [lints]
+diff --git a/sdk/rust/crates/classrupted-matching/Cargo.toml b/sdk/rust/crates/classrupted-matching/Cargo.toml
+index c2acd5b9..98f5fab2 100644
+--- a/sdk/rust/crates/classrupted-matching/Cargo.toml
++++ b/sdk/rust/crates/classrupted-matching/Cargo.toml
+@@ -3,7 +3,7 @@ name = "classrupted-matching"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
+ description = "Portable matching: bounded cycle discovery (mutiny) and local filter matcher (blindmatch)."
+ 
+ [lints]
+diff --git a/sdk/rust/crates/classrupted-parser-api/Cargo.toml b/sdk/rust/crates/classrupted-parser-api/Cargo.toml
+index 28b81d60..30b73394 100644
+--- a/sdk/rust/crates/classrupted-parser-api/Cargo.toml
++++ b/sdk/rust/crates/classrupted-parser-api/Cargo.toml
+@@ -3,7 +3,7 @@ name = "classrupted-parser-api"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
+ description = "Parser trait contracts so proprietary, OSS, third-party and synthetic parsers plug in. No parsing code."
+ 
+ [lints]
+diff --git a/sdk/rust/crates/classrupted-sdk/Cargo.toml b/sdk/rust/crates/classrupted-sdk/Cargo.toml
+index c8969ad9..f2274723 100644
+--- a/sdk/rust/crates/classrupted-sdk/Cargo.toml
++++ b/sdk/rust/crates/classrupted-sdk/Cargo.toml
+@@ -3,7 +3,7 @@ name = "classrupted-sdk"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
+ description = "Facade: re-exports the portable ClassRupted protocol crates behind features. Semver surface for application developers."
+ 
+ [lints]
+diff --git a/sdk/rust/crates/classrupted-types/Cargo.toml b/sdk/rust/crates/classrupted-types/Cargo.toml
+index 974486ca..b4238313 100644
+--- a/sdk/rust/crates/classrupted-types/Cargo.toml
++++ b/sdk/rust/crates/classrupted-types/Cargo.toml
+@@ -3,7 +3,7 @@ name = "classrupted-types"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
+ description = "Protocol constants, limits, error-code catalog, version types. Zero dependencies."
+ 
+ [lints]
+diff --git a/sdk/rust/wasm/Cargo.toml b/sdk/rust/wasm/Cargo.toml
+index 067e1e7a..2aa3f027 100644
+--- a/sdk/rust/wasm/Cargo.toml
++++ b/sdk/rust/wasm/Cargo.toml
+@@ -6,7 +6,8 @@ name = "classrupted-wasm"
+ version = "0.1.0"
+ edition = "2021"
+ rust-version = "1.88"
+-publish = false
++license = "Apache-2.0"
++publish = false # Standalone WASM cdylib (npm/bundler artifact; OD-01)
+ description = "Portable WebAssembly (wasm-bindgen) bindings for classrupted-sdk. Zero struct handles; JSON Result envelopes."
+ 
+ [workspace]

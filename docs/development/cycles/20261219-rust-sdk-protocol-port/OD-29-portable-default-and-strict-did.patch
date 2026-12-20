@@ -1,0 +1,125 @@
+diff --git a/sdk/rust/crates/classrupted-core/src/policy.rs b/sdk/rust/crates/classrupted-core/src/policy.rs
+index 9e3ff8fb..6c4eeb09 100644
+--- a/sdk/rust/crates/classrupted-core/src/policy.rs
++++ b/sdk/rust/crates/classrupted-core/src/policy.rs
+@@ -9,7 +9,7 @@ use classrupted_types::Limits;
+ /// Which rule set the envelope layer applies where the canonical TypeScript behaviour and the
+ /// specification's strict reading differ (CR-PROTO-0003 section 11).
+ ///
+-/// | Rule | `Compat` (default; what TS accepts) | `Portable` (spec-strict) |
++/// | Rule | `Compat` (legacy-TS parity, opt-in) | `Portable` (default; spec-strict) |
+ /// |---|---|---|
+ /// | KD-01 leading UTF-8 BOM on the byte path | stripped, parsed | rejected, reason `bom` |
+ /// | KD-07 `createdAt` | ES5 ISO profile ([`crate::created_at::parse_compat`]) | RFC 3339 ([`crate::created_at::parse_portable`]) |
+@@ -22,10 +22,8 @@ use classrupted_types::Limits;
+ ///
+ /// # Which profile to choose
+ ///
+-/// **New integrators SHOULD choose [`Profile::Portable`]** and set it explicitly on every
+-/// [`VerifyOptions`] and [`SignOptions`]. `Compat` is the *default* only because the first
+-/// consumer of this crate is the legacy TypeScript application, whose verifier it must agree with
+-/// byte for byte (KD-01, OD-10); it exists for that parity and for nothing else. In particular
++/// [`Profile::Portable`] is the default per `OD-29` (`CRP-PRF-002`). `Compat` exists for parity
++/// with the legacy TypeScript application (KD-01, OD-10) and must be selected explicitly. In particular
+ /// `Compat` accepts a leading UTF-8 byte-order mark in front of an envelope
+ /// (CRP-SER-002 says a verifier MUST reject it): two different byte strings (with and without the
+ /// BOM) then verify to the same `cid`, which matters to any system that hashes, stores or
+@@ -35,11 +33,11 @@ use classrupted_types::Limits;
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+ #[non_exhaustive]
+ pub enum Profile {
+-    /// TS-compatible behaviour (the default, for parity with the legacy TypeScript application;
+-    /// new integrators SHOULD use [`Profile::Portable`] instead). Accepts a leading UTF-8 BOM.
+-    #[default]
++    /// TS-compatible behaviour (opt-in for parity with the legacy TypeScript application).
++    /// Accepts a leading UTF-8 BOM.
+     Compat,
+-    /// Spec-strict behaviour. Recommended for every new integration.
++    /// Spec-strict behaviour (the default per OD-29).
++    #[default]
+     Portable,
+ }
+ 
+@@ -99,8 +97,8 @@ pub struct VerifyOptions {
+     /// Size, depth and `ext` limits; defaults to [`Limits::PROTOCOL_DEFAULT`]. Do not raise them
+     /// for envelopes from untrusted peers (CRP-LIM-008).
+     pub limits: Limits,
+-    /// Policy switch; defaults to [`Profile::Compat`] (legacy-TS parity); new integrators SHOULD
+-    /// set [`Profile::Portable`].
++    /// Policy switch; defaults to [`Profile::Portable`] (OD-29); set [`Profile::Compat`] for
++    /// legacy-TS parity.
+     pub profile: Profile,
+     /// Injected clock, milliseconds since the Unix epoch.
+     pub now_ms: i64,
+@@ -112,25 +110,24 @@ pub struct VerifyOptions {
+     /// Ed25519 point rules (canonical encoding, on-curve, non-small-order, torsion-free) at
+     /// VS06/VS07 using [`classrupted_crypto::public_key_from_did_strict`] (N1 / IR-010).
+     ///
+-    /// Defaults to `false` to preserve compatibility with the committed differential test vectors
+-    /// (which expect invalid-key `author` envelopes to fail at VS12 with `FED_SIGNATURE_INVALID`).
+-    /// New integrators that accept delegated `ext.signerKey` envelopes SHOULD enable this so a
+-    /// weak or non-canonical `author` DID is rejected at VS06 even when `ext.signerKey` is valid.
++    /// Defaults to `true` per OD-29 (`CRP-DID-006`). Set to `false` only for legacy-TS
++    /// differential parity where invalid-key `author` envelopes fail at VS12 instead of VS06.
+     #[cfg(feature = "ed25519")]
+     pub strict_did_keys: bool,
+ }
+ 
+ impl VerifyOptions {
+-    /// Default limits, `Compat`, no understood `ext` members, no skew reporting.
++    /// Default limits, `Portable`, strict `did:key` validation (`ed25519`), no understood `ext`
++    /// members, no skew reporting.
+     pub fn new(now_ms: i64) -> Self {
+         Self {
+             limits: Limits::PROTOCOL_DEFAULT,
+-            profile: Profile::Compat,
++            profile: Profile::Portable,
+             now_ms,
+             understood_ext: Vec::new(),
+             created_at_check: CreatedAtCheck::Off,
+             #[cfg(feature = "ed25519")]
+-            strict_did_keys: false,
++            strict_did_keys: true,
+         }
+     }
+ 
+@@ -188,23 +185,34 @@ impl VerifyOptions {
+ }
+ 
+ /// Options for [`crate::sign_envelope`].
+-#[derive(Clone, Copy, Debug, Default)]
++#[derive(Clone, Copy, Debug)]
+ #[non_exhaustive]
+ pub struct SignOptions {
+     /// Size, depth and `ext` limits.
+     pub limits: Limits,
+-    /// Policy switch; defaults to [`Profile::Compat`] (legacy-TS parity); new integrators SHOULD
+-    /// set [`Profile::Portable`].
++    /// Policy switch; defaults to [`Profile::Portable`] (OD-29); set [`Profile::Compat`] for
++    /// legacy-TS parity.
+     pub profile: Profile,
+     /// When `true`, validate `draft.author`, `signer_key`, and any `ext.signerKey` against the
+     /// strict Ed25519 point rules via [`classrupted_crypto::public_key_from_did_strict`] before
+-    /// signing (N1 / IR-010). Defaults to `false`.
++    /// signing (N1 / IR-010). Defaults to `true` (OD-29).
+     #[cfg(feature = "ed25519")]
+     pub strict_did_keys: bool,
+ }
+ 
++impl Default for SignOptions {
++    fn default() -> Self {
++        Self {
++            limits: Limits::PROTOCOL_DEFAULT,
++            profile: Profile::Portable,
++            #[cfg(feature = "ed25519")]
++            strict_did_keys: true,
++        }
++    }
++}
++
+ impl SignOptions {
+-    /// Default limits and `Compat`.
++    /// Default limits, `Portable`, and strict `did:key` validation (`ed25519`).
+     pub fn new() -> Self {
+         Self::default()
+     }

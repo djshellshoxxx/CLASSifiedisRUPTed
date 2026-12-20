@@ -1,0 +1,81 @@
+diff --git a/sdk/rust/Cargo.toml b/sdk/rust/Cargo.toml
+index 09e930d7..22f5f8bf 100644
+--- a/sdk/rust/Cargo.toml
++++ b/sdk/rust/Cargo.toml
+@@ -20,7 +20,7 @@ ed25519-dalek = { version = "3.0.0", default-features = false }
+ zeroize = { version = "1.9.2", default-features = false }
+ subtle = { version = "2.6.1", default-features = false }
+ serde_json = "1.0.157"
+-unicode-normalization = { version = "0.1.26", default-features = false }
++unicode-normalization = { version = "=0.1.25", default-features = false } # OD-30: Unicode 17.0 NFC pin
+ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+ criterion = { version = "0.8.2", default-features = false }
+ 
+diff --git a/sdk/rust/crates/classrupted-matching/Cargo.toml b/sdk/rust/crates/classrupted-matching/Cargo.toml
+index c2acd5b9..0d126e69 100644
+--- a/sdk/rust/crates/classrupted-matching/Cargo.toml
++++ b/sdk/rust/crates/classrupted-matching/Cargo.toml
+@@ -20,9 +20,9 @@ nfc = ["dep:unicode-normalization"]
+ classrupted-types.workspace = true
+ classrupted-codec.workspace = true
+ classrupted-crypto.workspace = true
+-unicode-normalization = { workspace = true, optional = true }
++unicode-normalization = { version = "=0.1.25", default-features = false, optional = true }
+ 
+ [dev-dependencies]
+ serde_json.workspace = true
+ proptest.workspace = true
+-unicode-normalization.workspace = true
++unicode-normalization = { version = "=0.1.25", default-features = false }
+diff --git a/sdk/rust/crates/classrupted-matching/tests/local_vectors.rs b/sdk/rust/crates/classrupted-matching/tests/local_vectors.rs
+index 3a254b19..96e7b913 100644
+--- a/sdk/rust/crates/classrupted-matching/tests/local_vectors.rs
++++ b/sdk/rust/crates/classrupted-matching/tests/local_vectors.rs
+@@ -309,15 +309,14 @@ fn shipped_unicode_nfc_matches_the_javascript_runtime() {
+ /// the dependency's Unicode version: upgrading it must be a conscious decision that revisits this list.
+ #[cfg(feature = "nfc")]
+ #[test]
+-fn unicode_normalization_version_and_its_known_unicode_18_divergence_are_pinned() {
++fn unicode_normalization_version_and_unicode_17_parity_are_pinned() {
+     use classrupted_matching::local::UnicodeNfc;
+     assert_eq!(
+         unicode_normalization::UNICODE_VERSION,
+-        (18, 0, 0),
+-        "unicode-normalization changed its Unicode version: re-run the NFC differential against the \
+-         oracle, update README and the Known Divergence"
++        (17, 0, 0),
++        "OD-30: unicode-normalization must remain pinned to Unicode 17.0.0 (=0.1.25)"
+     );
+-    let new_combining_marks: [(u32, u32); 10] = [
++    let unicode_18_combining_marks: [(u32, u32); 10] = [
+         (0x5C8, 0x5C9),
+         (0x1ADE, 0x1ADF),
+         (0x1AEC, 0x1AF0),
+@@ -330,23 +329,20 @@ fn unicode_normalization_version_and_its_known_unicode_18_divergence_are_pinned(
+         (0x1D280, 0x1D281),
+     ];
+     let mut count = 0;
+-    for (lo, hi) in new_combining_marks {
++    for (lo, hi) in unicode_18_combining_marks {
+         for cp in lo..=hi {
+             let c = char::from_u32(cp).unwrap();
+-            assert_ne!(
++            assert_eq!(
+                 unicode_normalization::char::canonical_combining_class(c),
+                 0,
+                 "U+{cp:04X}"
+             );
+-            // a single character is unchanged by NFC in both Unicode versions
+             assert_eq!(UnicodeNfc.nfc(&c.to_string()), c.to_string(), "U+{cp:04X}");
+             count += 1;
+         }
+     }
+     assert_eq!(count, 34);
+-    // oracle: `"\u{1B70}\u{1D251}\u{116E}".normalize("NFC")` is unchanged; Unicode 18 reorders the marks
+-    // (U+1B70 has class 230, U+1D251 class 216).
+     let s = "\u{1B70}\u{1D251}\u{116E}";
+-    assert_eq!(UnicodeNfc.nfc(s), "\u{1D251}\u{1B70}\u{116E}");
+-    assert!(!UnicodeNfc.is_nfc(s));
++    assert_eq!(UnicodeNfc.nfc(s), s);
++    assert!(UnicodeNfc.is_nfc(s));
+ }

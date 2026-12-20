@@ -1,81 +1,74 @@
 # Protocol coordination record
 
-Snapshot 2026-12-16. Open-PR data was read from the GitHub REST API (`repos/djshellshoxxx/CLASSifiedisRUPTed/pulls?state=open`); GraphQL is unavailable in this session. Every other status below is labelled IMPLEMENTED, PROPOSED or UNVERIFIED (see README.md).
+Snapshot 2026-12-20 (`main` at `6217d5ad`). Open-PR data was verified via `gh` (`0` open PRs; `0` recent closed unmerged PRs). Every other status below is labelled IMPLEMENTED, PROPOSED or UNVERIFIED (see README.md).
 
 ## 1. Protocol version
 
 - Protocol: `classrup-protocol`, version label `contracts-2026-11+ADR-0016` (IMPLEMENTED: `planning/compliance/compliance-matrix.json` `protocol.version`). This is a **label string**, not a repo constant: grep finds it only in `planning/compliance/`, `docs/compliance/COMPLIANCE_REPORT.md`, `tests/tooling/contracts-matrix.test.mjs`, `tests/tooling/contracts-report.test.mjs` and `docs/protocol/`, and never in `packages/` or `apps/`.
-- Spec paths: `planning/contracts` (15 CTR-*.md files), `planning/adr` (ADR-0001..0016).
+- Normative protocol specifications: `protocol/specifications/CR-PROTO-0001..0008` (`CR-PROTO 0.1.0-draft`, 372 `CRP-*` rules, 63 `KD-01..63` divergences, 34 `OD-01..34` owner decisions), alongside app-side `planning/contracts` (15 CTR-*.md files) and `planning/adr` (ADR-0001..0016).
 - ADR-0016 (local-first hybrid) is ACCEPTED 2026-11-04 and amends CTR-CAP-001, CTR-EVT-001, CTR-IDM-001, CTR-IOX-001, CTR-OBS-001, CTR-PRV-001 (IMPLEMENTED: `planning/adr/ADR-0016.md`, "Consequences for contracts").
 - CTR-FED-001 is APPROVED (IMPLEMENTED: `planning/contracts/CTR-FED-001.md` header). The envelope, the signing rule (Ed25519 over RFC 8785 JCS, minus `sig`) and the rejection code `FED_SIGNATURE_INVALID` come from there.
 - Matrix rows: counts are generated from `planning/compliance/compliance-matrix.json` into the block in section 8 (never typed by hand). Per-rule status is partly scout output (UNVERIFIED), see section 8.
 
 ## 2. SDK status
 
-**No SDK is available.** (IMPLEMENTED checks, 2026-12-16):
+**The Rust SDK and WASM bindings are merged on `main` (`6217d5ad`)** (IMPLEMENTED checks, 2026-12-20):
 
-- No Rust, Cargo or `*.rs` sources in the repo.
-- Compliance matrix: `sdk.name = classrup-rust-sdk`, `status = not-in-this-repository-remotes-unchecked`, `version = null`, `pin = null`.
-- The GitHub scope for this session is this one repository. The account repository list (via `list_repos`) was not used to hunt for an SDK repo in this pass; treat "no SDK repo" as UNVERIFIED beyond this repo.
-
-Consequence: the app binds to TypeScript (`packages/federation`, `packages/security`) through `packages/protocol-port`. `info().sdkVersion` is `null` for the legacy adapter, and `TEMPORARY_ADAPTER.notSdkCompliance = true` (IMPLEMENTED: `packages/protocol-port/README.md`). See SDK_INTEGRATION.md for the binding decision.
+- `sdk/rust/` contains 9 workspace crates (`classrupted-types`, `classrupted-codec`, `classrupted-crypto`, `classrupted-core`, `classrupted-matching`, `classrupted-parser-api`, `classrupted-sdk`, `classrupted-conformance`, `classrupted-bench`), standalone `sdk/rust/fuzz`, and standalone `sdk/rust/wasm` (`classrupted-wasm`, 21 plain-JSON `Result` exports, zero `.free()` handles, `publish = false` pending `OD-01`).
+- `protocol/test-vectors/manifest.json` contains **16 vector files, 24,378 cases** (`check-vector-drift.sh`: no drift; `check-ip-boundary.mjs`: 7/7 PASS).
+- Note: `planning/compliance/compliance-matrix.json` still carries its earlier `sdk.status = "not-in-this-repository-remotes-unchecked"` metadata field until a compliance matrix metadata refresh.
+- On the application side, `packages/protocol-port` (`265/265` Vitest tests on `6217d5ad`) provides `ProtocolPort`, `legacy-ts` (`notSdkCompliance = true`, current app default), and `createRustSdkPort` (WASM adapter added in this milestone). `apps/pwa/src/protocol.ts` remains on `alpha-hex-cid` (`alpha_backup/v1` and alpha hex-CID records preserved) pending `OD-02`. See `SDK_INTEGRATION.md` and `docs/development/cycles/20261219-rust-sdk-protocol-port/README.md`.
 
 ## 3. Stable vs provisional interfaces
 
 | Interface | Status | Basis |
 |---|---|---|
 | CTR-FED-001 envelope shape (`v,type,cid,author,createdAt,seq,prev,payload,ext,sig`) | Stable (APPROVED) | `planning/contracts/CTR-FED-001.md` |
-| Ed25519 over JCS minus `sig`; did:key author | Stable (contract) | CTR-FED-001 FED-2; enforced by `packages/security` strict verify |
-| `cid` = `sha256-` + base64url(SHA-256(JCS(envelope minus sig and cid))) | Stable in ADR-0016 text; **not** what the legacy envelope emits (IR-002) | ADR-0016 amend. ID-9 / FED-7 |
-| `packages/federation/src/envelope.ts` `verifyEnvelope`/`signEnvelope` (hex CID) | Legacy, provisional (TEMP T-02) | `planning/compliance` DIV-03 |
-| `packages/federation/src/protocol/signatures/envelope.ts` `signProtocolEnvelope`/`verifyProtocolEnvelope`/`cidOf` (base64url CID) | Candidate protocol implementation; exported by `packages/federation/src/index.ts` | IMPLEMENTED (exports verified) |
-| `ProtocolPort` (`packages/protocol-port/src/port.ts`) | Provisional, PROPOSED as the app seam; committed on the branch (`53aef2c`); no code outside the package imports it yet | IMPLEMENTED (grep) |
+| Ed25519 over JCS minus `sig`; did:key author | Stable (contract) | CTR-FED-001 FED-2; enforced by `packages/security` strict verify and `classrupted-crypto` |
+| `cid` = `sha256-` + base64url(SHA-256(JCS(envelope minus sig and cid))) | Stable in ADR-0016 / `CR-PROTO-0003`; **not** what the legacy alpha envelope emits (IR-002 / `OD-02`) | ADR-0016 amend. ID-9 / FED-7 |
+| `packages/federation/src/envelope.ts` `verifyEnvelope`/`signEnvelope` (hex CID) | Legacy, provisional (TEMP T-02); live PWA wire until `OD-02` | `planning/compliance` DIV-03 |
+| `packages/federation/src/protocol/signatures/envelope.ts` `signProtocolEnvelope`/`verifyProtocolEnvelope`/`cidOf` (base64url CID) | Protocol TS implementation; exported by `packages/federation/src/index.ts` | IMPLEMENTED (exports verified) |
+| `ProtocolPort` (`packages/protocol-port/src/port.ts`) | Permanent app seam (`legacy-ts` default; `createRustSdkPort` WASM adapter added in this milestone) | IMPLEMENTED |
 | `PORT_*` error codes | Provisional | `packages/protocol-port/src/errors.ts` |
 
 ## 4. Pending breaking changes
 
-None known and decided. Open decisions that would be breaking if taken: CID encoding (IR-002, hex vs base64url), strict vs WebCrypto Ed25519 policy (IR-001), money bound (IR-003), error code for signature failure (IR-004). Each one changes accepted inputs or stored keys, so each needs an explicit owner decision before anyone edits code.
+Owner-gated decisions (`OD-01`, `OD-02`, `OD-29`, `OD-30`, `OD-31`, `OD-34`) are staged as decision-ready `.patch` files in `docs/development/cycles/20261219-rust-sdk-protocol-port/` and are **not** applied on `main` (`6217d5ad`):
+- `OD-01`: crate licence/copyright/publication (`publish = false` remains on all crates).
+- `OD-02` (`IR-002`, `IR-009`): alpha hex-CID -> canonical base64url-CID PWA cutover (`apps/pwa/src/protocol.ts` stays on `alpha-hex-cid`; `alpha_backup/v1` preserved).
+- `OD-29`: `Profile::Compat` -> `Profile::Portable` and `strict_did_keys: false` -> `true` defaults in `classrupted-core`.
+- `OD-30`: `unicode-normalization = "=0.1.25"` Unicode 17.0 NFC pin.
+- `OD-31`: signer-side `Signature-Input <= 4096` and RFC 9110 HTTP method token checks.
+- `OD-34` (`KD-56`, `IR-014`): top-level `__proto__` reservation in `classrupted-core`. Note: PR #226 aligned the 9 `proto-top-level-*` vector expectations in `protocol/test-vectors/federation/envelope-differential.json` with PR #215 Option B **without** resolving `OD-34`; those 9 vectors remain documented `non_reproducible` divergences.
 
-## 5. Open PR ownership (REST read, 2026-12-16)
+## 5. Open PR ownership & branch reconciliation (verified 2026-12-20)
 
-All nine are `open`. #8 is a draft.
+- **Open PRs:** `0` (`[]`).
+- **Closed unmerged recent PRs:** `0` (`[]`).
+- **Branch reconciliation:** Every surviving December 2026 SDK, protocol, conformance, and CI branch on `origin` (`claude/protocol-rust-sdk-20261216`, `team-a/*`, `fix/rust-ci-win-cross`, `nodata/*`) has `ahead = 0` against `main` (`6217d5ad`). Older November 2026 branches (`codex/classrup-*`, `claude/bold-mccarthy-qklhl6`) are unrelated storage/UI/Stage-3 draft lanes with zero diffs in SDK/protocol paths.
+- **Recent merged PRs:** `#215` (`2ef19c74`), `#225` (`390d39c9`), `#226` (`72e0bf53`), `#227`–`#232`, and `#233` (`6217d5ad`).
 
-| PR | Branch | Title (short) | Area | Do-not-touch for workers here |
-|---|---|---|---|---|
-| #193 | `codex/classrup-observability-settlement-20261209` | Preserve committed command outcomes when observability ports fail | kernel | `packages/kernel/**` |
-| #194 | `codex/classrup-publication-history-20261209` | Retain distinct signed publication history for barter matching | apps/pwa + mutiny | `apps/pwa/**`, `packages/mutiny/**` (matching/publication paths) |
-| #200 | `feat/federation-portable-dedup` | F11.S01.M01 portable record packaging, F11.S02.M02 federated dedup | federation | `packages/federation/src/protocol/**`, `packages/federation/src/relay_sync/**`, `packages/federation/src/index.ts` |
-| #203 | `feat/security-secrets-authz` | F16.S01.M02 secrets, F16.S01.M01 authz policy | security | `packages/security/**`, `packages/kernel/**` |
-| #204 | `feat/accessibility-keyboard` | F14.S01.M01 keyboard operability (PS-109) | apps/pwa | `apps/pwa/**` |
-| #205 | `feat/commerce-fx-claims` | F09.S03.M02 FX rates, F09.S01.M01 noncustodial payment claims | commerce | `packages/commerce/**` |
-| #206 | `codex/blindmatch-clock-qualification-20261211` | BlindMatch observed in-job clock rollback admission | blindmatch | blindmatch clock/admission paths; `apps/pwa/**` |
-| #207 | `codex/classrup-cli-gate-qualification-20261215` | Fail-closed CLI matrix receipt gate | CI/CLI | `.github/workflows/alpha-checks.yml`, `.github/workflows/cli-setup.yml`, root `package.json` |
-| #8 | `claude/bold-mccarthy-qklhl6` | Draft: reconcile remaining Stage 3/4 foundation work after alpha consolidation | reference draft | read-only reference |
+## 6. Worker ownership & recent milestones
 
-Notes:
-- The path lists come from the brief's "never touch" rule and from the PR titles. Only #200, #203 and #193 touch protocol-adjacent code, so they block any change to federation protocol, security or kernel.
-- #194 touches `apps/pwa` and mutiny, so IR-style fixes to `apps/pwa/src/barter.ts` or `publication-backup.ts` need a handoff to that PR owner.
-
-## 6. Worker ownership for this session
-
-| Worker | Scope (owned paths) | Status |
+| Area | Scope (owned paths) | Status |
 |---|---|---|
-| A | Compliance matrix and report: `planning/compliance/**`, `docs/compliance/**`, `tools/contracts/**`, `tests/tooling/contracts-*.test.mjs`, `.github/workflows/protocol-compliance.yml` | Wave 1b committed (`53aef2c`, `c28ddca`). `docs/compliance/COMPLIANCE_REPORT.md` is generated; regenerate with `node tools/contracts/report.mjs --write`. |
-| B | `packages/protocol-port/**` (ProtocolPort, `legacy-ts` adapter, conformance, differential) | Wave 1b committed (`53aef2c`, `c28ddca`). |
-| C | Legacy federation envelope path: `packages/federation/src/envelope.ts` and its test | Strict verify (`ed25519VerifyStrict` sync + async) is committed at HEAD (`0758d5c`, last touched by `ca5ac47` for the test file). At D's check, `envelope.ts` had no uncommitted diff; `packages/federation/src/envelope.test.ts` had uncommitted edits. Worker C-fix for `packages/comms/src/negotiation/consent/statement.ts` and `packages/identity/src/identity.ts` is also committed (`65a6fc2`). |
-| D | `docs/protocol/**` (this folder). Docs only. | Updated in wave 2. |
-| E, F | Not defined in the brief | UNASSIGNED in this record. |
+| Compliance & structural gates | `planning/compliance/**`, `docs/compliance/**`, `tools/contracts/**`, `.github/workflows/protocol-compliance.yml` | Merged on `main` (`7/7` gates PASS on `6217d5ad`). Regenerate report with `node tools/contracts/report.mjs --write`. |
+| `ProtocolPort` & adapters | `packages/protocol-port/**` (`ProtocolPort`, `legacy-ts`, `createRustSdkPort`, conformance, differential, 50 mutants) | `legacy-ts` + harnesses merged (`265/265` tests); `createRustSdkPort` WASM adapter added in the 2026-12-20 milestone. |
+| Rust SDK & WASM | `sdk/rust/**`, `protocol/**` | Merged on `main` (`6217d5ad`; 9 workspace crates + `fuzz` + `wasm`, 16 vector files / 24,378 cases). |
+| `docs/protocol/**` & gated patches | `docs/protocol/**`, `docs/development/cycles/20261219-rust-sdk-protocol-port/**` | Refreshed 2026-12-20 against `main` (`6217d5ad`); 6 owner-gated patches staged. |
 
-`tools/deps/deps.mjs` has `'protocol-port': 3` (L14). Workers A and B work (waves 1b and 1c) is merged to `main` as `8b470cbd` (PR #208). On 2026-12-16 the user ordered ClassRupted workers to finish their running jobs, push, leave handoff notes and stop; see [HANDOFF_20261216.md](HANDOFF_20261216.md). Application-side work continues only in draft PR #209 (separate session).
+`tools/deps/deps.mjs` has `'protocol-port': 3` (L14).
 
-Update 2026-12-19 (PR #215 merged to `main` at `2ef19c74`): `IR-014` / `KD-56` Option B (top-level own `__proto__` reservation in `packages/federation/src/protocol/signatures/envelope.ts`), `IR-013` (`packages/commerce/src/valuation/currency/snapshot.ts:71` uses `ed25519VerifyStrict`), W4 R2 port-wire P2s (`E-01`..`E-04`, `F3`), and W8 `tools/contracts/` gate hardening are on `main`. The PWA port wire (`protocol-b64url-cid`) remains **OFF** (`apps/pwa/src/protocol.ts` stays on `alpha-hex-cid`) pending `IR-002` / `OD-02`.
+Update 2026-12-19 (PR #215 merged to `main` at `2ef19c74`): `IR-014` / `KD-56` Option B (top-level own `__proto__` reservation in `packages/federation/src/protocol/signatures/envelope.ts`), `IR-013` (`packages/commerce/src/valuation/currency/snapshot.ts:71` uses `ed25519VerifyStrict`), W4 R2 port-wire P2s (`E-01`..`E-04`, `F3`), and W8 `tools/contracts/` gate hardening are on `main`.
+
+Update 2026-12-20 (`main` at `6217d5ad`, PR #225/#226/#233 merged): `createRustSdkPort` (`packages/protocol-port`) bridges `classrupted-wasm` (`sdk/rust/wasm`) with opt-in `rejectReservedProto: true` for `ProtocolPort` parity, while `legacy-ts` remains the app default and `apps/pwa/src/protocol.ts` remains on `alpha-hex-cid` pending `IR-002` / `OD-02`. PR #226 aligned `envelope-differential.json` annotations without resolving `OD-34` (9 `proto-top-level-*` divergences retained).
 
 ## 7. Required handoffs
 
-1. **B -> protocol owner**: when a strict-Ed25519 policy is decided (IR-001), `legacy-ts` must match it. Until then the `legacy-ts` verify and the federation envelope verify can disagree.
-2. **C -> PWA owners (#194, #204, #206)**: `verifyEnvelope` callers are `apps/pwa/src/barter.ts`, `publication-backup.ts`, `barter-runtime.ts`, `blindmatch-candidates.ts`, `main.ts`, `retained-backup.ts` (IMPLEMENTED: grep). Any change to the verify function's policy reaches them.
-3. **A -> everyone**: DIV rows and the report are generated. Rerun the generator after code changes; do not hand-edit the report.
-4. **Protocol owner -> D**: decide IR-001..IR-008; D records the outcome here and in the matching ADR.
+1. **SDK / Port -> protocol owner**: ratify `OD-01`, `OD-02`, `OD-29`, `OD-30`, `OD-31`, `OD-34` using the decision-ready `.patch` files in `docs/development/cycles/20261219-rust-sdk-protocol-port/`.
+2. **Protocol -> PWA owners**: `verifyEnvelope` callers are `apps/pwa/src/barter.ts`, `publication-backup.ts`, `barter-runtime.ts`, `blindmatch-candidates.ts`, `main.ts`, `retained-backup.ts` (IMPLEMENTED: grep). Cutover to `protocol-b64url-cid` is gated on `OD-02` (`alpha_backup/v1` and alpha hex-CID records preserved read-only).
+3. **Compliance -> everyone**: DIV rows and the report are generated. Rerun `node tools/contracts/report.mjs --write` after matrix changes; do not hand-edit the generated block below.
+4. **Tooling disclosure**: Context7 MCP is unavailable in this environment; Matt Pocock / Engineering Suite skills are not present in the installed skill catalog.
 
 ## 8. Known incompatibilities
 

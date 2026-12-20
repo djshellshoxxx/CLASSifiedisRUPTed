@@ -1,0 +1,73 @@
+diff --git a/apps/pwa/index.html b/apps/pwa/index.html
+index 35d68366..884105cf 100644
+--- a/apps/pwa/index.html
++++ b/apps/pwa/index.html
+@@ -5,7 +5,7 @@
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <meta name="theme-color" content="#0E1116">
+ <meta name="referrer" content="no-referrer">
+-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+ <title>ClassRup — local exchange</title>
+ <link rel="stylesheet" href="./styles.css">
+ <link rel="manifest" href="./manifest.webmanifest">
+diff --git a/apps/pwa/src/protocol.ts b/apps/pwa/src/protocol.ts
+index c1f2541c..130cbffe 100644
+--- a/apps/pwa/src/protocol.ts
++++ b/apps/pwa/src/protocol.ts
+@@ -1,27 +1,26 @@
+ // Target live binding between the PWA and envelope verification. New PWA callers import `appProtocol` from here
+ // (remaining direct federation callers — barter.ts, barter-runtime.ts, main.ts, matching-worker-protocol.ts — are pending migration).
+ //
+-// LIVE WIRE = `alpha-hex-cid` (TEMP_ADAPTERS T-02): hex CID, federation `verifyEnvelope`. Every stored record and every
+-// signing path still emits it, and ProtocolPort cannot verify it (the port speaks the base64url-CID protocol envelope,
+-// IR-002). So this module is a thin pass-through and deliberately has NO static dependency on the port, an adapter or the
+-// port-wire boundary: the live bundle must not pay for code it does not run (guarded by
+-// tests/integration/pwa-protocol-bundle.test.ts).
+-//
+-// The adapter seam (`createAppProtocolPort`, TEMPORARY `legacy-ts` today, never SDK compliance) and the port wire live in
+-// ./protocol-port-wire.ts. Cutover = IR-001/IR-002 decided, stored hex-CID records migrated, signing moved (needs a signer
+-// callback on the port), then this file's `appProtocol` becomes `createAppProtocol({ wire: 'protocol-b64url-cid' })`.
++// GATED CUTOVER (OD-02 / IR-002 / IR-009): switches live verification to `protocol-b64url-cid` via ProtocolPort
++// (./protocol-port-wire.ts), while retaining `alphaEnvelopeVerifier` (alpha hex-CID) read-only for legacy records
++// discriminated by CID format (71-char hex vs 50-char base64url).
+ import { verifyEnvelope as legacyAlphaVerifyEnvelope } from '../../../packages/federation/src/index.ts';
+ import type { AppEnvelopeVerifier, AppVerifyOptions } from './protocol-verify.ts';
++import { createAppProtocol, type AppProtocolWithPort } from './protocol-port-wire.ts';
+ 
+ export type { AppEnvelopeVerifier, AppVerifiedEnvelope, AppVerifyOptions } from './protocol-verify.ts';
+ 
+-export interface AppProtocol {
+-  readonly wire: 'alpha-hex-cid';
+-  /** Resolves to the verified envelope or throws an Error (legacy contract). Never returns an unverified value. */
+-  readonly verifyEnvelope: AppEnvelopeVerifier;
++export interface AppProtocol extends AppProtocolWithPort {
++  /** Read-only legacy alpha hex-CID fallback (OD-02); never used to sign new statements. */
++  readonly verifyAlphaReadOnly: AppEnvelopeVerifier;
+ }
+ 
+-/** T-02: the live hex-CID verifier, options passed through unchanged. */
++/** T-02: read-only legacy hex-CID verifier for pre-cutover records (`sha256-[0-9a-f]{64}`), options passed through unchanged. */
+ export const alphaEnvelopeVerifier: AppEnvelopeVerifier = (input: unknown, options?: AppVerifyOptions) => legacyAlphaVerifyEnvelope(input, options);
+ 
+-export const appProtocol: AppProtocol = Object.freeze({ wire: 'alpha-hex-cid', verifyEnvelope: alphaEnvelopeVerifier });
++const portProtocol = createAppProtocol({ wire: 'protocol-b64url-cid' });
++
++export const appProtocol: AppProtocol = Object.freeze({
++  ...portProtocol,
++  verifyAlphaReadOnly: alphaEnvelopeVerifier,
++});
+diff --git a/tools/pages/package.mjs b/tools/pages/package.mjs
+index 65f58281..152eb8a0 100644
+--- a/tools/pages/package.mjs
++++ b/tools/pages/package.mjs
+@@ -6,7 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
+ export const LANDING_ASSETS = Object.freeze(['index.html', 'styles.css', 'icon.svg']);
+ export const APP_ASSETS = Object.freeze(['index.html', 'app.js', 'matching-worker.js', 'styles.css', 'manifest.webmanifest', 'icon.svg', 'sw.js']);
+ export const PAGES_ASSETS = Object.freeze([...LANDING_ASSETS, ...APP_ASSETS.map(name => `app/${name}`), '.nojekyll']);
+-export const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'";
++// IR-009 / OD-02: `'wasm-unsafe-eval'` permits WebAssembly instantiation for the Rust WASM adapter without allowing `'unsafe-eval'`.
++export const APP_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'";
+ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+ 
+ async function directory(name) {

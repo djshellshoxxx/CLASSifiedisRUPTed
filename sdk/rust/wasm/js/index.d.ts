@@ -104,6 +104,11 @@ export interface VerifyEnvelopeOptions {
   understoodExt?: string[];
   maxSkewMs?: number;
   strictDidKeys?: boolean;
+  /**
+   * Opt-in KD-56 / OD-34 top-level `__proto__` rejection right after VS03 (before VS04 `v`).
+   * Defaults to `false` to preserve `classrupted-core` default behavior while OD-34 is open.
+   */
+  rejectReservedProto?: boolean;
 }
 
 export interface VerifiedEnvelopeResult {
@@ -115,6 +120,8 @@ export interface VerifiedEnvelopeResult {
   createdAtStatus: 'not_checked' | 'within_skew' | 'skewed' | 'unknown';
   skewDeltaMs: number | null;
   notChecked: string[];
+  /** Canonical RFC 8785 JSON of the verified envelope (use instead of re-parsing raw wire text). */
+  canonical: string;
 }
 
 export interface ContentDigestResult {

@@ -34,8 +34,8 @@ Standalone, portable WebAssembly (`wasm-bindgen`) binding crate for [`classrupte
 | `ed25519_verify_strict(pk, msg, sig)` | `ed25519VerifyStrict(pk, msg, sig)` | Strict Ed25519 verify (rejects small-order/torsion keys & malleable `S`) |
 | `cid_of_envelope(envelope_json)` | `cidOfEnvelope(envelope)` | Compute canonical `sha256-...` content id |
 | `sign_envelope(draft_json, seed, options_json)` | `signEnvelope(draft, seed, options?)` | Build & sign a canonical protocol envelope (supports `strictDidKeys`) |
-| `verify_envelope_bytes(raw_bytes, options_json)` | `verifyEnvelopeBytes(rawBytes, options?)` | Verify envelope bytes through VS01..VS12 (supports `strictDidKeys`) |
-| `verify_envelope_text(raw_text, options_json)` | `verifyEnvelopeText(rawText, options?)` | Verify envelope UTF-8 text through VS01..VS12 (supports `strictDidKeys`) |
+| `verify_envelope_bytes(raw_bytes, options_json)` | `verifyEnvelopeBytes(rawBytes, options?)` | Verify envelope bytes through VS01..VS12; returns verified metadata + `canonical` JSON (supports opt-in `strictDidKeys` and `rejectReservedProto`, both default `false`) |
+| `verify_envelope_text(raw_text, options_json)` | `verifyEnvelopeText(rawText, options?)` | Verify envelope UTF-8 text through VS01..VS12; returns verified metadata + `canonical` JSON (supports opt-in `strictDidKeys` and `rejectReservedProto`, both default `false`) |
 | `compute_content_digest(body)` | `computeContentDigest(body)` | Compute RFC 9530 `Content-Digest` (`sha-256=:...:`) |
 | `verify_content_digest(header, body)` | `verifyContentDigest(header, body)` | Verify RFC 9530 `Content-Digest` |
 | `sign_request(input_json, seed)` | `signRequest(input, seed)` | Sign HTTP request headers per RFC 9421 (CR-PROTO-0008) |

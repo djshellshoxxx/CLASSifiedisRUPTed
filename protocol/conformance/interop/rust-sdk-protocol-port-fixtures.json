@@ -1,0 +1,564 @@
+{
+  "schemaVersion": 1,
+  "synthetic": true,
+  "description": "Exact-byte interoperability compatibility fixtures shared between native classrupted-sdk (Rust), classrupted-wasm (WASM), ProtocolPort (createRustSdkPort & createLegacyTsPort), and standalone external consumers.",
+  "jcs": [
+    {
+      "id": "key-order-and-neg-zero",
+      "inputJson": " { \"b\": -0.0, \"a\": [1.0, true, null] } ",
+      "expectedCanonical": "{\"a\":[1,true,null],\"b\":0}",
+      "expectedUtf8Hex": "7b2261223a5b312c747275652c6e756c6c5d2c2262223a307d"
+    },
+    {
+      "id": "utf16-surrogate-order",
+      "inputJson": "{\"\\uE000\":\"bmp-pua\",\"\\uD83D\\uDE00\":\"grin\",\"z\":\"ascii\"}",
+      "expectedCanonical": "{\"z\":\"ascii\",\"😀\":\"grin\",\"\":\"bmp-pua\"}",
+      "expectedUtf8Hex": "7b227a223a226173636969222c22f09f9880223a226772696e222c22ee8080223a22626d702d707561227d"
+    },
+    {
+      "id": "control-and-quote-escapes",
+      "inputJson": "{\"k\":\"a\\nb\\tc\\\"d\\\\e\\u0001\"}",
+      "expectedCanonical": "{\"k\":\"a\\nb\\tc\\\"d\\\\e\\u0001\"}",
+      "expectedUtf8Hex": "7b226b223a22615c6e625c74635c22645c5c655c7530303031227d"
+    },
+    {
+      "id": "nested-empty-containers",
+      "inputJson": "{\"z\":{},\"a\":[],\"m\":{\"b\":0,\"a\":-0}}",
+      "expectedCanonical": "{\"a\":[],\"m\":{\"a\":0,\"b\":0},\"z\":{}}",
+      "expectedUtf8Hex": "7b2261223a5b5d2c226d223a7b2261223a302c2262223a307d2c227a223a7b7d7d"
+    }
+  ],
+  "sha256Base64url": [
+    {
+      "id": "empty",
+      "inputUtf8": "",
+      "inputBytes": [],
+      "expectedBase64url": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+    },
+    {
+      "id": "abc",
+      "inputUtf8": "abc",
+      "inputBytes": [
+        97,
+        98,
+        99
+      ],
+      "expectedBase64url": "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
+    },
+    {
+      "id": "jcs-sample",
+      "inputUtf8": "{\"a\":[1,true,null],\"b\":0}",
+      "inputBytes": [
+        123,
+        34,
+        97,
+        34,
+        58,
+        91,
+        49,
+        44,
+        116,
+        114,
+        117,
+        101,
+        44,
+        110,
+        117,
+        108,
+        108,
+        93,
+        44,
+        34,
+        98,
+        34,
+        58,
+        48,
+        125
+      ],
+      "expectedBase64url": "oAf_IDtesxWDZiJJ8at9r3b2LE0BhJ6RtPV0NjTKmVI"
+    }
+  ],
+  "didKey": [
+    {
+      "id": "golden-root",
+      "did": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+      "publicKeyBytes": [
+        3,
+        161,
+        7,
+        191,
+        243,
+        206,
+        16,
+        190,
+        29,
+        112,
+        221,
+        24,
+        231,
+        75,
+        192,
+        153,
+        103,
+        228,
+        214,
+        48,
+        155,
+        165,
+        13,
+        95,
+        29,
+        220,
+        134,
+        100,
+        18,
+        85,
+        49,
+        184
+      ],
+      "publicKeyBase64url": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+    },
+    {
+      "id": "golden-device",
+      "did": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+      "publicKeyBytes": [
+        119,
+        118,
+        232,
+        112,
+        185,
+        51,
+        84,
+        242,
+        160,
+        178,
+        76,
+        35,
+        242,
+        163,
+        108,
+        196,
+        232,
+        14,
+        34,
+        50,
+        24,
+        193,
+        185,
+        121,
+        38,
+        253,
+        208,
+        24,
+        57,
+        106,
+        43,
+        155
+      ],
+      "publicKeyBase64url": "d3bocLkzVPKgskwj8qNsxOgOIjIYwbl5Jv3QGDlqK5s"
+    },
+    {
+      "id": "golden-relay",
+      "did": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2",
+      "publicKeyBytes": [
+        41,
+        172,
+        186,
+        225,
+        65,
+        188,
+        202,
+        240,
+        178,
+        46,
+        26,
+        148,
+        211,
+        77,
+        11,
+        199,
+        54,
+        30,
+        82,
+        109,
+        11,
+        254,
+        18,
+        200,
+        151,
+        148,
+        188,
+        147,
+        34,
+        150,
+        109,
+        215
+      ],
+      "publicKeyBase64url": "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+    }
+  ],
+  "envelopes": [
+    {
+      "id": "rootSigned",
+      "seedBytes": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31
+      ],
+      "draft": {
+        "v": 1,
+        "type": "classrup.bazaar.listing/v1",
+        "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "createdAt": "2026-11-04T10:00:00.000Z",
+        "seq": 1,
+        "prev": null,
+        "payload": {
+          "listingId": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+          "title": "Vintage Bike",
+          "amountMinor": "4500",
+          "currency": "EUR"
+        },
+        "ext": {
+          "stream": "pub",
+          "audience": "public"
+        }
+      },
+      "expectedCid": "sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc",
+      "expectedSig": "6r8lm9Yrr1W7PzVvdZD4m492CZeQljRF79f09uvKfEDa4uEJvU0NrDn2xu7QocpRSLM0kfruZFBVLm0e2859Aw",
+      "expectedSignerKey": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+      "expectedSignerIsAuthor": true,
+      "expectedCanonical": "{\"author\":\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\",\"cid\":\"sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc\",\"createdAt\":\"2026-11-04T10:00:00.000Z\",\"ext\":{\"audience\":\"public\",\"stream\":\"pub\"},\"payload\":{\"amountMinor\":\"4500\",\"currency\":\"EUR\",\"listingId\":\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\",\"title\":\"Vintage Bike\"},\"prev\":null,\"seq\":1,\"sig\":\"6r8lm9Yrr1W7PzVvdZD4m492CZeQljRF79f09uvKfEDa4uEJvU0NrDn2xu7QocpRSLM0kfruZFBVLm0e2859Aw\",\"type\":\"classrup.bazaar.listing/v1\",\"v\":1}",
+      "expectedCanonicalUtf8Hex": "7b22617574686f72223a226469643a6b65793a7a364d6b656852676637794a62676147665973646f41734b6442504533646a324359686f775164636a71534a67765664222c22636964223a227368613235362d7a6c54377a694c394b524a444a62324f65797357516e4239545a786c6370625042515463507549634b4963222c22637265617465644174223a22323032362d31312d30345431303a30303a30302e3030305a222c22657874223a7b2261756469656e6365223a227075626c6963222c2273747265616d223a22707562227d2c227061796c6f6164223a7b22616d6f756e744d696e6f72223a2234353030222c2263757272656e6379223a22455552222c226c697374696e674964223a2230313932663361342d356236632d376438652d396630312d323334353637383961626364222c227469746c65223a2256696e746167652042696b65227d2c2270726576223a6e756c6c2c22736571223a312c22736967223a223672386c6d39597272315737507a5676645a44346d343932435a65516c6a5246373966303975764b664544613475454a7655304e72446e32787537516f637052534c4d306b6672755a4642564c6d3065323835394177222c2274797065223a22636c6173737275702e62617a6161722e6c697374696e672f7631222c2276223a317d"
+    },
+    {
+      "id": "deviceSigned",
+      "seedBytes": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47
+      ],
+      "draft": {
+        "v": 1,
+        "type": "classrup.bazaar.listing/v1",
+        "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+        "createdAt": "2026-11-04T10:00:00.000Z",
+        "seq": 2,
+        "prev": "sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc",
+        "payload": {
+          "listingId": "0192f3a4-5b6c-7d8e-9f01-23456789abcd",
+          "title": "Vintage Bike (Updated)",
+          "amountMinor": "4200",
+          "currency": "EUR"
+        },
+        "ext": {
+          "stream": "pub",
+          "audience": "public",
+          "signerKey": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp"
+        }
+      },
+      "expectedCid": "sha256-EZTts0Kn3aEI9jK66zh1joT3nSpQzoMWMTBhpTT9E3w",
+      "expectedSig": "dem6NZY6lxQaaWM7N4qCapH-TBJ-WA3xG6c74nieDFwtNOoZbKg-J2n8QAOKZBE8lL9fvS2e0xaW9Vzn16DoAg",
+      "expectedSignerKey": "did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp",
+      "expectedSignerIsAuthor": false,
+      "expectedCanonical": "{\"author\":\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\",\"cid\":\"sha256-EZTts0Kn3aEI9jK66zh1joT3nSpQzoMWMTBhpTT9E3w\",\"createdAt\":\"2026-11-04T10:00:00.000Z\",\"ext\":{\"audience\":\"public\",\"signerKey\":\"did:key:z6MknVbixt4vJMcKzaXUWURZN8ZZ1tC1kxRFysKRFXYjQpDp\",\"stream\":\"pub\"},\"payload\":{\"amountMinor\":\"4200\",\"currency\":\"EUR\",\"listingId\":\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\",\"title\":\"Vintage Bike (Updated)\"},\"prev\":\"sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc\",\"seq\":2,\"sig\":\"dem6NZY6lxQaaWM7N4qCapH-TBJ-WA3xG6c74nieDFwtNOoZbKg-J2n8QAOKZBE8lL9fvS2e0xaW9Vzn16DoAg\",\"type\":\"classrup.bazaar.listing/v1\",\"v\":1}",
+      "expectedCanonicalUtf8Hex": "7b22617574686f72223a226469643a6b65793a7a364d6b656852676637794a62676147665973646f41734b6442504533646a324359686f775164636a71534a67765664222c22636964223a227368613235362d455a547473304b6e33614549396a4b36367a68316a6f54336e5370517a6f4d574d54426870545439453377222c22637265617465644174223a22323032362d31312d30345431303a30303a30302e3030305a222c22657874223a7b2261756469656e6365223a227075626c6963222c227369676e65724b6579223a226469643a6b65793a7a364d6b6e566269787434764a4d634b7a6158555755525a4e385a5a317443316b78524679734b524658596a51704470222c2273747265616d223a22707562227d2c227061796c6f6164223a7b22616d6f756e744d696e6f72223a2234323030222c2263757272656e6379223a22455552222c226c697374696e674964223a2230313932663361342d356236632d376438652d396630312d323334353637383961626364222c227469746c65223a2256696e746167652042696b6520285570646174656429227d2c2270726576223a227368613235362d7a6c54377a694c394b524a444a62324f65797357516e4239545a786c6370625042515463507549634b4963222c22736571223a322c22736967223a2264656d364e5a59366c78516161574d374e3471436170482d54424a2d5741337847366337346e6965444677744e4f6f5a624b672d4a326e3851414f4b5a4245386c4c3966765332653078615739567a6e3136446f4167222c2274797065223a22636c6173737275702e62617a6161722e6c697374696e672f7631222c2276223a317d"
+    },
+    {
+      "id": "relaySigned",
+      "seedBytes": [
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63
+      ],
+      "draft": {
+        "v": 1,
+        "type": "classrup.federation.relay_removal/v1",
+        "author": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2",
+        "createdAt": "2026-11-04T10:00:00.000Z",
+        "seq": 1,
+        "prev": null,
+        "payload": {
+          "targetCid": "sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc",
+          "reason": "operator_removal"
+        },
+        "ext": {
+          "stream": "pub",
+          "audience": "public"
+        }
+      },
+      "expectedCid": "sha256-n-V6Oe8RpzcgMcrc2H2pVH3paH4GRJFECLun_rF53go",
+      "expectedSig": "Lq3npXwW0M_1Dq4FB_blGFbkwSFc93ciNvXX1Ijg9FDp9o3Zyepzwfqy0E_qYJhHZLQ4mZIOzpUsjvoRHfFuAg",
+      "expectedSignerKey": "did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2",
+      "expectedSignerIsAuthor": true,
+      "expectedCanonical": "{\"author\":\"did:key:z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2\",\"cid\":\"sha256-n-V6Oe8RpzcgMcrc2H2pVH3paH4GRJFECLun_rF53go\",\"createdAt\":\"2026-11-04T10:00:00.000Z\",\"ext\":{\"audience\":\"public\",\"stream\":\"pub\"},\"payload\":{\"reason\":\"operator_removal\",\"targetCid\":\"sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc\"},\"prev\":null,\"seq\":1,\"sig\":\"Lq3npXwW0M_1Dq4FB_blGFbkwSFc93ciNvXX1Ijg9FDp9o3Zyepzwfqy0E_qYJhHZLQ4mZIOzpUsjvoRHfFuAg\",\"type\":\"classrup.federation.relay_removal/v1\",\"v\":1}",
+      "expectedCanonicalUtf8Hex": "7b22617574686f72223a226469643a6b65793a7a364d6b684677584e46576f734c6575677653663477634c39743375755258756547534654526753764868576a354732222c22636964223a227368613235362d6e2d56364f653852707a63674d637263324832705648337061483447524a4645434c756e5f72463533676f222c22637265617465644174223a22323032362d31312d30345431303a30303a30302e3030305a222c22657874223a7b2261756469656e6365223a227075626c6963222c2273747265616d223a22707562227d2c227061796c6f6164223a7b22726561736f6e223a226f70657261746f725f72656d6f76616c222c22746172676574436964223a227368613235362d7a6c54377a694c394b524a444a62324f65797357516e4239545a786c6370625042515463507549634b4963227d2c2270726576223a6e756c6c2c22736571223a312c22736967223a224c71336e70587757304d5f3144713446425f626c4746626b77534663393363694e76585831496a6739464470396f335a7965707a7766717930455f71594a68485a4c51346d5a494f7a7055736a766f52486646754167222c2274797065223a22636c6173737275702e66656465726174696f6e2e72656c61795f72656d6f76616c2f7631222c2276223a317d"
+    }
+  ],
+  "rejections": [
+    {
+      "id": "small-order-identity-key-forgery",
+      "wire": "{\"author\":\"did:key:z6MkeXATEjyXENzBXBxgC5EHk2JE5aqd7qMGGtDpLUH1e2Sj\",\"cid\":\"sha256-M9Y5QiGf8OYcTloRc5jJ0CERapuC37DcmTBdciR3LCg\",\"createdAt\":\"2026-11-04T10:00:00.000Z\",\"payload\":{\"note\":\"small-order identity key forgery control\"},\"prev\":null,\"seq\":1,\"sig\":\"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"type\":\"example.forgery/v1\",\"v\":1}",
+      "expectedPortError": "PORT_SIGNATURE_INVALID",
+      "expectedRustSdkCode": "FED_SIGNATURE_INVALID"
+    },
+    {
+      "id": "malleable-s-plus-l",
+      "wire": "{\"author\":\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\",\"cid\":\"sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc\",\"createdAt\":\"2026-11-04T10:00:00.000Z\",\"ext\":{\"audience\":\"public\",\"stream\":\"pub\"},\"payload\":{\"amountMinor\":\"4500\",\"currency\":\"EUR\",\"listingId\":\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\",\"title\":\"Vintage Bike\"},\"prev\":null,\"seq\":1,\"sig\":\"6r8lm9Yrr1W7PzVvdZD4m492CZeQljRF79f09uvKfEDHttdm17AfBBCTvpGvm6lmSLM0kfruZFBVLm0e2859Ew\",\"type\":\"classrup.bazaar.listing/v1\",\"v\":1}",
+      "expectedPortError": "PORT_SIGNATURE_INVALID",
+      "expectedRustSdkCode": "FED_SIGNATURE_INVALID"
+    },
+    {
+      "id": "bad-cid",
+      "wire": "{\"author\":\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\",\"cid\":\"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"createdAt\":\"2026-11-04T10:00:00.000Z\",\"ext\":{\"audience\":\"public\",\"stream\":\"pub\"},\"payload\":{\"amountMinor\":\"4500\",\"currency\":\"EUR\",\"listingId\":\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\",\"title\":\"Vintage Bike\"},\"prev\":null,\"seq\":1,\"sig\":\"6r8lm9Yrr1W7PzVvdZD4m492CZeQljRF79f09uvKfEDa4uEJvU0NrDn2xu7QocpRSLM0kfruZFBVLm0e2859Aw\",\"type\":\"classrup.bazaar.listing/v1\",\"v\":1}",
+      "expectedPortError": "PORT_CID_MISMATCH",
+      "expectedRustSdkCode": "FEDERATION_CID_MISMATCH"
+    },
+    {
+      "id": "unsupported-version-2",
+      "wire": "{\"author\":\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\",\"cid\":\"sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc\",\"createdAt\":\"2026-11-04T10:00:00.000Z\",\"ext\":{\"audience\":\"public\",\"stream\":\"pub\"},\"payload\":{\"amountMinor\":\"4500\",\"currency\":\"EUR\",\"listingId\":\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\",\"title\":\"Vintage Bike\"},\"prev\":null,\"seq\":1,\"sig\":\"6r8lm9Yrr1W7PzVvdZD4m492CZeQljRF79f09uvKfEDa4uEJvU0NrDn2xu7QocpRSLM0kfruZFBVLm0e2859Aw\",\"type\":\"classrup.bazaar.listing/v1\",\"v\":2}",
+      "expectedPortError": "PORT_UNSUPPORTED_VERSION",
+      "expectedRustSdkCode": "UNSUPPORTED_SCHEMA_VERSION"
+    },
+    {
+      "id": "unknown-ext-crit",
+      "wire": "{\"author\":\"did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd\",\"cid\":\"sha256-zlT7ziL9KRJDJb2OeysWQnB9TZxlcpbPBQTcPuIcKIc\",\"createdAt\":\"2026-11-04T10:00:00.000Z\",\"ext\":{\"crit\":[\"x-unknown\"],\"stream\":\"pub\",\"x-unknown\":1},\"payload\":{\"amountMinor\":\"4500\",\"currency\":\"EUR\",\"listingId\":\"0192f3a4-5b6c-7d8e-9f01-23456789abcd\",\"title\":\"Vintage Bike\"},\"prev\":null,\"seq\":1,\"sig\":\"6r8lm9Yrr1W7PzVvdZD4m492CZeQljRF79f09uvKfEDa4uEJvU0NrDn2xu7QocpRSLM0kfruZFBVLm0e2859Aw\",\"type\":\"classrup.bazaar.listing/v1\",\"v\":1}",
+      "expectedPortError": "PORT_EXT_REJECTED",
+      "expectedRustSdkCode": "VALIDATION_FAILED"
+    },
+    {
+      "id": "duplicate-key",
+      "wire": "{\"v\":1,\"v\":1}",
+      "expectedPortError": "PORT_NOT_CANONICAL",
+      "expectedRustSdkCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE"
+    }
+  ],
+  "declaredDivergences": {
+    "od34TopLevelProto": {
+      "decisionId": "OD-34",
+      "status": "open",
+      "summary": "classrupted-core and default classrupted-wasm (rejectReservedProto: false) treat top-level __proto__ as an ordinary signed member; ProtocolPort (createRustSdkPort with rejectReservedProto: true) and legacy-ts reject it with PORT_ENVELOPE_INVALID / FEDERATION_ENVELOPE_NOT_CANONICALIZABLE (reserved_member).",
+      "vectorCount": 9,
+      "vectors": [
+        {
+          "vectorId": "proto-top-level-appended-number",
+          "sourceVectorFile": "protocol/test-vectors/federation/envelope-differential.json",
+          "rustSdkDefaultExpect": {
+            "ok": false,
+            "error_code": "FEDERATION_CID_MISMATCH"
+          },
+          "protocolPortExpect": {
+            "ok": false,
+            "portErrorCode": "PORT_ENVELOPE_INVALID",
+            "tsAndOptInWasmErrorCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+            "reason": "reserved_member"
+          }
+        },
+        {
+          "vectorId": "proto-top-level-appended-null",
+          "sourceVectorFile": "protocol/test-vectors/federation/envelope-differential.json",
+          "rustSdkDefaultExpect": {
+            "ok": false,
+            "error_code": "FEDERATION_CID_MISMATCH"
+          },
+          "protocolPortExpect": {
+            "ok": false,
+            "portErrorCode": "PORT_ENVELOPE_INVALID",
+            "tsAndOptInWasmErrorCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+            "reason": "reserved_member"
+          }
+        },
+        {
+          "vectorId": "proto-top-level-appended-string",
+          "sourceVectorFile": "protocol/test-vectors/federation/envelope-differential.json",
+          "rustSdkDefaultExpect": {
+            "ok": false,
+            "error_code": "FEDERATION_CID_MISMATCH"
+          },
+          "protocolPortExpect": {
+            "ok": false,
+            "portErrorCode": "PORT_ENVELOPE_INVALID",
+            "tsAndOptInWasmErrorCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+            "reason": "reserved_member"
+          }
+        },
+        {
+          "vectorId": "proto-top-level-appended-true",
+          "sourceVectorFile": "protocol/test-vectors/federation/envelope-differential.json",
+          "rustSdkDefaultExpect": {
+            "ok": false,
+            "error_code": "FEDERATION_CID_MISMATCH"
+          },
+          "protocolPortExpect": {
+            "ok": false,
+            "portErrorCode": "PORT_ENVELOPE_INVALID",
+            "tsAndOptInWasmErrorCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+            "reason": "reserved_member"
+          }
+        },
+        {
+          "vectorId": "proto-top-level-appended-array",
+          "sourceVectorFile": "protocol/test-vectors/federation/envelope-differential.json",
+          "rustSdkDefaultExpect": {
+            "ok": false,
+            "error_code": "FEDERATION_CID_MISMATCH"
+          },
+          "protocolPortExpect": {
+            "ok": false,
+            "portErrorCode": "PORT_ENVELOPE_INVALID",
+            "tsAndOptInWasmErrorCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+            "reason": "reserved_member"
+          }
+        },
+        {
+          "vectorId": "proto-top-level-appended-object",
+          "sourceVectorFile": "protocol/test-vectors/federation/envelope-differential.json",
+          "rustSdkDefaultExpect": {
+            "ok": false,
+            "error_code": "FEDERATION_CID_MISMATCH"
+          },
+          "protocolPortExpect": {
+            "ok": false,
+            "portErrorCode": "PORT_ENVELOPE_INVALID",
+            "tsAndOptInWasmErrorCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+            "reason": "reserved_member"
+          }
+        },
+        {
+          "vectorId": "proto-top-level-signed-number",
+          "sourceVectorFile": "protocol/test-vectors/federation/envelope-differential.json",
+          "rustSdkDefaultExpect": {
+            "ok": true,
+            "cid": "sha256-z3Zx8Qq_2MbanBKuql08-bPMGUyD9MTE4-hTyRTy07g",
+            "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+            "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+          },
+          "protocolPortExpect": {
+            "ok": false,
+            "portErrorCode": "PORT_ENVELOPE_INVALID",
+            "tsAndOptInWasmErrorCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+            "reason": "reserved_member"
+          }
+        },
+        {
+          "vectorId": "proto-top-level-signed-string",
+          "sourceVectorFile": "protocol/test-vectors/federation/envelope-differential.json",
+          "rustSdkDefaultExpect": {
+            "ok": true,
+            "cid": "sha256-VM_WDq56E-4FHLjNsHAc-Dmm04LF63D6I1Ghn3f7q-I",
+            "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+            "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+          },
+          "protocolPortExpect": {
+            "ok": false,
+            "portErrorCode": "PORT_ENVELOPE_INVALID",
+            "tsAndOptInWasmErrorCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+            "reason": "reserved_member"
+          }
+        },
+        {
+          "vectorId": "proto-top-level-signed-object",
+          "sourceVectorFile": "protocol/test-vectors/federation/envelope-differential.json",
+          "rustSdkDefaultExpect": {
+            "ok": true,
+            "cid": "sha256-7KbcxqbUXAFVV_Ngjhqlhux1UAWnyn5VFnn0nBuO8t0",
+            "author": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
+            "signer_key": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+          },
+          "protocolPortExpect": {
+            "ok": false,
+            "portErrorCode": "PORT_ENVELOPE_INVALID",
+            "tsAndOptInWasmErrorCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
+            "reason": "reserved_member"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -674,3 +674,77 @@ fn edge_cases_ext_crit_skew_clocks_and_malformed_inputs_never_panic() {
         json!("CODEC_REJECTED")
     );
 }
+
+#[test]
+fn verify_returns_canonical_json_and_opt_in_reject_reserved_proto_ordering() {
+    let golden: Value = serde_json::from_str(ENVELOPE_GOLDEN).unwrap();
+    let root_env = &golden["federationEnvelopes"]["rootSigned"];
+    let pretty_root = serde_json::to_string_pretty(root_env).unwrap();
+
+    // Verified response includes RFC 8785 canonical JSON matching canonicalize_json(root).
+    let expected_canon = unwrap_ok(&api::canonicalize_json(pretty_root.as_bytes()))["canonical"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let v_text = unwrap_ok(&api::verify_envelope_text(&pretty_root, ""));
+    assert_eq!(v_text["canonical"], json!(expected_canon));
+    let v_bytes = unwrap_ok(&api::verify_envelope_bytes(pretty_root.as_bytes(), ""));
+    assert_eq!(v_bytes["canonical"], json!(expected_canon));
+
+    // OD-34 default behavior: rejectReservedProto defaults to false, matching classrupted-core
+    // (top-level __proto__ appended to signed envelope fails at VS10 with FEDERATION_CID_MISMATCH).
+    let appended_proto = format!(r#"{{"__proto__":1,{}"#, &expected_canon[1..]);
+    let default_err = unwrap_err(&api::verify_envelope_text(&appended_proto, ""));
+    assert_eq!(default_err["code"], json!("FEDERATION_CID_MISMATCH"));
+    assert_eq!(default_err["step"], json!("VS10"));
+
+    // With opt-in rejectReservedProto: true, fails immediately after VS03 (before VS04 `v`)
+    // with FEDERATION_ENVELOPE_NOT_CANONICALIZABLE / reserved_member.
+    let opt_in_err = unwrap_err(&api::verify_envelope_text(
+        &appended_proto,
+        r#"{"rejectReservedProto":true}"#,
+    ));
+    assert_eq!(
+        opt_in_err["code"],
+        json!("FEDERATION_ENVELOPE_NOT_CANONICALIZABLE")
+    );
+    assert_eq!(opt_in_err["reason"], json!("reserved_member"));
+    assert_eq!(opt_in_err["step"], json!("vs03_reserved_member"));
+
+    // Bytes path enforces the same opt-in rule.
+    let opt_in_bytes_err = unwrap_err(&api::verify_envelope_bytes(
+        appended_proto.as_bytes(),
+        r#"{"rejectReservedProto":true}"#,
+    ));
+    assert_eq!(
+        opt_in_bytes_err["code"],
+        json!("FEDERATION_ENVELOPE_NOT_CANONICALIZABLE")
+    );
+    assert_eq!(opt_in_bytes_err["reason"], json!("reserved_member"));
+
+    // Ordering: ext rules (VS03) run BEFORE reserved_member, and reserved_member runs BEFORE v (VS04).
+    let mut bad_v = root_env.clone();
+    bad_v["v"] = json!(2);
+    let bad_v_raw = serde_json::to_string(&bad_v).unwrap();
+    let bad_v_with_proto = format!(r#"{{"__proto__":1,{}"#, &bad_v_raw[1..]);
+    let proto_beats_v = unwrap_err(&api::verify_envelope_text(
+        &bad_v_with_proto,
+        r#"{"rejectReservedProto":true}"#,
+    ));
+    assert_eq!(
+        proto_beats_v["code"],
+        json!("FEDERATION_ENVELOPE_NOT_CANONICALIZABLE")
+    );
+    assert_eq!(proto_beats_v["reason"], json!("reserved_member"));
+
+    let mut bad_ext = root_env.clone();
+    bad_ext["ext"] = json!("not-an-object");
+    let bad_ext_raw = serde_json::to_string(&bad_ext).unwrap();
+    let bad_ext_with_proto = format!(r#"{{"__proto__":1,{}"#, &bad_ext_raw[1..]);
+    let ext_beats_proto = unwrap_err(&api::verify_envelope_text(
+        &bad_ext_with_proto,
+        r#"{"rejectReservedProto":true}"#,
+    ));
+    assert_eq!(ext_beats_proto["code"], json!("VALIDATION_FAILED"));
+    assert_eq!(ext_beats_proto["step"], json!("VS03"));
+}

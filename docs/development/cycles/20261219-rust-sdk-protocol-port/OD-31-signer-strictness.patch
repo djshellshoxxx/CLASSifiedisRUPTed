@@ -1,0 +1,99 @@
+diff --git a/sdk/rust/crates/classrupted-core/src/request/sign.rs b/sdk/rust/crates/classrupted-core/src/request/sign.rs
+index 6648df18..fcf17ffc 100644
+--- a/sdk/rust/crates/classrupted-core/src/request/sign.rs
++++ b/sdk/rust/crates/classrupted-core/src/request/sign.rs
+@@ -1,8 +1,8 @@
+ //! Request signing (CRP-SIG-045, CRP-SIG-050..052).
+ 
+ use super::{
+-    build_signature_base, compute_content_digest, Request, RequestError, RequestProfile,
+-    RELAY_REQUEST_TAG, REQUEST_WINDOW_SEC,
++    build_signature_base, compute_content_digest, utf16_len, Request, RequestError, RequestProfile,
++    MAX_SIGNATURE_INPUT_HEADER_BYTES, RELAY_REQUEST_TAG, REQUEST_WINDOW_SEC,
+ };
+ use alloc::format;
+ use alloc::string::String;
+@@ -53,6 +53,31 @@ pub struct SignedRequestHeaders {
+     pub content_digest: String,
+ }
+ 
++/// RFC 9110 section 5.6.2 `token`: `1*tchar`.
++fn is_http_token(s: &str) -> bool {
++    !s.is_empty()
++        && s.bytes().all(|b| {
++            b.is_ascii_alphanumeric()
++                || matches!(
++                    b,
++                    b'!' | b'#'
++                        | b'$'
++                        | b'%'
++                        | b'&'
++                        | b'\''
++                        | b'*'
++                        | b'+'
++                        | b'-'
++                        | b'.'
++                        | b'^'
++                        | b'_'
++                        | b'`'
++                        | b'|'
++                        | b'~'
++                )
++        })
++}
++
+ /// An SFV string body: `None` if it holds a control character, else with `\` and `"` escaped.
+ fn escape_sfv(s: &str) -> Option<String> {
+     let mut out = String::with_capacity(s.len());
+@@ -79,17 +104,12 @@ fn escape_sfv(s: &str) -> Option<String> {
+ ///
+ /// Failures are all `FEDERATION_REQUEST_SIGNATURE_INVALID` without a reason.
+ ///
+-/// # The output is not size-checked (parity with the canonical implementation)
++/// # Signer strictness (`OD-31`, `CRP-SIG-074`, `CRP-SIG-075`)
+ ///
+-/// `sign_request` does not bound the length of the `Signature-Input` header it emits, but
+-/// [`verify_request`](super::verify_request) refuses one longer than
+-/// [`MAX_SIGNATURE_INPUT_HEADER_BYTES`](super::MAX_SIGNATURE_INPUT_HEADER_BYTES) (4096 UTF-16 code
+-/// units; CRP-SIG-046). With the device profile the header is 149 characters plus the escaped
+-/// `keyid` and `nonce`, so a `keyid` and `nonce` of more than 3,947 characters together yield a
+-/// request that this function signs successfully and that every conforming verifier, including
+-/// the signer's own, rejects. The canonical TypeScript signer behaves the same way, so this is
+-/// deliberately not changed here (oracle parity). Keep both short: a `keyid` is a registry name,
+-/// and [`generate_nonce`] produces 22 characters.
++/// `req.method` MUST be a non-empty RFC 9110 `token` (`CRP-SIG-075`), and the emitted
++/// `Signature-Input` header MUST be at most [`MAX_SIGNATURE_INPUT_HEADER_BYTES`] (4096 UTF-16
++/// code units; `CRP-SIG-074`). Exceeding either bound fails with
++/// `FEDERATION_REQUEST_SIGNATURE_INVALID` and no reason.
+ pub fn sign_request<S: Signer + ?Sized>(
+     req: &Request<'_>,
+     signer: &S,
+@@ -99,7 +119,7 @@ pub fn sign_request<S: Signer + ?Sized>(
+     options: &SignRequestOptions,
+ ) -> Result<SignedRequestHeaders, RequestError> {
+     let fail = RequestError::invalid(None);
+-    if keyid.is_empty() || nonce.is_empty() || now_ms < 0 {
++    if !is_http_token(req.method) || keyid.is_empty() || nonce.is_empty() || now_ms < 0 {
+         return Err(fail);
+     }
+     let escaped_keyid = escape_sfv(keyid).ok_or(fail)?;
+@@ -123,6 +143,10 @@ pub fn sign_request<S: Signer + ?Sized>(
+     let params_tail = format!(
+         "(\"@method\" \"@target-uri\" \"content-digest\");created={created}{expires_part};keyid=\"{escaped_keyid}\";nonce=\"{escaped_nonce}\";alg=\"ed25519\"{tag_part}"
+     );
++    let signature_input = format!("sig1={params_tail}");
++    if utf16_len(&signature_input) > MAX_SIGNATURE_INPUT_HEADER_BYTES {
++        return Err(fail);
++    }
+ 
+     let digest_headers = [("content-digest", content_digest.as_str())];
+     let signable = Request::new(req.method, req.target_uri).headers(&digest_headers);
+@@ -133,7 +157,7 @@ pub fn sign_request<S: Signer + ?Sized>(
+     )?;
+     let signature = signer.sign(base.as_bytes()).map_err(|_| fail)?;
+     Ok(SignedRequestHeaders {
+-        signature_input: format!("sig1={params_tail}"),
++        signature_input,
+         signature: format!("sig1=:{}:", base64::encode(signature.as_bytes())),
+         content_digest,
+     })

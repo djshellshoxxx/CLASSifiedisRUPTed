@@ -18,10 +18,9 @@ use classrupted_sdk::envelope::request::{
     self, Request, RequestError, RequestProfile, SignRequestOptions,
 };
 use classrupted_sdk::envelope::{
-    cid_of, sign_envelope as sdk_sign_envelope, verify_envelope_bytes as sdk_verify_envelope_bytes,
-    verify_envelope_text as sdk_verify_envelope_text, CreatedAtCheck, CreatedAtStatus, Envelope,
-    EnvelopeDraft, EnvelopeError, NotChecked, PayloadPresence, Profile, SignOptions,
-    VerifiedEnvelope, VerifyOptions,
+    cid_of, sign_envelope as sdk_sign_envelope, verify_envelope as sdk_verify_envelope,
+    CreatedAtCheck, CreatedAtStatus, Envelope, EnvelopeDraft, EnvelopeError, NotChecked,
+    PayloadPresence, Profile, SignOptions, VerifiedEnvelope, VerifyOptions,
 };
 use classrupted_sdk::matching::cycle::{
     discover_cycles as sdk_discover_cycles, MatchEdge, MatchError, MatchLimits, MatchOptions,
@@ -577,6 +576,8 @@ struct VerifyEnvelopeOptionsJson {
     max_skew_ms: Option<u64>,
     #[serde(default)]
     strict_did_keys: bool,
+    #[serde(default)]
+    reject_reserved_proto: bool,
 }
 
 #[derive(Serialize)]
@@ -590,9 +591,15 @@ struct VerifiedEnvelopeValue {
     created_at_status: &'static str,
     skew_delta_ms: Option<i64>,
     not_checked: Vec<&'static str>,
+    canonical: String,
 }
 
-fn build_verify_options(options_json: &str) -> Result<VerifyOptions, String> {
+struct ParsedVerifyOptions {
+    opts: VerifyOptions,
+    reject_reserved_proto: bool,
+}
+
+fn build_verify_options(options_json: &str) -> Result<ParsedVerifyOptions, String> {
     let opts_in: VerifyEnvelopeOptionsJson = parse_optional_json(options_json)?;
     let profile = parse_profile(opts_in.profile.as_deref())?;
     let mut opts = VerifyOptions::new(opts_in.now_ms)
@@ -602,10 +609,13 @@ fn build_verify_options(options_json: &str) -> Result<VerifyOptions, String> {
     if let Some(max_skew_ms) = opts_in.max_skew_ms {
         opts = opts.created_at_check(CreatedAtCheck::ReportSkew { max_skew_ms });
     }
-    Ok(opts)
+    Ok(ParsedVerifyOptions {
+        opts,
+        reject_reserved_proto: opts_in.reject_reserved_proto,
+    })
 }
 
-fn verified_to_json(v: VerifiedEnvelope) -> String {
+fn verified_to_json(v: VerifiedEnvelope, canonical: String) -> String {
     let payload = match v.payload {
         PayloadPresence::Present => "present",
         PayloadPresence::Absent => "absent",
@@ -637,31 +647,61 @@ fn verified_to_json(v: VerifiedEnvelope) -> String {
         created_at_status,
         skew_delta_ms,
         not_checked,
+        canonical,
     })
+}
+
+fn verify_parsed_envelope(env: &Envelope, parsed: &ParsedVerifyOptions) -> String {
+    if parsed.reject_reserved_proto && env.as_object().contains_key("__proto__") {
+        return to_json_safe(&ErrEnvelope {
+            ok: false,
+            error: ErrBody {
+                code: ErrorCode::FederationEnvelopeNotCanonicalizable.as_str(),
+                reason: Some("reserved_member"),
+                message: String::from(
+                    "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE at vs03_reserved_member (reserved_member) [__proto__]",
+                ),
+                step: Some("vs03_reserved_member"),
+                outcome: None,
+                fields: None,
+            },
+        });
+    }
+    let verified = match sdk_verify_envelope(env, &parsed.opts, &Ed25519Verifier) {
+        Ok(v) => v,
+        Err(e) => return err_envelope(&e),
+    };
+    let canonical = match env.to_canonical_json(&parsed.opts.limits) {
+        Ok(c) => c,
+        Err(e) => return err_envelope(&e),
+    };
+    verified_to_json(verified, canonical)
 }
 
 /// Verifies a serialized protocol envelope from raw bytes (VS01..VS12).
 pub fn verify_envelope_bytes(raw_bytes: &[u8], options_json: &str) -> String {
-    let opts = match build_verify_options(options_json) {
+    let parsed = match build_verify_options(options_json) {
         Ok(o) => o,
         Err(e) => return e,
     };
-    match sdk_verify_envelope_bytes(raw_bytes, &opts, &Ed25519Verifier) {
-        Ok(v) => verified_to_json(v),
-        Err(e) => err_envelope(&e),
-    }
+    let env = match Envelope::parse_bytes(raw_bytes, &parsed.opts) {
+        Ok(e) => e,
+        Err(e) => return err_envelope(&e),
+    };
+    verify_parsed_envelope(&env, &parsed)
 }
 
 /// Verifies a serialized protocol envelope from UTF-8 text (VS01..VS12).
 pub fn verify_envelope_text(raw_text: &str, options_json: &str) -> String {
-    let opts = match build_verify_options(options_json) {
+    let parsed = match build_verify_options(options_json) {
         Ok(o) => o,
         Err(e) => return e,
     };
-    match sdk_verify_envelope_text(raw_text, &opts, &Ed25519Verifier) {
-        Ok(v) => verified_to_json(v),
-        Err(e) => err_envelope(&e),
-    }
+    let env = match Envelope::parse_text(raw_text, &parsed.opts) {
+        Ok(e) => e,
+        Err(e) => return err_envelope(&e),
+    };
+    verify_parsed_envelope(&env, &parsed)
 }
 
 // ------------------------------------------------------------------------------------------------

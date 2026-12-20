@@ -517,3 +517,42 @@ test('didKeyDecodeStrict matches all 59 did-key-strict.json vectors and strictDi
   assert.equal(rejectedVerify.error.step, 'VS06');
 });
 
+test('verifyEnvelope returns canonical JSON and keeps rejectReservedProto opt-in (default false per OD-34)', () => {
+  const rootEnv = envelopeGolden.federationEnvelopes.rootSigned;
+  const pretty = JSON.stringify(rootEnv, null, 2);
+  const expectedCanonical = sdk.canonicalizeJson(pretty).value.canonical;
+
+  const vText = sdk.verifyEnvelopeText(pretty, { profile: 'portable' });
+  assert.equal(vText.ok, true);
+  assert.equal(vText.value.canonical, expectedCanonical);
+
+  const vBytes = sdk.verifyEnvelopeBytes(new TextEncoder().encode(pretty), { profile: 'portable' });
+  assert.equal(vBytes.ok, true);
+  assert.equal(vBytes.value.canonical, expectedCanonical);
+
+  // Appended top-level __proto__: default keeps classrupted-core OD-34 behavior (FEDERATION_CID_MISMATCH).
+  const withProto = `{"__proto__":1,${expectedCanonical.slice(1)}`;
+  const defaultRes = sdk.verifyEnvelopeText(withProto, { profile: 'compat' });
+  assert.equal(defaultRes.ok, false);
+  assert.equal(defaultRes.error.code, 'FEDERATION_CID_MISMATCH');
+
+  // Opt-in rejectReservedProto: true rejects right after VS03 (before VS04 v).
+  const optInText = sdk.verifyEnvelopeText(withProto, {
+    profile: 'compat',
+    rejectReservedProto: true,
+  });
+  assert.equal(optInText.ok, false);
+  assert.equal(optInText.error.code, 'FEDERATION_ENVELOPE_NOT_CANONICALIZABLE');
+  assert.equal(optInText.error.reason, 'reserved_member');
+  assert.equal(optInText.error.step, 'vs03_reserved_member');
+
+  const optInBytes = sdk.verifyEnvelopeBytes(new TextEncoder().encode(withProto), {
+    profile: 'compat',
+    rejectReservedProto: true,
+  });
+  assert.equal(optInBytes.ok, false);
+  assert.equal(optInBytes.error.code, 'FEDERATION_ENVELOPE_NOT_CANONICALIZABLE');
+  assert.equal(optInBytes.error.reason, 'reserved_member');
+});
+
+

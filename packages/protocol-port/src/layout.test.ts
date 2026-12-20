@@ -138,8 +138,8 @@ describe('barrel split: src/index.ts is the contract, src/testing.ts is the harn
     expect(fromIndex.filter((f) => HARNESS.test(f))).toEqual([]);
   });
 
-  it('the "." entry reaches exactly: index, port, errors and the legacy adapter', () => {
-    expect(fromIndex).toEqual(['adapters/legacy-ts.ts', 'adapters/snapshot.ts', 'errors.ts', 'index.ts', 'port.ts']);
+  it('the "." entry reaches exactly: index, port, errors and the legacy/rust-sdk adapters', () => {
+    expect(fromIndex).toEqual(['adapters/legacy-ts.ts', 'adapters/rust-sdk.ts', 'adapters/snapshot.ts', 'errors.ts', 'index.ts', 'port.ts']);
   });
 
   it('src/testing.ts exists and reaches the harness (conformance, differential, mutants, vectors, oracles)', () => {
@@ -156,7 +156,21 @@ describe('barrel split: src/index.ts is the contract, src/testing.ts is the harn
   it('the "." entry exports the contract surface only (no harness symbol leaks through a star re-export)', async () => {
     const root = await import('./index.ts');
     expect(Object.keys(root).sort()).toEqual(
-      ['CODE_DIVERGENCES', 'LEGACY_CODE_MAP', 'PORT_ERROR_CODES', 'PORT_ERROR_MEANING', 'TEMPORARY_ADAPTER', 'createLegacyTsPort', 'mapLegacyCode', 'portErr', 'portOk'].sort(),
+      [
+        'CODE_DIVERGENCES',
+        'LEGACY_CODE_MAP',
+        'PORT_ERROR_CODES',
+        'PORT_ERROR_MEANING',
+        'RUST_SDK_ADAPTER_CONTRACT',
+        'RUST_SDK_DECLARED_DIVERGENCES',
+        'SDK_ERROR_MAP',
+        'TEMPORARY_ADAPTER',
+        'createLegacyTsPort',
+        'createRustSdkPort',
+        'mapLegacyCode',
+        'portErr',
+        'portOk',
+      ].sort(),
     );
   });
 });

@@ -4,20 +4,24 @@ App-side **port** for the ClassRupted protocol. App code talks to `ProtocolPort`
 swaps from today's TypeScript (`packages/{federation,security}`) to the Rust SDK (WASM/bindings) with
 **differential proof**, not trust.
 
-> **Status: TEMPORARY legacy adapter only.** No Rust SDK exists in this repo or reachable remotes.
-> `legacy-ts` is **not SDK compliance** (`TEMPORARY_ADAPTER.notSdkCompliance = true`, `info().sdkVersion === null`).
-> Protocol today = `planning/contracts/CTR-*.md` + `planning/adr/*.md`, implemented in TS.
+> **Status: Both `legacy-ts` (temporary) and `rust-sdk-wasm` (`createRustSdkPort`) adapters are available.**
+> `legacy-ts` remains the temporary TypeScript adapter (`TEMPORARY_ADAPTER.notSdkCompliance = true`, `info().sdkVersion === null`).
+> `createRustSdkPort(bindings, options?)` wraps compiled `classrupted-wasm` (`sdk/rust/wasm`) via the isomorphic `RustSdkWasmBindings`
+> contract (`RUST_SDK_ADAPTER_CONTRACT.notSdkCompliance = false`, `info().sdkVersion = "0.1.0"`) and passes `runConformance()`
+> and `diffPorts(createLegacyTsPort(), rustSdkPort, corpus)` with 0 diffs while keeping `apps/pwa/src/protocol.ts` on its
+> live `alpha-hex-cid` wire until OD-02 cutover.
 
 ## Layout
 
 | File | What |
 |---|---|
-| `src/index.ts` | **The contract, and only the contract** (`@classrup/protocol-port`): port types, `PortErrorCode` and the legacy mapping, `createLegacyTsPort`, `TEMPORARY_ADAPTER`. See "Entry points". |
+| `src/index.ts` | **The contract, and only the contract** (`@classrup/protocol-port`): port types, `PortErrorCode`, `createLegacyTsPort`, `TEMPORARY_ADAPTER`, `createRustSdkPort`, `RUST_SDK_ADAPTER_CONTRACT`, `RUST_SDK_DECLARED_DIVERGENCES`, `SDK_ERROR_MAP`. See "Entry points". |
 | `src/testing.ts` | **The harness** (`@classrup/protocol-port/testing`): conformance, differential, mutants, corpus shapes, unpinned behaviours. Tests and CI gates only. |
 | `src/port.ts` | `ProtocolPort` interface + `PortResult`/`PortError`/`PortVerifiedEnvelope`. Imports nothing from impl packages. |
 | `src/errors.ts` | `PortErrorCode`, `PORT_ERROR_MEANING`, `LEGACY_CODE_MAP`, `mapLegacyCode`, `CODE_DIVERGENCES`. |
-| `src/adapters/legacy-ts.ts` | `createLegacyTsPort()`, `TEMPORARY_ADAPTER` (the only adapter today). |
-| `src/adapters/snapshot.ts` | The one-pass own-descriptor snapshot the adapter validates AND serialises from (see "One snapshot"). |
+| `src/adapters/legacy-ts.ts` | `createLegacyTsPort()`, `TEMPORARY_ADAPTER` (temporary TypeScript adapter). |
+| `src/adapters/rust-sdk.ts` | `createRustSdkPort()`, `RUST_SDK_ADAPTER_CONTRACT`, `RUST_SDK_DECLARED_DIVERGENCES`, `SDK_ERROR_MAP`, `RustSdkWasmBindings` (isomorphic Rust SDK WASM adapter). |
+| `src/adapters/snapshot.ts` | The one-pass own-descriptor snapshot both adapters validate AND serialise from (see "One snapshot"). |
 | `src/conformance.ts` | `runConformance(port, corpus, options?)`: 318 cases against the committed corpus, returns data (incl. `corpusDigest`), never throws. `options.only` = case-name prefixes (mutation tests only; a gate passes no options), `options.expectedCorpusDigest` pins the corpus. |
 | `src/differential.ts` | `diffPorts(a, b, corpus, options?)` / `diffPortsReport`: identical inputs, compare outputs (319 comparisons). `options.ops` / `options.only` narrow the set (harness tests only; a gate passes no options). |
 | `src/mutants.ts` | `PORT_MUTANTS`: 53 deliberately broken ports (10 `visibleToDiff:false`; the count is pinned exactly in `conformance.test.ts`); prove the suite bites. Non-strict-verify mutants use the pure-JS textbook oracle (or the strict-minus-one oracle built on it), never the host engine. `EQUIVALENT_PORT_MUTANTS`: relaxations proven undetectable on purpose. |
@@ -32,14 +36,14 @@ swaps from today's TypeScript (`packages/{federation,security}`) to the Rust SDK
 
 | Import | Contains | For |
 |---|---|---|
-| `@classrup/protocol-port` | port types, `PORT_ERROR_CODES`, `PORT_ERROR_MEANING`, `LEGACY_CODE_MAP`, `mapLegacyCode`, `CODE_DIVERGENCES`, `portOk`/`portErr`, `createLegacyTsPort`, `TEMPORARY_ADAPTER` | app code, composition roots |
+| `@classrup/protocol-port` | port types, `PORT_ERROR_CODES`, `PORT_ERROR_MEANING`, `LEGACY_CODE_MAP`, `mapLegacyCode`, `CODE_DIVERGENCES`, `portOk`/`portErr`, `createLegacyTsPort`, `TEMPORARY_ADAPTER`, `createRustSdkPort`, `RUST_SDK_ADAPTER_CONTRACT`, `RUST_SDK_DECLARED_DIVERGENCES`, `SDK_ERROR_MAP` | app code, composition roots |
 | `@classrup/protocol-port/testing` | `runConformance`, `diffPorts`, `diffPortsReport`, `PORT_MUTANTS`, `COMMITTED_CORPUS_DIGEST`, `AREA_MIN_CASES`, `UNPINNED_LEGACY_BEHAVIOURS`, corpus types | tests, CI gates, SDK adapter authors |
 
 Conformance, differential, mutants, vectors and oracles used to be re-exported from the root barrel, so an app importing
 `createLegacyTsPort` also pulled the forgery maths and the test oracles into its bundle (and a bundler had to prove they were
 side-effect free). They are now unreachable from the root: `src/layout.test.ts` walks the relative imports of `src/index.ts` and
 fails if anything under `src/oracles/` or any harness file is reachable, pins the exact reachable set
-(`adapters/legacy-ts.ts`, `adapters/snapshot.ts`, `errors.ts`, `index.ts`, `port.ts`) and the root export list, and checks the
+(`adapters/legacy-ts.ts`, `adapters/rust-sdk.ts`, `adapters/snapshot.ts`, `errors.ts`, `index.ts`, `port.ts`) and the root export list, and checks the
 `exports`/`sideEffects` fields. `tools/contracts/port-barrel.mjs` is the structural CI gate for the same rule.
 
 Layer 3 in `tools/deps/deps.mjs` (above federation=2, security=1, kernel=0). Deps: federation, security, kernel only.
@@ -374,13 +378,28 @@ A conformance run is only worth the corpus behind it, and a corpus that quietly 
 3. **Per-area case counts**: a full run (no `only`) ends with `corpus/area-counts`, which fails when an area (`jcs`, `sha256`, `did`, `cid`, `rfc8032`, `sign`, `verify`,
    `tamper`, `golden`, `info`) ran fewer cases than `AREA_MIN_CASES`, the counts of the day they were pinned. A sliced run (`only`) makes no such claim and omits the case.
 
-## How the Rust SDK adapter plugs in
+## How the Rust SDK adapter plugs in (`createRustSdkPort`)
 
-1. Implement `ProtocolPort` (e.g. `src/adapters/rust-sdk.ts`) over WASM/bindings. Map SDK errors to `PortErrorCode` in one table; unknown -> `PORT_INTERNAL`. Set `info().sdkVersion` to the SDK semver. Copy the contract pins above, especially: strict verify rejects small-order **and mixed-order** keys/R, `signerIsAuthor`, `PORT_EXT_REJECTED` vs `PORT_INVALID_INPUT`, the four canonicalization-family codes, own `__proto__` refused, `ext.crit` all-members/exact-match, unknown draft keys refused, results deep-frozen, no input mutation, no output aliasing.
-2. `runConformance(sdkPort, corpus, { expectedCorpusDigest: COMMITTED_CORPUS_DIGEST })` => `totals.failed === 0` (the corpus must include `rfc8032.smallOrderPublicKeys`).
-3. `diffPorts(createLegacyTsPort(), sdkPort, corpus)` => `[]`.
-4. Mutation check: wrap a known-good base with `PORT_MUTANTS[i].mutate(base)` (explicit delegation: class-based adapters work); suite must still fail each (detects a gutted suite). `{ only: m.detectedBy }` is enough for a quick run: it executes exactly the cases the mutant must fail.
-5. Swap the port at the composition root; keep legacy for one release behind `diffPorts` in CI; then delete it.
+`src/adapters/rust-sdk.ts` implements `ProtocolPort` over any initialized `RustSdkWasmBindings` (satisfied directly by
+`ClassRuptedWasmSdk` from `sdk/rust/wasm/js/index.mjs` across `nodejs`, `web`, `bundler`, and `deno` targets):
+
+```ts
+import { loadNodeWasm } from '../../sdk/rust/wasm/js/index.mjs'; // or createClassRuptedWasm(raw) in browser/bundler
+import { createRustSdkPort, RUST_SDK_DECLARED_DIVERGENCES } from '@classrup/protocol-port';
+
+const wasmSdk = await loadNodeWasm(process.env.WASM_PKG_DIR!);
+const rustSdkPort = createRustSdkPort(wasmSdk); // default: profile='compat', strictDidKeys=false, rejectReservedProto=true
+```
+
+- `SDK_ERROR_MAP` maps every Rust SDK error code/reason explicitly to `PortErrorCode`; unmapped codes, malformed binding envelopes, or thrown exceptions fail closed to `PORT_INTERNAL`.
+- `RUST_SDK_ADAPTER_CONTRACT` declares `id: 'rust-sdk-wasm'`, `notSdkCompliance: false`, `preservesAlphaWire: true`.
+- `RUST_SDK_DECLARED_DIVERGENCES` records open owner decisions (`OD-34` top-level `__proto__` opt-in vs default, `OD-29` profile/strict-did default, `OD-02` alpha hex-CID wire preservation, `OD-30` NFC version, `OD-31` RFC 9421 strictness).
+- Live WASM verification (`WASM_PKG_DIR=... pnpm exec vitest run packages/protocol-port`) proves:
+  1. `runConformance(rustSdkPort, corpus, { expectedCorpusDigest: COMMITTED_CORPUS_DIGEST })` => `totals.failed === 0`.
+  2. `diffPorts(createLegacyTsPort(), rustSdkPort, corpus)` => `[]` (0 diffs).
+  3. `createAppProtocol({ adapter: rustSdkPort, wire: 'protocol-b64url-cid' })` verifies golden envelopes and rejects tampered ones while live `apps/pwa/src/protocol.ts` remains untouched on `alpha-hex-cid`.
+  4. `PORT_MUTANTS` still fail against `rustSdkPort` (detects a gutted suite).
+- See `sdk/rust/wasm/examples/protocol-port-consumer.mjs` for a runnable standalone external consumer example.
 
 ## Test cost
 

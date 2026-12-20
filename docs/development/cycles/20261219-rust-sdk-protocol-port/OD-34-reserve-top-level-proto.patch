@@ -1,0 +1,110 @@
+diff --git a/protocol/schemas/error-codes.json b/protocol/schemas/error-codes.json
+index 3aa4f407..1f8ee530 100644
+--- a/protocol/schemas/error-codes.json
++++ b/protocol/schemas/error-codes.json
+@@ -879,6 +879,13 @@
+       "status": "Proposed",
+       "wireCode": "FED_SIGNATURE_INVALID or FEDERATION_CID_MISMATCH (depends on the field; see CRP-ENV-040)",
+       "description": "Text is not canonical unpadded base64url (alphabet, length, tail bits)."
++    },
++    {
++      "slug": "reserved_member",
++      "rule": "CRP-ENV-010, CRP-SER-006",
++      "status": "Proposed",
++      "wireCode": "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE",
++      "description": "Envelope carries a reserved own top-level member name (`__proto__`; OD-34 Option B)."
+     }
+   ],
+   "requestReasons": [
+diff --git a/protocol/schemas/error-response.schema.json b/protocol/schemas/error-response.schema.json
+index e82e48cf..5eb2c0c7 100644
+--- a/protocol/schemas/error-response.schema.json
++++ b/protocol/schemas/error-response.schema.json
+@@ -313,6 +313,7 @@
+         "canonical_too_large",
+         "not_an_object",
+         "invalid_base64url",
++        "reserved_member",
+         "unparsed_object"
+       ]
+     },
+diff --git a/sdk/rust/crates/classrupted-core/src/envelope.rs b/sdk/rust/crates/classrupted-core/src/envelope.rs
+index 15934d28..6d7870e4 100644
+--- a/sdk/rust/crates/classrupted-core/src/envelope.rs
++++ b/sdk/rust/crates/classrupted-core/src/envelope.rs
+@@ -119,6 +119,7 @@ impl Envelope {
+         };
+         validate_ext(obj.get("ext"), &options.understood_ext, &options.limits)
+             .map_err(|e| e.in_step(VerifyStep::Vs03))?;
++        reject_reserved_member(&obj, Some(VerifyStep::Vs03))?;
+         Ok(Self { obj })
+     }
+ 
+@@ -181,7 +182,21 @@ pub(crate) fn cid_text(unsigned: &[u8]) -> String {
+     out
+ }
+ 
++pub(crate) fn reject_reserved_member(
++    obj: &Object,
++    step: Option<VerifyStep>,
++) -> Result<(), EnvelopeError> {
++    if obj.contains_key("__proto__") {
++        return Err(
++            EnvelopeError::new(ErrorCode::FederationEnvelopeNotCanonicalizable, step)
++                .with_reason(Reason::ReservedMember),
++        );
++    }
++    Ok(())
++}
++
+ pub(crate) fn cid_of_object(obj: &Object, limits: &Limits) -> Result<String, EnvelopeError> {
++    reject_reserved_member(obj, None)?;
+     unsigned_bytes(obj, limits).map(|b| cid_text(&b))
+ }
+ 
+@@ -190,6 +205,7 @@ pub(crate) fn signing_bytes_of_object(
+     obj: &Object,
+     limits: &Limits,
+ ) -> Result<Vec<u8>, EnvelopeError> {
++    reject_reserved_member(obj, None)?;
+     obj.check_nesting()
+         .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs11))?;
+     canonicalize_bytes(&without(obj, &["sig"]), &canon_options(limits))
+diff --git a/sdk/rust/crates/classrupted-core/src/error.rs b/sdk/rust/crates/classrupted-core/src/error.rs
+index 4fd345ff..050ae1ee 100644
+--- a/sdk/rust/crates/classrupted-core/src/error.rs
++++ b/sdk/rust/crates/classrupted-core/src/error.rs
+@@ -125,6 +125,8 @@ reasons! {
+     NotAnObject => "not_an_object",
+     /// Text is not canonical unpadded base64url.
+     InvalidBase64url => "invalid_base64url",
++    /// Top-level envelope member uses a reserved name (`__proto__`; OD-34).
++    ReservedMember => "reserved_member",
+ }
+ 
+ impl Reason {
+diff --git a/sdk/rust/crates/classrupted-core/src/verify.rs b/sdk/rust/crates/classrupted-core/src/verify.rs
+index 5538a2a9..6420313e 100644
+--- a/sdk/rust/crates/classrupted-core/src/verify.rs
++++ b/sdk/rust/crates/classrupted-core/src/verify.rs
+@@ -1,6 +1,9 @@
+ //! Envelope verification: the VS01..VS12 pipeline of CR-PROTO-0003 CRP-ENV-040.
+ 
+-use crate::envelope::{canon_options, cid_text, signing_bytes_of_object, unsigned_bytes, Envelope};
++use crate::envelope::{
++    canon_options, cid_text, reject_reserved_member, signing_bytes_of_object, unsigned_bytes,
++    Envelope,
++};
+ use crate::error::{EnvelopeError, Reason, VerifyStep};
+ use crate::ext::validate_ext;
+ use crate::policy::{CreatedAtCheck, Profile, VerifyOptions};
+@@ -199,6 +202,9 @@ fn verify_from_vs04<V: Verifier + ?Sized>(
+     options: &VerifyOptions,
+     verifier: &V,
+ ) -> Result<VerifiedEnvelope, EnvelopeError> {
++    // OD-34 Option B: reject reserved top-level `__proto__` before version/structure checks.
++    reject_reserved_member(obj, Some(VerifyStep::Vs03))?;
++
+     // VS04: schema version.
+     match obj.get("v") {
+         None => return Err(not_canonicalizable(VerifyStep::Vs04, "v")),

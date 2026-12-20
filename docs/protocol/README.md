@@ -6,7 +6,7 @@ Status legend used in every file in this folder:
 - **PROPOSED**: decided on paper or in the working tree, not on `HEAD`.
 - **UNVERIFIED**: stated from scout output or memory, not checked in this pass.
 
-Snapshot: 2026-12-16, after PR #208 merged (`main` is `8b470cbd`). The strict-Ed25519 change, the protocol port, the matrix and the gates are on `main`. Line numbers inside the other files cite the commit named in each file; `7cfcb9e` is the pre-fix state. Final state and next steps: [HANDOFF_20261216.md](HANDOFF_20261216.md).
+Snapshot: 2026-12-20, on `main` (`6217d5ad`, after PR #215/#225/#226/#233 merged; `0` open PRs). `sdk/rust/` (9 workspace crates + standalone `fuzz` + standalone `wasm` `classrupted-wasm`), `protocol/` (specs, 9 schemas, 16 vector files / 24,378 cases), `packages/protocol-port`, the compliance matrix, and the gates are all on `main`. Line numbers inside the other files cite the commit named in each file; `7cfcb9e` is the pre-fix state. Wave 1-1c historical record: [HANDOFF_20261216.md](HANDOFF_20261216.md); current Rust SDK handoff: `protocol/HANDOFF.md`; owner-gated patches (`OD-01`, `OD-02`, `OD-29`, `OD-30`, `OD-31`, `OD-34`): `docs/development/cycles/20261219-rust-sdk-protocol-port/README.md`.
 
 Version labels such as `contracts-2026-11+ADR-0016` are label strings from the compliance matrix, not repo constants.
 
@@ -14,16 +14,16 @@ Version labels such as `contracts-2026-11+ADR-0016` are label strings from the c
 
 | File | Purpose |
 |---|---|
-| [COORDINATION.md](COORDINATION.md) | Protocol version, SDK status, open PR ownership, worker ownership, handoffs, known incompatibilities. |
+| [COORDINATION.md](COORDINATION.md) | Protocol version, SDK status, branch reconciliation, worker ownership, handoffs, known incompatibilities. |
 | [INTERFACE_REQUESTS.md](INTERFACE_REQUESTS.md) | Numbered requests (IR-001..IR-019) to the protocol/SDK side. |
-| [SDK_INTEGRATION.md](SDK_INTEGRATION.md) | ADR (PROPOSED, 2026-12-16): how a future SDK is bound into the app. |
-| [HANDOFF_20261216.md](HANDOFF_20261216.md) | Final handoff for wave 1 to 1c: delivered, verified vs not verified, measurements, owner decisions, next tasks. |
+| [SDK_INTEGRATION.md](SDK_INTEGRATION.md) | ADR (ACCEPTED): how the Rust SDK (`classrupted-wasm`) binds into the app via `ProtocolPort`. |
+| [HANDOFF_20261216.md](HANDOFF_20261216.md) | Historical handoff for wave 1 to 1c (PR #208). |
 | [TEMP_ADAPTERS.md](TEMP_ADAPTERS.md) | Register of temporary adapters and duplicate implementations, with replacement conditions. |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Mermaid diagrams: layers, module dependencies, verify data flow, trust boundaries, error recovery. |
 
 ## Hierarchy
 
-The intended stack is **Protocol -> SDK -> integration adapters -> app services -> UI**. The protocol is the written spec in `planning/contracts/` (CTR-*.md) and `planning/adr/` (ADR-*.md). No SDK exists yet (IMPLEMENTED: no Rust/Cargo in the repo; see COORDINATION.md). Today the protocol is implemented in TypeScript inside `packages/federation` (envelope, protocol signatures) and `packages/security` (JCS, Ed25519, did:key). The app-side integration point is the **ProtocolPort** in `packages/protocol-port` (IMPLEMENTED in the package, committed since `53aef2c`; one adapter, `legacy-ts`; no app imports it yet; PROPOSED as the permanent seam, layer 3). App services live in the layered packages (`packages/*`, layers 0 to 4 as defined in `tools/deps/deps.mjs` `LAYERS`), and the UI is `apps/pwa`. Layers are enforced by `tools/deps/deps.mjs`: a package may import only lower layers, and cross-module imports go through `index.ts`.
+The intended stack is **Protocol -> SDK -> integration adapters -> app services -> UI**. The protocol is the normative specification set in `protocol/specifications/CR-PROTO-0001..0008` alongside `planning/contracts/` (CTR-*.md) and `planning/adr/` (ADR-*.md). The Rust SDK (`sdk/rust/`, including `sdk/rust/wasm` `classrupted-wasm`) is merged on `main` (`6217d5ad`, `publish = false` pending `OD-01`). Today the live PWA runtime still binds to TypeScript (`packages/federation`, `packages/security`) and `apps/pwa/src/protocol.ts` remains on `alpha-hex-cid` (`alpha_backup/v1` preserved) pending `OD-02`. The app-side integration point is **ProtocolPort** in `packages/protocol-port` (`legacy-ts` default; `createRustSdkPort` WASM adapter added in the 2026-12-20 milestone; layer 3). App services live in the layered packages (`packages/*`, layers 0 to 4 as defined in `tools/deps/deps.mjs` `LAYERS`), and the UI is `apps/pwa`. Layers are enforced by `tools/deps/deps.mjs`: a package may import only lower layers, and cross-module imports go through `index.ts`.
 
 Actual layer map (IMPLEMENTED, from `tools/deps/deps.mjs` at HEAD):
 

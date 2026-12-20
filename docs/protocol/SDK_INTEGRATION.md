@@ -1,74 +1,78 @@
 # ADR: how the ClassRupted protocol SDK binds into the app
 
-- **Status:** PROPOSED
-- **Date:** 2026-12-16
+- **Status:** ACCEPTED (Stages 1–4 on `main` / in progress; Stage 5+ cutover gated on `OD-02`)
+- **Date:** 2026-12-20 (reconciled against `main` at `6217d5ad`; original draft 2026-12-16)
 - **Scope:** `apps/pwa` (browser), `packages/protocol-port` (seam), the CLI/Node test runner (`--target nodejs`).
-- **Related:** ADR-0016 (local-first hybrid), CTR-FED-001, INTERFACE_REQUESTS.md (IR-001..IR-009), TEMP_ADAPTERS.md.
+- **Related:** ADR-0016 (local-first hybrid), CTR-FED-001, INTERFACE_REQUESTS.md (IR-001..IR-019), TEMP_ADAPTERS.md, `sdk/rust/wasm/README.md`, `docs/development/cycles/20261219-rust-sdk-protocol-port/README.md`.
 
 ## Verification status of this document
 
-- **IMPLEMENTED** (checked in this repo on 2026-12-16): the port shape, the legacy adapter, the CSP, the consumers, the absence of any SDK or WASM build.
-- **C7** = Context7 facts. These were supplied in the task brief as results fetched 2026-12-16 from `/wasm-bindgen/wasm-pack`, `/websites/rustwasm_github_io_wasm-bindgen` and `/madonoharu/tsify`. **Worker D did not re-run those queries.** Re-check before relying on exact wording.
-- **UNVERIFIED**: performance numbers, WASM bundle size, Safari/WebKit behaviour, reproducible-build pinning, CSP requirements per engine. Nothing in this ADR asserts them as fact.
+- **IMPLEMENTED** (checked in `main` at `6217d5ad` on 2026-12-20):
+  - `sdk/rust/` (9 workspace crates + standalone `fuzz` + standalone `sdk/rust/wasm` `classrupted-wasm`) is merged on `main`.
+  - `classrupted-wasm` (`wasm-bindgen 0.2.130`, `wasm32-unknown-unknown`) exposes 21 plain-JSON `Result` functions (`sdk/rust/wasm/js/index.mjs`) with zero exported struct handles (zero `.free()`), zero throws/panics, 814,062 B raw / 250,165 B gzip-9, verified by 10/10 Node 22 tests and 7,780/7,780 `cr-conformance` live WASM cases.
+  - `packages/protocol-port` (`ProtocolPort`, `legacy-ts`, conformance, differential, 50 mutants) is merged on `main` (265/265 Vitest tests); `createRustSdkPort` Rust WASM adapter is being added in this milestone while `legacy-ts` remains the app default and `apps/pwa/src/protocol.ts` remains on `alpha-hex-cid` (`alpha_backup/v1` preserved).
+  - `protocol/test-vectors/manifest.json` carries **16 files, 24,378 cases** (`check-vector-drift.sh`: no drift; `check-ip-boundary.mjs`: 7/7 PASS).
+- **C7 / Tooling disclosure:** Context7 MCP is unavailable in the 2026-12-20 environment (prior 2026-12-16 Context7 facts are retained as historical comparison context only); Matt Pocock / Engineering Suite skills are not present in the installed skill catalog. Note that the implemented `classrupted-wasm` crate uses `serde` / `serde_json` JSON-encoded `Result` strings plus `Uint8Array` slices rather than `tsify`, preserving the exact zero-`.free()` / no-throw contract.
+- **UNVERIFIED**: browser WASM execution across Chromium/Firefox/Safari (verified in Node 22 V8 only), reproducible-build pinning, and production bundle size after Stage 5 PWA cutover.
 
 ## Context
 
-- No SDK exists (IMPLEMENTED: no Rust/Cargo in the repo; compliance matrix `sdk.status = not-in-this-repository-remotes-unchecked`). The protocol is TypeScript today: `packages/federation` (envelope and protocol signatures) and `packages/security` (JCS, Ed25519, did:key).
+- The Rust SDK (`sdk/rust/`, 9 workspace crates + `fuzz` + `wasm`) is merged on `main` (`6217d5ad`), alongside the normative protocol specifications (`protocol/specifications/CR-PROTO-0001..0008`). The TypeScript implementation (`packages/federation`, `packages/security`) remains the live application runtime until `OD-02` cutover.
 - The app is a browser PWA (`apps/pwa`) that must run offline (ADR-0016). The relay side is optional.
-- 12 known divergences (compliance DIV-01..12, IMPLEMENTED) mean there is no single verifier today.
-- `packages/protocol-port` (WIP in HEAD, uncommitted edits, IMPLEMENTED) defines `ProtocolPort`: async methods, `PortResult` values, and a `legacy-ts` adapter marked `notSdkCompliance = true`. Conformance and differential harnesses exist there.
+- `packages/protocol-port` defines `ProtocolPort`: async methods, `PortResult` values, a `legacy-ts` adapter (`notSdkCompliance = true`), conformance and differential harnesses (`diffPorts`), and `createRustSdkPort` (WASM-backed adapter added in this milestone).
+- `apps/pwa/src/protocol.ts` remains on `alpha-hex-cid` (`alpha_backup/v1` and alpha hex-CID signatures preserved) pending owner decision `OD-02`.
 
 ## Options compared
 
 Rows are criteria. Cells say what is known. "N/A" means the option does not apply to the browser target.
 
-| Criterion | Native Rust (no binding) | WebAssembly via wasm-bindgen / wasm-pack | Generated TS bindings (tsify) | C FFI | Native platform bindings (JNI, Swift, etc.) |
+| Criterion | Native Rust (no binding) | WebAssembly via wasm-bindgen / wasm-pack | Generated TS bindings (tsify / JSON Result) | C FFI | Native platform bindings (JNI, Swift, etc.) |
 |---|---|---|---|---|---|
-| Performance | UNVERIFIED (fastest on native; no browser path) | UNVERIFIED numbers. Crypto and JCS are plausible hot paths: measure, do not assume | Not a transport: types only, no runtime cost by itself | N/A in browser | UNVERIFIED |
-| Portability | Server/CLI only | Browser, Node, Deno via wasm-pack targets (C7) | Depends on the transport it wraps | Native only | Mobile/desktop only |
-| Browser compatibility | **N/A** | Needs WebAssembly instantiation allowed by the page CSP (IR-009). Engine behaviour: UNVERIFIED | Same as WASM | **N/A** | **N/A** |
-| Memory management | N/A | Exported structs are JS classes needing manual `free()`; after free the pointer is nulled and later use panics (C7). Mitigation: pass only plain values and `Uint8Array` across the boundary | Inherits WASM | Manual; error-prone | Platform-managed |
-| Error propagation | Rust `Result` | A `Result<T,E>` return throws a JS exception on `Err`; an async fn rejects its promise on `Err` (C7). Panics/traps are not recoverable values | `#[tsify(into_wasm_abi, from_wasm_abi)]` is **deprecated**: panics and `throw_str` leak memory on failure (C7). Recommended: `Ts<T>` wrapper with `to_rust()` / `into_ts()` inside `Result`, so errors stay recoverable (C7) | Error codes by hand | Platform exceptions |
-| Packaging | Crate | wasm-pack targets: `bundler` (default, ESM, `sideEffects: false`), `nodejs` (CommonJS `require`), `web` (native ESM; caller calls `await init()`), `no-modules`, `deno` (C7) | Emits TS declarations appended to `.d.ts` (C7) | Header + lib | Per platform |
-| Reproducible builds | Cargo lockfile, toolchain pin needed | Toolchain + wasm-bindgen version must match; pinning details UNVERIFIED | Same as WASM | Toolchain pin | Toolchain per platform |
-| Debugging | Native debuggers | Source maps and panic messages: UNVERIFIED for this toolchain | Types help; runtime errors still cross the boundary | Hard | Platform tools |
-| Security | Strongest isolation of the verifier | Same memory-safe core; sandboxed in browser; CSP impact (IR-009) | Same as WASM | Native attack surface | Native attack surface |
-| Maintenance | Second language and build in the repo (none today) | Second language, plus `wasm-pack` and `wasm-bindgen` versions to track | Adds a codegen step to track | Manual ABI | Most work |
+| Performance | Fastest on native; no browser path | Measured in Node 22 V8 (`classrupted-wasm` 814 KiB raw / 250 KiB gzip-9); browser engines UNVERIFIED | Not a transport: types/serialization only | N/A in browser | UNVERIFIED |
+| Portability | Server/CLI only | Browser, Node, Deno via `wasm-bindgen` targets (`--target nodejs`, `--target web`, `--target bundler`) | Depends on the transport it wraps | Native only | Mobile/desktop only |
+| Browser compatibility | **N/A** | Needs `'wasm-unsafe-eval'` in page CSP (IR-009, gated on `OD-02`). Browser engine matrix: UNVERIFIED | Same as WASM | **N/A** | **N/A** |
+| Memory management | N/A | Exported structs are JS classes needing manual `free()`; after free the pointer is nulled and later use panics (C7). Mitigation implemented in `classrupted-wasm`: pass only plain JSON strings, primitive numbers, and `Uint8Array` across the boundary (zero `.free()` handles). | Inherits WASM | Manual; error-prone | Platform-managed |
+| Error propagation | Rust `Result` | `classrupted-wasm` catches all protocol errors into `{"ok":true,"value":...}` / `{"ok":false,"error":...}` JSON `Result` strings; zero panics/throws on untrusted input | `#[tsify(into_wasm_abi, from_wasm_abi)]` is deprecated (C7). `classrupted-wasm` chose explicit `serde_json` `Result` envelopes with typed JS wrappers (`sdk/rust/wasm/js/index.mjs`) | Error codes by hand | Platform exceptions |
+| Packaging | Crate | `wasm-bindgen` targets: `bundler`, `nodejs`, `web`, `deno` | `.d.ts` / JS wrapper | Header + lib | Per platform |
+| Reproducible builds | Cargo lockfile, toolchain pin needed | `Cargo.lock` + `wasm-bindgen = "=0.2.130"` pinned in `sdk/rust/wasm/Cargo.toml` | Same as WASM | Toolchain pin | Toolchain per platform |
+| Debugging | Native debuggers | Native Rust tests (`9/9` in `sdk/rust/wasm/src/api.rs`) + Node 22 tests (`10/10`) | Types help; runtime errors cross boundary as coded JSON | Hard | Platform tools |
+| Security | Strongest isolation of the verifier | `#![forbid(unsafe_code)]` core + panic lints denied; sandboxed in browser; CSP impact (`IR-009`, `OD-02`) | Same as WASM | Native attack surface | Native attack surface |
+| Maintenance | Rust workspace in `sdk/rust/` | `sdk/rust/wasm` standalone crate keeps `wasm-bindgen` out of native/`no_std` builds | Explicit wrapper in `sdk/rust/wasm/js/index.mjs` | Manual ABI | Most work |
 
-Read-across: tsify does not replace a transport. It only generates TypeScript types. Native Rust alone cannot serve the PWA. C FFI and native platform bindings are not on the browser path.
+Read-across: native Rust alone cannot serve the PWA. C FFI and native platform bindings are not on the browser path.
 
-## Decision (PROPOSED)
+## Decision
 
-Use **WebAssembly behind `ProtocolPort`**:
+Use **WebAssembly behind `ProtocolPort`** (`classrupted-wasm` + `createRustSdkPort`):
 
-- Build with `wasm-pack --target web` for the PWA, and `--target nodejs` for the CLI and Node tests (the CLI can also use the legacy adapter until stage 4).
-- The SDK lives behind a `wasm-ts` adapter that implements `ProtocolPort`. App code never imports WASM directly.
-- Types come from tsify through the `Ts<T>` wrapper pattern (C7), so every boundary call is `Result`-shaped and recoverable. Do not use the deprecated direct `into_wasm_abi` / `from_wasm_abi` form.
-- Only plain values and `Uint8Array` cross the boundary. No exported struct handles for ordinary calls (avoids manual `free()`, C7).
+- `sdk/rust/wasm` (`classrupted-wasm`) builds with `wasm-bindgen --target nodejs` for CLI/Node tests and `--target web` for the browser PWA.
+- The SDK lives behind `createRustSdkPort` implementing `ProtocolPort`. App code never imports WASM directly.
+- Only plain JSON values, primitive numbers, and `Uint8Array` cross the boundary (zero exported struct handles requiring manual `.free()`). Every protocol failure returns a coded `Result` value (no throws/panics).
+- Until `OD-34` is ratified for `classrupted-core`, `classrupted-wasm` keeps `rejectReservedProto` opt-in (`default: false`), and `createRustSdkPort` passes `rejectReservedProto: true` so `ProtocolPort` / `legacy-ts` parity holds while preserving the 9 documented `proto-top-level-*` divergences in `protocol/test-vectors/federation/envelope-differential.json`.
 
 Consequences:
-- The port seam (`packages/protocol-port`) is the substitution boundary. Swapping the SDK changes one adapter, not the app.
-- Differential proof is required before cutover: `diffPorts(legacy-ts, wasm-ts, corpus)` must report zero differences over the full corpus (IR-006).
-- The PWA CSP needs `'wasm-unsafe-eval'` only when the adapter ships (IR-009).
+- The port seam (`packages/protocol-port`) is the substitution boundary. `legacy-ts` remains the default app adapter until `OD-02` cutover.
+- Differential proof is required before cutover: `diffPorts(legacy-ts, rust-sdk-wasm, corpus)` must report zero unexplained differences over the full corpus (`IR-006`).
+- The PWA CSP stays strict (`script-src 'self'`) on `main` and adds `'wasm-unsafe-eval'` only when `OD-02` ships (`docs/development/cycles/20261219-rust-sdk-protocol-port/OD-02-pwa-protocol-wire-cutover.patch`).
 
 ## Migration stages
 
 Each stage has an exit condition. Rollback is a port-level switch back to `legacy-ts`.
 
-1. **Port and harnesses.** `ProtocolPort`, `legacy-ts`, `runConformance`, `diffPorts`, mutants (IMPLEMENTED in tree, worker B). Exit: `legacy-ts` passes conformance; `PORT_MUTANTS` are detected by the suite. Rollback: none needed (no behaviour change).
-2. **Decide and export the corpus.** Decide IR-001..IR-005 (owner). Export a versioned corpus with a manifest (IR-006). Exit: decisions recorded here and in the matching ADR; corpus checked by a gate. Rollback: revert the decision record.
-3. **Rust core.** A Rust implementation passes the same corpus with `cargo test`, outside the app build. Requires a repo or crate decision (owner). Exit: 100% corpus parity natively. Rollback: remove the crate; no app change. (No Rust exists today.)
-4. **WASM adapter.** `wasm-pack` builds; `wasm-ts` implements `ProtocolPort`; `runConformance(wasm-ts)` passes; `diffPorts(legacy-ts, wasm-ts)` reports zero differences. Exit: both pass in CI for the nodejs target first, then web. Rollback: do not register the adapter.
-5. **Browser packaging and CSP.** IR-009 change in `apps/pwa/index.html` and `tools/pages/package.mjs`, plus the packaging test. Measure bundle size (UNVERIFIED target). The repo does have a money bundle budget gate: `packages/commerce/test/check_money_bundle.mjs` (IMPLEMENTED, imports `measureMoneyBundle` and `MONEY_GZIP_BUDGET_BYTES` from `packages/commerce/test/money_bundle.mjs`), run in CI by `.github/workflows/alpha-checks.yml:56`. Its scope is the money bundle only; whether it could gate a WASM adapter was not read (UNVERIFIED). Exit: the packaged PWA loads the WASM adapter in each supported browser (UNVERIFIED matrix). Rollback: remove the adapter and the CSP token.
-6. **Shadow mode behind a flag.** The app keeps `legacy-ts` authoritative. It also runs `wasm-ts` on verify and logs only counts and codes on mismatch, never payloads or keys. Exit: zero mismatches across one release window. Rollback: disable the flag.
-7. **Cutover and removal.** Default switches to `wasm-ts`. `legacy-ts` stays for one release as the rollback. Then remove the temporary adapters and paths listed in TEMP_ADAPTERS.md. Exit: no code path in `packages/federation/src/envelope.ts` or the duplicate canonicalizers is reachable from the app. Rollback: flip the default back to `legacy-ts` until the removal release.
+1. **Port and harnesses — IMPLEMENTED on `main`.** `ProtocolPort`, `legacy-ts`, `runConformance`, `diffPorts`, and 50 mutants are merged and green (`packages/protocol-port`: 9 files, 265 Vitest tests).
+2. **Corpus and manifest — IMPLEMENTED on `main`.** `protocol/test-vectors/manifest.json` (16 files, 24,378 cases, SHA-256 verified) with deterministic generators and `check-vector-drift.sh` + `check-ip-boundary.mjs`.
+3. **Rust core — IMPLEMENTED on `main`.** `sdk/rust/` (9 workspace crates + standalone `fuzz`) passes native `x86_64` (439 tests), `i686`, `s390x`, `wasm32-wasip1`, `no_std`, and `cr-conformance`.
+4. **WASM adapter — `classrupted-wasm` IMPLEMENTED on `main`; `createRustSdkPort` in progress.** `sdk/rust/wasm` passes 9/9 native tests, 10/10 Node 22 tests, and 7,780/7,780 `cr-conformance` cases. `createRustSdkPort` implements `ProtocolPort` in `packages/protocol-port` with `runConformance` and `diffPorts` verification (`legacy-ts` remains app default).
+5. **Browser packaging and CSP — GATED on `OD-02`.** `docs/development/cycles/20261219-rust-sdk-protocol-port/OD-02-pwa-protocol-wire-cutover.patch` stages the `apps/pwa/src/protocol.ts` wire cutover (`protocol-b64url-cid`, keeping alpha hex-CID fallback read-only) and the `'wasm-unsafe-eval'` CSP update in `apps/pwa/index.html` and `tools/pages/package.mjs`. The existing money bundle budget gate (`packages/commerce/test/check_money_bundle.mjs`, run in `.github/workflows/alpha-checks.yml:56`) covers only the money bundle. Exit: packaged PWA loads the WASM adapter in each supported browser. Rollback: revert the cutover patch.
+6. **Shadow mode behind a flag — PENDING `OD-02`.** Keep authoritative legacy verification while shadowing `verifyEnvelope` through `createRustSdkPort`, logging only mismatch counts and error codes (never payloads or keys). Exit: zero mismatches across one release window. Rollback: disable the flag.
+7. **Cutover and removal — PENDING `OD-02`.** Default switches to `rust-sdk-wasm`. `legacy-ts` stays for one release as rollback, and `alpha_backup/v1` / alpha hex-CID records remain readable. Then retire temporary adapters listed in TEMP_ADAPTERS.md.
 
 ## Open questions
 
-- Who owns the Rust crate (stage 3): this repo, or a separate repo? (Owner decision.)
-- Is `wasm-ts` required on the CLI, or is `legacy-ts` enough for the CLI until stage 7? (Owner decision.)
-- Minimum browser matrix for WASM (UNVERIFIED; no matrix found in this pass).
-- Whether stage 6 shadow logs may record error codes (metadata only, no content) under the privacy contract (CTR-PRV-001). Decision needed.
+- Crate publication & licence (`OD-01`): `sdk/rust/` lives in-repo with `publish = false`; owner must pick licence, copyright holder, and crates.io release posture (`OD-01-license-and-publish.patch` staged).
+- Alpha-to-canonical cutover (`OD-02`): when `apps/pwa` moves from `alpha-hex-cid` to `protocol-b64url-cid` (`OD-02-pwa-protocol-wire-cutover.patch` staged).
+- Minimum browser matrix for WASM (UNVERIFIED; Node 22 V8 verified, Chromium/Firefox/WebKit pending Stage 5).
+- Whether stage 6 shadow logs may record error codes (metadata only, no content) under the privacy contract (CTR-PRV-001).
 
 ## Alternatives rejected
 

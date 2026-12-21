@@ -1,12 +1,12 @@
 {
   "totals": {
     "modules": 150,
-    "withRuntime": 40,
-    "withPassingTests": 23,
+    "withRuntime": 60,
+    "withPassingTests": 37,
     "declared": 873,
-    "implemented": 76,
+    "implemented": 160,
     "requirements": 5575,
-    "covered": 563
+    "covered": 1046
   },
   "features": [
     {
@@ -50,12 +50,12 @@
       "slug": "auctions",
       "title": "Auctions",
       "modules": 6,
-      "withRuntime": 0,
-      "withPassingTests": 0,
+      "withRuntime": 1,
+      "withPassingTests": 1,
       "declared": 53,
-      "implemented": 0,
+      "implemented": 4,
       "requirements": 226,
-      "covered": 0
+      "covered": 33
     },
     {
       "id": "F05",
@@ -86,7 +86,7 @@
       "slug": "identity",
       "title": "Identity and reputation",
       "modules": 7,
-      "withRuntime": 0,
+      "withRuntime": 2,
       "withPassingTests": 0,
       "declared": 63,
       "implemented": 0,
@@ -98,10 +98,10 @@
       "slug": "comms",
       "title": "Communications",
       "modules": 8,
-      "withRuntime": 1,
+      "withRuntime": 3,
       "withPassingTests": 0,
       "declared": 63,
-      "implemented": 5,
+      "implemented": 16,
       "requirements": 335,
       "covered": 0
     },
@@ -110,19 +110,19 @@
       "slug": "commerce",
       "title": "Commerce and evidence",
       "modules": 9,
-      "withRuntime": 2,
-      "withPassingTests": 2,
+      "withRuntime": 7,
+      "withPassingTests": 6,
       "declared": 57,
-      "implemented": 4,
+      "implemented": 40,
       "requirements": 359,
-      "covered": 43
+      "covered": 169
     },
     {
       "id": "F10",
       "slug": "privacy",
       "title": "Privacy and data rights",
       "modules": 7,
-      "withRuntime": 2,
+      "withRuntime": 3,
       "withPassingTests": 2,
       "declared": 31,
       "implemented": 0,
@@ -134,24 +134,24 @@
       "slug": "federation",
       "title": "Federation and portability",
       "modules": 9,
-      "withRuntime": 1,
-      "withPassingTests": 1,
+      "withRuntime": 3,
+      "withPassingTests": 3,
       "declared": 50,
       "implemented": 0,
       "requirements": 369,
-      "covered": 38
+      "covered": 118
     },
     {
       "id": "F12",
       "slug": "moderation",
       "title": "Moderation and safety",
       "modules": 10,
-      "withRuntime": 3,
-      "withPassingTests": 3,
+      "withRuntime": 5,
+      "withPassingTests": 5,
       "declared": 72,
-      "implemented": 12,
+      "implemented": 17,
       "requirements": 414,
-      "covered": 64
+      "covered": 132
     },
     {
       "id": "F13",
@@ -170,36 +170,36 @@
       "slug": "i18n",
       "title": "Accessibility and localization",
       "modules": 5,
-      "withRuntime": 2,
-      "withPassingTests": 2,
+      "withRuntime": 3,
+      "withPassingTests": 3,
       "declared": 0,
       "implemented": 0,
       "requirements": 165,
-      "covered": 46
+      "covered": 78
     },
     {
       "id": "F15",
       "slug": "platform",
       "title": "Platform operations",
       "modules": 12,
-      "withRuntime": 4,
-      "withPassingTests": 3,
+      "withRuntime": 5,
+      "withPassingTests": 4,
       "declared": 43,
-      "implemented": 7,
+      "implemented": 13,
       "requirements": 440,
-      "covered": 99
+      "covered": 131
     },
     {
       "id": "F16",
       "slug": "security",
       "title": "Security architecture",
       "modules": 8,
-      "withRuntime": 1,
-      "withPassingTests": 1,
+      "withRuntime": 3,
+      "withPassingTests": 3,
       "declared": 30,
-      "implemented": 0,
+      "implemented": 10,
       "requirements": 285,
-      "covered": 34
+      "covered": 107
     },
     {
       "id": "F17",
@@ -218,12 +218,12 @@
       "slug": "governance",
       "title": "Governance and compliance",
       "modules": 5,
-      "withRuntime": 2,
-      "withPassingTests": 2,
+      "withRuntime": 3,
+      "withPassingTests": 3,
       "declared": 79,
-      "implemented": 17,
+      "implemented": 29,
       "requirements": 193,
-      "covered": 33
+      "covered": 72
     },
     {
       "id": "F19",
@@ -963,18 +963,15 @@
       "id": "F04.S02.M02",
       "title": "Anti-sniping soft close",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 4,
-      "implemented": 0,
-      "missing": [
-        "auctions.extension.apply",
-        "auctions.extension.receive",
-        "auctions.extension.list",
-        "auctions.extension.preview"
-      ],
+      "implemented": 4,
+      "missing": [],
       "requirements": 33,
-      "covered": 0,
-      "sources": []
+      "covered": 33,
+      "sources": [
+        "packages/auctions/src/auction_integrity/sniping/commands.ts"
+      ]
     },
     {
       "id": "F04.S02.M03",
@@ -1293,7 +1290,7 @@
       "id": "F07.S01.M03",
       "title": "Account recovery",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "partial",
       "declared": 11,
       "implemented": 0,
       "missing": [
@@ -1317,7 +1314,7 @@
       "id": "F07.S02.M01",
       "title": "Portable identity",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "partial",
       "declared": 9,
       "implemented": 0,
       "missing": [
@@ -1403,7 +1400,7 @@
       "id": "F08.S01.M01",
       "title": "Private messages",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "partial",
       "declared": 15,
       "implemented": 0,
       "missing": [
@@ -1503,25 +1500,15 @@
       "id": "F08.S03.M01",
       "title": "Safe meetup guidance",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 11,
-      "implemented": 0,
-      "missing": [
-        "comms.safe_spot.draft",
-        "comms.safe_spot.sign",
-        "comms.safe_spot.publish",
-        "comms.safe_spot.retire",
-        "comms.safe_spot.report",
-        "comms.curator_list.update",
-        "comms.safe_spot.suggest",
-        "comms.safe_spot.set_trust",
-        "comms.safe_spot.list_for_cell",
-        "comms.curator_list.get",
-        "comms.safe_spot.checklist"
-      ],
+      "implemented": 11,
+      "missing": [],
       "requirements": 38,
       "covered": 0,
-      "sources": []
+      "sources": [
+        "packages/comms/src/meetups/safe/index.ts"
+      ]
     },
     {
       "id": "F08.S03.M02",
@@ -1566,25 +1553,15 @@
       "id": "F09.S01.M01",
       "title": "Noncustodial payment claims",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 11,
-      "implemented": 0,
-      "missing": [
-        "commerce.deal.open",
-        "commerce.deal.cancel",
-        "commerce.payment.claim",
-        "commerce.payment.acknowledge",
-        "commerce.payment.dispute",
-        "commerce.statement.ingest",
-        "commerce.deal.get",
-        "commerce.deal.list_mine",
-        "commerce.payment.list_for_deal",
-        "commerce.statement.diagnostics",
-        "commerce.deal.export_completion"
-      ],
+      "implemented": 11,
+      "missing": [],
       "requirements": 53,
-      "covered": 0,
-      "sources": []
+      "covered": 53,
+      "sources": [
+        "packages/commerce/src/payments/noncustodial/index.ts"
+      ]
     },
     {
       "id": "F09.S01.M02",
@@ -1607,7 +1584,7 @@
       "id": "F09.S01.M03",
       "title": "Crypto payments",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "partial",
       "declared": 7,
       "implemented": 0,
       "missing": [
@@ -1627,44 +1604,31 @@
       "id": "F09.S02.M01",
       "title": "Receipts",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 5,
-      "implemented": 0,
-      "missing": [
-        "commerce.receipt.issue",
-        "commerce.receipt.ingest",
-        "commerce.receipt.verify",
-        "commerce.receipt.export",
-        "commerce.receipt.list_for_claim"
-      ],
+      "implemented": 5,
+      "missing": [],
       "requirements": 38,
-      "covered": 0,
-      "sources": []
+      "covered": 21,
+      "sources": [
+        "packages/commerce/src/settlement/receipts/service.ts"
+      ]
     },
     {
       "id": "F09.S02.M02",
       "title": "Disputes",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "partial",
       "declared": 12,
-      "implemented": 0,
+      "implemented": 11,
       "missing": [
-        "commerce.dispute.open",
-        "commerce.dispute.add_evidence",
-        "commerce.dispute.respond",
-        "commerce.dispute.select_mediator",
-        "commerce.dispute.accept_mediator",
-        "commerce.dispute.propose_outcome",
-        "commerce.dispute.accept_outcome",
-        "commerce.dispute.withdraw",
-        "commerce.dispute.ingest",
-        "commerce.dispute.get",
-        "commerce.dispute.list_mine",
         "commerce.dispute.list_mediators"
       ],
       "requirements": 46,
-      "covered": 0,
-      "sources": []
+      "covered": 12,
+      "sources": [
+        "packages/commerce/src/settlement/disputes/service.ts"
+      ]
     },
     {
       "id": "F09.S02.M03",
@@ -1703,23 +1667,15 @@
       "id": "F09.S03.M02",
       "title": "FX rates and quotes",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 9,
-      "implemented": 0,
-      "missing": [
-        "commerce.fx_quote.request",
-        "commerce.fx_quote.issue_manual",
-        "commerce.fx_quote.relay_issue",
-        "commerce.fx_quote.revoke",
-        "commerce.fx_quote.ingest_revocation",
-        "commerce.fx_quote.check",
-        "commerce.fx_quote.get",
-        "commerce.fx_quote.verify_embedded",
-        "commerce.fx_quote.quote_label"
-      ],
+      "implemented": 9,
+      "missing": [],
       "requirements": 40,
-      "covered": 0,
-      "sources": []
+      "covered": 40,
+      "sources": [
+        "packages/commerce/src/valuation/rates/index.ts"
+      ]
     },
     {
       "id": "F09.S03.M03",
@@ -1757,7 +1713,7 @@
       "id": "F10.S01.M02",
       "title": "Retention and legal hold",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "partial",
       "declared": 10,
       "implemented": 0,
       "missing": [
@@ -1856,12 +1812,12 @@
       "id": "F11.S01.M01",
       "title": "Portable record packaging",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "present",
       "declared": 0,
       "implemented": 0,
       "missing": [],
       "requirements": 47,
-      "covered": 0,
+      "covered": 47,
       "sources": []
     },
     {
@@ -1924,12 +1880,12 @@
       "id": "F11.S02.M02",
       "title": "Federated dedup",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "present",
       "declared": 0,
       "implemented": 0,
       "missing": [],
       "requirements": 33,
-      "covered": 0,
+      "covered": 33,
       "sources": []
     },
     {
@@ -2119,15 +2075,15 @@
       "id": "F12.S02.M02",
       "title": "Spam detection",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 1,
-      "implemented": 0,
-      "missing": [
-        "moderation.spam.evaluate"
-      ],
+      "implemented": 1,
+      "missing": [],
       "requirements": 35,
-      "covered": 0,
-      "sources": []
+      "covered": 35,
+      "sources": [
+        "packages/moderation/src/policy/spam/index.ts"
+      ]
     },
     {
       "id": "F12.S02.M03",
@@ -2152,18 +2108,15 @@
       "id": "F12.S03.M01",
       "title": "Risk scoring",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 4,
-      "implemented": 0,
-      "missing": [
-        "moderation.riskassessment.recompute",
-        "moderation.riskassessment.get",
-        "moderation.riskassessment.get_mine",
-        "moderation.risk.assess"
-      ],
+      "implemented": 4,
+      "missing": [],
       "requirements": 33,
-      "covered": 0,
-      "sources": []
+      "covered": 33,
+      "sources": [
+        "packages/moderation/src/antifraud/risk/index.ts"
+      ]
     },
     {
       "id": "F12.S03.M02",
@@ -2344,12 +2297,12 @@
       "id": "F14.S01.M01",
       "title": "Keyboard operability",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "present",
       "declared": 0,
       "implemented": 0,
       "missing": [],
       "requirements": 32,
-      "covered": 0,
+      "covered": 32,
       "sources": []
     },
     {
@@ -2554,20 +2507,15 @@
       "id": "F15.S04.M02",
       "title": "Feature flags",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 6,
-      "implemented": 0,
-      "missing": [
-        "platform.flag.set",
-        "platform.flag.set_relay",
-        "platform.flag.reset",
-        "platform.flag.reset_relay",
-        "platform.flag.evaluate",
-        "platform.flag.list"
-      ],
+      "implemented": 6,
+      "missing": [],
       "requirements": 32,
-      "covered": 0,
-      "sources": []
+      "covered": 32,
+      "sources": [
+        "packages/platform/src/configuration/flags/commands.ts"
+      ]
     },
     {
       "id": "F15.S04.M03",
@@ -2594,35 +2542,26 @@
       "id": "F16.S01.M01",
       "title": "Authorization policy",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 10,
-      "implemented": 0,
-      "missing": [
-        "security.roleassignment.assign",
-        "security.roleassignment.propose",
-        "security.roleassignment.approve",
-        "security.roleassignment.activate_import",
-        "security.roleassignment.bootstrap",
-        "security.roleassignment.revoke",
-        "security.roleassignment.list",
-        "security.auditentry.list",
-        "security.auditentry.verify_chain",
-        "security.auditentry.list_anchors"
-      ],
+      "implemented": 10,
+      "missing": [],
       "requirements": 41,
-      "covered": 0,
-      "sources": []
+      "covered": 41,
+      "sources": [
+        "packages/security/src/authz/authorization/commands.ts"
+      ]
     },
     {
       "id": "F16.S01.M02",
       "title": "Secrets handling",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "present",
       "declared": 0,
       "implemented": 0,
       "missing": [],
       "requirements": 32,
-      "covered": 0,
+      "covered": 32,
       "sources": []
     },
     {
@@ -2844,26 +2783,15 @@
       "id": "F18.S01.M01",
       "title": "Jurisdiction profiles",
       "scope": "MVP",
-      "runtime": "none",
+      "runtime": "interface-complete",
       "declared": 12,
-      "implemented": 0,
-      "missing": [
-        "governance.jurisdiction_profile.draft",
-        "governance.jurisdiction_profile.release",
-        "governance.jurisdiction_profile.retire",
-        "governance.jurisdiction_profile.receive",
-        "governance.jurisdiction_profile.select",
-        "governance.jurisdiction_profile.confirm_upgrade",
-        "governance.jurisdiction_profile.relay_upload",
-        "governance.jurisdiction_profile.get",
-        "governance.jurisdiction_profile.list",
-        "governance.jurisdiction_profile.resolve",
-        "governance.jurisdiction_profile.compare",
-        "governance.jurisdiction_profile.relay_latest"
-      ],
+      "implemented": 12,
+      "missing": [],
       "requirements": 39,
-      "covered": 0,
-      "sources": []
+      "covered": 39,
+      "sources": [
+        "packages/governance/src/policy/jurisdictions/index.ts"
+      ]
     },
     {
       "id": "F18.S01.M02",

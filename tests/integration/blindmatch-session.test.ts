@@ -685,4 +685,44 @@ describe('local matching release-time listing admission', () => {
     expect(loadCandidates).toHaveBeenCalledTimes(1);
     expect([...h.durable]).toEqual(before);
   });
+
+  it('ignores post-match snapshot mutation and preserves code-point order among surviving listings', async () => {
+    const h = await setup(), expiry = NOW + 10;
+    const expired = candidate(new Date(expiry).toISOString());
+    const makeLive = (listingId: string, cid: string, expiresAtMs: number): RetainedListing => {
+      const base = candidate(new Date(expiresAtMs).toISOString());
+      if (!base.projection) throw new Error('Expected synthetic public projection');
+      return { ...base, listingId, cid, evidenceCids: [cid],
+        projection: publicListingSchema.parse({ ...base.projection, listingId }) };
+    };
+    const lowId = '0195aaaa-0000-7000-8000-000000000003', lowCid = 'synthetic-public-cid-live-low';
+    const highId = '0195aaaa-0000-7000-8000-000000000004', highCid = 'synthetic-public-cid-live-high';
+    const liveLow = makeLive(lowId, lowCid, expiry + 2);
+    const liveHigh = makeLive(highId, highCid, expiry + 1);
+    let afterPolicy = false, samples = 0;
+    const clock = { ...h.clock, now() {
+      if (!afterPolicy) return NOW;
+      if (++samples === 1) return NOW + 1;
+      if (expired.projection) expired.projection.expiresAt = new Date(expiry + 60_000).toISOString();
+      return expiry;
+    } };
+    const before = structuredClone([...h.durable]);
+    const loadCandidates = vi.fn(async () => [liveHigh, expired, liveLow]);
+    const session = h.session({ clock, loadCandidates, blockedOwners: () => { afterPolicy = true; return []; } });
+    expect(await session.match(h.request)).toEqual({ ok: true, value: {
+      mode: 'local', intentRevision: 2, items: [
+        { ownerId: PEER, listingId: lowId, revision: 1, cid: lowCid },
+        { ownerId: PEER, listingId: highId, revision: 1, cid: highCid },
+      ],
+    } });
+    expect(loadCandidates).toHaveBeenCalledTimes(1);
+    expect([...h.durable]).toEqual(before);
+  });
+
+  it('keeps the internal expiry helper unexported from the public package barrel', async () => {
+    const barrel = await import('../../packages/blindmatch/src/index.ts');
+    expect('matchLocalCandidatesWithExpiry' in barrel).toBe(false);
+    expect(typeof barrel.matchLocalCandidates).toBe('function');
+    expect(barrel.MAX_LOCAL_MATCH_CANDIDATES).toBe(128);
+  });
 });

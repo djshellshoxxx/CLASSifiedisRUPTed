@@ -50,6 +50,7 @@ import {
   ROLES,
   TENANT_SCOPE_RE,
   verifyChainInputSchema,
+  type SuspensionResolverPort,
 } from './types.ts';
 
 export const roleAssignedEventSchema = z.strictObject({
@@ -174,6 +175,7 @@ export interface SecurityAuthzBundleOptions {
   readonly nextId?: () => string;
   readonly capabilityRegistry?: CapabilityRegistry;
   readonly isKnownTenant?: (tenantId: string) => boolean;
+  readonly suspensionResolver?: SuspensionResolverPort;
 }
 
 export interface SecurityAuthzBundle {
@@ -246,6 +248,7 @@ export function createSecurityAuthzBundle(options: SecurityAuthzBundleOptions): 
   const relayAuthz = createRelayAuthzPort({
     roleResolver,
     keyStatusPort,
+    suspensionResolver: options.suspensionResolver,
     registry: capabilityRegistry,
     clock,
     cacheTtlMs: options.relayCacheTtlMs,

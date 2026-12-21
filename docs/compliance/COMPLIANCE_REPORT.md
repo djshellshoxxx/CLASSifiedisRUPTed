@@ -58,10 +58,10 @@ Severity is a heuristic: it is assigned from family tables, not measured, and is
 | CTR-CAP-001:CAP-1 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:78 | test-run |
 | CTR-CAP-001:CAP-10 | partially_compliant | P1 | kernel | packages/kernel/src/bus/access.ts:139 | test-run |
 | CTR-CAP-001:CAP-2 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:416 | test-run |
-| CTR-CAP-001:CAP-5 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:668 | test-run |
+| CTR-CAP-001:CAP-5 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:685 | test-run |
 | CTR-CAP-001:CAP-6 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/types.ts:62 | test-run |
 | CTR-CAP-001:CAP-7 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/types.ts:94 | test-run |
-| CTR-CAP-001:CAP-8 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:762 | test-run |
+| CTR-CAP-001:CAP-8 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:780 | test-run |
 | CTR-COM-001:COM-1 | partially_compliant | P1 | commerce | packages/commerce/src/payments/noncustodial/schema.ts:261 | test-run |
 | CTR-COM-001:COM-2 | partially_compliant | P1 | commerce | packages/commerce/src/payments/noncustodial/schema.ts:261 | test-run |
 | CTR-COM-001:COM-3 | partially_compliant | P1 | commerce | packages/commerce/src/payments/noncustodial/schema.ts:74 | test-run |

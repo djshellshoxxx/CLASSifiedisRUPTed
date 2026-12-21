@@ -17,13 +17,14 @@ import {
 } from '../../packages/security/src/authz/authorization/index.ts';
 import {
   canonicalizeBytes,
+  decodeBase64url,
   didFromPublicKey,
   ed25519GetPublicKey,
   ed25519Sign,
+  ed25519VerifyStrict,
   encodeBase64url,
   jcs,
   sha256Base64url,
-  sign,
   type KeyHandle,
 } from '../../packages/security/src/index.ts';
 import {
@@ -35,6 +36,7 @@ import {
   ok,
   unwrap,
   z,
+  type Actor,
   type AuthzContext,
   type Id,
   type Logger,
@@ -47,10 +49,12 @@ import {
 } from '../../packages/commerce/src/payments/crypto/chain-verifier.ts';
 import {
   RECEIPT_DISCLAIMER,
+  RECEIPT_EXPORT_FORMAT,
   RECEIPT_SCHEMA,
-  RECEIPT_SIGN_CONTEXT,
+  receiptsDefinitions,
   verifyReceiptOffline,
   type KeyLink,
+  type Receipt,
   type ReceiptSecurityEnvelope,
   type ReceiptStatement,
 } from '../../packages/commerce/src/settlement/receipts/index.ts';
@@ -399,11 +403,12 @@ describe('CTR-COM-001 crypto finality, signed receipts, and payee-signed chain a
     expect(ethFinal.label).toBe('final per your verifier');
   });
 
-  it('CTR-COM-001:COM-6 verifies signed classrup.commerce.receipt/v1 assertion statements and rejects tampering or prior key revocation', async () => {
+  it('CTR-COM-001:COM-6 issues, exports, and verifies signed classrup.commerce.receipt/v1 assertion statements via receiptsDefinitions and rejects tampering or prior key revocation', async () => {
     expect(RECEIPT_SCHEMA).toBe('classrup.commerce.receipt/v1');
     expect(RECEIPT_DISCLAIMER).toMatch(/assert/i);
     expect(RECEIPT_DISCLAIMER).toMatch(/does not prove payment or delivery/i);
 
+    const payerRoot = makeEd25519Identity(0x30, 'kid-payer-root');
     const payeeRoot = makeEd25519Identity(0x31, 'kid-payee-root');
     const payeeDev = makeEd25519Identity(0x32, 'kid-payee-dev');
     const linkBody = {
@@ -418,63 +423,165 @@ describe('CTR-COM-001 crypto finality, signed receipts, and payee-signed chain a
     const linkSig = encodeBase64url(ed25519Sign(linkBytes, payeeRoot.seed));
     const keyLink: KeyLink = { deviceLinkCids: [linkCid], chain: [{ ...linkBody, cid: linkCid, sig: linkSig }] };
 
-    const statement: ReceiptStatement = {
-      claimCid: `sha256-${'A'.repeat(43)}`,
-      dealId: '0192f3a1-0000-8000-8000-000000000001',
-      contextCid: `sha256-${'B'.repeat(43)}`,
+    const deviceLinkVerifier = {
+      verifyLink: ({ signerId, signingKeyId, keyLink: link }: { signerId: string; signingKeyId: string; keyLink: KeyLink }) => {
+        for (const entry of link.chain ?? []) {
+          const rec = entry as Record<string, unknown>;
+          if (
+            rec['type'] !== 'classrup.identity.device_link/v1' ||
+            rec['principalDid'] !== signerId ||
+            rec['deviceKid'] !== signingKeyId ||
+            typeof rec['devicePublicKey'] !== 'string' ||
+            typeof rec['sig'] !== 'string'
+          ) {
+            continue;
+          }
+          const { cid: _cid, sig, ...body } = rec;
+          const bytes = new TextEncoder().encode(jcs(body));
+          if (signerId === payeeRoot.did && ed25519VerifyStrict(decodeBase64url(sig, 64), bytes, payeeRoot.publicKey)) {
+            return { verified: true, publicKey: decodeBase64url(rec['devicePublicKey'], 32) };
+          }
+        }
+        return { verified: false, reason: 'invalid_device_link' };
+      },
+    };
+
+    const vaultId = '0192f3a0-0000-7000-8000-000000000010' as Id<string>;
+    const dealId = '0192f3a1-0000-8000-8000-000000000010' as Id<string>;
+    const claimId = '0192f3a7-0000-7000-8000-000000000010' as Id<string>;
+    const claimCid = `sha256-${'A'.repeat(43)}`;
+    const contextCid = `sha256-${'B'.repeat(43)}`;
+    const deal: Deal = {
+      id: dealId,
+      vaultId,
+      contextRef: { type: 'offer', id: '0192f3a2-0000-7000-8000-000000000010' },
+      contextCid,
+      dealCid: `sha256-${'F'.repeat(43)}`,
+      openerRole: 'payer',
+      parties: [
+        { did: payerRoot.did, role: 'payer' },
+        { did: payeeRoot.did, role: 'payee' },
+      ],
+      recipients: [
+        { did: payerRoot.did, mailboxId: 'mb-payer' },
+        { did: payeeRoot.did, mailboxId: 'mb-payee' },
+      ],
+      obligations: [
+        {
+          obligationId: 'o1',
+          payerId: payerRoot.did,
+          payeeId: payeeRoot.did,
+          amount: { amount: '4500', currency: 'USD' },
+          allowedMethods: ['cash'],
+          purpose: 'goods',
+        },
+      ],
+      status: 'open',
+      openCaseIds: [],
+      disputeFlag: false,
+      cancelSigners: [],
+      lastActivityAt: NOW_ISO,
+      createdAt: NOW_ISO,
+      updatedAt: NOW_ISO,
+      expiresAt: '2027-01-20T10:00:00.000Z',
+      peerSync: {},
+      revision: 1,
+    };
+    const claim: PaymentClaim = {
+      id: claimId,
+      vaultId,
+      dealId,
+      obligationId: 'o1',
+      contextRef: { type: 'offer', id: '0192f3a2-0000-7000-8000-000000000010' },
+      claimCid,
+      payerId: payerRoot.did,
+      payeeId: payeeRoot.did,
       amount: { amount: '4500', currency: 'USD' },
       method: 'cash',
-      text: 'Handed over in person',
+      status: 'acknowledged',
+      verification: { source: 'counterparty' },
+      claimedAt: NOW_ISO,
+      receivedAt: NOW_ISO,
+      lastProgressAt: NOW_ISO,
+      seq: 1,
+      forkDetected: false,
+      peerSync: 'peer_accepted',
+      revision: 1,
     };
-    const envelope = unwrap(
-      await sign(RECEIPT_SIGN_CONTEXT, statement, payeeDev.handle, {
-        inline: true,
-        signedAt: NOW_ISO,
-        now: NOW_MS,
+
+    const k = createTestKernel({
+      start: NOW_ISO,
+      definitions: receiptsDefinitions({
+        vaultId,
+        localPrincipal: () => payeeRoot.did,
+        signer: { signerId: payeeRoot.did, keyHandle: payeeDev.handle, keyLink },
+        claims: {
+          getClaim: (_tx, id) => (id === claimId ? claim : undefined),
+          getClaimByCid: (_tx, cid) => (cid === claimCid ? claim : undefined),
+          getDeal: (_tx, id) => (id === dealId ? deal : undefined),
+        },
+        deviceLinkVerifier,
+        keyStatus: {
+          getRevocation: () => ({ status: 'active' }),
+          getPublicKey: (kid) => (kid === payeeDev.kid ? payeeDev.publicKey : undefined),
+        },
       }),
-    ) as ReceiptSecurityEnvelope;
+    });
+    const payeeActor: Actor = { kind: 'user', id: payeeRoot.did, roles: ['member'] };
 
-    const deviceLinkVerifier = {
-      verifyLink: ({ signerId, signingKeyId }: { signerId: string; signingKeyId: string }) =>
-        signerId === payeeRoot.did && signingKeyId === payeeDev.kid
-          ? { verified: true, publicKey: payeeDev.publicKey }
-          : { verified: false, reason: 'mismatch' },
+    // Issue receipt through receiptsDefinitions and inspect persisted Receipt fields {claimId, statement, signerId, signedAt, sig}
+    const issued = unwrap(
+      await k.cmd('commerce.receipt.issue', { claimId, statementType: 'payee_asserts_received', text: 'Handed over in person' }, { actor: payeeActor, tenantId: vaultId }),
+    ).value as { receiptId: string };
+    const listed = unwrap(
+      await k.ask('commerce.receipt.list_for_claim', { claimId }, { actor: payeeActor, tenantId: vaultId }),
+    ).value as { items: Receipt[] };
+    expect(listed.items).toHaveLength(1);
+    const receipt = listed.items[0]!;
+    expect(receipt.claimId).toBe(claimId);
+    expect(receipt.statement).toMatchObject({ claimCid, dealId, contextCid, amount: { amount: '4500', currency: 'USD' }, method: 'cash', text: 'Handed over in person' });
+    expect(receipt.signerId).toBe(payeeRoot.did);
+    expect(receipt.signedAt).toBe(NOW_ISO);
+    expect(typeof receipt.sig).toBe('string');
+    expect(receipt.sig.length).toBeGreaterThan(0);
+
+    // Export and verify receipt file (including disclaimer) and reject a 1-byte tampered statement
+    const exported = unwrap(
+      await k.ask('commerce.receipt.export', { receiptId: issued.receiptId }, { actor: payeeActor, tenantId: vaultId }),
+    ).value as { file: string };
+    const parsedExport = JSON.parse(exported.file) as {
+      format: string;
+      disclaimer: string;
+      statement: ReceiptStatement;
+      envelope: ReceiptSecurityEnvelope;
     };
+    expect(parsedExport.format).toBe(RECEIPT_EXPORT_FORMAT);
+    expect(parsedExport.disclaimer).toBe(RECEIPT_DISCLAIMER);
 
-    const validOut = await verifyReceiptOffline(
-      {
-        envelope,
-        statementType: 'payee_asserts_received',
-        signerId: payeeRoot.did,
-        signingKeyId: payeeDev.kid,
-        signerRole: 'payee',
-        keyLink,
-        receivedAt: NOW_ISO,
-      },
-      { deviceLinkVerifier, nowMs: NOW_MS },
-    );
-    expect(validOut.result).toBe('valid');
-    expect(validOut.partyBinding).toBe('verified');
-    expect(validOut.keyStatus).toBe('active');
+    const verified = unwrap(
+      await k.ask('commerce.receipt.verify', { file: exported.file }, { actor: payeeActor, tenantId: vaultId }),
+    ).value as { accepted: boolean; result: string; partyBinding: string; keyStatus: string };
+    expect(verified.accepted).toBe(true);
+    expect(verified.result).toBe('valid');
+    expect(verified.partyBinding).toBe('verified');
+    expect(verified.keyStatus).toBe('active');
 
-    const tamperedOut = await verifyReceiptOffline(
-      {
-        envelope,
-        payload: { ...statement, amount: { amount: '9999', currency: 'USD' } },
-        statementType: 'payee_asserts_received',
-        signerId: payeeRoot.did,
-        signingKeyId: payeeDev.kid,
-        signerRole: 'payee',
-        keyLink,
-        receivedAt: NOW_ISO,
-      },
-      { deviceLinkVerifier, nowMs: NOW_MS },
-    );
-    expect(tamperedOut.result).toBe('invalid');
+    const tamperedFile = structuredClone(parsedExport);
+    tamperedFile.statement.amount = { amount: '9999', currency: 'USD' };
+    if (tamperedFile.envelope.payload && typeof tamperedFile.envelope.payload === 'object') {
+      (tamperedFile.envelope.payload as Record<string, unknown>)['amount'] = { amount: '9999', currency: 'USD' };
+    }
+    const tampered = unwrap(
+      await k.ask('commerce.receipt.verify', { file: JSON.stringify(tamperedFile) }, { actor: payeeActor, tenantId: vaultId }),
+    ).value as { accepted: boolean; result: string; reasons: string[] };
+    expect(tampered.accepted).toBe(false);
+    expect(tampered.result).toBe('invalid');
+    expect(tampered.reasons).toContain('COMMERCE_RECEIPT_SIGNATURE_INVALID');
 
+    // Offline verification also rejects a key revoked before receipt arrival
     const revokedOut = await verifyReceiptOffline(
       {
-        envelope,
+        envelope: receipt.envelope,
         statementType: 'payee_asserts_received',
         signerId: payeeRoot.did,
         signingKeyId: payeeDev.kid,

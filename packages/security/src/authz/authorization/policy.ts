@@ -253,6 +253,7 @@ export const DEFAULT_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = 
     minRole: 'member',
     ownerOnly: true,
     allowWhenSuspended: true,
+    allowSystem: false,
     auditCategory: 'audit_denied_read',
   },
   {
@@ -262,6 +263,7 @@ export const DEFAULT_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = 
     minRole: 'member',
     ownerOnly: true,
     allowWhenSuspended: true,
+    allowSystem: false,
     auditCategory: 'audit_required_write',
   },
   {
@@ -271,6 +273,7 @@ export const DEFAULT_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = 
     minRole: 'member',
     ownerOnly: true,
     allowWhenSuspended: true,
+    allowSystem: false,
     auditCategory: 'audit_denied_read',
   },
   {
@@ -280,6 +283,7 @@ export const DEFAULT_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = 
     minRole: 'member',
     ownerOnly: true,
     allowWhenSuspended: true,
+    allowSystem: false,
     auditCategory: 'audit_denied_read',
   },
   {
@@ -289,6 +293,7 @@ export const DEFAULT_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = 
     minRole: 'member',
     ownerOnly: true,
     allowWhenSuspended: true,
+    allowSystem: false,
     auditCategory: 'audit_required_write',
   },
   {
@@ -298,6 +303,7 @@ export const DEFAULT_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = 
     minRole: 'member',
     ownerOnly: true,
     allowWhenSuspended: true,
+    allowSystem: false,
     auditCategory: 'audit_required_write',
   },
 ]);
@@ -410,41 +416,58 @@ function normalizeRole(value: unknown): MinCapabilityRole | 'system' | undefined
   return undefined;
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function isGlobalRelayScope(scope: string): boolean {
+  return scope === 'relay' || scope === '*' || scope === 'global';
+}
+
+function normalizeScope(scope: string): string {
+  if (isGlobalRelayScope(scope)) return 'relay';
+  return scope.startsWith('tenant:') ? scope : `tenant:${scope}`;
+}
+
 function extractTargetScope(
   resource: (ResourceRef & { readonly tenantId?: unknown; readonly scope?: unknown }) | undefined,
   context: AuthzContextExtras | undefined,
 ): string | undefined {
-  if (typeof resource?.scope === 'string' && resource.scope.length > 0) {
-    return resource.scope;
+  const resScope = nonEmptyString(resource?.scope);
+  if (resScope !== undefined) {
+    return normalizeScope(resScope);
   }
-  if (typeof resource?.tenantId === 'string' && resource.tenantId.length > 0) {
-    return resource.tenantId === 'relay' || resource.tenantId.startsWith('tenant:')
-      ? resource.tenantId
-      : `tenant:${resource.tenantId}`;
+  const resTenant = nonEmptyString(resource?.tenantId);
+  if (resTenant !== undefined) {
+    return normalizeScope(resTenant);
   }
-  if (typeof context?.scope === 'string' && context.scope.length > 0) {
-    return context.scope;
+  const ctxScope = nonEmptyString(context?.scope);
+  if (ctxScope !== undefined) {
+    return normalizeScope(ctxScope);
   }
-  if (typeof context?.tenantId === 'string' && context.tenantId.length > 0) {
-    if (context.tenantId === 'relay' || context.tenantId === '*') return 'relay';
-    return context.tenantId.startsWith('tenant:') ? context.tenantId : `tenant:${context.tenantId}`;
+  const ctxTenant = nonEmptyString(context?.tenantId);
+  if (ctxTenant !== undefined) {
+    return normalizeScope(ctxTenant);
   }
   return undefined;
 }
 
 function extractActorScope(actorObj: Record<string, unknown> | undefined, context: AuthzContextExtras | undefined): string | undefined {
-  if (typeof context?.resolvedScope === 'string' && context.resolvedScope.length > 0) {
-    return context.resolvedScope;
+  const resolved = nonEmptyString(context?.resolvedScope);
+  if (resolved !== undefined) {
+    return normalizeScope(resolved);
   }
-  if (typeof context?.actorTenantScope === 'string' && context.actorTenantScope.length > 0) {
-    return context.actorTenantScope;
+  const actorTenantScope = nonEmptyString(context?.actorTenantScope);
+  if (actorTenantScope !== undefined) {
+    return normalizeScope(actorTenantScope);
   }
-  if (typeof actorObj?.['tenantScope'] === 'string' && actorObj['tenantScope'].length > 0) {
-    return actorObj['tenantScope'];
+  const objTenantScope = nonEmptyString(actorObj?.['tenantScope']);
+  if (objTenantScope !== undefined) {
+    return normalizeScope(objTenantScope);
   }
-  if (typeof actorObj?.['tenantId'] === 'string' && actorObj['tenantId'].length > 0) {
-    const tid = actorObj['tenantId'];
-    return tid === 'relay' || tid === '*' ? 'relay' : tid.startsWith('tenant:') ? tid : `tenant:${tid}`;
+  const objTenantId = nonEmptyString(actorObj?.['tenantId']);
+  if (objTenantId !== undefined) {
+    return normalizeScope(objTenantId);
   }
   return undefined;
 }
@@ -469,9 +492,11 @@ function highestValidRoleFromArray(roles: readonly unknown[]): Role | undefined 
   return best;
 }
 
-function isGlobalRelayScope(scope: string): boolean {
-  return scope === 'relay' || scope === '*' || scope === 'global';
-}
+const AUTHZ_DECISION_METRIC = {
+  name: 'classrup_security_authz_decision_total',
+  help: 'Authorization decisions by outcome and code.',
+  labels: ['outcome', 'code'] as const,
+};
 
 /**
  * Pure, deterministic, 0-I/O authorization check (`authorize`). Fail-closed default deny.
@@ -485,11 +510,7 @@ export function authorize(
   options: PureAuthorizeOptions = {},
 ): AuthzDecision {
   const registry = options.registry ?? DEFAULT_CAPABILITY_REGISTRY;
-  const decisionCounter = options.metrics?.counter({
-    name: 'classrup_security_authz_decision_total',
-    help: 'Authorization decisions by outcome and code.',
-    labels: ['outcome', 'code'],
-  });
+  const decisionCounter = options.metrics?.counter(AUTHZ_DECISION_METRIC);
 
   const recordDeny = (code: string, params?: Readonly<Record<string, unknown>>): AuthzDecision => {
     decisionCounter?.inc({ outcome: 'deny', code });
@@ -596,9 +617,9 @@ export function authorize(
     return recordDeny('FORBIDDEN', { reason: 'scope_denied', capability });
   }
 
-  // System actor allowed unless disabled.
+  // System actor allowed unless disabled or capability is strictly ownerOnly without explicit allowSystem: true.
   if (rawKind === 'system') {
-    if (entry.allowSystem === false) {
+    if (entry.allowSystem === false || (entry.ownerOnly && entry.allowSystem !== true)) {
       return recordDeny('FORBIDDEN', { reason: 'system_actor_not_allowed' });
     }
     decisionCounter?.inc({ outcome: 'allow', code: 'OK' });
@@ -649,23 +670,19 @@ export function authorize(
   }
 
   const actorId =
-    (typeof actorObj['id'] === 'string' ? actorObj['id'] : undefined) ??
-    (typeof actorObj['did'] === 'string' ? actorObj['did'] : undefined) ??
-    (typeof actorObj['subjectId'] === 'string' ? actorObj['subjectId'] : undefined);
+    nonEmptyString(actorObj['id']) ??
+    nonEmptyString(actorObj['did']) ??
+    nonEmptyString(actorObj['subjectId']);
 
   const ownerId =
-    typeof res?.ownerId === 'string'
-      ? res.ownerId
-      : typeof res?.ownerDid === 'string'
-        ? res.ownerDid
-        : typeof ctx?.ownerDid === 'string'
-          ? ctx.ownerDid
-          : undefined;
+    nonEmptyString(res?.ownerId) ??
+    nonEmptyString(res?.ownerDid) ??
+    nonEmptyString(ctx?.ownerDid);
 
-  // CTR-CAP-001:CAP-5 / CAP-9: relay-scoped suspension preserves own-data read, export,
-  // and deletion rights (allowWhenSuspended + actorId === ownerId); all other non-public
+  // CTR-CAP-001:CAP-5 / CAP-9: relay-scoped (or remote-origin) suspension preserves own-data read,
+  // export, and deletion rights (allowWhenSuspended + actorId === ownerId); all other non-public
   // capabilities deny with FORBIDDEN and params.reason="suspended".
-  if (ctxSurface === 'relay' && ctx?.suspended === true && entry.minRole !== 'anonymous') {
+  if ((ctxSurface === 'relay' || origin === 'remote') && ctx?.suspended === true && entry.minRole !== 'anonymous') {
     const ownSuspendedRight =
       entry.allowWhenSuspended === true &&
       actorId !== undefined &&
@@ -752,6 +769,7 @@ export interface SignedFederationStatementRef {
   readonly keyId: string;
   readonly tenantScope: string;
   readonly capability?: string;
+  readonly ownerDid?: string;
 }
 
 /**
@@ -764,7 +782,7 @@ export async function authorizeStatement(
   untrustedContext: unknown,
   deps: StatementAuthzDeps,
 ): Promise<StatementAuthzOutcome> {
-  if (!statement || typeof statement.issuerDid !== 'string' || typeof statement.keyId !== 'string') {
+  if (!statement || !nonEmptyString(statement.issuerDid) || !nonEmptyString(statement.keyId)) {
     return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
   }
 
@@ -803,11 +821,8 @@ export async function authorizeStatement(
         ? untrustedContext
         : undefined) as Record<string, unknown> | undefined;
       const expectedAuthor =
-        typeof ctxObj?.['listingAuthor'] === 'string'
-          ? ctxObj['listingAuthor']
-          : typeof ctxObj?.['ownerDid'] === 'string'
-            ? ctxObj['ownerDid']
-            : undefined;
+        nonEmptyString(ctxObj?.['listingAuthor']) ??
+        nonEmptyString(ctxObj?.['ownerDid']);
       if (!expectedAuthor || expectedAuthor !== statement.issuerDid) {
         return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
       }
@@ -826,6 +841,18 @@ export async function authorizeStatement(
     const cap = registry.get(statement.capability);
     if (!cap) {
       return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
+    }
+    if (cap.ownerOnly) {
+      const ctxObj = (typeof untrustedContext === 'object' && untrustedContext !== null
+        ? untrustedContext
+        : undefined) as Record<string, unknown> | undefined;
+      const expectedOwner =
+        nonEmptyString(statement.ownerDid) ??
+        nonEmptyString(ctxObj?.['ownerDid']) ??
+        nonEmptyString(ctxObj?.['listingAuthor']);
+      if (!expectedOwner || expectedOwner !== statement.issuerDid) {
+        return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
+      }
     }
     if (cap.allowedRoles && !cap.allowedRoles.includes(resolvedRole)) {
       return { outcome: 'Quarantine', statusReason: 'signer_role_invalid' };
@@ -886,6 +913,8 @@ interface RelayAuthzCacheEntry {
   readonly expiresAtMs: number;
 }
 
+const MAX_RELAY_AUTHZ_CACHE_ENTRIES = 10_000;
+
 /**
  * Relay AuthzPort resolving roles and suspension status asynchronously with a bounded
  * <= 60s cache (T04/T16 revocation window) and immediate event-driven cache invalidation.
@@ -894,8 +923,22 @@ export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthz
   const clock = options.clock ?? createSystemClock();
   const ttlMs = Math.max(0, Math.min(MAX_ROLE_CACHE_TTL_MS, options.cacheTtlMs ?? MAX_ROLE_CACHE_TTL_MS));
   const cache = new Map<string, RelayAuthzCacheEntry>();
+  const decisionCounter = options.metrics?.counter(AUTHZ_DECISION_METRIC);
 
   const cacheKey = (subjectDid: string, scope: string): string => `${subjectDid}\0${scope}`;
+
+  const setCacheEntry = (k: string, entry: RelayAuthzCacheEntry, now: number): void => {
+    if (!cache.has(k) && cache.size >= MAX_RELAY_AUTHZ_CACHE_ENTRIES) {
+      for (const [ek, ev] of cache) {
+        if (ev.expiresAtMs <= now) cache.delete(ek);
+      }
+      if (cache.size >= MAX_RELAY_AUTHZ_CACHE_ENTRIES) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+    }
+    cache.set(k, entry);
+  };
 
   const resolveCachedRoleAndSuspension = async (
     subjectDid: string,
@@ -932,7 +975,7 @@ export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthz
       }
     }
     if (ttlMs > 0) {
-      cache.set(k, { resolved, suspended, expiresAtMs: now + ttlMs });
+      setCacheEntry(k, { resolved, suspended, expiresAtMs: now + ttlMs }, now);
     }
     return { ok: true, resolved, suspended };
   };
@@ -940,7 +983,7 @@ export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthz
   return {
     invalidate: (subjectDid, tenantScope) => {
       if (tenantScope && !isGlobalRelayScope(tenantScope)) {
-        cache.delete(cacheKey(subjectDid, tenantScope));
+        cache.delete(cacheKey(subjectDid, normalizeScope(tenantScope)));
       } else {
         const prefix = `${subjectDid}\0`;
         for (const key of cache.keys()) {
@@ -993,13 +1036,9 @@ export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthz
 
       // Fail closed when actor.id is missing for non-anonymous / non-system actors.
       const actorId =
-        typeof actorObj['id'] === 'string' && actorObj['id'].length > 0
-          ? actorObj['id']
-          : typeof actorObj['did'] === 'string' && actorObj['did'].length > 0
-            ? actorObj['did']
-            : typeof actorObj['subjectId'] === 'string' && actorObj['subjectId'].length > 0
-              ? actorObj['subjectId']
-              : undefined;
+        nonEmptyString(actorObj['id']) ??
+        nonEmptyString(actorObj['did']) ??
+        nonEmptyString(actorObj['subjectId']);
       if (!actorId) {
         return { allow: false, code: 'UNAUTHENTICATED', params: { reason: 'missing_actor_id' } };
       }
@@ -1048,6 +1087,8 @@ export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthz
 
       const lookup = await resolveCachedRoleAndSuspension(actorId, targetScope, now);
       if (!lookup.ok) {
+        decisionCounter?.inc({ outcome: 'deny', code: 'FORBIDDEN' });
+        options.logger?.error('policy.suspension.check_failed', { capability, reason: lookup.reason });
         return { allow: false, code: 'FORBIDDEN', params: { reason: lookup.reason } };
       }
       const { resolved, suspended } = lookup;

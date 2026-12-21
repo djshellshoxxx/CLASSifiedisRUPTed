@@ -2599,5 +2599,163 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
       expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
     });
+
+    it('normalizes bare tenantScope in invalidate(), context.scope, resource.scope, and F12 moderation payloads', async () => {
+      const registry = createCapabilityRegistry([
+        ...DEFAULT_CAPABILITY_ENTRIES,
+        {
+          name: 'bazaar.listing.publish',
+          module: 'F01.S01.M01',
+          surface: 'relay',
+          minRole: 'member',
+          auditCategory: 'audit_required_write',
+        },
+      ]);
+      const seenScopes: string[] = [];
+      let suspendedT1 = false;
+      const suspensionResolver: SuspensionResolverPort = {
+        isSuspended: async (_did, scope) => {
+          seenScopes.push(scope);
+          return scope === `tenant:${TENANT_T1}` && suspendedT1;
+        },
+      };
+
+      const h = createHarness({ useRelayAuthz: true, capabilityRegistry: registry, suspensionResolver });
+      await h.runInTx(async (tx) => {
+        h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'kNorm', subjectDid: USER_OTHER.did, status: 'active' });
+        return ok(undefined);
+      });
+      const actor: Actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: ['member'] }, { keyId: 'kNorm' });
+      const listingRes = { type: 'listing', id: 'l-norm' };
+      const ctxT1 = { tenantId: TENANT_T1, operation: 'bazaar.listing.publish', kind: 'command' as const, origin: 'remote' as const, now: h.clock.now() };
+
+      // 1) Cache under tenantId=TENANT_T1, flip suspension, then invalidate with BARE TENANT_T1 (no "tenant:" prefix)
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).allow).toBe(true);
+      suspendedT1 = true;
+      h.bundle.relayAuthz.invalidate(USER_OTHER.did, TENANT_T1);
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+
+      // 2) Unprefixed context.scope and resource.scope must normalize to tenant:<id> so suspensionResolver cannot be bypassed
+      const unprefixedCtx = Object.assign({ ...ctxT1 }, { scope: TENANT_T1 });
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, unprefixedCtx)).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+      const unprefixedRes = Object.assign({ type: 'listing', id: 'l-norm-2' }, { scope: TENANT_T1 });
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', unprefixedRes, ctxT1)).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+      expect(seenScopes.every((s) => s === `tenant:${TENANT_T1}`)).toBe(true);
+
+      // 3) F12 moderation.action.reverted payload carrying subjectKey + extra fields (no subjectDid/tenantScope) invalidates via envelope.tenantId
+      suspendedT1 = false;
+      const subReverted = h.bundle.subscribers.find((s) => s.name === 'security.moderation_reverted')!;
+      const f12Payload = { actionId: 'act-1', kind: 'suspend_relay_access', subjectKey: USER_OTHER.did, caseId: 'case-1' };
+      expect(subReverted.events[0]!.payload.safeParse(f12Payload).success).toBe(true);
+      await h.runInTx(async (tx) => {
+        await subReverted.handler(
+          { tx, clock: h.clock, ids: { next: () => 'id-f12' }, log: h.logger, emit: () => ({} as never), tenantId: TENANT_T1, correlationId: 'c-f12' } as never,
+          {
+            id: 'ev-f12',
+            type: 'moderation.action.reverted',
+            version: 1,
+            occurredAt: h.clock.iso(),
+            tenantId: TENANT_T1,
+            privacy: 'P2',
+            payload: f12Payload,
+          } as never,
+        );
+        return ok(undefined);
+      });
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).allow).toBe(true);
+    });
+
+    it('blocks empty-string owner/actor bypass, system bypass on P3 ownerOnly, remote-origin suspension bypass, authorizeStatement ownerOnly bypass, and roleResolver error masking', async () => {
+      // Empty-string actorId / ownerId cannot satisfy ownerOnly or allowWhenSuspended
+      const emptyActor: Actor = { kind: 'user', id: '', roles: ['member'] };
+      const emptyOwnerRes = Object.assign({ type: 'export', id: 'e-empty' }, { ownerId: '' });
+      expect(authorize(emptyActor, 'privacy.export.read', emptyOwnerRes, { surface: 'relay', suspended: true })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+      expect(authorize(emptyActor, 'privacy.export.read', emptyOwnerRes, { surface: 'relay' })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'not_owner' },
+      });
+
+      // System actor cannot bypass P3 ownerOnly capabilities (CTR-CAP-001:CAP-4)
+      const systemActor: Actor = { kind: 'system', id: 'sys', roles: [] };
+      const ownRes = Object.assign({ type: 'export', id: 'e-sys' }, { ownerId: USER_OTHER.did });
+      expect(authorize(systemActor, 'privacy.export.read', ownRes, { surface: 'relay' })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'system_actor_not_allowed' },
+      });
+      expect(authorize(systemActor, 'privacy.deletion.relay_apply', ownRes, { surface: 'relay' })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'system_actor_not_allowed' },
+      });
+
+      // Direct authorize() with origin='remote' denies suspended non-exempt actions even if surface='vault'
+      const member: Actor = { kind: 'user', id: USER_OTHER.did, roles: ['member'] };
+      const otherRes = Object.assign({ type: 'export', id: 'e-rem' }, { ownerId: MOD_1.did });
+      expect(authorize(member, 'privacy.export.read', otherRes, { surface: 'vault', origin: 'remote', suspended: true })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+
+      // authorizeStatement() enforces cap.ownerOnly on privacy.deletion.relay_apply
+      const stmtDeps = {
+        roleResolverPort: { roleFor: async () => 'member' as const },
+        keyStatusPort: { keyStatus: async () => 'active' as const, ownerDidForKey: async () => USER_OTHER.did },
+      };
+      expect(
+        await authorizeStatement(
+          { issuerDid: USER_OTHER.did, keyId: 'k-other', tenantScope: 'relay', capability: 'privacy.deletion.relay_apply' },
+          { ownerDid: MOD_1.did },
+          stmtDeps,
+        ),
+      ).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
+      expect(
+        await authorizeStatement(
+          { issuerDid: USER_OTHER.did, keyId: 'k-other', tenantScope: 'relay', capability: 'privacy.deletion.relay_apply' },
+          {},
+          stmtDeps,
+        ),
+      ).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
+      expect(
+        await authorizeStatement(
+          { issuerDid: USER_OTHER.did, keyId: 'k-other', tenantScope: 'relay', capability: 'privacy.deletion.relay_apply' },
+          { ownerDid: USER_OTHER.did },
+          stmtDeps,
+        ),
+      ).toEqual({ outcome: 'Accept' });
+
+      // roleResolver rejection is NOT masked as suspension_check_failed
+      const roleErrAuthz = createRelayAuthzPort({
+        roleResolver: { roleFor: async () => { throw new Error('role store down'); } },
+        suspensionResolver: { isSuspended: async () => false },
+      });
+      await expect(
+        roleErrAuthz.authorize(member, 'privacy.export.read', ownRes, {
+          tenantId: TENANT_T1,
+          operation: 'privacy.export.read',
+          kind: 'query',
+          origin: 'remote',
+          now: Date.parse('2026-12-21T10:00:00.000Z'),
+        }),
+      ).rejects.toThrow('role store down');
+    });
   });
 });

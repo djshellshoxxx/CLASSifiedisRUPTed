@@ -23,7 +23,7 @@
       "suite": "blindmatch-local-matcher",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "ad1144f7975eb5636461def5480c7717a8fa3724aa0d8c8e37882e7ea40606c1",
+      "sha256": "c8becb71e93aeacd97ad39f32f15bae300a86e1318b98f4ea3c5d10513586fb8",
       "bytes": 2143484,
       "caseCount": 579,
       "caseCountBasis": "cases.length",

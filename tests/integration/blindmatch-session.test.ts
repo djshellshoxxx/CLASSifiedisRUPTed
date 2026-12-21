@@ -643,3 +643,46 @@ describe('local matching final clock failure and cancellation', () => {
     expect([...h.durable]).toEqual(before);
   });
 });
+
+describe('local matching release-time listing admission', () => {
+  it.each([-1, 0, 1])('omits listings expiring at or before the final observed time (%i ms)', async offset => {
+    const h = await setup(), expiry = NOW + 10;
+    let afterPolicy = false, samples = 0;
+    const clock = { ...h.clock, now() {
+      if (!afterPolicy) return NOW;
+      return ++samples === 1 ? NOW + 1 : expiry + offset;
+    } };
+    const before = structuredClone([...h.durable]);
+    const loadCandidates = vi.fn(async () => [candidate(new Date(expiry).toISOString())]);
+    const session = h.session({ clock, loadCandidates, blockedOwners: () => { afterPolicy = true; return []; } });
+    expect(await session.match(h.request)).toEqual({ ok: true, value: {
+      mode: 'local', intentRevision: 2, items: offset < 0 ? refs : [],
+    } });
+    expect(loadCandidates).toHaveBeenCalledTimes(1);
+    expect([...h.durable]).toEqual(before);
+  });
+
+  it('keeps only live minimal references in a mixed snapshot without reloading candidates', async () => {
+    const h = await setup(), expiry = NOW + 10;
+    const expired = candidate(new Date(expiry).toISOString());
+    const live = candidate(new Date(expiry + 1).toISOString());
+    const listingId = '0195aaaa-0000-7000-8000-000000000003';
+    const cid = 'synthetic-public-cid-live';
+    if (!live.projection) throw new Error('Expected synthetic public projection');
+    const other: RetainedListing = { ...live, listingId, cid, evidenceCids: [cid],
+      projection: publicListingSchema.parse({ ...live.projection, listingId }) };
+    let afterPolicy = false, samples = 0;
+    const clock = { ...h.clock, now() {
+      if (!afterPolicy) return NOW;
+      return ++samples === 1 ? NOW + 1 : expiry;
+    } };
+    const before = structuredClone([...h.durable]);
+    const loadCandidates = vi.fn(async () => [other, expired]);
+    const session = h.session({ clock, loadCandidates, blockedOwners: () => { afterPolicy = true; return []; } });
+    expect(await session.match(h.request)).toEqual({ ok: true, value: {
+      mode: 'local', intentRevision: 2, items: [{ ownerId: PEER, listingId, revision: 1, cid }],
+    } });
+    expect(loadCandidates).toHaveBeenCalledTimes(1);
+    expect([...h.durable]).toEqual(before);
+  });
+});

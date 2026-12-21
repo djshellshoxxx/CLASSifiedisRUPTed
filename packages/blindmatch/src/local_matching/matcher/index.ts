@@ -61,14 +61,22 @@ function compareCodePoints(a: string, b: string): number {
   return left.length - right.length;
 }
 
+interface LocalMatchOptions {
+  readonly ownerId: string; readonly now: number; readonly blockedOwners?: readonly string[]; readonly signal?: AbortSignal;
+}
+
 /**
  * Pure local matching over a bounded snapshot already verified by the discovery adapter.
  * Structural revalidation cannot establish signatures or global freshness. This function
  * authorizes no disclosure, hold, contact or trade, and makes no confidential-computation claim.
  */
-export function matchLocalCandidates(criteria: unknown, candidates: readonly unknown[], options: {
-  readonly ownerId: string; readonly now: number; readonly blockedOwners?: readonly string[]; readonly signal?: AbortSignal;
-}): Result<readonly LocalMatchSuggestion[], AppError> {
+export function matchLocalCandidates(criteria: unknown, candidates: readonly unknown[], options: LocalMatchOptions): Result<readonly LocalMatchSuggestion[], AppError> {
+  const matched = matchLocalCandidatesWithExpiry(criteria, candidates, options);
+  return matched.ok ? ok(matched.value.map(({ suggestion }) => suggestion)) : matched;
+}
+
+/** Session-internal metadata from the validated public snapshot, never returned by the public API. */
+export function matchLocalCandidatesWithExpiry(criteria: unknown, candidates: readonly unknown[], options: LocalMatchOptions): Result<readonly { readonly suggestion: LocalMatchSuggestion; readonly expiresAtMs: number }[], AppError> {
   try {
     if (!Array.isArray(candidates)) return invalid();
     if (candidates.length > MAX_LOCAL_MATCH_CANDIDATES) return err(appError('PAYLOAD_TOO_LARGE'));
@@ -83,7 +91,7 @@ export function matchLocalCandidates(criteria: unknown, candidates: readonly unk
     if (o.signal?.aborted) return cancelled();
     const blocked = new Set(o.blockedOwners ?? []);
     const seen = new Set<string>();
-    const suggestions: LocalMatchSuggestion[] = [];
+    const suggestions: { suggestion: LocalMatchSuggestion; expiresAtMs: number }[] = [];
     const query = c.query.toLowerCase();
     const count = candidates.length;
     for (let i = 0; i < count; i++) {
@@ -108,16 +116,18 @@ export function matchLocalCandidates(criteria: unknown, candidates: readonly unk
       }
       const p = projection;
       if (!p || r.conflicted || r.ownerId === o.ownerId || blocked.has(r.ownerId)
-        || p.availability !== 'available' || Date.parse(p.expiresAt) <= o.now) continue;
+        || p.availability !== 'available') continue;
+      const expiresAtMs = Date.parse(p.expiresAt);
+      if (expiresAtMs <= o.now) continue;
       if ((c.categoryId && p.categoryId !== c.categoryId) || (c.kind && p.kind !== c.kind)
         || (c.condition && p.condition !== c.condition) || (c.regionCell && !p.regionCell.startsWith(c.regionCell))) continue;
       if (c.price && (!p.value || p.value.currency !== c.price.currency
         || (c.price.min !== undefined && BigInt(p.value.amount) < BigInt(c.price.min))
         || (c.price.max !== undefined && BigInt(p.value.amount) > BigInt(c.price.max)))) continue;
       if (query && !`${p.title} ${p.description} ${p.tags.join(' ')}`.normalize('NFC').toLowerCase().includes(query)) continue;
-      suggestions.push({ ownerId: r.ownerId, listingId: r.listingId, revision: r.remoteRevision, cid: r.cid });
+      suggestions.push({ suggestion: { ownerId: r.ownerId, listingId: r.listingId, revision: r.remoteRevision, cid: r.cid }, expiresAtMs });
     }
     if (o.signal?.aborted) return cancelled();
-    return ok(suggestions.sort((a, b) => compareCodePoints(a.ownerId, b.ownerId) || compareCodePoints(a.listingId, b.listingId)));
+    return ok(suggestions.sort((a, b) => compareCodePoints(a.suggestion.ownerId, b.suggestion.ownerId) || compareCodePoints(a.suggestion.listingId, b.suggestion.listingId)));
   } catch { return invalid(); }
 }

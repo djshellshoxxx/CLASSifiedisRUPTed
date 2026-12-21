@@ -1,6 +1,6 @@
 import { appError, err, ok, z, type AppError, type Clock, type Result } from '@classrup/kernel';
 import type { LocalIntentStore, PrivateIntent } from '../../intents/local/index.ts';
-import { matchLocalCandidates, type LocalMatchSuggestion } from '../matcher/index.ts';
+import { matchLocalCandidatesWithExpiry, type LocalMatchSuggestion } from '../matcher/index.ts';
 
 /** Reads an authenticated, already-retained public snapshot. This port must never
  * fetch from a relay/provider. Private criteria are deliberately absent from its input. */
@@ -154,7 +154,7 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
         if (!Array.isArray(blocked)) return err(appError('DEPENDENCY_UNAVAILABLE'));
         const matchTime = admissionTime(after.value.data, afterTime.value);
         if (!matchTime.ok) return matchTime;
-        const matched = matchLocalCandidates(after.value.data.criteria, snapshot, {
+        const matched = matchLocalCandidatesWithExpiry(after.value.data.criteria, snapshot, {
           ownerId: principal, now: matchTime.value, signal: controller.signal,
           blockedOwners: blocked,
         });
@@ -164,7 +164,11 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
         const releaseTime = admissionTime(after.value.data, matchTime.value);
         if (!admitted()) return err(appError('PRECONDITION_FAILED'));
         if (!releaseTime.ok) return releaseTime;
-        return ok({ mode: 'local', intentRevision: after.value.revision, items: matched.value });
+        // A listing may expire during filtering even when its intent remains active.
+        // Use the already validated expiry; do not reread the untrusted snapshot.
+        const items = matched.value.filter(({ expiresAtMs }) => expiresAtMs > releaseTime.value)
+          .map(({ suggestion }) => suggestion);
+        return ok({ mode: 'local', intentRevision: after.value.revision, items });
       } catch {
         const stillCurrent = epoch === undefined ? alive() && current() && alive() : admitted();
         return err(appError(stillCurrent ? 'DEPENDENCY_UNAVAILABLE' : 'PRECONDITION_FAILED'));

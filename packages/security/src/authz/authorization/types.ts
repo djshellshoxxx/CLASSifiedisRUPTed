@@ -286,6 +286,11 @@ export interface RoleResolverPort {
   roleFor(subjectDid: string, tenantScope: string, atMs?: number): Promise<Role | null> | Role | null;
 }
 
+/** CTR-CAP-001:CAP-5 / CAP-9 relay-scoped member suspension lookup port. */
+export interface SuspensionResolverPort {
+  isSuspended(subjectDid: string, tenantScope: string, atMs?: number): Promise<boolean> | boolean;
+}
+
 export interface BootstrapCliContext {
   readonly osUser?: string;
   readonly breakGlassReason?: string;

@@ -50,6 +50,7 @@ import {
   ROLES,
   TENANT_SCOPE_RE,
   verifyChainInputSchema,
+  type SuspensionResolverPort,
 } from './types.ts';
 
 export const roleAssignedEventSchema = z.strictObject({
@@ -104,10 +105,12 @@ const portableDocPublishedSchema = z.strictObject({
   activeKeyId: z.string().optional(),
 });
 
-const moderationActionEventSchema = z.strictObject({
+const moderationActionEventSchema = z.object({
   subjectDid: z.string().min(1).optional(),
   did: z.string().min(1).optional(),
-  tenantScope: z.string().optional(),
+  subjectKey: z.string().min(1).optional(),
+  tenantScope: z.string().min(1).optional(),
+  tenantId: z.string().min(1).optional(),
 });
 
 const legalHoldEventSchema = z.strictObject({
@@ -174,6 +177,7 @@ export interface SecurityAuthzBundleOptions {
   readonly nextId?: () => string;
   readonly capabilityRegistry?: CapabilityRegistry;
   readonly isKnownTenant?: (tenantId: string) => boolean;
+  readonly suspensionResolver?: SuspensionResolverPort;
 }
 
 export interface SecurityAuthzBundle {
@@ -246,6 +250,7 @@ export function createSecurityAuthzBundle(options: SecurityAuthzBundleOptions): 
   const relayAuthz = createRelayAuthzPort({
     roleResolver,
     keyStatusPort,
+    suspensionResolver: options.suspensionResolver,
     registry: capabilityRegistry,
     clock,
     cacheTtlMs: options.relayCacheTtlMs,
@@ -470,8 +475,12 @@ export function createSecurityAuthzBundle(options: SecurityAuthzBundleOptions): 
     events: [externalModerationActionAppliedEvent],
     handler: async (_ctx, envelope) => {
       const payload = envelope.payload as z.infer<typeof moderationActionEventSchema>;
-      const target = payload.subjectDid ?? payload.did;
-      if (target) relayAuthz.invalidate(target, payload.tenantScope);
+      const target = payload.subjectDid ?? payload.did ?? payload.subjectKey;
+      const scope =
+        payload.tenantScope ??
+        payload.tenantId ??
+        (typeof envelope.tenantId === 'string' && envelope.tenantId.length > 0 ? envelope.tenantId : undefined);
+      if (target) relayAuthz.invalidate(target, scope);
       return ok(undefined);
     },
   });
@@ -482,8 +491,12 @@ export function createSecurityAuthzBundle(options: SecurityAuthzBundleOptions): 
     events: [externalModerationActionRevertedEvent],
     handler: async (_ctx, envelope) => {
       const payload = envelope.payload as z.infer<typeof moderationActionEventSchema>;
-      const target = payload.subjectDid ?? payload.did;
-      if (target) relayAuthz.invalidate(target, payload.tenantScope);
+      const target = payload.subjectDid ?? payload.did ?? payload.subjectKey;
+      const scope =
+        payload.tenantScope ??
+        payload.tenantId ??
+        (typeof envelope.tenantId === 'string' && envelope.tenantId.length > 0 ? envelope.tenantId : undefined);
+      if (target) relayAuthz.invalidate(target, scope);
       return ok(undefined);
     },
   });

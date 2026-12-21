@@ -66,8 +66,10 @@ import {
   type AuditAnchor,
   type AuditEntry,
   type CapabilityDefinitionEntry,
+  type CapabilityRegistry,
   type KeyStatusPort,
   type RoleResolverPort,
+  type SuspensionResolverPort,
 } from './index.ts';
 
 function makeKeypair(seedByte: number): { readonly did: string; readonly priv: Uint8Array; readonly pub: Uint8Array } {
@@ -103,6 +105,8 @@ function createHarness(options: {
   readonly relayCacheTtlMs?: number;
   readonly knownTenants?: ReadonlySet<string>;
   readonly noAnchorSigner?: boolean;
+  readonly capabilityRegistry?: CapabilityRegistry;
+  readonly suspensionResolver?: SuspensionResolverPort;
 } = {}) {
   const clock = createFakeClock('2026-12-10T10:00:00.000Z');
   const ids = createDeterministicIds({ seed: 42, now: () => clock.now() });
@@ -127,6 +131,8 @@ function createHarness(options: {
     ...(options.noAnchorSigner ? {} : { anchorSigner: { signerDid: RELAY_KEY.did, privateKey: RELAY_KEY.priv } }),
     relayCacheTtlMs: options.relayCacheTtlMs,
     nextId: () => ids.next(),
+    capabilityRegistry: options.capabilityRegistry,
+    suspensionResolver: options.suspensionResolver,
     isKnownTenant: (tid) => (options.knownTenants ?? KNOWN_TENANTS).has(tid),
   });
 
@@ -2281,5 +2287,475 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     } as Parameters<typeof verifyAuditChain>[1]);
     expect(trusted.status).toBe('ok');
   });
-});
 
+  describe('CTR-CAP-001:CAP-5 & CAP-9 relay-scoped member suspension', () => {
+    const memberActor = { kind: 'user' as const, id: USER_OTHER.did, roles: ['member'] };
+    const modActor = { kind: 'user' as const, id: MOD_1.did, roles: ['moderator'] };
+    const suspendedRegistry = createCapabilityRegistry([
+      ...DEFAULT_CAPABILITY_ENTRIES,
+      {
+        name: 'bazaar.listing.publish',
+        module: 'F01.S01.M03',
+        surface: 'relay',
+        minRole: 'member',
+        allowOwner: true,
+        auditCategory: 'audit_required_write',
+      },
+      {
+        name: 'bazaar.listing.read_public',
+        module: 'F06.S01.M02',
+        surface: 'relay',
+        minRole: 'anonymous',
+        auditCategory: 'audit_denied_read',
+      },
+      {
+        name: 'security.admin_self.op',
+        module: 'F16.S01.M01',
+        surface: 'relay',
+        minRole: 'admin',
+        allowedRoles: ['admin'],
+        allowWhenSuspended: true,
+        auditCategory: 'audit_privileged',
+      },
+    ]);
+
+    it('denies non-exempt relay member and privileged capabilities with FORBIDDEN reason=suspended while keeping own read/export/deletion and public read', () => {
+      const relayCtx = {
+        tenantId: TENANT_T1,
+        surface: 'relay' as const,
+        origin: 'remote' as const,
+        suspended: true,
+        operation: 'op',
+        kind: 'command' as const,
+        now: 1,
+      };
+
+      const pub = authorize(
+        memberActor,
+        'bazaar.listing.publish',
+        { type: 'listing', id: 'l-1', ownerId: USER_OTHER.did },
+        relayCtx,
+        { registry: suspendedRegistry },
+      );
+      expect(pub.allow).toBe(false);
+      if (!pub.allow) {
+        expect(pub.code).toBe('FORBIDDEN');
+        expect(pub.params?.['reason']).toBe('suspended');
+      }
+
+      // Suspended moderator cannot run privileged relay ops either (fail-closed)
+      const modOp = authorize(
+        modActor,
+        'security.roleassignment.list',
+        undefined,
+        { ...relayCtx, tenantId: 'relay', resolvedRole: 'moderator', resolvedScope: 'relay' },
+        { registry: suspendedRegistry },
+      );
+      expect(modOp.allow).toBe(false);
+      if (!modOp.allow) {
+        expect(modOp.code).toBe('FORBIDDEN');
+        expect(modOp.params?.['reason']).toBe('suspended');
+      }
+
+      // Suspended member retains own-data read, export, and deletion rights
+      for (const cap of [
+        'privacy.export.read',
+        'privacy.export.request',
+        'privacy.export.download',
+        'privacy.deletion.read',
+        'privacy.deletion.request',
+        'privacy.deletion.relay_apply',
+      ]) {
+        const own = authorize(
+          memberActor,
+          cap,
+          { type: 'account', id: USER_OTHER.did, ownerId: USER_OTHER.did },
+          relayCtx,
+          { registry: suspendedRegistry },
+        );
+        expect(own.allow, `expected ${cap} allowed for suspended owner`).toBe(true);
+
+        // Foreign resource or missing ownerId must deny with reason=suspended
+        const foreign = authorize(
+          memberActor,
+          cap,
+          { type: 'account', id: ADMIN_1.did, ownerId: ADMIN_1.did },
+          relayCtx,
+          { registry: suspendedRegistry },
+        );
+        expect(foreign.allow, `expected ${cap} denied for foreign owner`).toBe(false);
+        if (!foreign.allow) {
+          expect(foreign.code).toBe('FORBIDDEN');
+          expect(foreign.params?.['reason']).toBe('suspended');
+        }
+
+        const noOwner = authorize(memberActor, cap, undefined, relayCtx, { registry: suspendedRegistry });
+        expect(noOwner.allow, `expected ${cap} denied when ownerId absent`).toBe(false);
+        if (!noOwner.allow) {
+          expect(noOwner.code).toBe('FORBIDDEN');
+          expect(noOwner.params?.['reason']).toBe('suspended');
+        }
+      }
+
+      // Public anonymous-readable capability remains readable
+      const pubRead = authorize(memberActor, 'bazaar.listing.read_public', undefined, relayCtx, {
+        registry: suspendedRegistry,
+      });
+      expect(pubRead.allow).toBe(true);
+
+      // allowWhenSuspended never elevates privileges above the actor's role
+      const elevated = authorize(
+        memberActor,
+        'security.admin_self.op',
+        { type: 'account', id: USER_OTHER.did, ownerId: USER_OTHER.did },
+        relayCtx,
+        { registry: suspendedRegistry },
+      );
+      expect(elevated.allow).toBe(false);
+      if (!elevated.allow) {
+        expect(elevated.code).toBe('FORBIDDEN');
+        expect(elevated.params?.['reason']).toBe('role_missing');
+      }
+    });
+
+    it('keeps local vault operations unaffected by relay suspension (CAP-9) and enforces ownerOnly on P3 privacy export/deletion (CAP-4)', () => {
+      // CAP-9: suspension is relay-scoped; local vault owner commands remain allowed
+      const vaultDecision = authorize(
+        memberActor,
+        'vault.item.write',
+        { type: 'item', id: 'i-1', ownerId: USER_OTHER.did },
+        { surface: 'vault', origin: 'local', suspended: true, operation: 'vault.item.write', kind: 'command', now: 1 },
+        { registry: suspendedRegistry },
+      );
+      expect(vaultDecision.allow).toBe(true);
+
+      // CAP-4: even an unsuspended moderator cannot export or delete another user's P3 data
+      const modExportOther = authorize(
+        modActor,
+        'privacy.export.request',
+        { type: 'account', id: USER_OTHER.did, ownerId: USER_OTHER.did },
+        { surface: 'relay', origin: 'remote', tenantId: TENANT_T1, resolvedRole: 'moderator', resolvedScope: 'relay' },
+        { registry: suspendedRegistry },
+      );
+      expect(modExportOther.allow).toBe(false);
+      if (!modExportOther.allow) {
+        expect(modExportOther.code).toBe('FORBIDDEN');
+        expect(modExportOther.params?.['reason']).toBe('not_owner');
+      }
+
+      const unsuspendedMissingOwner = authorize(
+        memberActor,
+        'privacy.deletion.request',
+        undefined,
+        { surface: 'relay', origin: 'remote', tenantId: TENANT_T1 },
+        { registry: suspendedRegistry },
+      );
+      expect(unsuspendedMissingOwner.allow).toBe(false);
+      if (!unsuspendedMissingOwner.allow) {
+        expect(unsuspendedMissingOwner.code).toBe('FORBIDDEN');
+        expect(unsuspendedMissingOwner.params?.['reason']).toBe('not_owner');
+      }
+    });
+
+    it('resolves, caches (<=60s), invalidates, strips spoofing, and fails closed in createRelayAuthzPort', async () => {
+      let suspendedFlag: unknown = false;
+      let shouldThrow = false;
+      let calls = 0;
+      const h = createHarness({ useRelayAuthz: true, relayCacheTtlMs: 60_000 });
+      await h.runInTx(async (tx) => {
+        h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'kMember', subjectDid: USER_OTHER.did, status: 'active' });
+        return ok(undefined);
+      });
+
+      const relayPort = createRelayAuthzPort({
+        roleResolver: h.bundle.roles.createRoleResolverPort(h.storage),
+        keyStatusPort: h.bundle.roles.createKeyStatusPort(h.storage),
+        suspensionResolver: {
+          async isSuspended(_subjectDid, _scope) {
+            calls++;
+            if (shouldThrow) throw new Error('suspension store unavailable');
+            return suspendedFlag as boolean;
+          },
+        },
+        registry: suspendedRegistry,
+        clock: h.clock,
+        cacheTtlMs: 60_000,
+      });
+
+      const actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: [] }, { keyId: 'kMember' });
+      const listingRes = Object.assign({ type: 'listing', id: 'l-1' }, { ownerId: USER_OTHER.did });
+      const accountRes = Object.assign({ type: 'account', id: USER_OTHER.did }, { ownerId: USER_OTHER.did });
+      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.publish', kind: 'command' as const, now: h.clock.now() };
+
+      // Initially not suspended -> allowed
+      const d1 = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      expect(d1.allow).toBe(true);
+      expect(calls).toBe(1);
+
+      // Cached within TTL
+      const d1Cached = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      expect(d1Cached.allow).toBe(true);
+      expect(calls).toBe(1);
+
+      // Relay-wide invalidation clears tenant-scoped cache -> immediate denial, caller cannot spoof suspended=false
+      suspendedFlag = true;
+      relayPort.invalidate(USER_OTHER.did, 'relay');
+      const d2 = await relayPort.authorize(
+        actor,
+        'bazaar.listing.publish',
+        listingRes,
+        { ...ctx, suspended: false } as never,
+      );
+      expect(d2.allow).toBe(false);
+      if (!d2.allow) {
+        expect(d2.code).toBe('FORBIDDEN');
+        expect(d2.params?.['reason']).toBe('suspended');
+      }
+      expect(calls).toBe(2);
+
+      // Own privacy deletion on relay still allowed while suspended
+      const d2Own = await relayPort.authorize(actor, 'privacy.deletion.relay_apply', accountRes, ctx);
+      expect(d2Own.allow).toBe(true);
+
+      // Revert suspension + tenant-scoped invalidate -> immediately restored
+      suspendedFlag = false;
+      relayPort.invalidate(USER_OTHER.did, `tenant:${TENANT_T1}`);
+      const d3 = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      expect(d3.allow).toBe(true);
+      expect(calls).toBe(3);
+
+      // TTL expiry refreshes suspension without explicit invalidation (CAP-6)
+      suspendedFlag = true;
+      h.clock.advance(60_001);
+      const d4 = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      expect(d4.allow).toBe(false);
+      if (!d4.allow) expect(d4.params?.['reason']).toBe('suspended');
+      expect(calls).toBe(4);
+
+      // Resolver failure or non-boolean result fails closed (never silently allows)
+      shouldThrow = true;
+      relayPort.clearCache();
+      const dErr = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      expect(dErr.allow).toBe(false);
+      if (!dErr.allow) {
+        expect(dErr.code).toBe('FORBIDDEN');
+        expect(dErr.params?.['reason']).toBe('suspension_check_failed');
+      }
+
+      shouldThrow = false;
+      suspendedFlag = 'false';
+      const dNonBool = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      expect(dNonBool.allow).toBe(false);
+      if (!dNonBool.allow) {
+        expect(dNonBool.code).toBe('FORBIDDEN');
+        expect(dNonBool.params?.['reason']).toBe('suspension_check_failed');
+      }
+    });
+
+    it('invalidates cached suspension status through SecurityAuthzBundle moderation subscribers', async () => {
+      let suspended = false;
+      const h = createHarness({
+        useRelayAuthz: true,
+        capabilityRegistry: suspendedRegistry,
+        suspensionResolver: { isSuspended: () => suspended },
+      });
+      await h.runInTx(async (tx) => {
+        h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'kSub', subjectDid: USER_OTHER.did, status: 'active' });
+        return ok(undefined);
+      });
+
+      const actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: [] }, { keyId: 'kSub' });
+      const listingRes = Object.assign({ type: 'listing', id: 'l-sub' }, { ownerId: USER_OTHER.did });
+      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.publish', kind: 'command' as const, now: h.clock.now() };
+
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
+
+      suspended = true;
+      // Cached until moderation.action.applied subscriber runs
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
+
+      const subApplied = h.bundle.subscribers.find((s) => s.name === 'security.moderation_applied')!;
+      await h.runInTx(async (tx) => {
+        await subApplied.handler(
+          { tx, clock: h.clock, emit: () => {}, logger: h.logger, metrics: h.metrics } as never,
+          { id: 'ev-1', type: 'moderation.action.applied', version: 1, occurredAt: h.clock.iso(), tenantId: TENANT_T1, privacy: 'P1', payload: { subjectDid: USER_OTHER.did, tenantScope: 'relay' } } as never,
+        );
+        return ok(undefined);
+      });
+
+      const denied = await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      expect(denied.allow).toBe(false);
+      if (!denied.allow) expect(denied.params?.['reason']).toBe('suspended');
+
+      suspended = false;
+      const subReverted = h.bundle.subscribers.find((s) => s.name === 'security.moderation_reverted')!;
+      await h.runInTx(async (tx) => {
+        await subReverted.handler(
+          { tx, clock: h.clock, emit: () => {}, logger: h.logger, metrics: h.metrics } as never,
+          { id: 'ev-2', type: 'moderation.action.reverted', version: 1, occurredAt: h.clock.iso(), tenantId: TENANT_T1, privacy: 'P1', payload: { subjectDid: USER_OTHER.did, tenantScope: `tenant:${TENANT_T1}` } } as never,
+        );
+        return ok(undefined);
+      });
+
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
+    });
+
+    it('normalizes bare tenantScope in invalidate(), context.scope, resource.scope, and F12 moderation payloads', async () => {
+      const registry = createCapabilityRegistry([
+        ...DEFAULT_CAPABILITY_ENTRIES,
+        {
+          name: 'bazaar.listing.publish',
+          module: 'F01.S01.M01',
+          surface: 'relay',
+          minRole: 'member',
+          auditCategory: 'audit_required_write',
+        },
+      ]);
+      const seenScopes: string[] = [];
+      let suspendedT1 = false;
+      const suspensionResolver: SuspensionResolverPort = {
+        isSuspended: async (_did, scope) => {
+          seenScopes.push(scope);
+          return scope === `tenant:${TENANT_T1}` && suspendedT1;
+        },
+      };
+
+      const h = createHarness({ useRelayAuthz: true, capabilityRegistry: registry, suspensionResolver });
+      await h.runInTx(async (tx) => {
+        h.bundle.roles.handleKeyStatusEvent(tx, { keyId: 'kNorm', subjectDid: USER_OTHER.did, status: 'active' });
+        return ok(undefined);
+      });
+      const actor: Actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: ['member'] }, { keyId: 'kNorm' });
+      const listingRes = { type: 'listing', id: 'l-norm' };
+      const ctxT1 = { tenantId: TENANT_T1, operation: 'bazaar.listing.publish', kind: 'command' as const, origin: 'remote' as const, now: h.clock.now() };
+
+      // 1) Cache under tenantId=TENANT_T1, flip suspension, then invalidate with BARE TENANT_T1 (no "tenant:" prefix)
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).allow).toBe(true);
+      suspendedT1 = true;
+      h.bundle.relayAuthz.invalidate(USER_OTHER.did, TENANT_T1);
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+
+      // 2) Unprefixed context.scope and resource.scope must normalize to tenant:<id> so suspensionResolver cannot be bypassed
+      const unprefixedCtx = Object.assign({ ...ctxT1 }, { scope: TENANT_T1 });
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, unprefixedCtx)).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+      const unprefixedRes = Object.assign({ type: 'listing', id: 'l-norm-2' }, { scope: TENANT_T1 });
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', unprefixedRes, ctxT1)).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+      expect(seenScopes.every((s) => s === `tenant:${TENANT_T1}`)).toBe(true);
+
+      // 3) F12 moderation.action.reverted payload carrying subjectKey + extra fields (no subjectDid/tenantScope) invalidates via envelope.tenantId
+      suspendedT1 = false;
+      const subReverted = h.bundle.subscribers.find((s) => s.name === 'security.moderation_reverted')!;
+      const f12Payload = { actionId: 'act-1', kind: 'suspend_relay_access', subjectKey: USER_OTHER.did, caseId: 'case-1' };
+      expect(subReverted.events[0]!.payload.safeParse(f12Payload).success).toBe(true);
+      await h.runInTx(async (tx) => {
+        await subReverted.handler(
+          { tx, clock: h.clock, ids: { next: () => 'id-f12' }, log: h.logger, emit: () => ({} as never), tenantId: TENANT_T1, correlationId: 'c-f12' } as never,
+          {
+            id: 'ev-f12',
+            type: 'moderation.action.reverted',
+            version: 1,
+            occurredAt: h.clock.iso(),
+            tenantId: TENANT_T1,
+            privacy: 'P2',
+            payload: f12Payload,
+          } as never,
+        );
+        return ok(undefined);
+      });
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).allow).toBe(true);
+    });
+
+    it('blocks empty-string owner/actor bypass, system bypass on P3 ownerOnly, remote-origin suspension bypass, authorizeStatement ownerOnly bypass, and roleResolver error masking', async () => {
+      // Empty-string actorId / ownerId cannot satisfy ownerOnly or allowWhenSuspended
+      const emptyActor: Actor = { kind: 'user', id: '', roles: ['member'] };
+      const emptyOwnerRes = Object.assign({ type: 'export', id: 'e-empty' }, { ownerId: '' });
+      expect(authorize(emptyActor, 'privacy.export.read', emptyOwnerRes, { surface: 'relay', suspended: true })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+      expect(authorize(emptyActor, 'privacy.export.read', emptyOwnerRes, { surface: 'relay' })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'not_owner' },
+      });
+
+      // System actor cannot bypass P3 ownerOnly capabilities (CTR-CAP-001:CAP-4)
+      const systemActor: Actor = { kind: 'system', id: 'sys', roles: [] };
+      const ownRes = Object.assign({ type: 'export', id: 'e-sys' }, { ownerId: USER_OTHER.did });
+      expect(authorize(systemActor, 'privacy.export.read', ownRes, { surface: 'relay' })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'system_actor_not_allowed' },
+      });
+      expect(authorize(systemActor, 'privacy.deletion.relay_apply', ownRes, { surface: 'relay' })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'system_actor_not_allowed' },
+      });
+
+      // Direct authorize() with origin='remote' denies suspended non-exempt actions even if surface='vault'
+      const member: Actor = { kind: 'user', id: USER_OTHER.did, roles: ['member'] };
+      const otherRes = Object.assign({ type: 'export', id: 'e-rem' }, { ownerId: MOD_1.did });
+      expect(authorize(member, 'privacy.export.read', otherRes, { surface: 'vault', origin: 'remote', suspended: true })).toEqual({
+        allow: false,
+        code: 'FORBIDDEN',
+        params: { reason: 'suspended' },
+      });
+
+      // authorizeStatement() enforces cap.ownerOnly on privacy.deletion.relay_apply
+      const stmtDeps = {
+        roleResolverPort: { roleFor: async () => 'member' as const },
+        keyStatusPort: { keyStatus: async () => 'active' as const, ownerDidForKey: async () => USER_OTHER.did },
+      };
+      expect(
+        await authorizeStatement(
+          { issuerDid: USER_OTHER.did, keyId: 'k-other', tenantScope: 'relay', capability: 'privacy.deletion.relay_apply' },
+          { ownerDid: MOD_1.did },
+          stmtDeps,
+        ),
+      ).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
+      expect(
+        await authorizeStatement(
+          { issuerDid: USER_OTHER.did, keyId: 'k-other', tenantScope: 'relay', capability: 'privacy.deletion.relay_apply' },
+          {},
+          stmtDeps,
+        ),
+      ).toEqual({ outcome: 'Quarantine', statusReason: 'signer_role_invalid' });
+      expect(
+        await authorizeStatement(
+          { issuerDid: USER_OTHER.did, keyId: 'k-other', tenantScope: 'relay', capability: 'privacy.deletion.relay_apply' },
+          { ownerDid: USER_OTHER.did },
+          stmtDeps,
+        ),
+      ).toEqual({ outcome: 'Accept' });
+
+      // roleResolver rejection is NOT masked as suspension_check_failed
+      const roleErrAuthz = createRelayAuthzPort({
+        roleResolver: { roleFor: async () => { throw new Error('role store down'); } },
+        suspensionResolver: { isSuspended: async () => false },
+      });
+      await expect(
+        roleErrAuthz.authorize(member, 'privacy.export.read', ownRes, {
+          tenantId: TENANT_T1,
+          operation: 'privacy.export.read',
+          kind: 'query',
+          origin: 'remote',
+          now: Date.parse('2026-12-21T10:00:00.000Z'),
+        }),
+      ).rejects.toThrow('role store down');
+    });
+  });
+});

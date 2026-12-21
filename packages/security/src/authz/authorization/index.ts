@@ -67,6 +67,7 @@ export {
   type KeyStatusValue,
   type KeyStatusPort,
   type RoleResolverPort,
+  type SuspensionResolverPort,
   type BootstrapCliContext,
   type BootstrapTenantResult,
   type RoleBootstrapPort,

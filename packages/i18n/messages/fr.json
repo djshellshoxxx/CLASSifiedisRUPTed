@@ -1,0 +1,4 @@
+{
+  "listing.publish_recall_warning": "Avant de publier : cela crée un fichier public signé. Les copies récupérées par d’autres coffres ne peuvent pas être rappelées. Un retrait signé demande aux pairs de ne plus afficher cette annonce, mais ne peut pas supprimer les copies qu’ils détiennent déjà.",
+  "listing.republish_recall_warning": "Avant de publier les modifications : cela signe un nouveau fichier public. Les copies de l’ancien fichier déjà récupérées par d’autres coffres ne peuvent pas être rappelées. Un retrait signé demande aux pairs de ne plus afficher cette annonce, mais ne peut pas supprimer les copies qu’ils détiennent déjà."
+}

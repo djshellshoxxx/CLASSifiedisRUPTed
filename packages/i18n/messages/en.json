@@ -1,0 +1,4 @@
+{
+  "listing.publish_recall_warning": "Before you publish: this creates a signed public file. Copies that other vaults fetch cannot be recalled. A signed withdrawal asks peers to stop showing this listing, but it cannot delete copies they already hold.",
+  "listing.republish_recall_warning": "Before you publish changes: this signs a new public file. Copies of the earlier file that other vaults already fetched cannot be recalled. A signed withdrawal asks peers to stop showing this listing, but it cannot delete copies they already hold."
+}

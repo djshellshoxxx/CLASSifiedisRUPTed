@@ -13,6 +13,7 @@ import { createListingMaintenance } from './listing-maintenance.ts';
 import { mountListingEditor } from './listing-editor.ts';
 import { mountLocationPreferences } from './location-preferences.ts';
 import { mountBlindMatch } from './blindmatch.ts';
+import { publishRecallWarning } from './publish-warning.ts';
 import { createLocalCandidateLoader } from './blindmatch-candidates.ts';
 import { localNotificationDefinitions } from '../../../packages/notify/src/index.ts';
 import { formatMoney, type MoneyValue } from '../../../packages/i18n/src/index.ts';
@@ -185,19 +186,23 @@ async function refreshListings(): Promise<void> {
       article.append(notice);
     }
     const actions = node('div'); actions.className = 'actions';
+    // PRV-6: say before publishing that copies other vaults fetch cannot be recalled.
+    const publishAction = item.data.status === 'draft' || item.data.status === 'unpublished' ? 'publish' as const
+      : item.data.status === 'published' && unsent.hasUnsentChanges ? 'republish' as const : undefined;
+    const recall = publishAction ? publishRecallWarning(document, publishAction, item.id) : undefined;
     if (item.data.status === 'draft' || item.data.status === 'unpublished' || item.data.status === 'published') {
       actions.append(button('Edit listing', async () => { listingEditor?.open(item); }));
     }
-    if (item.data.status === 'draft' || item.data.status === 'unpublished') actions.append(button('Publish signed file', async () => {
+    if (recall && publishAction === 'publish') actions.append(recall.describe(button('Publish signed file', async () => {
       const response = z.object({ envelope: z.unknown() }).parse(await command('bazaar.listing.publish', { listingId: item.id, expectedRevision: item.revision }));
       const verified = await verifyEnvelope(response.envelope);
       download(session, `listing-${item.id}.json`, verified); message('Published locally. Save and share the signed file explicitly; nothing was sent.'); await refresh();
-    }));
-    if (item.data.status === 'published' && unsent.hasUnsentChanges) actions.append(button('Publish changes', async () => {
+    })));
+    if (recall && publishAction === 'republish') actions.append(recall.describe(button('Publish changes', async () => {
       const response = z.object({ envelope: z.unknown() }).parse(await command('bazaar.listing.publish', { listingId: item.id, expectedRevision: item.revision }));
       const verified = await verifyEnvelope(response.envelope);
       download(session, `listing-${item.id}.json`, verified); message('Published updated signed listing locally. Save and share the signed file explicitly; nothing was sent.'); await refresh();
-    }));
+    })));
     if (item.data.status === 'published') actions.append(button('Unpublish', async () => {
       const response = z.object({ envelope: z.unknown() }).parse(await command('bazaar.listing.unpublish', { listingId: item.id, expectedRevision: item.revision }));
       download(session, `withdraw-listing-${item.id}.json`, response.envelope); message('Unpublished locally. Share the signed withdrawal with peers who retained your listing.'); await refresh();
@@ -230,6 +235,7 @@ async function refreshListings(): Promise<void> {
       active: () => unlocked === session, action: vaultAction, command,
       download: (name, value) => download(session, name, value), message, refresh,
     }));
+    if (recall) article.append(recall.note);
     article.append(actions, listingHistory(item.id, { query, action: vaultAction })); rendered.push(article);
   }
   const navigation = node('nav'); navigation.setAttribute('aria-label', 'My listing pages'); navigation.className = 'actions';

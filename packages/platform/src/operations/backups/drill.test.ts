@@ -15,7 +15,7 @@ import {
   type RestoreDrillPort,
   type RestoreObservation,
 } from './index.ts';
-import { makeBackupKey, openArtifact, sealArtifact, syntheticDatabase } from './test-support.ts';
+import { makeBackupKey, openArtifact, sealArtifact, syntheticDatabase, toBase64Url } from './test-support.ts';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -116,7 +116,9 @@ describe('IOX-3 quarterly restore drill with checksum verification', () => {
     expect(result.value.cleanup).toBe('ok');
     expect(calls).toEqual([`restore:${ID}`, `dispose:${ID}`]);
     // the report never carries key material or database content
-    expect(JSON.stringify(result.value)).not.toContain(fx.expectation.keyFingerprint.repeat(2));
+    const dump = JSON.stringify(result.value);
+    expect(dump).not.toContain(toBase64Url(fx.key));
+    expect(dump).not.toContain(Array.from(fx.key, (b) => b.toString(16).padStart(2, '0')).join(''));
   });
 
   it('IOX-3 TEST-PS-120-09.T18 a drill that takes longer than the 4 h RTO is recorded but does not count as a passed drill', async () => {

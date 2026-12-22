@@ -266,7 +266,7 @@ describe('IOX-3 runRetention applies the plan through the artifact port', () => 
     // retry with a healthy store: a is removed, b (already gone, still listed) is a harmless no-op
     const healthy = fakeStore([newest.id, a.id]);
     const second = await runRetention({ entries: [newest, a, b], clock, store: healthy });
-    expect(second.ok && second.value.removed.sort()).toEqual([a.id, b.id].sort());
+    expect(second.ok && [...second.value.removed].sort()).toEqual([a.id, b.id].sort());
     expect(second.ok && second.value.failed).toEqual([]);
     expect(healthy.onDisk).toEqual(new Set([newest.id]));
   });

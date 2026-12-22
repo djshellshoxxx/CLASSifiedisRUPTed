@@ -1,4 +1,0 @@
-{
-  "listing.publish_recall_warning": "Vor dem Veröffentlichen: Dabei entsteht eine signierte öffentliche Datei. Kopien, die andere Tresore abrufen, können nicht zurückgerufen werden. Ein signierter Widerruf bittet Peers, diese Anzeige nicht mehr zu zeigen, kann aber Kopien, die sie bereits besitzen, nicht löschen.",
-  "listing.republish_recall_warning": "Vor dem Veröffentlichen der Änderungen: Dabei wird eine neue öffentliche Datei signiert. Kopien der früheren Datei, die andere Tresore bereits abgerufen haben, können nicht zurückgerufen werden. Ein signierter Widerruf bittet Peers, diese Anzeige nicht mehr zu zeigen, kann aber Kopien, die sie bereits besitzen, nicht löschen."
-}

@@ -1,5 +1,4 @@
-import { createI18n, type Catalog } from '../../../packages/i18n/src/index.ts';
-import en from '../../../packages/i18n/messages/en.json' with { type: 'json' };
+import { blindMatchEnglish, createI18n } from '../../../packages/i18n/src/index.ts';
 
 /** CTR-PRV-001 PRV-6: before publishing, say that copies other vaults already fetched cannot be recalled. */
 export type PublishAction = 'publish' | 'republish';
@@ -8,8 +7,9 @@ export const PUBLISH_RECALL_KEYS = {
   republish: 'listing.republish_recall_warning',
 } as const satisfies Record<PublishAction, string>;
 
-// The whole interface is English today, so the shell reads only the en catalog (CTR-UX-001 UX-3).
-const i18n = createI18n({ en: en as Catalog, supported: ['en'], loadCatalog: async () => en });
+// The whole interface is English today, so the shell reads only the English catalog (CTR-UX-001 UX-3).
+// The package entry exposes the shared English seed catalog (listing.* and money.* keys) through blindMatchEnglish.
+const i18n = createI18n({ en: blindMatchEnglish, supported: ['en'], loadCatalog: async () => blindMatchEnglish });
 
 /**
  * A visible warning placed before the publish control. It is a polite status region and the control

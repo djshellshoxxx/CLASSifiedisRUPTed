@@ -2,22 +2,21 @@
 // recalled" warning) and CTR-UX-001:UX-1..UX-5 (static and DOM checks of apps/pwa and packages/i18n).
 // Every test title names the exact requirement ID it verifies. Titles that end in `gap` pin an honest,
 // currently-unmet part of the requirement; they must be updated when the gap is closed.
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeStub } from '../support/node-stub.ts';
 import { publishRecallWarning, PUBLISH_RECALL_KEYS } from '../../apps/pwa/src/publish-warning.ts';
 import {
-  checkLogicalCss, createI18n, dirOf, enCatalog, formatDate, formatNumber, shippedCatalogs, validateCatalog, type Catalog,
+  checkLogicalCss, createI18n, dirOf, enCatalog, formatDate, formatNumber, shippedCatalogs, validateCatalog,
 } from '../../packages/i18n/src/internationalization/languages/index.ts';
 import { blindMatchEnglish, formatApprox, formatMoney } from '../../packages/i18n/src/index.ts';
 import { lintCssSource, lintTemplateSource } from '../../apps/pwa/src/a11y/keyboard/lint.ts';
-import { readdirSync } from 'node:fs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
-const catalog = (locale: string) => JSON.parse(read(`packages/i18n/messages/${locale}.json`)) as Catalog;
+const catalog = (locale: string) => shippedCatalogs[locale]!;
 
 class Recorder extends NodeStub {
   className = ''; tabIndex = 0;
@@ -37,6 +36,7 @@ describe('CTR-PRV-001:PRV-6 pre-publish recall warning (UI half)', () => {
       expect(typeof en[key], key).toBe('string');
       const { note } = publishRecallWarning(fakeDocument(), action, 'listing-1');
       expect(note.textContent).toBe(en[key]);
+      expect(note.textContent).toBe(blindMatchEnglish[key]);
       expect(note.textContent).toMatch(/cannot be recalled/i);
       expect(note.textContent).toMatch(/fetch/i);
     }
@@ -66,7 +66,7 @@ describe('CTR-PRV-001:PRV-6 pre-publish recall warning (UI half)', () => {
 
   it('PRV-6 every shipped locale carries the warning keys with matching placeholders (V01 to V04)', () => {
     const en = catalog('en');
-    for (const locale of ['de', 'fr', 'es']) {
+    for (const locale of ['de', 'fr', 'es', 'en-XA', 'ar-XB']) {
       expect(validateCatalog(locale, catalog(locale), en), locale).toEqual([]);
       for (const key of Object.values(PUBLISH_RECALL_KEYS)) expect(catalog(locale)[key], `${locale} ${key}`).toBeTruthy();
     }
@@ -169,11 +169,11 @@ describe('CTR-UX-001:UX-2 async view states and live announcements', () => {
 });
 
 describe('CTR-UX-001:UX-3 message catalogs, plurals, Intl formatting and logical CSS', () => {
-  it('UX-3 JSON catalogs live under packages/i18n/messages with {name} placeholders that match English in every shipped locale', () => {
+  it('UX-3 shipped catalogs use {name} placeholders that match English in every locale, and a broken placeholder is detected', () => {
     const en = catalog('en');
     expect(Object.keys(en).length).toBeGreaterThan(0);
-    for (const locale of ['de', 'fr', 'es']) expect(validateCatalog(locale, catalog(locale), en)).toEqual([]);
-    // A broken placeholder is detected, so the check above is meaningful.
+    for (const locale of ['de', 'fr', 'es', 'en-XA', 'ar-XB']) expect(validateCatalog(locale, catalog(locale), en), locale).toEqual([]);
+    expect(en['money.approx']).toContain('{amount}');
     const broken = { ...catalog('de'), 'listing.publish_recall_warning': 'Hallo {name}' };
     expect(validateCatalog('de', broken, en).map(violation => violation.code)).toEqual(['I18N_CATALOG_PARAM_MISMATCH']);
   });
@@ -199,13 +199,17 @@ describe('CTR-UX-001:UX-3 message catalogs, plurals, Intl formatting and logical
   });
 
   it('UX-3 shell string catalog coverage gap: only the BlindMatch panel and the publish warning read catalogs; the shell keeps inline English', () => {
-    const catalogReaders = shellSources.filter(path => /createI18n|messages\/[a-z]+\.json/.test(read(path))).sort();
+    const catalogReaders = shellSources.filter(path => /createI18n/.test(read(path))).sort();
     expect(catalogReaders).toEqual(['apps/pwa/src/blindmatch-language.ts', 'apps/pwa/src/publish-warning.ts']);
     expect([...main.matchAll(/\bmessage\((['`"])/g)].length).toBeGreaterThanOrEqual(10);
     expect(html).toContain('<h1>Your neighbourhood.');
-    // The JSON catalogs carry only the PRV-6 warning keys; the other seed strings are TypeScript objects.
-    expect(Object.keys(catalog('en')).sort()).toEqual(['listing.publish_recall_warning', 'listing.republish_recall_warning']);
+  });
+
+  it('UX-3 JSON catalog layout gap: packages/i18n/messages/<locale>.json does not exist; catalogs are TypeScript seed objects (documented deviation)', () => {
+    expect(existsSync(join(ROOT, 'packages/i18n/messages'))).toBe(false);
     expect(read('packages/i18n/src/internationalization/languages/NOTES.md')).toMatch(/seed catalogs are TypeScript objects/);
+    expect(read('packages/i18n/src/internationalization/languages/catalogs.ts')).toMatch(/export const en: Catalog = \{/);
+    expect(read('planning/contracts/CTR-UX-001.md')).toContain('packages/i18n/messages/<locale>.json');
   });
 });
 

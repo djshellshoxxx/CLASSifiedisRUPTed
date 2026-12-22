@@ -1,4 +1,0 @@
-{
-  "listing.publish_recall_warning": "Antes de publicar: esto crea un archivo público firmado. Las copias que otras bóvedas obtengan no se pueden retirar. Una retirada firmada pide a los pares que dejen de mostrar este anuncio, pero no puede borrar las copias que ya tienen.",
-  "listing.republish_recall_warning": "Antes de publicar los cambios: esto firma un archivo público nuevo. Las copias del archivo anterior que otras bóvedas ya hayan obtenido no se pueden retirar. Una retirada firmada pide a los pares que dejen de mostrar este anuncio, pero no puede borrar las copias que ya tienen."
-}

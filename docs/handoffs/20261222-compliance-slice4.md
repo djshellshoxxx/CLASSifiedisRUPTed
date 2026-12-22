@@ -14,15 +14,22 @@ This file is a running note. Update it on every push. The compliance matrix, gen
 |---|---|---|---|
 | Federated ingest gate | CAP-8 | `packages/federation/src/relay_sync/ingest_gate/` | VERIFIED: `vitest run packages/federation/src/relay_sync tests/compat/matrix-evidence-cap8-prv6.test.ts`: 4 files, 62 tests pass. Worker also reported `typecheck`, `spec:check`, `deps:check`, contracts 7/7 clean and two mutation checks (REPORTED). |
 | Relay tombstone ingest | PRV-6 (relay half) | `packages/federation/src/relay_sync/tombstone/` | same run as above |
-
 | PWA recall warning + UX evidence | PRV-6 (UI half), UX-1..UX-5 | `apps/pwa/src/publish-warning.ts`, `apps/pwa/src/main.ts`, i18n seed catalogs, `tests/compat/matrix-evidence-ux.test.ts`, `tests/browser/publish-recall-warning.spec.ts` | VERIFIED on merged head: `vitest run tests/compat/matrix-evidence-ux.test.ts` + relay_sync + cap8 test: 5 files, 86 tests pass; `typecheck`, `deps:check`, `spec:check` 150/150, contracts 7/7 pass. REPORTED by worker, not re-run by lead: Chromium Playwright journey 1/1, plus a11y-keyboard, listing-value, alpha, storage-lifecycle, identity-keygen specs pass; `build` ok. Chromium only; Firefox/WebKit not run. |
+| Executed evidence for unverified rows | ID-2/4/5, IDM-2/3/8/9, ERR-3/4, SCH-3/6, EVT-1/2/3/5/6/8, TST-3/4, PRV-1/2/4, IOX-4/7 | `tests/compat/matrix-evidence-unverified-kernel.test.ts`, `tests/compat/matrix-evidence-unverified-privacy-platform.test.ts` | VERIFIED on merged head: 2 files, 46 tests pass; `typecheck` clean; contracts 7/7. No production code changed. Real gaps are pinned by `<ID> gap:` tests. Per-rule verdicts are in the worker report; the lead sets matrix status by hand, not from test titles. |
 
 CAP-8 and PRV-6 relay rows stay `partially_compliant`. No relay ingest loop or server calls either module; neither is exported from `packages/federation/src/index.ts`; no persistent store, role resolver or purge adapter exists.
 
 ## In progress (workers resumed after a usage-limit cut-off; work lives on local worktree branches until merged)
 
 - IOX-3 relay backup planner/retention/restore-drill (`packages/platform`) plus PRV-8 signal sweeper (`packages/moderation`): files uncommitted when the limit hit.
-- Evidence tests for unverified kernel rows (ID, IDM, ERR, SCH, EVT, TST): committed `d6916ff2`; privacy/platform file (PRV-1/2/4/9/10, IOX-4/5/7) uncommitted.
+
+## Verdicts from the unverified-row evidence lane (REPORTED by worker; tests VERIFIED green)
+
+- Met, no gap test: ID-2, ID-4, IDM-2, IDM-9, ERR-3, EVT-2, EVT-3, EVT-8, PRV-1 (`compliant` candidates; ID-2, IDM-2, EVT-8 have caveats noted by the worker).
+- Partial or gap pinned: ID-5 (no slug allowlist), IDM-3 (holder unconstrained), IDM-8, ERR-4 (hide-forbidden is opt-in), SCH-6 (no max-items helper), EVT-1, EVT-5, EVT-6 (`platform.deadletter.replay` has no command), TST-3, TST-4, PRV-2, PRV-4 (relay blob upload accepts GPS JPEG), IOX-4, IOX-7.
+- Noncompliant: SCH-3 (no previous-major window, only /v1 types exist).
+- No code, no test written: PRV-9 (no redact/1 disclosure), PRV-10 (only a 24 h constant, no identifier store or purge job), IOX-5 (no F10.S01.M03 export orchestrator).
+- Matrix ids are written `CTR-<FAMILY>-001:<ID>` in `planning/compliance/compliance-matrix.json`; the worker used bare ids.
 
 ## Gaps pinned by the UX evidence tests (product code not changed)
 

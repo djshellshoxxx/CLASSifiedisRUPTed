@@ -2,11 +2,11 @@
   "totals": {
     "modules": 150,
     "withRuntime": 60,
-    "withPassingTests": 37,
+    "withPassingTests": 38,
     "declared": 873,
     "implemented": 160,
     "requirements": 5575,
-    "covered": 1046
+    "covered": 1072
   },
   "features": [
     {
@@ -183,11 +183,11 @@
       "title": "Platform operations",
       "modules": 12,
       "withRuntime": 5,
-      "withPassingTests": 4,
+      "withPassingTests": 5,
       "declared": 43,
       "implemented": 13,
       "requirements": 440,
-      "covered": 131
+      "covered": 157
     },
     {
       "id": "F16",
@@ -2470,7 +2470,7 @@
         "platform.backup.get_status"
       ],
       "requirements": 38,
-      "covered": 0,
+      "covered": 26,
       "sources": []
     },
     {

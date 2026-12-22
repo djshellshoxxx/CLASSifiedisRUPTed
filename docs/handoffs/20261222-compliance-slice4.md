@@ -26,7 +26,11 @@ CAP-8 and PRV-6 relay rows stay `partially_compliant`. No relay ingest loop or s
 
 Counts: compliant 3 to 9 (ID-2, ID-4, IDM-9, EVT-2, EVT-3, PRV-1), unverified 34 to 2 (OBS-4 and OBS-5 untouched), noncompliant +1 (SCH-3), not_implemented 2 to 4 (IOX-3 moved up to partial; PRV-9, PRV-10, IOX-5 added). Kept partial on purpose although the worker proposed compliant: ID-2 stays compliant (type-level only); IDM-2 (bus does not force the declaration), ERR-3 (kernel scope only), EVT-8 (no-egress shown structurally) were downgraded to partial. Evidence line numbers for production anchors are as reported by the workers; the gate checks only that the file and line exist, not that the line is the right one.
 
-Not yet refreshed: `docs/status/FEATURE_STATUS.md`, `docs/status/feature-status.json` and `planning/TRACEABILITY.md` (they need a passing full domain run; see Next steps).
+## Full-suite evidence (VERIFIED, local, Node 22.23.5, `--maxWorkers=2`)
+
+`corepack pnpm test --reporter=json --outputFile=test-results/domain.json`: 221 files, 2889 tests, 2881 passed, 0 failed, 7 pending, 1 todo. An earlier run with three workers failed two tests in `signatures.test.ts`: T12 (wall-clock p50 2.185 ms against a 2 ms budget, passes alone, not edited) and T20 (the test walks the whole repo for `module.spec.yaml`, so copies inside local `.claude/worktrees` made it see five owners; the finished worktrees were removed and it passes). Lesson: do not leave agent worktrees under the repo root when running the full suite.
+
+`docs/status/FEATURE_STATUS.md`, `docs/status/feature-status.json` and `planning/TRACEABILITY.md` regenerated from that run: requirements covered 1046 to 1072 of 5575 (19.2%), 60/150 modules with runtime code, interface 160/873. `node --test tests/tooling/*.test.mjs`: 459/459 pass. Browser suites, CLI suite, Firefox and WebKit: not run locally.
 
 ## Verdicts from the unverified-row evidence lane (REPORTED by worker; tests VERIFIED green)
 
@@ -42,8 +46,8 @@ UX-1 no axe-core audit. UX-2 errors show raw English text, no retry control, des
 
 ## Next steps
 
-1. Run the full domain suite once, alone, then regenerate `docs/status/*` and `planning/TRACEABILITY.md` (`node tools/status/status.mjs --results test-results/domain.json --write`, `node tools/trace/trace.mjs`).
-2. Run CLI and tooling suites; browser suites need `CLASSRUP_CHROMIUM_EXECUTABLE`.
+1. Check hosted CI on the PR head (`domain`, browser journeys on Chromium, Firefox, WebKit; six CLI platform jobs).
+2. Run the CLI suite (`node --test tests/cli/*.test.mjs`); browser suites need `CLASSRUP_CHROMIUM_EXECUTABLE`.
 3. Wire the new modules: export from package indexes, add `./antifraud/signals/sweep` to the moderation `exports`, and compose them in a relay once a relay exists.
 4. Run domain suite once, alone (wall-clock test PS-085 T12 flakes under CPU load; do not edit it).
 

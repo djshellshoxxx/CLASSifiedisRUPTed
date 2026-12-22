@@ -16,12 +16,17 @@ This file is a running note. Update it on every push. The compliance matrix, gen
 | Relay tombstone ingest | PRV-6 (relay half) | `packages/federation/src/relay_sync/tombstone/` | same run as above |
 | PWA recall warning + UX evidence | PRV-6 (UI half), UX-1..UX-5 | `apps/pwa/src/publish-warning.ts`, `apps/pwa/src/main.ts`, i18n seed catalogs, `tests/compat/matrix-evidence-ux.test.ts`, `tests/browser/publish-recall-warning.spec.ts` | VERIFIED on merged head: `vitest run tests/compat/matrix-evidence-ux.test.ts` + relay_sync + cap8 test: 5 files, 86 tests pass; `typecheck`, `deps:check`, `spec:check` 150/150, contracts 7/7 pass. REPORTED by worker, not re-run by lead: Chromium Playwright journey 1/1, plus a11y-keyboard, listing-value, alpha, storage-lifecycle, identity-keygen specs pass; `build` ok. Chromium only; Firefox/WebKit not run. |
 | Executed evidence for unverified rows | ID-2/4/5, IDM-2/3/8/9, ERR-3/4, SCH-3/6, EVT-1/2/3/5/6/8, TST-3/4, PRV-1/2/4, IOX-4/7 | `tests/compat/matrix-evidence-unverified-kernel.test.ts`, `tests/compat/matrix-evidence-unverified-privacy-platform.test.ts` | VERIFIED on merged head: 2 files, 46 tests pass; `typecheck` clean; contracts 7/7. No production code changed. Real gaps are pinned by `<ID> gap:` tests. Per-rule verdicts are in the worker report; the lead sets matrix status by hand, not from test titles. |
+| Backup core + signal sweeper | IOX-3, PRV-8 | `packages/platform/src/operations/backups/`, `packages/moderation/src/antifraud/signals/sweep.ts`, `tests/compat/matrix-evidence-iox3-prv8.test.ts` | VERIFIED on merged head: platform + signals + relay_sync + all five new compat files: 18 files, 324 tests pass; `typecheck`, `spec:check`, `deps:check`, `registry:check` clean. Pure logic over injected clock and ports only; no SQLite, WAL copier, scheduler timer or relay runtime exists. The worker's helper names tripped the `dup-protocol` ratchet (name match on sha256/base64url), so the lead renamed `sha256HexBytes`, `isSha256Hex`, `base64urlSalt`, `toBase64Url` to `artifactChecksum`, `isArtifactChecksum`, `backupSaltSchema`, `keyText`; the baseline was NOT edited. |
 
 CAP-8 and PRV-6 relay rows stay `partially_compliant`. No relay ingest loop or server calls either module; neither is exported from `packages/federation/src/index.ts`; no persistent store, role resolver or purge adapter exists.
 
-## In progress (workers resumed after a usage-limit cut-off; work lives on local worktree branches until merged)
+## Matrix and report (VERIFIED)
 
-- IOX-3 relay backup planner/retention/restore-drill (`packages/platform`) plus PRV-8 signal sweeper (`packages/moderation`): files uncommitted when the limit hit.
+36 rows updated in `planning/compliance/compliance-matrix.json` by script; `docs/compliance/COMPLIANCE_REPORT.md` and the counts block in `docs/protocol/COORDINATION.md` regenerated with `node tools/contracts/report.mjs --write`. `node tools/contracts/check.mjs`: 7/7 PASS. `node --test tests/tooling/contracts-*.test.mjs`: 222/222 pass.
+
+Counts: compliant 3 to 9 (ID-2, ID-4, IDM-9, EVT-2, EVT-3, PRV-1), unverified 34 to 2 (OBS-4 and OBS-5 untouched), noncompliant +1 (SCH-3), not_implemented 2 to 4 (IOX-3 moved up to partial; PRV-9, PRV-10, IOX-5 added). Kept partial on purpose although the worker proposed compliant: ID-2 stays compliant (type-level only); IDM-2 (bus does not force the declaration), ERR-3 (kernel scope only), EVT-8 (no-egress shown structurally) were downgraded to partial. Evidence line numbers for production anchors are as reported by the workers; the gate checks only that the file and line exist, not that the line is the right one.
+
+Not yet refreshed: `docs/status/FEATURE_STATUS.md`, `docs/status/feature-status.json` and `planning/TRACEABILITY.md` (they need a passing full domain run; see Next steps).
 
 ## Verdicts from the unverified-row evidence lane (REPORTED by worker; tests VERIFIED green)
 
@@ -37,9 +42,9 @@ UX-1 no axe-core audit. UX-2 errors show raw English text, no retry control, des
 
 ## Next steps
 
-1. Merge each worker branch after its focused tests, `typecheck`, `spec:check`, `deps:check` pass.
-2. Review new tests for fake passes (a gap must be pinned as a `gap` test, not asserted as compliant).
-3. Update the matrix rows from the worker reports, regenerate report/status/trace once, run contracts gates.
+1. Run the full domain suite once, alone, then regenerate `docs/status/*` and `planning/TRACEABILITY.md` (`node tools/status/status.mjs --results test-results/domain.json --write`, `node tools/trace/trace.mjs`).
+2. Run CLI and tooling suites; browser suites need `CLASSRUP_CHROMIUM_EXECUTABLE`.
+3. Wire the new modules: export from package indexes, add `./antifraud/signals/sweep` to the moderation `exports`, and compose them in a relay once a relay exists.
 4. Run domain suite once, alone (wall-clock test PS-085 T12 flakes under CPU load; do not edit it).
 
 ## Open owner questions

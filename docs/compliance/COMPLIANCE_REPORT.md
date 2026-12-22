@@ -9,33 +9,33 @@
 - Protocol: `classrup-protocol`; version `contracts-2026-11+ADR-0016` is a label (not a repository constant)
 - SDK: `classrup-rust-sdk`, status `in-repo-at-sdk/rust`, version `0.1.0`, pin `184fbed9`
 - Entries: 122 (contract rules: 110, divergences: 12)
-- Scout-derived (unverified) rows: 61
+- Scout-derived (unverified) rows: 28
 
 ## Counts by compliance status
 
 | status | count |
 | --- | ---: |
-| compliant | 3 |
-| partially_compliant | 74 |
-| noncompliant | 8 |
-| not_implemented | 2 |
+| compliant | 9 |
+| partially_compliant | 97 |
+| noncompliant | 9 |
+| not_implemented | 4 |
 | blocked_by_sdk | 0 |
 | blocked_by_specification | 0 |
 | not_applicable | 1 |
-| unverified | 34 |
+| unverified | 2 |
 
 ## Status by evidence basis
 
 | status | test-run | static-read | scout-grep-unverified | total |
 | --- | ---: | ---: | ---: | ---: |
-| compliant | 3 | 0 | 0 | 3 |
-| partially_compliant | 45 | 4 | 25 | 74 |
-| noncompliant | 8 | 0 | 0 | 8 |
-| not_implemented | 0 | 1 | 1 | 2 |
+| compliant | 9 | 0 | 0 | 9 |
+| partially_compliant | 68 | 4 | 25 | 97 |
+| noncompliant | 9 | 0 | 0 | 9 |
+| not_implemented | 0 | 4 | 0 | 4 |
 | blocked_by_sdk | 0 | 0 | 0 | 0 |
 | blocked_by_specification | 0 | 0 | 0 | 0 |
 | not_applicable | 0 | 0 | 1 | 1 |
-| unverified | 0 | 0 | 34 | 34 |
+| unverified | 0 | 0 | 2 | 2 |
 
 Only `test-run` rows were executed. `static-read` rows were read but not run. `scout-grep-unverified` rows come from a grep pass.
 
@@ -47,9 +47,9 @@ Severity is a heuristic: it is assigned from family tables, not measured, and is
 | --- | ---: |
 | P0 | 0 |
 | P1 | 34 |
-| P2 | 73 |
+| P2 | 67 |
 | P3 | 11 |
-| none | 4 |
+| none | 10 |
 
 ## P0/P1 entries needing work (noncompliant, partially compliant, not implemented)
 
@@ -61,7 +61,7 @@ Severity is a heuristic: it is assigned from family tables, not measured, and is
 | CTR-CAP-001:CAP-5 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:685 | test-run |
 | CTR-CAP-001:CAP-6 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/types.ts:62 | test-run |
 | CTR-CAP-001:CAP-7 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/types.ts:94 | test-run |
-| CTR-CAP-001:CAP-8 | partially_compliant | P1 | kernel | packages/security/src/authz/authorization/policy.ts:780 | test-run |
+| CTR-CAP-001:CAP-8 | partially_compliant | P1 | kernel | packages/federation/src/relay_sync/ingest_gate/gate.ts:107 | test-run |
 | CTR-COM-001:COM-1 | partially_compliant | P1 | commerce | packages/commerce/src/payments/noncustodial/schema.ts:261 | test-run |
 | CTR-COM-001:COM-2 | partially_compliant | P1 | commerce | packages/commerce/src/payments/noncustodial/schema.ts:261 | test-run |
 | CTR-COM-001:COM-3 | partially_compliant | P1 | commerce | packages/commerce/src/payments/noncustodial/schema.ts:74 | test-run |
@@ -83,9 +83,9 @@ Severity is a heuristic: it is assigned from family tables, not measured, and is
 | CTR-MNY-001:MNY-6 | partially_compliant | P1 | commerce | packages/commerce/src/valuation/precision/index.ts:47 | test-run |
 | CTR-PRV-001:PRV-3 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/model/classes.ts:35 | test-run |
 | CTR-PRV-001:PRV-5 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/model/classes.ts:59 | test-run |
-| CTR-PRV-001:PRV-6 | partially_compliant | P1 | privacy | packages/bazaar/src/listings/lifecycle.ts:102 | test-run |
+| CTR-PRV-001:PRV-6 | partially_compliant | P1 | privacy | packages/federation/src/relay_sync/tombstone/ingest.ts:105 | test-run |
 | CTR-PRV-001:PRV-7 | partially_compliant | P1 | privacy | packages/privacy/src/security_boundaries/metadata/image.ts:87 | test-run |
-| CTR-PRV-001:PRV-8 | partially_compliant | P1 | privacy | packages/moderation/src/antifraud/signals/index.ts:368 | test-run |
+| CTR-PRV-001:PRV-8 | partially_compliant | P1 | privacy | packages/moderation/src/antifraud/signals/sweep.ts:118 | test-run |
 | DIV-01 | partially_compliant | P1 | protocol-team | packages/federation/src/envelope.ts:152 | test-run |
 | DIV-02 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts | test-run |
 | DIV-03 | noncompliant | P1 | protocol-team | packages/federation/src/envelope.ts:6 | test-run |

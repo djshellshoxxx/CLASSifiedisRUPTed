@@ -10,12 +10,12 @@ import {
   backupKeyFingerprint,
   planDrillSchedule,
   runRestoreDrill,
-  sha256HexBytes,
+  artifactChecksum,
   type RestoreDrillExpectation,
   type RestoreDrillPort,
   type RestoreObservation,
 } from './index.ts';
-import { makeBackupKey, openArtifact, sealArtifact, syntheticDatabase, toBase64Url } from './test-support.ts';
+import { makeBackupKey, openArtifact, sealArtifact, syntheticDatabase, keyText } from './test-support.ts';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -40,8 +40,8 @@ async function fixture() {
     backupId: ID,
     kind: 'full',
     keyFingerprint: await backupKeyFingerprint(key),
-    sha256: await sha256HexBytes(concat(sealed.chunks)),
-    plainSha256: await sha256HexBytes(plain),
+    sha256: await artifactChecksum(concat(sealed.chunks)),
+    plainSha256: await artifactChecksum(plain),
     rowCounts: { platform_backup_record: 3, outbox: ROWS, relay_identity: 1 },
     excludedBlobs: 3,
   };
@@ -73,8 +73,8 @@ function fakePort(fx: Fixture, clock: FakeClock, opts: FakeOpts = {}) {
         manifestMacValid: true,
         chainLinked: true,
         chunksAuthentic: plain !== undefined,
-        artifactSha256: await sha256HexBytes(concat(chunks)),
-        ...(plain ? { plainSha256: await sha256HexBytes(plain) } : {}),
+        artifactSha256: await artifactChecksum(concat(chunks)),
+        ...(plain ? { plainSha256: await artifactChecksum(plain) } : {}),
         integrityCheck: 'ok',
         foreignKeyViolations: 0,
         rowCounts: { platform_backup_record: 3, outbox: ROWS, relay_identity: 1 },
@@ -117,7 +117,7 @@ describe('IOX-3 quarterly restore drill with checksum verification', () => {
     expect(calls).toEqual([`restore:${ID}`, `dispose:${ID}`]);
     // the report never carries key material or database content
     const dump = JSON.stringify(result.value);
-    expect(dump).not.toContain(toBase64Url(fx.key));
+    expect(dump).not.toContain(keyText(fx.key));
     expect(dump).not.toContain(Array.from(fx.key, (b) => b.toString(16).padStart(2, '0')).join(''));
   });
 
@@ -155,7 +155,7 @@ describe('IOX-3 quarterly restore drill with checksum verification', () => {
 
   it('IOX-3 TEST-PS-120-09.T16 equal artifact checksum but different restored content is still a failure (content hash must match)', async () => {
     const fx = await fixture();
-    const { result } = await run(fx, { override: { plainSha256: await sha256HexBytes(new Uint8Array([1, 2, 3])) } });
+    const { result } = await run(fx, { override: { plainSha256: await artifactChecksum(new Uint8Array([1, 2, 3])) } });
     expect(codeOf(result)).toBe('PLATFORM_BACKUP_VERIFY_FAILED');
     expect((param(result, 'checks') as Record<string, string>)['checksum']).toBe('fail');
   });

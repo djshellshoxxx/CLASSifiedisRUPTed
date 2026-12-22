@@ -89,10 +89,10 @@ export type BackupStatus = (typeof BACKUP_STATUSES)[number];
 const HEX16 = /^[0-9a-f]{16}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 export const isKeyFingerprint = (v: unknown): v is string => typeof v === 'string' && HEX16.test(v);
-export const isSha256Hex = (v: unknown): v is string => typeof v === 'string' && HEX64.test(v);
+export const isArtifactChecksum = (v: unknown): v is string => typeof v === 'string' && HEX64.test(v);
 
 const uuidV7String = () => z.string().refine((v): boolean => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } });
-const base64urlSalt = () =>
+const backupSaltSchema = () =>
   z.string().refine((v) => /^[A-Za-z0-9_-]{43}$/.test(v), { params: { code: 'INVALID_SALT' } });
 const walPositionSchema = strictObject({ salt1: z.int().min(0), salt2: z.int().min(0), mxFrame: z.int().min(0) });
 
@@ -124,7 +124,7 @@ export const backupRecordSchema = strictObject({
   schemaVersion: z.string().min(1).max(64),
   eventWatermark: z.string().min(1).max(64).optional(),
   excludedBlobs: z.int().min(0).optional(),
-  salt: base64urlSalt(),
+  salt: backupSaltSchema(),
   keyFingerprint: z.string().regex(HEX16),
   prevManifestHash: z.string().regex(HEX64).optional(),
   manifestMac: z.string().min(1).max(128),

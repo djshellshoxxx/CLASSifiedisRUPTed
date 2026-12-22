@@ -33,13 +33,13 @@ export {
   backupErrors,
   backupRecordSchema,
   isKeyFingerprint,
-  isSha256Hex,
+  isArtifactChecksum,
   type BackupKind,
   type BackupRecord,
   type BackupStatus,
   type BackupTier,
 } from './schema.ts';
-export { backupKeyFingerprint, sha256HexBytes } from './digest.ts';
+export { backupKeyFingerprint, artifactChecksum } from './digest.ts';
 export {
   checkFreeSpace,
   checkManualRun,

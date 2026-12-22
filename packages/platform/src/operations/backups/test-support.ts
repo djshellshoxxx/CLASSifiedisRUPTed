@@ -1,6 +1,6 @@
 // Test fixtures for the F15.S03.M02 backup policy core. Not part of the public API and never imported by production code.
 // Uses WebCrypto only (no node: imports). Keys are generated at run time: no key material is ever committed to the repository.
-import { backupKeyFingerprint, sha256HexBytes } from './digest.ts';
+import { backupKeyFingerprint, artifactChecksum } from './digest.ts';
 import { CHUNK_BYTES, ENCRYPTION_ALGORITHM, GCM_TAG_BYTES, SALT_BYTES, type BackupKind } from './schema.ts';
 import type { ArtifactDescriptor, ArtifactSinkPort } from './guard.ts';
 import { ok, type AppError, type Result } from '@classrup/kernel';
@@ -15,7 +15,7 @@ export function randomBytes(n: number): Uint8Array {
 /** A fresh 32-byte operator backup key (never persisted). */
 export const makeBackupKey = (): Uint8Array => randomBytes(32);
 
-export function toBase64Url(bytes: Uint8Array): string {
+export function keyText(bytes: Uint8Array): string {
   let s = '';
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
@@ -66,7 +66,7 @@ export async function sealArtifact(args: { key: Uint8Array; backupId: string; ki
       kind: args.kind ?? 'full',
       plainBytes: args.plain.length,
       sizeBytes,
-      encryption: { algorithm: ENCRYPTION_ALGORITHM, salt: toBase64Url(salt), keyFingerprint: await backupKeyFingerprint(args.key), chunkBytes: CHUNK_BYTES },
+      encryption: { algorithm: ENCRYPTION_ALGORITHM, salt: keyText(salt), keyFingerprint: await backupKeyFingerprint(args.key), chunkBytes: CHUNK_BYTES },
     },
   };
 }
@@ -103,7 +103,7 @@ export function syntheticDatabase(bytes: number, seed = 1): Uint8Array {
   }
   return out;
 }
-export { sha256HexBytes };
+export { artifactChecksum };
 
 export interface MemorySink extends ArtifactSinkPort {
   /** Artifacts that were fully written (the .partial name was renamed into place). */

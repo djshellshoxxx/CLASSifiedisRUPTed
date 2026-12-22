@@ -12,7 +12,7 @@ import {
   type ArtifactDescriptor,
   type BackupKeyPort,
 } from './index.ts';
-import { asyncChunks, makeBackupKey, memorySink, openArtifact, randomBytes, sealArtifact, syntheticDatabase, toBase64Url } from './test-support.ts';
+import { asyncChunks, makeBackupKey, memorySink, openArtifact, randomBytes, sealArtifact, syntheticDatabase, keyText } from './test-support.ts';
 
 const ID = '0192f500-0000-7000-8000-000000000001';
 const ID2 = '0192f500-0000-7000-8000-000000000002';
@@ -128,20 +128,20 @@ describe('IOX-3 encrypted-at-rest guard refuses plaintext', () => {
 
   it('IOX-3 refuses a descriptor that carries key material or unknown fields', async () => {
     const { key, sealed, fp } = await genuine(5_000);
-    for (const extra of [{ key: toBase64Url(key) }, { backupKey: toBase64Url(key) }, { passphrase: 'hunter2' }]) {
+    for (const extra of [{ key: keyText(key) }, { backupKey: keyText(key) }, { passphrase: 'hunter2' }]) {
       const r = checkEncryptedAtRest({ ...sealed.descriptor, ...extra }, sealed.chunks[0]!, fp);
       expect(codeOf(r)).toBe('PLATFORM_BACKUP_VERIFY_FAILED');
       expect(reasonOf(r)).toBe('descriptor_invalid');
-      if (!r.ok) expect(JSON.stringify(r.error)).not.toContain(toBase64Url(key));
+      if (!r.ok) expect(JSON.stringify(r.error)).not.toContain(keyText(key));
     }
-    const nested = checkEncryptedAtRest({ ...sealed.descriptor, encryption: { ...sealed.descriptor.encryption, key: toBase64Url(key) } }, sealed.chunks[0]!, fp);
+    const nested = checkEncryptedAtRest({ ...sealed.descriptor, encryption: { ...sealed.descriptor.encryption, key: keyText(key) } }, sealed.chunks[0]!, fp);
     expect(codeOf(nested)).toBe('PLATFORM_BACKUP_VERIFY_FAILED');
   });
 
   it('IOX-3 refuses a bad salt (not 32 random bytes in base64url), a wrong chunk size and a size that does not fit the geometry', async () => {
     const { sealed, fp } = await genuine(5_000);
     const enc = sealed.descriptor.encryption;
-    for (const salt of ['', 'AAAA', toBase64Url(new Uint8Array(31)), `${enc.salt}=`, enc.salt.replace(/.$/, '!')]) {
+    for (const salt of ['', 'AAAA', keyText(new Uint8Array(31)), `${enc.salt}=`, enc.salt.replace(/.$/, '!')]) {
       expect(codeOf(checkEncryptedAtRest({ ...sealed.descriptor, encryption: { ...enc, salt } }, sealed.chunks[0]!, fp)), salt).toBe('PLATFORM_BACKUP_VERIFY_FAILED');
     }
     expect(codeOf(checkEncryptedAtRest({ ...sealed.descriptor, encryption: { ...enc, chunkBytes: 4096 } }, sealed.chunks[0]!, fp))).toBe('PLATFORM_BACKUP_VERIFY_FAILED');

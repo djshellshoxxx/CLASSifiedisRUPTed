@@ -7,7 +7,7 @@ const hex = (buf: ArrayBuffer): string => {
 };
 
 /** Lower-case hex SHA-256 of raw bytes (artifact checksums, restored-content hashes). */
-export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
+export async function artifactChecksum(bytes: Uint8Array): Promise<string> {
   return hex(await subtle().digest('SHA-256', bytes as unknown as BufferSource));
 }
 
@@ -17,5 +17,5 @@ export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
  */
 export async function backupKeyFingerprint(key: Uint8Array): Promise<string> {
   if (key.length !== 32) throw new RangeError('backup key must be exactly 32 bytes');
-  return (await sha256HexBytes(key)).slice(0, 16);
+  return (await artifactChecksum(key)).slice(0, 16);
 }

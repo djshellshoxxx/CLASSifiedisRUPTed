@@ -21,7 +21,7 @@ import {
   planRetention,
   planWalSegment,
   runRestoreDrill,
-  sha256HexBytes,
+  artifactChecksum,
   type CatalogEntry,
   type RestoreDrillPort,
   type RestoreObservation,
@@ -157,8 +157,8 @@ describe('CTR-IOX-001:IOX-3 quarterly restore drill with checksum verification',
       backupId: BACKUP_ID,
       kind: 'full' as const,
       keyFingerprint: await backupKeyFingerprint(key),
-      sha256: await sha256HexBytes(cat(sealed.chunks)),
-      plainSha256: await sha256HexBytes(plain),
+      sha256: await artifactChecksum(cat(sealed.chunks)),
+      plainSha256: await artifactChecksum(plain),
       rowCounts: { outbox: 100_000 },
     };
     const portFor = (chunks: readonly Uint8Array[]): RestoreDrillPort => ({
@@ -169,8 +169,8 @@ describe('CTR-IOX-001:IOX-3 quarterly restore drill with checksum verification',
           manifestMacValid: true,
           chainLinked: true,
           chunksAuthentic: restored !== undefined,
-          artifactSha256: await sha256HexBytes(cat(chunks)),
-          ...(restored ? { plainSha256: await sha256HexBytes(restored) } : {}),
+          artifactSha256: await artifactChecksum(cat(chunks)),
+          ...(restored ? { plainSha256: await artifactChecksum(restored) } : {}),
           integrityCheck: 'ok',
           foreignKeyViolations: 0,
           rowCounts: { outbox: 100_000 },
@@ -193,7 +193,7 @@ describe('CTR-IOX-001:IOX-3 quarterly restore drill with checksum verification',
     const bad = await runRestoreDrill({ clock, port: fx.portFor(flipped), expectation: fx.expectation });
     expect(bad.ok).toBe(false);
     if (!bad.ok) expect(bad.error.code).toBe('PLATFORM_BACKUP_VERIFY_FAILED');
-    const wrongHash = await runRestoreDrill({ clock, port: fx.portFor(fx.sealed.chunks), expectation: { ...fx.expectation, plainSha256: await sha256HexBytes(new Uint8Array(1)) } });
+    const wrongHash = await runRestoreDrill({ clock, port: fx.portFor(fx.sealed.chunks), expectation: { ...fx.expectation, plainSha256: await artifactChecksum(new Uint8Array(1)) } });
     expect(wrongHash.ok).toBe(false);
   });
 

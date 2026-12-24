@@ -75,6 +75,9 @@ released; those of a suspended author or a revoked key are dropped.
 A listing that does not declare `federationOptIn: true` is refused with `FEDERATION_NOT_OPTED_IN`, and a location
 cell finer than L2 with `reason: "location_finer_than_l2"` (CTR-FED-001 FED-1).
 
+A tombstone whose target has not arrived is held for 180 days, at most 50 per issuer and 1000 per tenant; one more
+is refused with a retryable `RATE_LIMITED` result and not stored (mod_records V17).
+
 ## Key revocation
 
 An accepted `classrup.security.keyrevocation/v1` or `classrup.platform.relay_key_revocation/v1` refuses later
@@ -84,7 +87,8 @@ pinned keys; a peer that revoked its request key no longer authenticates. Statem
 ## HTTP
 
 - `200` `{ batchId, relayId, replayed, results[] }`, one result per envelope.
-- Request-level failures are `application/problem+json`; nothing was ingested.
+- Request-level failures are `application/problem+json`; nothing was ingested. Its `correlationId` is the one on the
+  log lines of that request (CTR-ERR-001 ERR-2).
 - `GET /healthz`: `{"status":"ok"}`, `degraded` after a failed maintenance pass, a failed backup step or an overdue
   deletion, `503` when the database cannot be read.
 - `GET /readyz`: `200` when a row can be committed, every migration is recorded and the oldest undelivered event is
@@ -96,8 +100,9 @@ pinned keys; a peer that revoked its request key no longer authenticates. Statem
 
 ## Logs
 
-JSON lines on stdout with `module` and, per request or maintenance pass, `correlationId`. The relay does not rotate
-or delete them: keep them for the RET-AUDIT period (1 year) and then delete them, for example with `journald`
+JSON lines on stdout with `module` and `correlationId`: one id per request, per maintenance pass and, for startup and
+shutdown lines, per process. The relay does not rotate or delete them: keep them for the RET-AUDIT period (1 year)
+and then delete them, for example with `journald`
 (`MaxRetentionSec=1year`) or `logrotate`.
 
 ## Backups

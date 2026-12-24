@@ -439,8 +439,8 @@ export function decide(
   const prev = envelope.prev;
   const author = envelope.author;
 
-  // 1. duplicate
-  if (setContains(chain.knownCids, cid) || chain.head?.cid === cid) {
+  // 1. duplicate. A stored head or neighbour is a known cid even when `knownCids` omits it (CRP-ENV-071).
+  if (setContains(chain.knownCids, cid) || chain.head?.cid === cid || getNeighbour(chain.neighbours, seq)?.cid === cid) {
     const decision: DedupDecision = { kind: 'duplicate', cid };
     recordObservability(context, decision, author, chain.bufferedEntries?.length ?? 0, 0);
     return ok(decision);

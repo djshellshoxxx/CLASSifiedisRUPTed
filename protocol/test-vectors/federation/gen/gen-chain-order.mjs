@@ -177,11 +177,8 @@ decide('invalid-no-stream', at(2, e[1].cid, { stream: null }), {});
     rust: { kind: 'anchor', cid: noSignerKey.cid, seq: 1, head: { seq: 1, cid: noSignerKey.cid } },
     divergence: 'CRP-ENV-014: signerKey is author when ext.signerKey is absent, so the chain key is complete. TS requires ext.signerKey.',
   });
-  decide('diverge-neighbour-redelivered', e[3], { head: headOf(e[5]), neighbours: [stub(e[3])], ...history }, {
-    rust: { kind: 'duplicate', cid: e[3].cid },
-    divergence:
-      'CRP-ENV-071: an envelope already stored is a duplicate, and a neighbour is stored. TS checks only knownCids and head.cid, so it answers backfill. The legacy ProtocolPort adapter counts neighbour cids as known.',
-  });
+  // No longer a divergence (both answer duplicate); the id and position stay because other suites name them.
+  decide('diverge-neighbour-redelivered', e[3], { head: headOf(e[5]), neighbours: [stub(e[3])], ...history });
   decide('head-redelivered', e[3], { head: headOf(e[3]), ...history });
   const incoming = at(5);
   decide(

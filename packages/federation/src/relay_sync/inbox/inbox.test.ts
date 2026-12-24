@@ -6,12 +6,15 @@ import { didKeyEncode, signProtocolEnvelope, signRequest, createInMemoryNonceSto
 import { createStatementAuthzPort } from '../ingest_gate/index.ts';
 import {
   DELETION_DEADLINE_MS,
+  MAX_PENDING_TOMBSTONES_PER_ISSUER,
+  MAX_PENDING_TOMBSTONES_PER_TENANT,
   createInMemoryBlocklist,
   createInMemoryInboxStore,
   createInMemoryPeerQuotas,
   createInMemoryPeerRegistry,
   ingestRelayBatch,
   runRelayInboxMaintenance,
+  type InboxTombstone,
   type RelayInboxDeps,
 } from './index.ts';
 
@@ -216,6 +219,54 @@ describe('relay inbox per-envelope pipeline', () => {
       { status: 'rejected', code: 'FEDERATION_TOMBSTONED' },
       { status: 'accepted' },
     ]);
+  });
+
+  it('CTR-FED-001:FED-9 holds at most 50 unseen-target tombstones per issuer and 1000 per tenant, for 180 days', async () => {
+    const { deps, store } = setup();
+    const days180 = 180 * 24 * HOUR;
+    const held = (author: string, n: number): InboxTombstone => ({
+      cid: `sha256-held-${author}-${n}`,
+      author,
+      signerKey: author,
+      stream: 'pub',
+      seq: n,
+      createdAtMs: NOW,
+      target: `unseen-${n}`,
+      recordKey: `unseen-${n}`,
+      reason: 'owner',
+      receivedAtMs: NOW,
+      retainUntilMs: NOW + days180,
+      pendingTarget: true,
+      envelope: listing(mallory, 1, null),
+    });
+    const seed = (author: string, count: number) =>
+      store.transaction(async (tx) => {
+        for (let n = 0; n < count; n += 1) await tx.putTombstone(held(author, n));
+      });
+    const tombstone = (who: ReturnType<typeof keys>, target: string, seq: number, prev: string | null) =>
+      sign(who, 'classrup.federation.tombstone/v1', { target, reason: 'owner' }, seq, prev);
+
+    await seed(alice.did, MAX_PENDING_TOMBSTONES_PER_ISSUER - 1);
+    const target = listing(alice, 1, null);
+    const last = tombstone(alice, target.cid, 2, target.cid);
+    const over = tombstone(alice, 'unseen-over', 3, last.cid);
+    expect(await send(deps, [last, over], 'p-1')).toMatchObject([
+      { status: 'accepted', deletion: { pendingTarget: true } },
+      { status: 'rejected', code: 'RATE_LIMITED', retryable: true },
+    ]);
+    expect(store.tombstones.has(over.cid)).toBe(false);
+    expect(store.tombstones.get(last.cid)).toMatchObject({ pendingTarget: true, retainUntilMs: NOW + days180 });
+
+    // The target arrives: the tombstone is applied, leaves the cap and the refused one now fits.
+    expect(await send(deps, [target], 'p-2')).toMatchObject([{ status: 'rejected', code: 'FEDERATION_TOMBSTONED' }]);
+    expect(store.tombstones.get(last.cid)?.pendingTarget).toBeUndefined();
+    expect(await send(deps, [over], 'p-3')).toMatchObject([{ status: 'accepted' }]);
+
+    for (let i = 0; i * MAX_PENDING_TOMBSTONES_PER_ISSUER < MAX_PENDING_TOMBSTONES_PER_TENANT; i += 1) {
+      await seed(`did:example:${i}`, MAX_PENDING_TOMBSTONES_PER_ISSUER);
+    }
+    const foreign = tombstone(mallory, 'unseen-foreign', 1, null);
+    expect(await send(deps, [foreign], 'p-4')).toMatchObject([{ status: 'rejected', code: 'RATE_LIMITED' }]);
   });
 
   it('CTR-FED-001:FED-9 records a peer relay_removal as an advisory and changes no content', async () => {

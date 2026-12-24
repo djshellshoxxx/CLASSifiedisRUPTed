@@ -69,9 +69,15 @@ interface Reply {
   readonly type?: string;
 }
 
-function problem(error: AppError, headers: Record<string, string> = {}): Reply {
+/** One request's id and the logger bound to it: what the caller is told is what the log lines carry (ERR-2). */
+interface RequestContext {
+  readonly correlationId: string;
+  readonly log: Logger;
+}
+
+function problem(error: AppError, { correlationId }: RequestContext, headers: Record<string, string> = {}): Reply {
   if (error.retryAfterMs !== undefined) headers['retry-after'] = String(Math.ceil(error.retryAfterMs / 1000));
-  return { status: error.status, body: toProblemJson(error), type: PROBLEM_CONTENT_TYPE, headers };
+  return { status: error.status, body: toProblemJson(error, correlationId), type: PROBLEM_CONTENT_TYPE, headers };
 }
 
 const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
@@ -118,7 +124,9 @@ export async function startRelay(options: {
 }): Promise<RunningRelay> {
   const { config } = options;
   const clock = options.clock ?? createSystemClock();
-  const log = (options.logger ?? noopLogger).child({ module: 'relay' });
+  const correlationIds = createUuidV7Generator();
+  // Lines outside a request or a maintenance pass (startup, shutdown, signals) share one id per relay instance.
+  const log = (options.logger ?? noopLogger).child({ module: 'relay', correlationId: correlationIds.next() });
   // Loaded before anything is opened: without them the relay does not start.
   const auditPepper = loadAuditPepper();
   const metricsToken = loadMetricsToken();
@@ -127,7 +135,6 @@ export async function startRelay(options: {
   const metrics = createMetricsRegistry();
   const requests = metrics.counter({ name: 'classrup_http_requests_total', help: 'HTTP requests by outcome and code.', labels: ['outcome', 'code'] });
   const items = metrics.counter({ name: 'classrup_federation_inbox_items_total', help: 'Inbox envelopes by outcome and code.', labels: ['outcome', 'code'] });
-  const correlationIds = createUuidV7Generator();
   const schemas = renderSchemas();
   const db = openRelayDatabase(config.databasePath, { walArchived });
   const signals = createRelaySignals({
@@ -194,7 +201,7 @@ export async function startRelay(options: {
   let uploads = 0;
   let degraded = false;
 
-  async function inbox(req: IncomingMessage, rlog: Logger): Promise<Reply> {
+  async function inbox(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
     if (req.method !== 'POST') return { status: 405, body: { status: 'method_not_allowed' }, headers: { allow: 'POST' } };
     const headers: Record<string, string> = {};
     for (const name of SIGNED_HEADERS) {
@@ -203,7 +210,7 @@ export async function startRelay(options: {
     }
     const refuseUnread = (error: AppError): Reply => {
       req.resume();
-      return problem(error, { connection: 'close' });
+      return problem(error, ctx, { connection: 'close' });
     };
     if (draining) return refuseUnread(appError('DEPENDENCY_UNAVAILABLE', { params: { dependency: 'relay_draining' } }));
     // An unsigned request is refused by the pipeline anyway: do not buffer its body or give it an upload slot.
@@ -216,23 +223,23 @@ export async function startRelay(options: {
     try {
       const body = await readBody(req, config.maxBodyBytes);
       if (body === 'too_large') {
-        return problem(appError('PAYLOAD_TOO_LARGE', { params: { limitBytes: config.maxBodyBytes } }), {
+        return problem(appError('PAYLOAD_TOO_LARGE', { params: { limitBytes: config.maxBodyBytes } }), ctx, {
           connection: 'close',
         });
       }
-      if (body === null) return problem(appError('VALIDATION_FAILED', { fields: [{ path: 'body', code: 'INCOMPLETE' }] }));
+      if (body === null) return problem(appError('VALIDATION_FAILED', { fields: [{ path: 'body', code: 'INCOMPLETE' }] }), ctx);
       // The signed target is the configured public URL: behind the proxy the request line cannot say it.
       const result = await ingestRelayBatch({ method: 'POST', targetUri: config.inboxUri, headers, body }, deps);
       if (!result.ok) {
-        rlog.warn('inbox.refused', { code: result.error.code });
-        return problem(result.error);
+        ctx.log.warn('inbox.refused', { code: result.error.code });
+        return problem(result.error, ctx);
       }
       const counts: Record<string, number> = {};
       for (const item of result.value.results) {
         counts[item.status] = (counts[item.status] ?? 0) + 1;
         items.inc({ outcome: item.status, code: item.code ?? 'OK' });
       }
-      rlog.info('inbox.batch', { relayId: result.value.relayId, replayed: result.value.replayed, counts });
+      ctx.log.info('inbox.batch', { relayId: result.value.relayId, replayed: result.value.replayed, counts });
       return { status: 200, body: result.value };
     } finally {
       uploads -= 1;
@@ -250,21 +257,21 @@ export async function startRelay(options: {
     };
   }
 
-  async function exposeMetrics(req: IncomingMessage): Promise<Reply> {
-    if (!metricsToken) return problem(appError('NOT_FOUND'));
+  async function exposeMetrics(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
+    if (!metricsToken) return problem(appError('NOT_FOUND'), ctx);
     if (!timingSafeEqual(digest(req.headers.authorization ?? ''), metricsToken)) {
-      return problem(appError('UNAUTHENTICATED'), { 'www-authenticate': 'Bearer' });
+      return problem(appError('UNAUTHENTICATED'), ctx, { 'www-authenticate': 'Bearer' });
     }
     // Refreshes the lag gauges.
     await db.exclusive(() => signals.outboxLagMs()).catch(() => undefined);
     return { status: 200, body: metrics.render(), type: PROMETHEUS_CONTENT_TYPE };
   }
 
-  async function route(req: IncomingMessage, rlog: Logger): Promise<Reply> {
+  async function route(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
     const path = (req.url ?? '/').split('?', 1)[0];
-    if (path === INBOX_PATH) return inbox(req, rlog);
+    if (path === INBOX_PATH) return inbox(req, ctx);
     if (path === '/readyz' && req.method === 'GET') return ready();
-    if (path === '/metrics' && req.method === 'GET') return exposeMetrics(req);
+    if (path === '/metrics' && req.method === 'GET') return exposeMetrics(req, ctx);
     if (path === '/api/v1/schemas' && req.method === 'GET') return { status: 200, body: { schemas } };
     if (path === '/healthz' && req.method === 'GET') {
       try {
@@ -274,7 +281,7 @@ export async function startRelay(options: {
       }
       return { status: 200, body: { status: degraded ? 'degraded' : 'ok' } };
     }
-    return problem(appError('NOT_FOUND'));
+    return problem(appError('NOT_FOUND'), ctx);
   }
 
   function send(res: ServerResponse, reply: Reply): void {
@@ -295,11 +302,12 @@ export async function startRelay(options: {
   const handler: HttpHandler = Object.assign(
     (req: IncomingMessage, res: ServerResponse): void => {
       inFlight += 1;
-      const rlog = log.child({ correlationId: correlationIds.next() });
-      route(req, rlog)
+      const correlationId = correlationIds.next();
+      const ctx: RequestContext = { correlationId, log: log.child({ correlationId }) };
+      route(req, ctx)
         .catch((error: unknown) => {
-          rlog.error('http.unhandled', { error });
-          return problem(appError('INTERNAL'));
+          ctx.log.error('http.unhandled', { error });
+          return problem(appError('INTERNAL'), ctx);
         })
         .then((reply) => send(res, reply))
         .finally(() => {
@@ -319,8 +327,7 @@ export async function startRelay(options: {
     }
   }
 
-  async function maintain(): Promise<MaintenanceSummary> {
-    const mlog = log.child({ module: 'relay.maintenance', correlationId: correlationIds.next() });
+  async function maintain(mlog: Logger): Promise<MaintenanceSummary> {
     const inboxResult = await runRelayInboxMaintenance(deps);
     // Kernel storage is a second connection to the same file: keep it outside inbox transactions.
     const ticked = await db.exclusive(() => signals.tick());
@@ -353,12 +360,15 @@ export async function startRelay(options: {
   let queued = 0;
   const runMaintenance = (): Promise<MaintenanceSummary> => {
     queued += 1;
-    const next = queue.then(maintain).finally(() => {
-      queued -= 1;
-    });
+    const mlog = log.child({ module: 'relay.maintenance', correlationId: correlationIds.next() });
+    const next = queue
+      .then(() => maintain(mlog))
+      .finally(() => {
+        queued -= 1;
+      });
     queue = next.catch((error: unknown) => {
       degraded = true;
-      log.error('maintenance.failed', { error });
+      mlog.error('maintenance.failed', { error });
     });
     return next;
   };
@@ -372,7 +382,7 @@ export async function startRelay(options: {
     if (!backups || backupQueued || queued > 0) return;
     const { tick: run } = backups;
     backupQueued = true;
-    queue = queue.then(() => backup(run, log)).finally(() => {
+    queue = queue.then(() => backup(run, log.child({ correlationId: correlationIds.next() }))).finally(() => {
       backupQueued = false;
     });
   };

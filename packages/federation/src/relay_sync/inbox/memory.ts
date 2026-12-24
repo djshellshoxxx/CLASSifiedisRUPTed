@@ -90,6 +90,10 @@ export function createInMemoryInboxStore(): InMemoryInboxStore {
       getTombstone: async (cid) => tombstones.get(cid),
       findTombstones: async (author) => [...tombstones.values()].filter((t) => t.author === author),
       putTombstone: async (tombstone) => set(tombstones, tombstone.cid, tombstone),
+      countPendingTombstones: async (author, nowMs) => {
+        const pending = [...tombstones.values()].filter((t) => t.pendingTarget && t.retainUntilMs > nowMs);
+        return { issuer: pending.filter((t) => t.author === author).length, tenant: pending.length };
+      },
       putDeletion: async (job) => set(deletions, job.cid, job),
       listDeletions: async () => [...deletions.values()],
       purgeContent: async (cid) => {

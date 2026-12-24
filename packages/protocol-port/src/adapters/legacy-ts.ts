@@ -397,7 +397,7 @@ export function createLegacyTsPort(): ExtendedProtocolPort {
         const chain = {
           ...present(rest),
           head: head ?? null,
-          // A neighbour is stored, so its cid is known even if `knownCids` omits it (the TS rule reads only the latter).
+          // A neighbour is stored, so its cid is known even if `knownCids` omits it.
           knownCids: [...(view.knownCids ?? []), ...(neighbours ?? []).map((n) => n.cid)],
           ...(neighbours ? { neighbours: new Map(neighbours.map((n) => [n.seq, n])) } : {}),
           ...(bufferedEntries ? { bufferedEntries } : {}),

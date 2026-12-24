@@ -41,6 +41,7 @@ import {
   type AuditAnchorStatement,
   type AuditEntry,
   type AuditOutcome,
+  type AuditPurgeBoundary,
 } from './types.ts';
 
 const TEXT_ENCODER = new TextEncoder();
@@ -778,6 +779,9 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
 
     const publishedAt = clock.iso();
     const statementId = `anc_${nextFrom}_${tail.seq}_${nextId()}`;
+    // A boundary at the tail is stated by rootHash itself; purgeBoundary must lie below seqTo.
+    const purged = tx.repo(auditPurgeBoundaryRepo).get('boundary')?.data;
+    const purgeBoundary = purged && purged.seq < tail.seq ? { seq: purged.seq, entryHash: purged.entryHash } : undefined;
     const signerDid = options.anchorSigner?.signerDid ?? 'did:key:z6MkiY62766b1L4v9Q8L3k4x5B6c7D8e9F1g2H3j4K5m6N7';
     let signature = UNSIGNED_LOCAL_ANCHOR_SIGNATURE;
     if (options.anchorSigner) {
@@ -789,6 +793,7 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
           seqTo: tail.seq,
           rootHash: tail.entryHash,
           ...(lastAnchor ? { prevAnchorHash: lastAnchor.rootHash } : {}),
+          ...(purgeBoundary ? { purgeBoundary } : {}),
           publishedAt,
           signerDid,
         },
@@ -803,6 +808,7 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
       seqTo: tail.seq,
       rootHash: tail.entryHash,
       ...(lastAnchor ? { prevAnchorHash: lastAnchor.rootHash } : {}),
+      ...(purgeBoundary ? { purgeBoundary } : {}),
       publishedAt,
       signerDid,
       signature,
@@ -1007,7 +1013,7 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
 
     const cutoffMs = clock.now() - days * 86_400_000;
     const repo = tx.repo(auditEntryRepo);
-    const toRemove: Array<{ readonly id: string; readonly revision: number; readonly seq: number }> = [];
+    const toRemove: Array<{ readonly id: string; readonly revision: number; readonly seq: number; readonly entryHash: string }> = [];
     let skippedLegalHold = false;
     let entryCursor: string | undefined;
 
@@ -1020,30 +1026,45 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
           continue;
         }
         if (Date.parse(rec.data.occurredAt) < cutoffMs) {
-          toRemove.push({ id: rec.id, revision: rec.revision, seq: rec.data.seq });
+          toRemove.push({ id: rec.id, revision: rec.revision, seq: rec.data.seq, entryHash: rec.data.entryHash });
         }
       }
       if (!page.value.nextCursor) break;
       entryCursor = page.value.nextCursor;
     }
 
-    let purgedCount = 0;
-    for (const item of toRemove) {
-      const rmRes = repo.remove(item.id, { expectedRevision: item.revision });
-      if (!rmRes.ok) return rmRes;
-      purgedCount += 1;
-    }
+    if (toRemove.length === 0) return ok({ purgedCount: 0, skippedLegalHold });
 
-    if (purgedCount > 0) {
-      const tailRepo = tx.repo(auditTailRepo);
-      const tailRec = tailRepo.get('tail');
-      if (tailRec && toRemove.some((item) => item.seq === tailRec.data.seq)) {
-        const rmTail = tailRepo.remove('tail', { expectedRevision: tailRec.revision });
-        if (!rmTail.ok) return rmTail;
+    // seq and prevHash continue from the tail record, so it must exist before the last entry can go.
+    const tailRepo = tx.repo(auditTailRepo);
+    if (!tailRepo.get('tail')) {
+      const latest = readLatestEntry(tx);
+      if (!latest.ok) return latest;
+      if (latest.value) {
+        const putTail = tailRepo.put('tail', { id: 'tail', ...latest.value }, { expectedRevision: 0 });
+        if (!putTail.ok) return putTail;
       }
     }
 
-    return ok({ purgedCount, skippedLegalHold });
+    let highest = toRemove[0]!;
+    for (const item of toRemove) {
+      const rmRes = repo.remove(item.id, { expectedRevision: item.revision });
+      if (!rmRes.ok) return rmRes;
+      if (item.seq > highest.seq) highest = item;
+    }
+
+    const boundaryRepo = tx.repo(auditPurgeBoundaryRepo);
+    const boundaryRec = boundaryRepo.get('boundary');
+    if (!boundaryRec || highest.seq > boundaryRec.data.seq) {
+      const putBoundary = boundaryRepo.put(
+        'boundary',
+        { id: 'boundary', seq: highest.seq, entryHash: highest.entryHash },
+        { expectedRevision: boundaryRec?.revision ?? 0 },
+      );
+      if (!putBoundary.ok) return putBoundary;
+    }
+
+    return ok({ purgedCount: toRemove.length, skippedLegalHold });
   };
 
   const purgeAllVaultEntries: AuditService['purgeAllVaultEntries'] = (tx) => {
@@ -1064,6 +1085,12 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
     if (tailRec) {
       const rmTail = tailRepo.remove('tail', { expectedRevision: tailRec.revision });
       if (!rmTail.ok) return rmTail;
+    }
+    const boundaryRepo = tx.repo(auditPurgeBoundaryRepo);
+    const boundaryRec = boundaryRepo.get('boundary');
+    if (boundaryRec) {
+      const rmBoundary = boundaryRepo.remove('boundary', { expectedRevision: boundaryRec.revision });
+      if (!rmBoundary.ok) return rmBoundary;
     }
     return ok({ erasedCount });
   };

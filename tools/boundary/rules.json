@@ -1,0 +1,37 @@
+{
+  "schema": "classrup.boundary_rules/v1",
+  "rust": {
+    "crates": [
+      { "name": "classrupted-audit", "allowed": ["classrupted-types", "classrupted-codec", "classrupted-crypto"] },
+      { "name": "classrupted-verify", "allowed": ["classrupted-types", "classrupted-codec", "classrupted-crypto", "classrupted-audit"] }
+    ],
+    "forbidden": ["classrupted-matching", "classrupted-parser-api", "classrupted-core", "classrupted-sdk"]
+  },
+  "typescript": {
+    "directory": "packages/security/src/authz/authorization",
+    "sourcePattern": "^evidence.*(?<!\\.test)\\.ts$",
+    "forbiddenPackages": ["auctions", "bazaar", "blindmatch", "commerce", "discovery", "mutiny", "rentals", "services"],
+    "forbiddenDirectories": ["apps"]
+  },
+  "artifact": {
+    "pathRules": [
+      { "id": "matching-source", "pattern": "(^|/)(blindmatch|mutiny|classrupted-matching[^/]*)(/|$)" },
+      { "id": "parser-content", "pattern": "(^|/)(parsers?|classrupted-parser-api[^/]*)(/|$)" },
+      { "id": "planning", "pattern": "(^|/)planning(/|$)" },
+      { "id": "internal-audits", "pattern": "(^|/)docs/audits(/|$)" },
+      { "id": "test-file", "pattern": "\\.test\\.[^/]*$" },
+      { "id": "env-file", "pattern": "(^|/)\\.env[^/]*(/|$)" },
+      { "id": "key-file", "pattern": "(\\.(pem|key|p8|p12|pfx|pkcs8|jks|keystore)$)|((^|/)id_(rsa|dsa|ecdsa|ed25519)$)" },
+      { "id": "opaque-archive", "pattern": "\\.(zip|tar|tgz|gz|xz|bz2|zst|7z|crate)$" }
+    ],
+    "markers": [
+      { "id": "private-key-block", "parts": ["-----BEGIN ", "PRIVATE KEY-----"] },
+      { "id": "private-key-block", "parts": ["-----BEGIN ENCRYPTED ", "PRIVATE KEY-----"] },
+      { "id": "private-key-block", "parts": ["-----BEGIN EC ", "PRIVATE KEY-----"] },
+      { "id": "private-key-block", "parts": ["-----BEGIN RSA ", "PRIVATE KEY-----"] },
+      { "id": "private-key-block", "parts": ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"] },
+      { "id": "first-party-proprietary", "parts": ["CLASSRUP", "-PROPRIETARY"] },
+      { "id": "first-party-internal", "parts": ["CLASSRUP", "-INTERNAL-ONLY"] }
+    ]
+  }
+}

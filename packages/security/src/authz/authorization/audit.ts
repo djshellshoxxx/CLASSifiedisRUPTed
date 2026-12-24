@@ -204,6 +204,8 @@ export const UNSIGNED_LOCAL_ANCHOR_SIGNATURE = 'unsigned-local-anchor-placeholde
 export interface VerifyAnchorSignerOptions {
   readonly expectedSignerDid?: string;
   readonly trustedSigners?: readonly string[] | ReadonlySet<string>;
+  /** Pinned keys of one signer, oldest first. In a chain, a key may not sign again after its successor has. */
+  readonly signerHistory?: readonly string[];
 }
 
 function isTrustedAnchorSigner(signerDid: string, options?: VerifyAnchorSignerOptions): boolean {
@@ -212,7 +214,7 @@ function isTrustedAnchorSigner(signerDid: string, options?: VerifyAnchorSignerOp
     const trusted = options.trustedSigners instanceof Set ? options.trustedSigners : new Set(options.trustedSigners);
     if (!trusted.has(signerDid)) return false;
   }
-  return true;
+  return options?.signerHistory === undefined || options.signerHistory.includes(signerDid);
 }
 
 export function verifyAuditAnchorSignature(
@@ -300,6 +302,8 @@ export interface VerifyChainOptions {
   readonly allowUnsignedLocalAnchors?: boolean;
   readonly expectedSignerDid?: string;
   readonly trustedSigners?: readonly string[] | ReadonlySet<string>;
+  /** See `VerifyAnchorSignerOptions.signerHistory`; a return to an older key is `anchor_signer_regressed`. */
+  readonly signerHistory?: readonly string[];
   readonly logger?: Logger;
 }
 
@@ -316,7 +320,8 @@ function resolvePurgeBoundary(
   anchors: readonly AuditAnchor[],
   options: VerifyChainOptions,
 ): PurgeBoundaryResolution {
-  const signerPinned = options.expectedSignerDid !== undefined || options.trustedSigners !== undefined;
+  const signerPinned =
+    options.expectedSignerDid !== undefined || options.trustedSigners !== undefined || options.signerHistory !== undefined;
   const mayVouch = (anchor: AuditAnchor): boolean =>
     (signerPinned || options.allowUnsignedLocalAnchors === true) && isAuthenticAnchor(anchor, options);
   // Boundaries never move backwards, so the newest trusted statement is the highest one.
@@ -557,8 +562,12 @@ function verifyChainRows(
     if (boundary === undefined && logStartSeq !== undefined && anchor.seqFrom < logStartSeq) {
       return broken(anchor.seqFrom, 'prefix_truncated');
     }
-    if (options.verifyAnchorSignatures !== false && !isAuthenticAnchor(anchor, options)) {
-      return broken(anchor.seqTo, 'anchor_signature_invalid');
+    if (options.verifyAnchorSignatures !== false) {
+      if (!isAuthenticAnchor(anchor, options)) return broken(anchor.seqTo, 'anchor_signature_invalid');
+      if (options.signerHistory !== undefined && prevAnchor !== undefined) {
+        const [before, now] = [prevAnchor, anchor].map((a) => options.signerHistory!.indexOf(a.signerDid));
+        if (now! < before!) return broken(anchor.seqTo, 'anchor_signer_regressed');
+      }
     }
     if (anchor.seqTo > logEndSeq) return broken(anchor.seqTo, 'tail_truncated_before_anchor');
     const rowHash = knownHashAt(anchor.seqTo);
@@ -658,6 +667,8 @@ export interface AuditServiceOptions {
   readonly logger?: Logger;
   readonly metrics?: MetricsRegistry;
   readonly anchorSigner?: AuditSigner;
+  /** Keys that signed checkpoints of this store before `anchorSigner`, oldest first, pinned by the operator. */
+  readonly previousAnchorSigners?: readonly string[];
   readonly nextId?: () => string;
   readonly coalesceWindowMs?: number;
   readonly maxCoalesceKeys?: number;
@@ -736,6 +747,7 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
   const nextId = options.nextId ?? defaultIdGen;
   const coalesceWindowMs = options.coalesceWindowMs ?? AUDIT_COALESCE_WINDOW_MS;
   const maxCoalesceKeys = options.maxCoalesceKeys ?? AUDIT_MAX_COALESCE_KEYS;
+  const ownSignerHistory = options.anchorSigner && [...(options.previousAnchorSigners ?? []), options.anchorSigner.signerDid];
 
   const entryCounter = options.metrics?.counter({
     name: 'classrup_security_audit_entry_total',
@@ -945,7 +957,7 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
     const recorded = tx.repo(auditPurgeBoundaryRepo).get('boundary')?.data;
     const stated =
       lastAnchor?.purgeBoundary !== undefined &&
-      isAuthenticAnchor(lastAnchor, { expectedSignerDid: signerDid, allowUnsignedLocalAnchors: options.anchorSigner === undefined })
+      isAuthenticAnchor(lastAnchor, { signerHistory: ownSignerHistory ?? [signerDid], allowUnsignedLocalAnchors: options.anchorSigner === undefined })
         ? lastAnchor.purgeBoundary
         : undefined;
     const purged = stated !== undefined && (recorded === undefined || recorded.seq <= stated.seq) ? stated : recorded;
@@ -1111,7 +1123,7 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
     }
 
     const purged = scope.repo(auditPurgeBoundaryRepo).get('boundary')?.data;
-    const expectedSignerDid = verifyOpts.expectedSignerDid ?? options.anchorSigner?.signerDid;
+    const callerPins = verifyOpts.expectedSignerDid !== undefined || verifyOpts.trustedSigners !== undefined;
 
     return ok(
       verifyFromBoundary(
@@ -1122,8 +1134,9 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
           ...(purged ? { purgeBoundary: { seq: purged.seq, entryHash: purged.entryHash } } : {}),
           ...(verifyOpts.verifyAnchors !== false ? { anchors, verifyAnchorSignatures: true } : {}),
           ...(verifyOpts.allowUnsignedLocalAnchors === true ? { allowUnsignedLocalAnchors: true } : {}),
-          ...(expectedSignerDid !== undefined ? { expectedSignerDid } : {}),
+          ...(verifyOpts.expectedSignerDid !== undefined ? { expectedSignerDid: verifyOpts.expectedSignerDid } : {}),
           ...(verifyOpts.trustedSigners !== undefined ? { trustedSigners: verifyOpts.trustedSigners } : {}),
+          ...(!callerPins && ownSignerHistory !== undefined ? { signerHistory: ownSignerHistory } : {}),
           ...(verifyOpts.heldAnchors !== undefined ? { heldAnchors: verifyOpts.heldAnchors } : {}),
           logger: options.logger,
         },

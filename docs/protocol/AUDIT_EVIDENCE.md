@@ -137,6 +137,9 @@ For each checkpoint, when `checkpointSigners` is not empty:
 
 When it is empty, signatures are still checked and the report carries `checkpoint_signer_unpinned`.
 
+A store checking its own chain uses the same idea without times: the operator pins the keys used before the current one,
+oldest first (`previousAnchorSigners`), and a key that signs again after its successor is `anchor_signer_regressed`.
+
 Key rotation is judged only against this pinned history. Verifying `classrup.platform.relay_rotation/v1` statements needs
 their signed byte layout, which is an open owner decision (OD-12).
 

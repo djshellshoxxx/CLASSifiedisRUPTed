@@ -169,6 +169,7 @@ export interface SecurityAuthzBundleOptions {
   readonly logger?: Logger;
   readonly metrics?: MetricsRegistry;
   readonly anchorSigner?: AuditSigner;
+  readonly previousAnchorSigners?: readonly string[];
   readonly statementSigner?: {
     readonly signerDid: string;
     readonly privateKey: Uint8Array;
@@ -221,6 +222,7 @@ export function createSecurityAuthzBundle(options: SecurityAuthzBundleOptions): 
     logger: options.logger,
     metrics: options.metrics,
     anchorSigner: options.anchorSigner,
+    previousAnchorSigners: options.previousAnchorSigners,
     nextId: options.nextId,
   });
 

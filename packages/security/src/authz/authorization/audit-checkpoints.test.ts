@@ -49,6 +49,8 @@ function makeSigner(seedByte: number): { readonly signerDid: string; readonly pr
 
 const RELAY = makeSigner(1);
 const ROGUE = makeSigner(2);
+const SUCCESSOR = makeSigner(3);
+const PEPPER = 'audit-checkpoint-test';
 const PIN = { expectedSignerDid: RELAY.signerDid };
 const fakeHash = (digit: string): string => digit.repeat(64);
 
@@ -122,7 +124,7 @@ function createStore(options: { readonly signer?: ReturnType<typeof makeSigner> 
   const storage = createMemoryStorage();
   const signer = options.signer === undefined ? RELAY : options.signer;
   const audit = createAuditService({
-    pepper: 'audit-checkpoint-test',
+    pepper: PEPPER,
     clock,
     nextId: () => ids.next(),
     ...(signer ? { anchorSigner: signer } : {}),
@@ -637,6 +639,58 @@ describe('sequence continuity across purges', () => {
     expect(await s.boundary()).toBeUndefined();
     expect(await s.run((tx) => ok(tx.repo(auditTailRepo).get('tail')))).toBeUndefined();
     expect((await s.append(1))[0]).toMatchObject({ seq: 1, prevHash: AUDIT_GENESIS_PREV_HASH });
+  });
+});
+
+describe('checkpoint key rotation', () => {
+  /** Checkpoint 1..3 by the old key, then the relay rotates and the new key signs 4..6. */
+  async function createRotatedStore() {
+    const before = createStore();
+    const entries = await before.append(3);
+    const cp1 = (await before.publish())!;
+    const after = createAuditService({ pepper: PEPPER, clock: before.clock, anchorSigner: SUCCESSOR, previousAnchorSigners: [RELAY.signerDid] });
+    for (let i = 0; i < 3; i += 1) {
+      entries.push(await before.run((tx) => after.appendEntry(tx, { actorIdentifier: 'actor-a', capability: 'vault.item.write', outcome: 'allow' })));
+    }
+    const cp2 = (await before.run((tx) => after.maybePublishAnchor(tx, { force: true })))!;
+    return { before, after, entries, cp1, cp2 };
+  }
+
+  it('verifies a store whose checkpoints were signed before and after the rotation', async () => {
+    const { before, after, cp1, cp2 } = await createRotatedStore();
+    expect(cp2).toMatchObject({ seqFrom: 4, seqTo: 6, signerDid: SUCCESSOR.signerDid });
+    expect(await before.run((tx) => after.verifyStoredChain(tx))).toMatchObject({ status: 'ok', verifiedCount: 6, anchorsVerified: 2 });
+    expect(await before.run((tx) => after.verifyStoredChain(tx, { heldAnchors: [cp1] }))).toMatchObject({ status: 'ok', externallyAnchoredThrough: 3 });
+  });
+
+  it('refuses the old key when it is not pinned, and lets the caller pin other keys', async () => {
+    const { before } = await createRotatedStore();
+    const forgetful = createAuditService({ pepper: PEPPER, clock: before.clock, anchorSigner: SUCCESSOR });
+    const verify = (opts?: Parameters<AuditService['verifyStoredChain']>[1]) => before.run((tx) => forgetful.verifyStoredChain(tx, opts));
+    expect(await verify()).toMatchObject({ status: 'broken', reason: 'anchor_signature_invalid', breakAtSeq: 3 });
+    expect(await verify({ trustedSigners: [RELAY.signerDid, SUCCESSOR.signerDid] })).toMatchObject({ status: 'ok', anchorsVerified: 2 });
+    expect(await verify({ trustedSigners: [RELAY.signerDid] })).toMatchObject({ status: 'broken', reason: 'anchor_signature_invalid', breakAtSeq: 6 });
+  });
+
+  it('refuses a retired key after its successor has signed', () => {
+    const entries = makeEntries(9);
+    const signerHistory = [RELAY.signerDid, SUCCESSOR.signerDid];
+    const old = checkpoint(entries, 1, 3);
+    const next = checkpoint(entries, 4, 6, {}, SUCCESSOR);
+    const back = checkpoint(entries, 7, 9);
+    expect(verifyAuditChain(entries, { signerHistory, anchors: [old, next] })).toMatchObject({ status: 'ok' });
+    expect(verifyAuditChain(entries, { signerHistory, anchors: [old, next, back] })).toMatchObject({ status: 'broken', reason: 'anchor_signer_regressed', breakAtSeq: 9 });
+    expect(verifyAuditChain(entries, { signerHistory: [SUCCESSOR.signerDid], anchors: [old, next] })).toMatchObject({ status: 'broken', reason: 'anchor_signature_invalid', breakAtSeq: 3 });
+  });
+
+  it('carries the purge boundary across a rotation when the local record is lost', async () => {
+    const s = await createPurgedStore();
+    await s.publish();
+    await s.setBoundary({ seq: 1, entryHash: s.entries[0]!.entryHash });
+    const after = createAuditService({ pepper: PEPPER, clock: s.clock, anchorSigner: SUCCESSOR, previousAnchorSigners: [RELAY.signerDid] });
+    await s.append(1);
+    expect(await s.run((tx) => after.maybePublishAnchor(tx, { force: true }))).toMatchObject({ purgeBoundary: boundaryAt(s.entries, 5) });
+    expect(await s.run((tx) => after.verifyStoredChain(tx))).toMatchObject({ status: 'ok', seqFrom: 6 });
   });
 });
 

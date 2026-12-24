@@ -32,7 +32,7 @@ OPTIONS
   --held FILE         a checkpoint you obtained earlier through another channel, or a JSON array
                       of them; added to the policy (repeatable)
   --entries FILE      audit entries as JSON Lines or one JSON array
-  --checkpoints FILE  a JSON array of checkpoints
+  --checkpoints FILE  a JSON array of checkpoints, by rising seqTo
   --json              print the canonical JSON report
   --max-bytes N       refuse any input larger than N bytes (default 1073741824)
 

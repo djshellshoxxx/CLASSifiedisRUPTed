@@ -223,15 +223,14 @@ fn an_unpinned_policy_still_checks_signatures() {
 }
 
 #[test]
-fn a_checkpoint_in_a_foreign_order_is_an_error_only_in_a_container() {
+fn checkpoints_are_judged_in_the_order_given() {
     let log = log(10);
     let cps = [checkpoint(&log, 5, 8, RELAY), checkpoint(&log, 1, 4, RELAY)];
     let p = trust(&relay_policy());
     let e = Evidence::new(disclosed(&log), &cps, None);
     assert_fails(&verify_evidence(&e.bytes(), &p), F::AnchorPrefixMissing, 8);
-    assert!(verify_legacy(&array(&log), Some(&array(&cps)), &p)
-        .unwrap()
-        .is_verified());
+    let bare = verify_legacy(&array(&log), Some(&array(&cps)), &p).unwrap();
+    assert_fails(&bare, F::AnchorPrefixMissing, 8);
 }
 
 #[test]

@@ -12,6 +12,7 @@ use classrupted_audit::{
     hash_entry, inspect, verify_legacy, Assurance, EntryError, EvidenceFormat, FailureCode as F,
     LegacyInputErrorKind as K, Limitation, PolicyError as P, TrustPolicy, Verdict,
 };
+use classrupted_codec::CodecError::RawInputTooLarge as TooLarge;
 use serde_json::{json, Value as J};
 use std::collections::BTreeSet;
 use support::*;
@@ -184,6 +185,15 @@ fn stored_checkpoint_records() {
         )
     };
     assert!(run(&stored).unwrap().is_verified());
+    // The storage `id` is ignored, whatever it is.
+    for id in [json!(7), json!(""), J::Null, json!({"row": 1})] {
+        let mut keyed = stored.clone();
+        keyed["id"] = id;
+        assert!(run(&keyed).unwrap().is_verified(), "{keyed}");
+    }
+    let mut no_key = stored.clone();
+    no_key.as_object_mut().unwrap().remove("id");
+    assert!(run(&no_key).unwrap().is_verified());
 
     let mut other_id = stored.clone();
     other_id["statementId"] = json!("checkpoint-x");
@@ -216,6 +226,22 @@ fn entries_longer_than_an_evidence_line() {
     rehash(&mut log[0]);
     let r = verify_legacy(log[0].to_string().as_bytes(), None, &relay()).unwrap();
     assert_eq!(r.failure, None);
+}
+
+#[test]
+fn a_bad_array_element_is_refused_before_the_rest_is_read() {
+    let good = log(1)[0].to_string();
+    // The last element is not JSON, which shows only if it is read.
+    let e = verify_legacy(format!("[{good},[0],nul]").as_bytes(), None, &relay()).unwrap_err();
+    assert_eq!((e.kind, e.position), (K::EntryShape, Some(2)));
+    let e = verify_legacy(good.as_bytes(), Some(b"[[0],nul]"), &relay()).unwrap_err();
+    assert_eq!((e.kind, e.position), (K::CheckpointShape, Some(1)));
+    // One entry is bounded as well, whichever way the log is written.
+    let huge = format!("{{\"id\":[{}0]}}", "0,".repeat(8 << 20));
+    for text in [format!("[{huge}]"), huge] {
+        let e = verify_legacy(text.as_bytes(), None, &relay()).unwrap_err();
+        assert_eq!((e.kind, e.position), (K::EntryJson(TooLarge), Some(1)));
+    }
 }
 
 #[test]

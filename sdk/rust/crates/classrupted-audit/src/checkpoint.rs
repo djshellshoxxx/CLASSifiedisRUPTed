@@ -43,11 +43,10 @@ impl Checkpoint {
     }
 
     /// Reads a statement, or the record a producer stores for it: no `schema`, the statement's
-    /// `id` in `statementId`, and a storage `id` that means nothing here.
+    /// `id` in `statementId`, and a storage `id` that means nothing here and is ignored.
     pub(crate) fn from_statement_or_stored(value: &Value) -> Result<Self, ShapeError> {
         let object = value.as_object().ok_or(ShapeError)?;
         if object.contains_key("statementId") && !object.contains_key("schema") {
-            fields::optional(object, "id", fields::text)?;
             Self::read(object, "statementId")
         } else {
             Self::from_statement(value)

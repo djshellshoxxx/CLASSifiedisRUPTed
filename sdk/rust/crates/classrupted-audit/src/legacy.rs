@@ -80,7 +80,8 @@ impl fmt::Display for LegacyInputError {
 impl core::error::Error for LegacyInputError {}
 
 /// Verifies a bare log: `entries` is JSON Lines or one JSON array, `checkpoints` a JSON array of
-/// checkpoint statements or of the records a producer stores for them, in any order.
+/// checkpoint statements or of the records a producer stores for them, by rising `seqTo`. They are
+/// judged in the order given, as in an evidence file.
 ///
 /// # Errors
 ///
@@ -96,8 +97,7 @@ pub fn verify_legacy(
         .last()
         .ok_or(LegacyInputError::new(LegacyInputErrorKind::NoEntries))?
         .seq;
-    let mut checkpoints = checkpoints.map_or(Ok(Vec::new()), read_checkpoints)?;
-    checkpoints.sort_by_key(|c| c.seq_to);
+    let checkpoints = checkpoints.map_or(Ok(Vec::new()), read_checkpoints)?;
     let segment = Segment {
         origin: Origin::BareLog,
         records: &records,
@@ -109,19 +109,15 @@ pub fn verify_legacy(
         .unwrap_or_else(|failure| Report::failed(EvidenceFormat::LegacyEntries, failure)))
 }
 
-/// The entries in the order given. The size of a single entry is not limited: the line limit of
-/// the evidence format did not exist when such logs were written.
+/// The entries in the order given. An entry may be longer than a line of the evidence format, a
+/// limit that did not exist when such logs were written, but not longer than any strict JSON
+/// document ([`ParseOptions::default`]).
 pub(crate) fn read_entries(input: &[u8]) -> Result<Vec<Record>, LegacyInputError> {
-    let is_array = input
-        .iter()
-        .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| *b == b'[');
     let mut records = Vec::new();
-    if is_array {
-        let list = parse(input).map_err(|e| LegacyInputError::new(EntryJson(e)))?;
-        for (index, entry) in list.as_array().unwrap_or(&[]).iter().enumerate() {
-            push_entry(&mut records, entry, index)?;
-        }
+    if let Some(elements) = array_body(input) {
+        for_each_element(elements, EntryJson, |index, entry| {
+            push_entry(&mut records, entry, index)
+        })?;
     } else if !input.is_empty() {
         let lines = input.strip_suffix(b"\n").unwrap_or(input);
         for (index, line) in lines.split(|b| *b == b'\n').enumerate() {
@@ -150,24 +146,140 @@ fn push_entry(
 }
 
 fn read_checkpoints(input: &[u8]) -> Result<Vec<Checkpoint>, LegacyInputError> {
-    let list = parse(input).map_err(|e| LegacyInputError::new(CheckpointJson(e)))?;
-    list.as_array()
-        .ok_or(LegacyInputError::new(CheckpointShape))?
-        .iter()
-        .enumerate()
-        .map(|(index, c)| {
-            Checkpoint::from_statement_or_stored(c)
-                .map_err(|ShapeError| LegacyInputError::at(CheckpointShape, index))
-        })
-        .collect()
+    let Some(elements) = array_body(input) else {
+        return Err(LegacyInputError::new(
+            parse(input).map_or_else(CheckpointJson, |_| CheckpointShape),
+        ));
+    };
+    let mut checkpoints = Vec::new();
+    for_each_element(elements, CheckpointJson, |index, value| {
+        let checkpoint = Checkpoint::from_statement_or_stored(value)
+            .map_err(|ShapeError| LegacyInputError::at(CheckpointShape, index))?;
+        checkpoints.push(checkpoint);
+        Ok(())
+    })?;
+    Ok(checkpoints)
 }
 
-/// Strict JSON without the raw-size default, which is meant for single protocol messages. The
-/// caller already holds the input in memory and bounds it there.
 fn parse(input: &[u8]) -> Result<Value, CodecError> {
-    let options = ParseOptions {
-        max_raw_bytes: Some(input.len().max(1)),
-        ..ParseOptions::default()
-    };
-    parse_strict_bytes(input, &options)
+    parse_strict_bytes(input, &ParseOptions::default())
+}
+
+/// What follows the `[` if the text can only be a JSON array.
+fn array_body(input: &[u8]) -> Option<&[u8]> {
+    skip_space(input).strip_prefix(b"[")
+}
+
+fn skip_space(input: &[u8]) -> &[u8] {
+    let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
+    let start = input.iter().position(|b| !blank(b)).unwrap_or(input.len());
+    input.get(start..).unwrap_or(&[])
+}
+
+/// Parses the elements of an array one by one, so that a hostile array is refused at its first bad
+/// element: as one [`Value`] it can take 40 times the memory of its text.
+///
+/// Only the boundaries are found here. Each element must be a strict JSON text of its own, so a
+/// wrong boundary can only cause an error.
+fn for_each_element(
+    after_bracket: &[u8],
+    json_error: fn(CodecError) -> LegacyInputErrorKind,
+    mut read: impl FnMut(usize, &Value) -> Result<(), LegacyInputError>,
+) -> Result<(), LegacyInputError> {
+    let mut rest = after_bracket;
+    let mut after_array = skip_space(rest).strip_prefix(b"]");
+    let mut index = 0;
+    while after_array.is_none() {
+        let end = element_end(rest)
+            .ok_or_else(|| LegacyInputError::new(json_error(CodecError::UnterminatedArray)))?;
+        let (element, tail) = rest.split_at(end);
+        let value = parse(element).map_err(|e| LegacyInputError::at(json_error(e), index))?;
+        read(index, &value)?;
+        index += 1;
+        after_array = tail.strip_prefix(b"]");
+        rest = tail.strip_prefix(b",").unwrap_or(&[]);
+    }
+    if after_array.is_some_and(|tail| skip_space(tail).is_empty()) {
+        Ok(())
+    } else {
+        Err(LegacyInputError::new(json_error(
+            CodecError::TrailingCharacters,
+        )))
+    }
+}
+
+/// Where the first `,` or `]` is that is in no string and no nested container.
+fn element_end(input: &[u8]) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    input.iter().position(|b| {
+        if in_string {
+            in_string = escaped || *b != b'"';
+            escaped = !escaped && *b == b'\\';
+            return false;
+        }
+        match b {
+            b',' | b']' if depth == 0 => return true,
+            b'"' => in_string = true,
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        false
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::ToString;
+    use classrupted_codec::parse_strict;
+
+    /// The elements, or `None` for an error of any kind.
+    fn elements(text: &str) -> Option<Vec<Value>> {
+        let mut all = Vec::new();
+        for_each_element(array_body(text.as_bytes())?, EntryJson, |_, value| {
+            all.push(value.clone());
+            Ok(())
+        })
+        .ok()?;
+        Some(all)
+    }
+
+    #[test]
+    fn element_by_element_equals_parsing_the_whole() {
+        let pieces = [
+            "[", "]", "{", "}", ",", ":", "\"", "\\", " ", "\n", "1", "\"a\"", "\"]\"", "\"\\\"\"",
+            "\u{c}",
+        ];
+        // Every text of up to four pieces after the opening bracket, closed or not.
+        let mut texts: Vec<alloc::string::String> = Vec::from(["[".to_string()]);
+        let mut from = 0;
+        for _ in 0..4 {
+            let to = texts.len();
+            for i in from..to {
+                for piece in pieces {
+                    let longer = texts[i].clone() + piece;
+                    texts.push(longer);
+                }
+            }
+            from = to;
+        }
+        let mut valid = 0;
+        for text in texts.iter().flat_map(|t| [t.clone(), t.clone() + "]"]) {
+            let whole = parse_strict(&text, &ParseOptions::default())
+                .ok()
+                .and_then(|v| v.as_array().map(<[Value]>::to_vec));
+            valid += usize::from(whole.is_some());
+            assert_eq!(elements(&text), whole, "{text:?}");
+        }
+        assert!(valid > 100, "{valid}");
+        for text in [
+            r#"[{"a":[1,{"b":"],\"["}]},[[]],"\\",2]"#,
+            r#" [ "\\\"," , 1 ] "#,
+        ] {
+            assert!(elements(text).is_some_and(|e| e.len() > 1), "{text}");
+        }
+    }
 }

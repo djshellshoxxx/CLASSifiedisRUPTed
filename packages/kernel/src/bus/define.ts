@@ -30,6 +30,8 @@ export interface CommandContext extends HandlerContext {
   readonly expectedRevision: number | undefined;
   readonly tx: WriteScope;
   readonly emit: Emit;
+  /** Writes made only if this command is refused, in their own transaction after the rollback (quarantine records). */
+  readonly afterRefusal?: (write: (tx: WriteScope) => void) => void;
 }
 
 export interface QueryContext extends HandlerContext {

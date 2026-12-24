@@ -28,6 +28,16 @@ describe('CTR-IOX-001:IOX-5 export orchestrator', () => {
     expect(body[0]).not.toContain('other');
   });
 
+  it('CTR-IOX-001:IOX-5 keeps the owner\'s own P2 and P3 fields', async () => {
+    const own: ExportSectionPort = {
+      section: () => ({ name: 'a.own', moduleId: 'F01', schemas: ['a.own/v1'], media: false, classifications: { 'a.own/v1': { id: { class: 'P1' }, body: { class: 'P2' }, homeCell5: { class: 'P3' } } } }),
+      async *lines() { yield { schema: 'a.own/v1', record: { id: '1', body: 'my message', homeCell5: '9q8yy' } }; },
+    };
+    const result = await buildExportBundle([own], options);
+    if (!result.ok) throw new Error(result.error.code);
+    expect(result.value.text).toContain('{"record":{"body":"my message","homeCell5":"9q8yy","id":"1"},"schema":"a.own/v1"}');
+  });
+
   it('CTR-IOX-001:IOX-5 a duplicate section name or a failing section fails the whole export', async () => {
     for (const sections of [
       [section('a.one', 'F01', []), section('a.one', 'F02', [])],

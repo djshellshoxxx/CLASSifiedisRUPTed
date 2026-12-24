@@ -9,7 +9,7 @@ import { jsonNormalize, requestHash } from '../hash/canonical.ts';
 import { checkIdSkew, isUuidV7, type IdGen } from '../ids/uuidv7.ts';
 import { noopLogger, type Logger } from '../observability/logger.ts';
 import type { MetricsRegistry } from '../observability/metrics.ts';
-import { readScope, writeScope } from '../storage/scope.ts';
+import { readScope, writeScope, type WriteScope } from '../storage/scope.ts';
 import type { Storage } from '../storage/storage.ts';
 import type { Tx } from '../storage/tx.ts';
 import type { AnyCommand, AnyQuery, Registry } from './define.ts';
@@ -177,14 +177,16 @@ export function createBus(o: BusOptions): Bus {
     const { actor, tenantId } = call.ctx;
     const ref = key === undefined ? undefined : { tenant: tenantId, actor: actorKey(actor), command: def.name, key };
     const commandId = o.ids.next();
-    return o.storage.transaction(async (tx: Tx): Promise<Result<Exec, AppError>> => {
+    const refusalWrites: ((scope: WriteScope) => void)[] = [];
+    const scopeOf = (tx: Tx): WriteScope => writeScope({ tx, tenantId, clock: o.clock, ids: o.ids, deliveryEligible: def.deliveryEligible === true, ...(actor.kind === 'user' ? { principal: actor.id } : {}) });
+    const result = await o.storage.transaction(async (tx: Tx): Promise<Result<Exec, AppError>> => {
       if (ref) {
         const prior = tx.idempotency.lookup(ref, o.clock.now());
         if (prior) return prior.requestHash === hash ? ok({ value: prior.response, status: prior.status, replayed: true }) : err(appError('IDEMPOTENCY_KEY_REUSED'));
       }
-      const scope = writeScope({ tx, tenantId, clock: o.clock, ids: o.ids, deliveryEligible: def.deliveryEligible === true, ...(actor.kind === 'user' ? { principal: actor.id } : {}) });
+      const scope = scopeOf(tx);
       const emit = makeEmitter({ tx, tenantId, actor, ids: o.ids, clock: o.clock, correlationId: call.correlationId, causationId: commandId, origin, collected: events });
-      const hctx = { actor, tenantId, correlationId: call.correlationId, clock: o.clock, ids: o.ids, ports, log: log.child({ module: def.module, correlationId: call.correlationId }), commandId, expectedRevision: opts.expectedRevision, tx: scope, emit };
+      const hctx = { actor, tenantId, correlationId: call.correlationId, clock: o.clock, ids: o.ids, ports, log: log.child({ module: def.module, correlationId: call.correlationId }), commandId, expectedRevision: opts.expectedRevision, tx: scope, emit, afterRefusal: (write: (scope: WriteScope) => void) => { refusalWrites.push(write); } };
       const out = await def.handler(hctx, input);
       if (!out.ok) return out;
       const value = checkOutput(def, out.value);
@@ -195,6 +197,15 @@ export function createBus(o: BusOptions): Bus {
       }
       return ok({ value, status, replayed: false });
     });
+    if (!result.ok && refusalWrites.length > 0) {
+      try {
+        await o.storage.transaction(async (tx: Tx) => { for (const write of refusalWrites) write(scopeOf(tx)); return ok(undefined); });
+      } catch {
+        // Best effort: a failed record must not replace the refusal the caller has to see.
+        try { log.error('quarantine.write_failed', { module: def.module }); } catch { /* diagnostic port failure */ }
+      }
+    }
+    return result;
   }
 
   function checkOutput(def: Def, value: unknown): unknown {

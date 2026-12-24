@@ -26,13 +26,13 @@ const height = uint.transform(Number).refine(Number.isSafeInteger);
 
 const envelope = z.object({
   result: z.unknown().optional(),
-  error: z.object({ code: z.string(), message: z.string() }).nullish(),
+  error: z.object({ code: z.string().max(256), message: z.string().max(4096) }).nullish(),
   id: z.unknown(),
 });
-const infoShape = z.object({ chain: z.string(), blocks: height, bestblockhash: hash, initialblockdownload: z.boolean() });
+const infoShape = z.object({ chain: z.string().max(256), blocks: height, bestblockhash: hash, initialblockdownload: z.boolean() });
 const txShape = z.object({
   txid: hash,
-  vout: z.array(z.object({ value: z.string(), scriptPubKey: z.object({ address: z.string().max(120).optional() }) })).max(20_000),
+  vout: z.array(z.object({ value: z.string().max(256), scriptPubKey: z.object({ address: z.string().max(120).optional() }) })).max(20_000),
   blockhash: hash.optional(),
 });
 const headerShape = z.object({ hash, height, confirmations: z.string().regex(/^(-1|[1-9]\d{0,9})$/) });

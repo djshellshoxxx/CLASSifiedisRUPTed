@@ -140,7 +140,7 @@ export function currencyDefinitions(options: CurrencyOptions) {
       if (!ready(ctx.tx)) return err(appError('DEPENDENCY_UNAVAILABLE'));
       const repo = ctx.tx.repo(currencyRepo), row = repo.get(input.currencyId);
       if (!row) return err(appError('NOT_FOUND'));
-      if (row.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (row.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: row.revision } }));
       if (row.data.status === input.status) return ok({ currencyId: row.id, revision: row.revision, status: row.data.status });
       if (row.data.status === 'retired' || (input.status === 'retired' && row.data.status !== 'disabled')) return err(appError('CONFLICT_STATE'));
       if (input.status === 'active' && !normalizeCurrencyAsset(assetOf(row.data), chains)) return err(registryErrors.make('COMMERCE_CURRENCY_CHAIN_UNSUPPORTED'));

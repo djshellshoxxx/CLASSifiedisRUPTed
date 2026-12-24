@@ -11,8 +11,8 @@ import { listingHistoryDefinitions, recordListingRevision, changedPublicFields, 
 export { unsentPublicFields } from './history.ts';
 export { listingRevisionRepo, listingRevisionSchema, listingRevisionId, validateListingRevision, type ListingRevision } from './history.ts';
 
-const holdChanged = defineEvent('bazaar.inventory.changed', 1, 'P2', z.strictObject({ listingId: z.string(), state: z.enum(['active', 'released']) }));
-const changed = defineEvent('bazaar.listing.changed', 1, 'P3', z.strictObject({ listingId: z.string(), action: z.string() }));
+const holdChanged = defineEvent('bazaar.inventory.changed', 1, 'P2', z.strictObject({ listingId: z.string().max(512), state: z.enum(['active', 'released']) }));
+const changed = defineEvent('bazaar.listing.changed', 1, 'P3', z.strictObject({ listingId: z.string().max(512), action: z.string().max(256) }));
 export interface BazaarOptions {
   /** Resolve a category against an explicit local policy pack; there is deliberately no allow-all default. */
   readonly categoryAllowed: (categoryId: string) => boolean;
@@ -97,7 +97,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const record = found.value;
-      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       const isRepublish = record.data.status === 'published';
       if (record.data.status !== 'draft' && record.data.status !== 'unpublished' && !isRepublish) return err(appError('CONFLICT_STATE'));
       if (isRepublish) {
@@ -142,7 +142,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const record = found.value;
-      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       if (record.data.status !== 'published' || held(ctx, record.id)) return err(appError('CONFLICT_STATE'));
       const payload = { target: record.data.publicationCid, reason: 'owner', listingId: record.id, ownerId: record.data.ownerId, revision: record.revision + 1 };
       const signed = await sign('classrup.alpha.tombstone/v1', payload, nextSeq(ctx, record.data.publicationCid), record.data.ownerId, record.data.publicationCid ?? null); if (!signed.ok) return signed;
@@ -183,7 +183,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const r = found.value;
-      if (r.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (r.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: r.revision } }));
       const expiry = Date.parse(input.expiresAt);
       if (r.data.status !== 'published' || !r.data.barterOptIn || r.data.onHand !== 1 || expiry <= ctx.clock.now() || expiry > ctx.clock.now() + 30 * 86400000 || expiry > Date.parse(r.data.expiresAt ?? '') || held(ctx, r.id)) return err(appError('CONFLICT_STATE'));
       // A hold must not promise terms the signed projection no longer states; unsent local edits wait for re-publication.
@@ -205,7 +205,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
       const repo = ctx.tx.repo(inventoryHoldRepo); const hold = repo.get(input.holdId);
       if (!hold || ctx.actor.kind !== 'user' || hold.data.ownerId !== ctx.actor.id) return err(appError('NOT_FOUND'));
       if (hold.data.state !== 'active') return err(appError('CONFLICT_STATE'));
-      if (hold.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (hold.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: hold.revision } }));
       const payload = { subjectId: hold.data.subjectId, revisionHash: hold.data.revisionHash, giverId: hold.data.ownerId, itemId: hold.data.listingId, holdId: hold.id, reason: input.reason };
       const signed = await sign('classrup.alpha.reservation_release/v1', payload, 1, hold.data.ownerId, null);
       if (!signed.ok) return signed;
@@ -300,10 +300,10 @@ export async function validatePublicationRecord(input: unknown, verify: BazaarOp
     const p = tombstoneSchema.parse(envelope.payload);
     if (p.ownerId !== envelope.author || p.listingId !== data.listingId) throw new Error('Tombstone author or subject mismatch');
   } else if (envelope.type === 'classrup.alpha.reservation/v1') {
-    const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string(), itemId: uuidv7(), expiresAt: timestamp(), holdId: uuidv7() }).parse(envelope.payload);
+    const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string().max(512), itemId: uuidv7(), expiresAt: timestamp(), holdId: uuidv7() }).parse(envelope.payload);
     if (p.giverId !== envelope.author || p.itemId !== data.listingId) throw new Error('Reservation author or subject mismatch');
   } else if (envelope.type === 'classrup.alpha.reservation_release/v1') {
-    const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string(), itemId: uuidv7(), holdId: uuidv7(), reason: z.enum(['released', 'withdrawn', 'expired']) }).parse(envelope.payload);
+    const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string().max(512), itemId: uuidv7(), holdId: uuidv7(), reason: z.enum(['released', 'withdrawn', 'expired']) }).parse(envelope.payload);
     if (p.giverId !== envelope.author || p.itemId !== data.listingId) throw new Error('Reservation release author or subject mismatch');
   } else throw new Error('Unsupported publication type');
 }

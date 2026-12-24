@@ -4,8 +4,8 @@
 import { appError, boundedString, defineErrors, err, ok, timestamp, z, type AppError, type Result } from '@classrup/kernel';
 
 export const fairnessErrors = defineErrors({
-  FAIRNESS_PROMOTION_NOT_ALLOWED: { status: 422, retryable: false },
-  FAIRNESS_INPUT_UNSORTED: { status: 422, retryable: false },
+  DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED: { status: 422, retryable: false },
+  DISCOVERY_FAIRNESS_INPUT_UNSORTED: { status: 422, retryable: false },
 });
 
 /** Code-level constants; changing one needs a decision record and a library version bump (see the golden test). */
@@ -165,8 +165,8 @@ export function rerank(candidates: readonly unknown[], pageParams: PageParams, o
     seen.add(p.data.documentId);
     list.push(p.data);
   }
-  if (!options.promotionEnabled && list.some(c => c.promoted)) return err(fairnessErrors.make('FAIRNESS_PROMOTION_NOT_ALLOWED'));
-  for (let i = 1; i < list.length; i++) if (!before(list[i - 1] as FairnessCandidate, list[i] as FairnessCandidate)) return err(fairnessErrors.make('FAIRNESS_INPUT_UNSORTED', { params: { index: i } }));
+  if (!options.promotionEnabled && list.some(c => c.promoted)) return err(fairnessErrors.make('DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED'));
+  for (let i = 1; i < list.length; i++) if (!before(list[i - 1] as FairnessCandidate, list[i] as FairnessCandidate)) return err(fairnessErrors.make('DISCOVERY_FAIRNESS_INPUT_UNSORTED', { params: { index: i } }));
   const window = list.slice(0, C.windowSize);
   if (window.length === 0) return position === 0 ? ok({ items: [], nextWindowPosition: null, stats: { authorCapped: 0, newAuthorSlotsFilled: 0, promotedDemoted: 0 } }) : err(invalid('windowPosition', 'OUT_OF_WINDOW'));
   // Paid scores cannot be made organic by clearing their labels. The caller can rescore

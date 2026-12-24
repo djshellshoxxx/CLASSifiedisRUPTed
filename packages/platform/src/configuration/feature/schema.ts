@@ -23,15 +23,15 @@ export type DefaultState = z.output<typeof defaultStateSchema>;
 
 export const featureRecordSchema = z.object({
   id: z.string().regex(FEATURE_ID_RE),
-  slug: z.string(),
-  title: z.string(),
+  slug: z.string().max(256),
+  title: z.string().max(4096),
   core: z.boolean(),
 });
 
 export const moduleRecordSchema = z.object({
   id: z.string().regex(MODULE_ID_RE),
   feature: z.string().regex(FEATURE_ID_RE),
-  title: z.string(),
+  title: z.string().max(4096),
   scope: moduleScopeSchema,
   surface: surfaceSchema,
   defaultState: defaultStateSchema,
@@ -39,20 +39,20 @@ export const moduleRecordSchema = z.object({
   registered: z.boolean(),
   core: z.boolean(),
   /** Module IDs only; CTR-* entries are kept apart in `contracts`. */
-  dependsOn: z.array(z.string()),
+  dependsOn: z.array(z.string().max(4096)).max(100000),
   /** False when module.spec.yaml is missing: such a module is off, unregistered and never switchable on. */
   dependsOnKnown: z.boolean(),
-  dependents: z.array(z.string()),
-  contracts: z.array(z.string()),
+  dependents: z.array(z.string().max(4096)).max(100000),
+  contracts: z.array(z.string().max(4096)).max(100000),
 });
 
 export const registryBodySchema = z.object({
   version: z.literal(REGISTRY_VERSION),
   generatedFrom: z.string().regex(DIGEST_RE),
-  features: z.array(featureRecordSchema),
-  modules: z.array(moduleRecordSchema),
+  features: z.array(featureRecordSchema).max(100000),
+  modules: z.array(moduleRecordSchema).max(100000),
   /** Topological order: dependencies before dependents. */
-  order: z.array(z.string()),
+  order: z.array(z.string().max(4096)).max(100000),
 });
 
 export const registrySchema = registryBodySchema.extend({ hash: z.string().regex(DIGEST_RE) });
@@ -86,7 +86,7 @@ export interface CatalogInput {
   readonly sourceDigest: string;
 }
 
-const keySchema = z.string().refine((v) => MODULE_ID_RE.test(v) || FEATURE_ID_RE.test(v), { params: { code: 'INVALID_KEY' } });
+const keySchema = z.string().max(64).refine((v) => MODULE_ID_RE.test(v) || FEATURE_ID_RE.test(v), { params: { code: 'INVALID_KEY' } });
 
 export const listFeaturesInput = z.strictObject({
   featureId: z.string().regex(FEATURE_ID_RE).optional(),
@@ -99,18 +99,18 @@ export const verifyHashInput = z.strictObject({ hash: z.string().regex(DIGEST_RE
 
 export const listFeaturesOutput = z.strictObject({
   version: z.literal(REGISTRY_VERSION),
-  hash: z.string(),
-  features: z.array(featureRecordSchema),
-  modules: z.array(moduleRecordSchema),
+  hash: z.string().max(512),
+  features: z.array(featureRecordSchema).max(100000),
+  modules: z.array(moduleRecordSchema).max(100000),
 });
 export const getDependenciesOutput = z.strictObject({
-  key: z.string(),
-  dependsOn: z.array(z.string()),
-  dependents: z.array(z.string()),
-  contracts: z.array(z.string()),
+  key: z.string().max(512),
+  dependsOn: z.array(z.string().max(4096)).max(100000),
+  dependents: z.array(z.string().max(4096)).max(100000),
+  contracts: z.array(z.string().max(4096)).max(100000),
 });
-export const getOrderOutput = z.strictObject({ order: z.array(z.string()) });
-export const verifyHashOutput = z.strictObject({ match: z.boolean(), localHash: z.string() });
+export const getOrderOutput = z.strictObject({ order: z.array(z.string().max(4096)).max(100000) });
+export const verifyHashOutput = z.strictObject({ match: z.boolean(), localHash: z.string().max(512) });
 
 export type ListFeaturesInput = z.input<typeof listFeaturesInput>;
 export type GetDependenciesInput = z.input<typeof getDependenciesInput>;

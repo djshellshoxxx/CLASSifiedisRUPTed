@@ -1,3 +1,4 @@
+import { testDid } from '../../packages/kernel/src/testing/did.ts';
 import { describe, expect, it } from 'vitest';
 import { defineCommand, defineEvent, ok, z } from '../../packages/kernel/src/index.ts';
 import { createTestKernel } from '../../packages/kernel/src/testing/harness.ts';
@@ -66,7 +67,7 @@ describe('exported local privacy and notification composition', () => {
   it('rejects foreign owner records and security preferences disabled in a backup', async () => {
     const codecs = localNotificationBackupCodecs(backupCodec);
     const codec = codecs.find(c => c.type === preferences.preferenceRepo.type)!;
-    const data = { userDid: 'did:key:other', category: 'offers', inApp: true, push: false, email: false, inAppLocked: false,
+    const data = { userDid: testDid('other'), category: 'offers', inApp: true, push: false, email: false, inAppLocked: false,
       defaultsVersion: 1, mirrorSeq: 0, updatedAtClaim: new Date().toISOString() };
     await expect(codec.restoreData!(data, 'did:key:owner')).rejects.toThrow('another principal');
     expect(() => codec.parse({ ...data, category: 'security', inApp: false, inAppLocked: true })).toThrow();

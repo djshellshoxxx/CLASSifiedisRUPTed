@@ -58,6 +58,8 @@ describe('Explicit signed consent core', () => {
     const newStatement = await e.make(e.bob);
     expect(code(await e.cmd('comms.consent.accept', { statement: newStatement, provenance: {} }))).toBe('COMMS_CONSENT_SIGNATURE_INVALID');
     expect(e.k.events.filter(x => x.type === 'comms.consent.received')).toHaveLength(1);
+    // CTR-EVT-001:EVT-9: a received statement's event is federated and carries the verified signature.
+    expect(e.k.events.find(x => x.type === 'comms.consent.received')).toMatchObject({ actor: { kind: 'federated', id: peer.payload.signerDid }, provenance: { sig: peer.signature } });
     expect(val<{ items: unknown[] }>(await e.ask('comms.consent.list_for_subject', { subjectType: 'bazaar_offer', subjectRef: e.ref })).items).toHaveLength(1);
   });
 

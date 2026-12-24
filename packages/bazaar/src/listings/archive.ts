@@ -10,7 +10,7 @@ export const archiveErrors = defineErrors({
   BAZAAR_ARCHIVE_RESTORE_EXPIRED: { status: 410, retryable: false },
 });
 export const archiveRecordSchema = z.strictObject({
-  listingId: uuidv7(), ownerId: z.string().min(1), status: z.enum(['expired', 'closed', 'archived', 'restored']),
+  listingId: uuidv7(), ownerId: z.string().max(512).min(1), status: z.enum(['expired', 'closed', 'archived', 'restored']),
   closeReason: closeReasonSchema.optional(),
   closedWithRef: closeReferenceSchema.extend({ verified: z.literal(false) }).optional(),
   endedAt: timestamp(), archivedAt: timestamp().optional(), restoreUntil: timestamp().optional(), purgeAt: timestamp().optional(), restoredAt: timestamp().optional(),
@@ -30,8 +30,8 @@ export const archiveRecordSchema = z.strictObject({
 });
 export const archiveRecordRepo = defineRepo({ type: 'bazaar.archive_record', schema: archiveRecordSchema,
   indexes: { owner: row => row.ownerId, listing: row => row.listingId, status: row => row.status, purge: row => row.purgeAt } });
-const archived = defineEvent('bazaar.listing.archived', 1, 'P1', z.strictObject({ listingId: uuidv7(), ownerId: z.string(), archiveRecordId: uuidv7(), restoreUntil: timestamp() }));
-const restored = defineEvent('bazaar.listing.restored', 1, 'P1', z.strictObject({ listingId: uuidv7(), ownerId: z.string(), archiveRecordId: uuidv7() }));
+const archived = defineEvent('bazaar.listing.archived', 1, 'P1', z.strictObject({ listingId: uuidv7(), ownerId: z.string().max(512), archiveRecordId: uuidv7(), restoreUntil: timestamp() }));
+const restored = defineEvent('bazaar.listing.restored', 1, 'P1', z.strictObject({ listingId: uuidv7(), ownerId: z.string().max(512), archiveRecordId: uuidv7() }));
 
 /** Refuse ambiguous imported lifecycle evidence instead of selecting an arbitrary record. */
 export function activeArchiveRecord(ctx: CommandContext, listingId: string) {
@@ -66,7 +66,7 @@ export function archiveDefinitions() {
     handler(ctx, input) {
       const repo = ctx.tx.repo(archiveRecordRepo); const record = repo.get(input.archiveRecordId);
       if (!record || ctx.actor.kind !== 'user' || record.data.ownerId !== ctx.actor.id) return err(appError('NOT_FOUND'));
-      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       if (record.data.status !== 'archived') return err(appError('CONFLICT_STATE'));
       if (!record.data.restoreUntil || !record.data.archivedAt) return err(appError('VALIDATION_FAILED'));
       const observedAt = ctx.clock.now();

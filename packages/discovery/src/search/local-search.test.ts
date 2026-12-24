@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createTestKernel } from '@classrup/kernel/testing';
+import { createTestKernel, testDid } from '@classrup/kernel/testing';
 import { discoveryDefinitions, type PublicListingProjection, type RetainedListing, type VerifiedStatement } from '../index.ts';
 import { localSearchOptionsSchema } from './local-options.ts';
 
@@ -8,7 +8,7 @@ function setup() {
   const k = createTestKernel();
   k.registry.add(...discoveryDefinitions({ verifyEnvelope: async input => input as VerifiedStatement }).all);
   const category = k.ids.next();
-  const owner = 'did:key:local-test-author';
+  const owner = testDid('local-test-author');
   const base = (): PublicListingProjection => ({ listingId: k.ids.next(), ownerId: owner, revision: 1,
     kind: 'sell', title: 'Winter bicycle', description: 'A good winter bicycle.', categoryId: category,
     condition: 'good', tags: [], locale: 'en', regionCell: 'c2b2', barterOptIn: true,
@@ -25,6 +25,17 @@ function setup() {
   };
   return { k, category, owner, base, retain, search };
 }
+
+describe('refused peer listing intake', () => {
+  it('CTR-CAP-001:CAP-8 keeps one quarantine record with the reason and none of the refused content', async () => {
+    const { k, base } = setup();
+    const p = { ...base(), expiresAt: new Date(k.clock.now() - 1).toISOString() };
+    const envelope = { author: p.ownerId, type: 'classrup.bazaar.listing/v1', payload: p, cid: 'expired-1', seq: 1 };
+    for (let i = 0; i < 2; i++) expect(await k.cmd('discovery.listing.retain', { envelope })).toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
+    const held = await k.storage.read(tx => tx.records.query<Record<string, unknown>>({ tenant: k.tenantId, type: 'discovery.intake_quarantine', filters: [], orderSlot: 0, dir: 'asc', limit: 10 }));
+    expect(held.map(row => row.data)).toEqual([{ operation: 'discovery.listing.retain', reason: 'PRECONDITION_FAILED', refusedAt: k.clock.iso() }]);
+  });
+});
 
 describe('retained search options through the public query', () => {
   it('preserves default result order and existing query/block/availability filtering', async () => {

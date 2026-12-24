@@ -148,6 +148,11 @@ function isActiveMediator(c: DisputeCase, did: string): boolean {
   return c.mediator?.status === 'active' && c.mediator.did === did;
 }
 
+/** ERR-4: to anyone else the case is indistinguishable from a missing one. */
+function mayKnow(c: DisputeCase, did: string): boolean {
+  return isParty(c, did) || isActiveMediator(c, did);
+}
+
 function defaultDispositionFor(
   c: DisputeCase,
   resolution: DisputeResolution,
@@ -320,7 +325,7 @@ const openInput = z.strictObject({
   contextRef: disputeContextRefSchema,
   reason: disputeReasonSchema,
   description: z
-    .string()
+    .string().max(4096)
     .min(1)
     .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
     .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
@@ -337,7 +342,7 @@ const addEvidenceInput = z.strictObject({
   sizeBytes: z.int().min(0).optional(),
   stripped: z.boolean().optional(),
   caption: z
-    .string()
+    .string().max(4096)
     .refine((s) => codePointLen(s) <= MAX_CAPTION_CODE_POINTS, { message: 'CAPTION_TOO_LONG' })
     .refine((s) => cleanPlainText(s), { message: 'CAPTION_INVALID' })
     .optional(),
@@ -349,7 +354,7 @@ const respondInput = z.strictObject({
   expectedRevision: z.int().min(1),
   response: z.enum(['accept_facts', 'contest', 'partial']),
   description: z
-    .string()
+    .string().max(4096)
     .min(1)
     .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
     .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
@@ -375,7 +380,7 @@ const proposeOutcomeInput = z.strictObject({
   advisoryRefund: moneyWireSchema.optional(),
   disposition: disputeDispositionSchema.optional(),
   note: z
-    .string()
+    .string().max(4096)
     .refine((s) => codePointLen(s) <= 500, { message: 'NOTE_TOO_LONG' })
     .refine((s) => cleanPlainText(s), { message: 'NOTE_INVALID' })
     .optional(),
@@ -397,9 +402,9 @@ const ingestInput = z.strictObject({
   caseId: z.string().regex(UUID_ANY_RE),
   statementType: z.string().min(1).max(128),
   authorId: z.string().min(1).max(256),
-  payload: z.record(z.string(), z.unknown()),
+  payload: z.record(z.string().max(512), z.unknown()),
   envelope: disputeSecurityEnvelopeSchema.optional(),
-  keyLink: z.record(z.string(), z.unknown()).optional(),
+  keyLink: z.record(z.string().max(512), z.unknown()).optional(),
 });
 
 const ingestStatementPayloadSchemas: Readonly<Record<string, z.ZodType>> = Object.freeze({
@@ -407,7 +412,7 @@ const ingestStatementPayloadSchemas: Readonly<Record<string, z.ZodType>> = Objec
     contextRef: disputeContextRefSchema,
     reason: disputeReasonSchema,
     description: z
-      .string()
+      .string().max(4096)
       .min(1)
       .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
       .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
@@ -416,7 +421,7 @@ const ingestStatementPayloadSchemas: Readonly<Record<string, z.ZodType>> = Objec
   [DISPUTE_RESPONSE_SCHEMA]: z.strictObject({
     response: z.enum(['accept_facts', 'contest', 'partial']),
     description: z
-      .string()
+      .string().max(4096)
       .min(1)
       .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
       .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
@@ -428,7 +433,7 @@ const ingestStatementPayloadSchemas: Readonly<Record<string, z.ZodType>> = Objec
     sizeBytes: z.int().min(0).optional(),
     stripped: z.boolean().optional(),
     caption: z
-      .string()
+      .string().max(4096)
       .refine((s) => codePointLen(s) <= MAX_CAPTION_CODE_POINTS, { message: 'CAPTION_TOO_LONG' })
       .refine((s) => cleanPlainText(s), { message: 'CAPTION_INVALID' })
       .optional(),
@@ -447,7 +452,7 @@ const ingestStatementPayloadSchemas: Readonly<Record<string, z.ZodType>> = Objec
     advisoryRefund: moneyWireSchema.optional(),
     disposition: disputeDispositionSchema.optional(),
     note: z
-      .string()
+      .string().max(4096)
       .refine((s) => codePointLen(s) <= 500, { message: 'NOTE_TOO_LONG' })
       .refine((s) => cleanPlainText(s), { message: 'NOTE_INVALID' })
       .optional(),
@@ -598,13 +603,12 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const actorId = actorIdOf(ctx);
       if (!actorId) return err(appError('UNAUTHENTICATED'));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
-      if (!rec) return err(appError('NOT_FOUND'));
+      if (!rec || !mayKnow(rec.data, actorId)) return err(appError('NOT_FOUND'));
       const c = rec.data;
       if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
       if (c.status === 'resolved' || c.status === 'withdrawn') return err(appError('CONFLICT_STATE'));
       if (ctx.clock.now() >= parseIso(c.deadlines.lapseAt)) return err(appError('CONFLICT_STATE'));
-      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
-      if (!isParty(c, actorId) && !isActiveMediator(c, actorId)) return err(appError('FORBIDDEN'));
+      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: c.revision } }));
 
       // V14: attachments must be stripped before encryption
       if (input.kind === 'attachment' && input.stripped !== true) {
@@ -680,10 +684,10 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const actorId = actorIdOf(ctx);
       if (!actorId) return err(appError('UNAUTHENTICATED'));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
-      if (!rec) return err(appError('NOT_FOUND'));
+      if (!rec || !mayKnow(rec.data, actorId)) return err(appError('NOT_FOUND'));
       const c = rec.data;
       if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
-      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: c.revision } }));
       if (!c.respondentIds.includes(actorId)) return err(appError('FORBIDDEN'));
       if (c.status !== 'opened' && c.status !== 'evidence') return err(appError('CONFLICT_STATE'));
       if (ctx.clock.now() >= parseIso(c.deadlines.lapseAt)) return err(appError('CONFLICT_STATE'));
@@ -736,10 +740,10 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const actorId = actorIdOf(ctx);
       if (!actorId) return err(appError('UNAUTHENTICATED'));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
-      if (!rec) return err(appError('NOT_FOUND'));
+      if (!rec || !mayKnow(rec.data, actorId)) return err(appError('NOT_FOUND'));
       const c = rec.data;
       if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
-      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: c.revision } }));
       if (!isParty(c, actorId)) return err(appError('FORBIDDEN'));
       if (c.status !== 'opened' && c.status !== 'evidence') return err(appError('CONFLICT_STATE'));
       if (ctx.clock.now() >= parseIso(c.deadlines.lapseAt)) return err(appError('CONFLICT_STATE'));
@@ -784,10 +788,10 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const actorId = actorIdOf(ctx);
       if (!actorId) return err(appError('UNAUTHENTICATED'));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
-      if (!rec) return err(appError('NOT_FOUND'));
+      if (!rec || !mayKnow(rec.data, actorId)) return err(appError('NOT_FOUND'));
       const c = rec.data;
       if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
-      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: c.revision } }));
       if (!isParty(c, actorId)) return err(appError('FORBIDDEN'));
       if (!c.mediator || c.mediator.status !== 'proposed') return err(appError('CONFLICT_STATE'));
       if (ctx.clock.now() >= parseIso(c.deadlines.lapseAt)) return err(appError('CONFLICT_STATE'));
@@ -815,13 +819,13 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
     capability: 'commerce.dispute.propose_outcome',
     input: proposeOutcomeInput,
     output: z.strictObject({
-      caseId: z.string(),
+      caseId: z.string().max(512),
       revision: z.int().min(1),
-      status: z.string(),
-      resolution: z.string().optional(),
+      status: z.string().max(256),
+      resolution: z.string().max(4096).optional(),
       round: z.int().min(1),
-      proposalBy: z.string().optional(),
-      requiresAcceptanceBy: z.array(z.string()),
+      proposalBy: z.string().max(512).optional(),
+      requiresAcceptanceBy: z.array(z.string().max(512)).max(100),
     }),
     idempotent: true,
     surface: 'vault',
@@ -830,13 +834,12 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const actorId = actorIdOf(ctx);
       if (!actorId) return err(appError('UNAUTHENTICATED'));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
-      if (!rec) return err(appError('NOT_FOUND'));
+      if (!rec || !mayKnow(rec.data, actorId)) return err(appError('NOT_FOUND'));
       const c = rec.data;
       if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
-      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: c.revision } }));
       const party = isParty(c, actorId);
       const activeMed = isActiveMediator(c, actorId);
-      if (!party && !activeMed) return err(appError('FORBIDDEN'));
       if (!canTransitionDispute(c.status, 'outcome_proposed')) {
         return err(appError('CONFLICT_STATE'));
       }
@@ -962,10 +965,10 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const actorId = actorIdOf(ctx);
       if (!actorId) return err(appError('UNAUTHENTICATED'));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
-      if (!rec) return err(appError('NOT_FOUND'));
+      if (!rec || !mayKnow(rec.data, actorId)) return err(appError('NOT_FOUND'));
       const c = rec.data;
       if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
-      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: c.revision } }));
       if (!isParty(c, actorId)) return err(appError('FORBIDDEN'));
       if (c.status !== 'outcome_proposed' || !c.outcome) return err(appError('CONFLICT_STATE'));
       const nowMs = ctx.clock.now();
@@ -1039,10 +1042,10 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const actorId = actorIdOf(ctx);
       if (!actorId) return err(appError('UNAUTHENTICATED'));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
-      if (!rec) return err(appError('NOT_FOUND'));
+      if (!rec || !mayKnow(rec.data, actorId)) return err(appError('NOT_FOUND'));
       const c = rec.data;
       if (c.forkDetected) return err(disputesErrors.make('COMMERCE_DISPUTE_FORK'));
-      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (c.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: c.revision } }));
       if (c.openerId !== actorId) return err(appError('FORBIDDEN'));
       if (!canTransitionDispute(c.status, 'withdrawn')) return err(appError('CONFLICT_STATE'));
 
@@ -1073,7 +1076,7 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
     input: ingestInput,
     output: z.strictObject({
       outcome: z.enum(['applied', 'stored_blocked', 'buffered', 'quarantined', 'duplicate', 'dropped']),
-      reason: z.string().optional(),
+      reason: z.string().max(4096).optional(),
     }),
     idempotent: true,
     surface: 'vault',
@@ -1301,10 +1304,7 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
       const actorId = actorIdOf(ctx);
       if (!actorId) return err(appError('UNAUTHENTICATED'));
       const rec = ctx.tx.repo(disputeCaseRepo).get(input.caseId);
-      if (!rec) return err(appError('NOT_FOUND'));
-      if (!isParty(rec.data, actorId) && !isActiveMediator(rec.data, actorId)) {
-        return err(appError('FORBIDDEN'));
-      }
+      if (!rec || !mayKnow(rec.data, actorId)) return err(appError('NOT_FOUND'));
       return ok({ case: rec.data, statements: [] });
     },
   });

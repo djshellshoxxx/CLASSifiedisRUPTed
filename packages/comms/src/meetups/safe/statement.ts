@@ -1,4 +1,4 @@
-import { appError, defineErrors, err, ok, timestamp, uuidv7, z, type AppError, type Result, isDecodableDid } from '@classrup/kernel';
+import { appError, defineErrors, err, ok, timestamp, uuidv7, z, type AppError, type Result, isDecodableDid, decodableDid } from '@classrup/kernel';
 import {
   decodeBase64url,
   ed25519VerifyStrict,
@@ -101,7 +101,7 @@ export const hoursEntrySchema = z
 export type HoursEntry = z.output<typeof hoursEntrySchema>;
 
 export const curatorEntrySchema = z.strictObject({
-  curatorDid: z.string().startsWith('did:key:').max(128),
+  curatorDid: decodableDid(),
   label: z.string().min(1).max(80),
   addedAt: timestamp(),
 });
@@ -127,13 +127,13 @@ export type CuratorListStatement = z.output<typeof curatorListStatementSchema>;
 
 export const safeSpotPayloadSchema = z.strictObject({
   spotId: uuidv7(),
-  l2Cell: z.string(),
+  l2Cell: z.string().max(256),
   name: z.string().min(2).max(80),
   kind: z.enum(SPOT_KINDS),
   accessNote: z.string().max(160).optional(),
   hours: z.array(hoursEntrySchema).min(1).max(14),
   venueTz: z.string().min(1).max(64).refine(isValidTimeZone),
-  curatorDid: z.string().startsWith('did:key:').max(128),
+  curatorDid: decodableDid(),
   hostRelayId: z.string().min(1).max(253),
   version: z.int().min(1),
   validUntil: timestamp().optional(),

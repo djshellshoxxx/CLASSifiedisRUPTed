@@ -1,7 +1,7 @@
 // did:key decoder conformance + differential tests (DIV-06, IR-010, T-08 in docs/protocol).
-// Authoritative decoder: security publicKeyFromDid (wrapped by federation didKeyDecode and the port). Schema-only check that is
-// STILL format-only: governance didKeySchema (prefix + length 10..128). comms consent signerDid is no longer schema-only: since
-// T-08 (comms) it is prefix + max 128 + "publicKeyFromDid accepts it", so it can never accept what the decoder rejects.
+// Authoritative decoder: security publicKeyFromDid (wrapped by federation didKeyDecode and the port). Both schemas are decoder-gated:
+// governance didKeySchema is the shared kernel did:key schema (max 128 + decodable) or the bundled project publisher id, and comms
+// consent signerDid is prefix + max 128 + "publicKeyFromDid accepts it" (T-08 comms). Neither accepts what the decoder rejects.
 // Pins CURRENT behaviour; a row goes red when one side moves, and the decoder-hardening rows are driven by named constants (see
 // below) so the flip is one edit. Evidence only; synthetic data.
 import fc from 'fast-check';
@@ -78,7 +78,7 @@ interface Row {
   readonly name: string;
   readonly did: string;
   readonly decoder: string; // exact security outcome
-  readonly gov: boolean; // governance didKeySchema: prefix + length 10..128 only
+  readonly gov: boolean; // governance didKeySchema: decoder-gated (DIV-06), plus the bundled publisher id
   readonly comms: boolean; // comms consent signerDid: prefix + max 128 + decoder-gated (T-08 comms)
 }
 const PORT_REJECT = 'reject:PORT_DID_UNSUPPORTED';
@@ -87,19 +87,19 @@ const ROWS: readonly Row[] = [
   { name: 'prefix only "did:key:"', did: 'did:key:', decoder: UNSUPPORTED, gov: false, comms: false },
   { name: 'prefix + z only', did: 'did:key:z', decoder: UNSUPPORTED, gov: false, comms: false },
   { name: 'upper-case method prefix', did: `DID:KEY:${validDid.slice(8)}`, decoder: UNSUPPORTED, gov: false, comms: false },
-  { name: 'URL fragment appended', did: `${validDid}#${validDid.slice(8)}`, decoder: UNSUPPORTED, gov: true, comms: false },
-  { name: 'trailing space', did: `${validDid} `, decoder: UNSUPPORTED, gov: true, comms: false },
-  { name: 'trailing newline', did: `${validDid}\n`, decoder: UNSUPPORTED, gov: true, comms: false },
+  { name: 'URL fragment appended', did: `${validDid}#${validDid.slice(8)}`, decoder: UNSUPPORTED, gov: false, comms: false },
+  { name: 'trailing space', did: `${validDid} `, decoder: UNSUPPORTED, gov: false, comms: false },
+  { name: 'trailing newline', did: `${validDid}\n`, decoder: UNSUPPORTED, gov: false, comms: false },
   { name: 'leading space', did: ` ${validDid}`, decoder: UNSUPPORTED, gov: false, comms: false },
-  { name: 'other multicodec (secp256k1 did:key)', did: 'did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme', decoder: 'throw:Error:Unsupported DID codec', gov: true, comms: false },
-  { name: 'other multicodec (x25519-pub 0xec 0x01, 34 bytes: the key-agreement twin of the valid key)', did: x25519Did, decoder: 'throw:Error:Unsupported DID codec', gov: true, comms: false },
-  { name: 'short garbage body', did: 'did:key:zabc', decoder: UNSUPPORTED, gov: true, comms: false },
-  { name: '10 junk characters', did: `did:key:${'x'.repeat(10)}`, decoder: UNSUPPORTED, gov: true, comms: false },
-  { name: '120 characters of punctuation', did: `did:key:${'!'.repeat(120)}`, decoder: UNSUPPORTED, gov: true, comms: false },
-  { name: 'non-base58 characters 0 O I l in an otherwise valid length', did: `did:key:z${'0OIl'.repeat(11)}abc`, decoder: UNSUPPORTED, gov: true, comms: false },
+  { name: 'other multicodec (secp256k1 did:key)', did: 'did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme', decoder: 'throw:Error:Unsupported DID codec', gov: false, comms: false },
+  { name: 'other multicodec (x25519-pub 0xec 0x01, 34 bytes: the key-agreement twin of the valid key)', did: x25519Did, decoder: 'throw:Error:Unsupported DID codec', gov: false, comms: false },
+  { name: 'short garbage body', did: 'did:key:zabc', decoder: UNSUPPORTED, gov: false, comms: false },
+  { name: '10 junk characters', did: `did:key:${'x'.repeat(10)}`, decoder: UNSUPPORTED, gov: false, comms: false },
+  { name: '120 characters of punctuation', did: `did:key:${'!'.repeat(120)}`, decoder: UNSUPPORTED, gov: false, comms: false },
+  { name: 'non-base58 characters 0 O I l in an otherwise valid length', did: `did:key:z${'0OIl'.repeat(11)}abc`, decoder: UNSUPPORTED, gov: false, comms: false },
   { name: 'other method did:web', did: 'did:web:example.com', decoder: UNSUPPORTED, gov: false, comms: false },
   { name: 'longer than 128 characters', did: `${validDid}${'z'.repeat(100)}`, decoder: UNSUPPORTED, gov: false, comms: false },
-  { name: 'NON-CANONICAL base58: leading 1 padding to the 48-char maximum (decodes to the same key)', did: `did:key:z1${BODY}`, decoder: 'throw:Error:Noncanonical DID', gov: true, comms: false },
+  { name: 'NON-CANONICAL base58: leading 1 padding to the 48-char maximum (decodes to the same key)', did: `did:key:z1${BODY}`, decoder: 'throw:Error:Noncanonical DID', gov: false, comms: false },
   { name: 'schema-valid DID with one flipped body character (a different valid key, round-trips)', did: `${validDid.slice(0, -1)}${validDid.endsWith('1') ? '2' : '1'}`, decoder: 'ok', gov: true, comms: true },
 ];
 
@@ -121,21 +121,10 @@ describe('DIV-06-did-key-decode named rows: security publicKeyFromDid vs port vs
   // side changes these name lists even if nobody touches ROWS. The per-row tests above separately pin every cell.
   const live = ROWS.map((r) => ({ name: r.name, decoderAccepts: decoderOutcome(r.did).startsWith('ok:'), gov: govAccepts(r.did), comms: commsAccepts(r.did) }));
 
-  it('DIV-06-did-key-decode divergence index (live): DIDs the decoder rejects but governance accepts (governance is format-only); comms is decoder-gated so it accepts none of them (T-08 comms)', () => {
+  it('DIV-06-did-key-decode divergence index (live): no schema accepts a DID the decoder rejects', () => {
     const rejectedButGov = live.filter((r) => !r.decoderAccepts && r.gov).map((r) => r.name);
     const rejectedButComms = live.filter((r) => !r.decoderAccepts && r.comms).map((r) => r.name);
-    expect(rejectedButGov).toEqual([
-      'URL fragment appended',
-      'trailing space',
-      'trailing newline',
-      'other multicodec (secp256k1 did:key)',
-      'other multicodec (x25519-pub 0xec 0x01, 34 bytes: the key-agreement twin of the valid key)',
-      'short garbage body',
-      '10 junk characters',
-      '120 characters of punctuation',
-      'non-base58 characters 0 O I l in an otherwise valid length',
-      'NON-CANONICAL base58: leading 1 padding to the 48-char maximum (decodes to the same key)',
-    ]);
+    expect(rejectedButGov).toEqual([]);
     expect(rejectedButComms).toEqual([]);
     // Never the other way round: a DID the decoder accepts is accepted by both schemas.
     for (const r of live.filter((x) => x.decoderAccepts)) {
@@ -143,7 +132,7 @@ describe('DIV-06-did-key-decode named rows: security publicKeyFromDid vs port vs
     }
   });
 
-  it('DIV-06-did-key-decode schema rules: governance is exactly prefix + code point length 10..128; comms is exactly prefix + <= 128 + accepted by publicKeyFromDid (property over arbitrary strings and near-valid DIDs)', () => {
+  it('DIV-06-did-key-decode schema rules: governance and comms are exactly prefix + <= 128 + accepted by publicKeyFromDid (property over arbitrary strings and near-valid DIDs)', () => {
     const decodes = (s: string): boolean => decoderOutcome(s).startsWith('ok:');
     fc.assert(
       fc.property(
@@ -157,7 +146,7 @@ describe('DIV-06-did-key-decode named rows: security publicKeyFromDid vs port vs
         (s) => {
           const prefixed = s.startsWith('did:key:');
           const codePoints = [...s].length; // zod 4 string min/max count code points, not UTF-16 units
-          expect(govAccepts(s)).toBe(prefixed && codePoints >= 10 && codePoints <= 128);
+          expect(govAccepts(s)).toBe(prefixed && codePoints <= 128 && decodes(s));
           expect(commsAccepts(s)).toBe(prefixed && codePoints <= 128 && decodes(s));
         },
       ),
@@ -272,7 +261,7 @@ describe('DIV-06-did-key-decode small-order and non-canonical keys (IR-010): dec
     expect(new Set(NON_CANONICAL.map((n) => bytesToHex(n.key))).size).toBe(NON_CANONICAL.length);
   });
 
-  it(`DIV-06-did-key-decode IR-010(a) small-order did:key: decoder ${SMALL_ORDER_DID_REJECTED_BY_DECODER ? 'REJECTS' : 'ACCEPTS'} all 8 (flip SMALL_ORDER_DID_REJECTED_BY_DECODER when W1 lands); port agrees; schemas follow the decoder (governance format-only: accepts; comms decoder-gated)`, async () => {
+  it(`DIV-06-did-key-decode IR-010(a) small-order did:key: decoder ${SMALL_ORDER_DID_REJECTED_BY_DECODER ? 'REJECTS' : 'ACCEPTS'} all 8 (flip SMALL_ORDER_DID_REJECTED_BY_DECODER when W1 lands); port agrees; both schemas follow the decoder`, async () => {
     for (const { hex, did } of smallOrderDids) {
       const got = decoderOutcome(did);
       const viaPort = await portOutcome(did);
@@ -284,7 +273,7 @@ describe('DIV-06-did-key-decode small-order and non-canonical keys (IR-010): dec
         expect(got, `decoder accepts ${hex}`).toBe(`ok:${hex}`);
         expect(viaPort, `port accepts ${hex}`).toBe(`ok:${hex}`);
       }
-      expect(govAccepts(did), `governance schema accepts ${hex} (format-only)`).toBe(true);
+      expect(govAccepts(did), `governance schema follows the decoder for ${hex}`).toBe(!SMALL_ORDER_DID_REJECTED_BY_DECODER);
       expect(commsAccepts(did), `comms schema follows the decoder for ${hex}`).toBe(!SMALL_ORDER_DID_REJECTED_BY_DECODER);
     }
   });

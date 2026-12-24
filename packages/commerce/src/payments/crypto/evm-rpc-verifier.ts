@@ -19,9 +19,9 @@ const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/).transform((s) => s.toLowerC
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const quantity = z.string().regex(/^0x[0-9a-fA-F]{1,64}$/).transform((s) => BigInt(s));
 const blockNumber = quantity.refine((n) => n <= BigInt(Number.MAX_SAFE_INTEGER)).transform(Number);
-const data = z.string().regex(/^0x(?:[0-9a-fA-F]{2})*$/);
+const data = z.string().max(2_000_000).regex(/^0x(?:[0-9a-fA-F]{2})*$/);
 
-const envelope = z.object({ jsonrpc: z.literal('2.0'), id: z.string(), result: z.unknown().optional(), error: z.unknown().optional() });
+const envelope = z.object({ jsonrpc: z.literal('2.0'), id: z.string().max(512), result: z.unknown().optional(), error: z.unknown().optional() });
 const blockShape = z.object({ number: blockNumber, hash });
 const txShape = z.object({ hash, to: address.nullable(), value: quantity, input: data, blockNumber: blockNumber.nullable() });
 const receiptShape = z.object({

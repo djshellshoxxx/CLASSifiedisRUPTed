@@ -19,7 +19,7 @@ const KEYS = ['barterAcceptable', 'categoryIds', 'centerCell', 'conditions', 'di
 
 export type ListingKind = (typeof LISTING_KINDS)[number];
 export type Condition = (typeof CONDITIONS)[number];
-export interface PriceFilter { readonly currency: string; readonly min?: number; readonly max?: number; }
+export interface PriceFilter { readonly currency: string; readonly min?: string; readonly max?: string; }
 /** The Filter value object (canonical shape). Amounts are integer minor units. */
 export interface Filter {
   readonly barterAcceptable?: boolean;
@@ -74,10 +74,10 @@ const sortedUnique = <T extends string>(xs: readonly T[]): T[] => [...new Set(xs
 
 const PRICE_TEXT = minorAmountPattern({ sign: 'nonNegative', maxDigits: 13 });
 
-function amount(v: unknown): number | undefined {
-  if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= MAX_PRICE_MINOR) return v;
-  if (typeof v === 'string' && PRICE_TEXT.test(v) && Number(v) <= MAX_PRICE_MINOR) return Number(v);
-  return undefined;
+/** The canonical price bound is a minor-unit decimal string, compared as bigint (MNY-1). */
+function amount(v: unknown): string | undefined {
+  const text = typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : v;
+  return typeof text === 'string' && PRICE_TEXT.test(text) && BigInt(text) <= BigInt(MAX_PRICE_MINOR) ? text : undefined;
 }
 
 function enumList<T extends string>(path: string, v: unknown, allowed: readonly T[], max: number): Result<T[], AppError> {
@@ -104,14 +104,14 @@ function structure(input: unknown): Result<Filter, AppError> {
     if (!isPlain(p)) return fail('DISCOVERY_FILTER_INVALID', 'price');
     for (const k of Object.keys(p)) if (k !== 'currency' && k !== 'min' && k !== 'max') return fail('DISCOVERY_FILTER_INVALID', `price.${k}`);
     if (typeof p.currency !== 'string' || !CURRENCY_RE.test(p.currency)) return fail('DISCOVERY_FILTER_CURRENCY_REQUIRED', 'price.currency');
-    const price: { currency: string; min?: number; max?: number } = { currency: p.currency };
+    const price: { currency: string; min?: string; max?: string } = { currency: p.currency };
     for (const k of ['min', 'max'] as const) {
       if (p[k] === undefined) continue;
       const n = amount(p[k]);
       if (n === undefined) return fail('DISCOVERY_FILTER_INVALID', `price.${k}`);
       price[k] = n;
     }
-    if (price.min !== undefined && price.max !== undefined && price.min > price.max) return fail('DISCOVERY_FILTER_INVALID', 'price.min');
+    if (price.min !== undefined && price.max !== undefined && BigInt(price.min) > BigInt(price.max)) return fail('DISCOVERY_FILTER_INVALID', 'price.min');
     out.price = price;
   }
   if (input.distanceKm !== undefined) {
@@ -220,8 +220,8 @@ export function compileFilter(validated: ValidatedFilter, now: number): Result<C
   if (f.listingKinds) { parts.push(`d.listing_kind IN (${marks(f.listingKinds.length)})`); params.push(...f.listingKinds); }
   if (f.price) {
     parts.push('d.currency = ?'); params.push(f.price.currency);
-    if (f.price.min !== undefined) { parts.push('d.price_minor >= ?'); params.push(f.price.min); }
-    if (f.price.max !== undefined) { parts.push('d.price_minor <= ?'); params.push(f.price.max); }
+    if (f.price.min !== undefined) { parts.push('d.price_minor >= ?'); params.push(Number(f.price.min)); }
+    if (f.price.max !== undefined) { parts.push('d.price_minor <= ?'); params.push(Number(f.price.max)); }
   }
   if (f.conditions) { parts.push(`d.condition IN (${marks(f.conditions.length)})`); params.push(...f.conditions); }
   if (f.distanceKm !== undefined) {

@@ -2,7 +2,9 @@
 // ADR-0016: the vault records the consent and signs the statement; a relay only registers statements it verified and never
 // creates a consent for a user. Withdrawal always wins over a grant.
 import { appError, canonicalJson, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, defineSubscriber, err, ok, sha256Hex, timestamp, z,
-  type AppError, type CommandContext, type ConsumerContext, type QueryContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
+  type AppError, type CommandContext, type ConsumerContext, type QueryContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord,
+  decodableDid,
+} from '@classrup/kernel';
 import { encodeBase64url } from '@classrup/security';
 import { CHANNEL_IDENTIFIERS_STATEMENT, channelIdentifiersSchema, channelIdentifiersStatementSchema, dropChannelIdentifiers, identifierRepo,
   type ChannelIdentifiers, type ChannelIdentifiersStatement } from './identifiers.ts';
@@ -19,6 +21,8 @@ const DAY_MS = 86_400_000;
 export const CONSENT_TTL_MS = 365 * DAY_MS;
 export const RECONFIRM_LEAD_MS = 14 * DAY_MS;
 export const MAX_CHANGES_PER_DAY = 20;
+/** Allowance for a vault clock ahead of the relay (the federation inbox allows the same). */
+const CLOCK_SKEW_MS = 5 * 60_000;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 
 export const optErrors = defineErrors({
@@ -26,9 +30,8 @@ export const optErrors = defineErrors({
   NOTIFY_UNSUBSCRIBE_TOKEN_INVALID: { status: 404, retryable: false },
 });
 
-const did = () => z.string().startsWith('did:key:').max(128);
 const consentSchema = z.strictObject({
-  userDid: did(), relayId: z.string().min(1).max(253), channel: z.enum(CHANNELS), status: z.enum(['granted', 'withdrawn', 'expired']),
+  userDid: decodableDid(), relayId: z.string().min(1).max(253), channel: z.enum(CHANNELS), status: z.enum(['granted', 'withdrawn', 'expired']),
   privacyConsentId: z.string().max(64).optional(), grantedAtClaim: timestamp(), relayRegisteredAt: timestamp().optional(),
   withdrawnAtClaim: timestamp().optional(), withdrawnVia: z.enum(WITHDRAWN_VIA).optional(), expiresAt: timestamp(),
   statementCid: z.string().min(1).max(200), withdrawalCid: z.string().min(1).max(200).optional(),
@@ -46,14 +49,14 @@ const changeRepo = defineRepo({ type: 'notify.consent_change', schema: z.strictO
 
 /** Canonical statement body of classrup.notify.channel_consent/v1. The channel is a string so a relay can answer unknown channels as unsupported. */
 export const consentStatementSchema = z.strictObject({
-  consentId: z.string().min(1).max(64), userDid: did(), relayId: z.string().min(1).max(253), channel: z.string().min(1).max(32), status: z.enum(['granted', 'withdrawn']),
+  consentId: z.string().min(1).max(64), userDid: decodableDid(), relayId: z.string().min(1).max(253), channel: z.string().min(1).max(32), status: z.enum(['granted', 'withdrawn']),
   privacyConsentId: z.string().max(64).optional(), grantedAtClaim: timestamp(), expiresAt: timestamp(),
   withdrawnAtClaim: timestamp().optional(), withdrawnVia: z.enum(WITHDRAWN_VIA).optional(),
 }).refine(v => (v.status === 'granted' ? v.withdrawnAtClaim === undefined && v.withdrawnVia === undefined : v.withdrawnAtClaim !== undefined && v.withdrawnVia !== undefined));
 export type ConsentStatement = z.output<typeof consentStatementSchema>;
 
-export const optedIn = defineEvent('notify.channel.opted_in', 1, 'P2', z.strictObject({ consentId: z.string(), userDid: z.string(), relayId: z.string(), channel: z.enum(CHANNELS), expiresAt: timestamp() }));
-export const optedOut = defineEvent('notify.channel.opted_out', 1, 'P2', z.strictObject({ consentId: z.string(), userDid: z.string(), relayId: z.string(), channel: z.enum(CHANNELS), via: z.enum([...WITHDRAWN_VIA, 'expired']) }));
+export const optedIn = defineEvent('notify.channel.opted_in', 1, 'P2', z.strictObject({ consentId: z.string().max(512), userDid: z.string().max(512), relayId: z.string().max(512), channel: z.enum(CHANNELS), expiresAt: timestamp() }));
+export const optedOut = defineEvent('notify.channel.opted_out', 1, 'P2', z.strictObject({ consentId: z.string().max(512), userDid: z.string().max(512), relayId: z.string().max(512), channel: z.enum(CHANNELS), via: z.enum([...WITHDRAWN_VIA, 'expired']) }));
 // Consumed events are declared by their spec names; payloads are read leniently because the producers are other packages.
 const privacyWithdrawn = defineEvent('privacy.consent.withdrawn', 1, 'P2', z.looseObject({ consentId: z.string().min(1).max(64) }));
 const deletionRequested = defineEvent('privacy.deletion.requested', 1, 'P2', z.looseObject({}));
@@ -228,7 +231,7 @@ export function optDefinitions(options: ChannelOptions) {
       if (!principal || !rec || rec.data.userDid !== principal) return err(appError('NOT_FOUND'));
       if (rec.data.status === 'withdrawn') return ok({ consentId: rec.id, status: 'withdrawn' as const, revision: rec.revision });
       if (effective(rec.data, ctx.clock.now()) === 'expired') return err(appError('CONFLICT_STATE'));
-      if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: rec.revision } }));
       // Consent withdrawal must remain possible after the grant/edit budget is exhausted.
       consumeChange(ctx, principal, rec.data.relayId);
       const saved = await withdrawLocal(ctx, rec, 'settings');
@@ -254,7 +257,7 @@ export function optDefinitions(options: ChannelOptions) {
       const channel: Channel = p.channel;
       if (!relay.offers.includes(channel)) return err(optErrors.make('NOTIFY_CHANNEL_UNSUPPORTED'));
       const now = ctx.clock.now();
-      if (p.status === 'granted' && (Date.parse(p.grantedAtClaim) > now || Date.parse(p.expiresAt) <= now || Date.parse(p.expiresAt) <= Date.parse(p.grantedAtClaim) || Date.parse(p.expiresAt) > Date.parse(p.grantedAtClaim) + CONSENT_TTL_MS)) return err(appError('VALIDATION_FAILED'));
+      if (p.status === 'granted' && (Date.parse(p.grantedAtClaim) > now + CLOCK_SKEW_MS || Date.parse(p.expiresAt) <= now || Date.parse(p.expiresAt) <= Date.parse(p.grantedAtClaim) || Date.parse(p.expiresAt) > Date.parse(p.grantedAtClaim) + CONSENT_TTL_MS)) return err(appError('VALIDATION_FAILED'));
       const repo = ctx.tx.repo(consentRepo);
       const receipt = async (rec: StoredRecord<ChannelConsent>) => {
         const registeredAt = rec.data.relayRegisteredAt ?? iso(now);
@@ -352,7 +355,7 @@ export function optDefinitions(options: ChannelOptions) {
       if (!parsed?.success) return err(appError('VALIDATION_FAILED'));
       const p = parsed.data;
       const now = ctx.clock.now();
-      if (p.relayId !== relay.relayId || verified.author !== p.userDid || Date.parse(p.issuedAt) > now) return err(appError('VALIDATION_FAILED'));
+      if (p.relayId !== relay.relayId || verified.author !== p.userDid || Date.parse(p.issuedAt) > now + CLOCK_SKEW_MS) return err(appError('VALIDATION_FAILED'));
       const consent = ctx.tx.repo(consentRepo).get(p.consentId);
       // A missing and a foreign consent answer alike, so consent ids cannot be probed (ERR-4).
       if (!consent || consent.data.userDid !== p.userDid || consent.data.relayId !== p.relayId) return err(appError('NOT_FOUND'));

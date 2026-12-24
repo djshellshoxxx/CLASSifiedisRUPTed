@@ -1,4 +1,4 @@
-import { appError, err, ok, uuidv7, z, type AppError, type CommandContext, type Gauge, type Counter, type Id, type ReadScope, type Result, type WriteScope } from '@classrup/kernel';
+import { appError, err, ok, uuidv7, z, type AppError, type CommandContext, type Gauge, type Counter, type Id, type ReadScope, type Result, type WriteScope, receivedFrom } from '@classrup/kernel';
 import { resolveCurrency, type CurrencyDef } from '../../valuation/currency/index.ts';
 import {
   CORE_CONTEXT_TYPES,
@@ -280,8 +280,8 @@ const ackPayloadSchema = z.strictObject({
     confirmations: z.int().min(0).optional(),
     requiredConfirmations: z.int().min(1).optional(),
     finalityPolicy: z.string().min(1).max(64).optional(),
-    checkedAt: z.string().optional(),
-    verifierVersion: z.string().optional(),
+    checkedAt: z.string().max(64).optional(),
+    verifierVersion: z.string().max(256).optional(),
   }).optional(),
   note: z.string().max(1120).optional(),
 });
@@ -421,6 +421,8 @@ export function ingestStatement(
   if (!keyActive) {
     return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', knownParty));
   }
+  // EVT-9: from here on the statement is verified, and what it changes is the sender's doing.
+  ctx = receivedFrom(ctx, env, hooks.options.localPrincipal());
 
   // Handle Deal creation/mirroring statements
   if (env.type === DEAL_SCHEMA) {
@@ -502,7 +504,7 @@ export function ingestStatement(
     const extRecipients = Array.isArray(dp.recipients) && dp.recipients.length > 0
       ? dp.recipients
       : Array.isArray(env.ext?.['recipients'])
-        ? z.array(dealRecipientSchema).parse(env.ext?.['recipients'])
+        ? z.array(dealRecipientSchema).max(100000).parse(env.ext?.['recipients'])
         : dp.parties.filter((p) => p.did !== localDid).map((p) => ({ did: p.did, mailboxId: `mb-${p.did.slice(-8)}` }));
 
     const peerSync: Record<string, PeerSyncState> = {};

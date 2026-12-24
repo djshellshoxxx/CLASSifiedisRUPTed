@@ -7,7 +7,7 @@ const fieldSchema = z.enum(publicEditFields);
 const materialFields = new Set<string>(['categoryId', 'condition', 'value']);
 const snapshotSchema = listingSchema.omit({ privateNotes: true, status: true, onHand: true, publicationCid: true, expiresAt: true });
 export const listingRevisionSchema = z.strictObject({
-  listingId: uuidv7(), revisionNo: z.int().min(1), ownerId: z.string(), editorId: z.string(),
+  listingId: uuidv7(), revisionNo: z.int().min(1), ownerId: z.string().max(512), editorId: z.string().max(512),
   source: z.enum(['system', 'owner_edit']), changedFields: z.array(fieldSchema).max(20),
   material: z.boolean(), snapshot: snapshotSchema, snapshotHash: z.string().regex(/^sha256-[a-f0-9]{64}$/),
   wasPublic: z.boolean(), createdAt: timestamp(),
@@ -20,7 +20,7 @@ export type ListingRevision = z.output<typeof listingRevisionSchema>;
 export const listingRevisionRepo = defineRepo({ type: 'bazaar.listing_revision', schema: listingRevisionSchema,
   indexes: { listing: data => data.listingId, number: data => String(data.revisionNo).padStart(16, '0') } });
 const revisionErrors = defineErrors({ BAZAAR_EDIT_REVISION_LIMIT: { status: 409, retryable: false } });
-const edited = defineEvent('bazaar.listing.edited', 1, 'P1', z.strictObject({ listingId: uuidv7(), ownerId: z.string(), revision: z.int(), status: listingSchema.shape.status, material: z.boolean(), changedFields: z.array(fieldSchema), source: z.literal('owner_edit') }));
+const edited = defineEvent('bazaar.listing.edited', 1, 'P1', z.strictObject({ listingId: uuidv7(), ownerId: z.string().max(512), revision: z.int(), status: listingSchema.shape.status, material: z.boolean(), changedFields: z.array(fieldSchema).max(100000), source: z.literal('owner_edit') }));
 
 export function changedPublicFields(before: Listing, after: Listing): Array<typeof publicEditFields[number]> {
   return publicEditFields.filter(field => canonicalJson(before[field]) !== canonicalJson(after[field]));

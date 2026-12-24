@@ -61,7 +61,10 @@ describe('CTR-CAP-001 capability rules', () => {
           const head = block.split('handler')[0]!;
           const capability = /capability:\s*'([^']+)'/.exec(head)?.[1];
           expect(capability, `${file}: ${head.slice(0, 80)}`).toMatch(CAPABILITY_ID_RE);
-          expect(registry.get(capability!)?.surface, capability).toBe(/surface:\s*'relay'/.test(head) ? 'relay' : 'vault');
+          const surface = /surface:\s*'relay'/.test(head) || /[{,]\s*surface,/.test(head) ? 'relay' : 'vault';
+          // A 'shared' entry serves both surfaces.
+          const registered = registry.get(capability!)?.surface;
+          expect(registered === 'shared' ? surface : registered, capability).toBe(surface);
           seen++;
         }
       }

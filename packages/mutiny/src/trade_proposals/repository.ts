@@ -1,4 +1,4 @@
-import { appError, defineCommand, defineEvent, defineQuery, defineRepo, err, isUuidV7, ok, z, type CommandContext } from '@classrup/kernel';
+import { appError, defineCommand, defineEvent, defineQuery, defineRepo, err, isUuidV7, ok, z, type CommandContext, intakeQuarantineSchema, quarantiningIntake } from '@classrup/kernel';
 import { verifyEnvelope, type VerifiedEnvelope } from '@classrup/federation';
 import { WANT_TYPE, parseWant } from '../cycle_matching/admission.ts';
 import { VALUE_MINOR } from '../cycle_matching/index.ts';
@@ -21,12 +21,12 @@ function withinEvidenceBudget(state: { readonly evidence: readonly { readonly en
         || (state.status === 'frozen' && state.reason === 'fork_detected' && lastType === PROPOSAL_TYPE)
       );
 }
-const envelopeSchema = z.strictObject({ v: z.literal(1), type: identifier, cid: identifier, author: identifier, createdAt: identifier, seq: safeInteger, prev: identifier.nullable(), payload: z.unknown(), ext: z.record(z.string(), z.unknown()), sig: identifier });
+const envelopeSchema = z.strictObject({ v: z.literal(1), type: identifier, cid: identifier, author: identifier, createdAt: identifier, seq: safeInteger, prev: identifier.nullable(), payload: z.unknown(), ext: z.record(z.string().max(512), z.unknown()), sig: identifier });
 export const coordinationSchema = z.strictObject({
   proposal: z.strictObject({ snapshot: z.strictObject({ subjectId: subjectIdentifier, coordinatorId: identifier, revisionNo: z.int().min(1).max(20), previousHash: identifier.nullable(), legs: z.array(edge).min(2).max(8), createdAt: safeInteger, consentDeadline: safeInteger, executionWindowMs: safeInteger }), revisionHash: identifier }),
   status: z.enum(['proposed', 'committed', 'cancelled', 'declined', 'frozen']), reason: z.string().max(100).nullable(),
   evidence: z.array(z.strictObject({ envelope: envelopeSchema, receivedAtLocal: safeInteger })).min(1).max(MAX_ORDINARY_EVIDENCE + 1),
-  consentCids: z.record(z.string(), identifier), reservationCids: z.record(z.string(), identifier), lastObservedAt: safeInteger, committedLocallyAt: safeInteger.nullable(), commitFeasibility: z.strictObject({ revisionHash: identifier, checkedAt: safeInteger, feasible: z.boolean() }).nullable(),
+  consentCids: z.record(z.string().max(512), identifier), reservationCids: z.record(z.string().max(512), identifier), lastObservedAt: safeInteger, committedLocallyAt: safeInteger.nullable(), commitFeasibility: z.strictObject({ revisionHash: identifier, checkedAt: safeInteger, feasible: z.boolean() }).nullable(),
 }).refine(withinEvidenceBudget, 'Evidence budget exceeded');
 const recordSchema = z.strictObject({ ownerId: identifier, state: coordinationSchema });
 export const coordinationRepo = defineRepo({ type: 'mutiny.coordination', schema: recordSchema, indexes: { owner: d => d.ownerId } });
@@ -37,6 +37,7 @@ const observed = defineEvent('mutiny.coordination.observed', 1, 'P2', z.strictOb
   subjectId: identifier, participantIds: z.array(identifier).min(2).max(8), actorId: identifier,
 }));
 const wantRetained = defineEvent('mutiny.want.retained', 1, 'P2', z.strictObject({ cid: identifier }));
+export const barterQuarantineRepo = defineRepo({ type: 'mutiny.intake_quarantine', schema: intakeQuarantineSchema, indexes: { at: (d) => d.refusedAt } });
 export interface MutinyOptions {
   /** Check the actual local inventory inside this same kernel transaction, never a UI boolean. */
   readonly hasLocalReservation: (ctx: CommandContext, proposal: Proposal, principal: string) => boolean;
@@ -121,7 +122,7 @@ export function mutinyDefinitions(options: MutinyOptions) {
   }
   const retainWant = defineCommand({ name: 'mutiny.want.retain', module: 'F02.S02.M04', capability: 'mutiny.want.retain', idempotent: true,
     input: z.strictObject({ envelope: z.unknown() }),
-    async handler(ctx, input) {
+    handler: quarantiningIntake(barterQuarantineRepo, 'mutiny.want.retain', ['VALIDATION_FAILED', 'PRECONDITION_FAILED'], async (ctx, input: { envelope?: unknown }) => {
       if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
       try {
         const envelope = await verifyEnvelope(input.envelope, { expectedType: WANT_TYPE, now: ctx.clock.now() });
@@ -138,11 +139,11 @@ export function mutinyDefinitions(options: MutinyOptions) {
         ctx.emit(wantRetained, { aggregate: { type: 'want', id: envelope.cid }, revision: stored.value.revision, payload: { cid: envelope.cid } });
         return ok(stored.value);
       } catch { return err(appError('VALIDATION_FAILED')); }
-    },
+    }),
   });
   const ingest = defineCommand({ name: 'mutiny.coordination.ingest', module: 'F02.S03.M01', capability: 'mutiny.coordination.ingest', idempotent: true,
     input: z.strictObject({ envelope: z.unknown(), expectedRevision: z.int().min(0) }),
-    async handler(ctx, input) {
+    handler: quarantiningIntake(barterQuarantineRepo, 'mutiny.coordination.ingest', ['VALIDATION_FAILED', 'PRECONDITION_FAILED', 'NOT_FOUND'], async (ctx, input: { envelope?: unknown; expectedRevision: number }) => {
       if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
       try {
         const envelope = await verifyEnvelope(input.envelope, { now: ctx.clock.now() });
@@ -150,7 +151,7 @@ export function mutinyDefinitions(options: MutinyOptions) {
         if (!payload || typeof payload !== 'object' || typeof payload.subjectId !== 'string') return err(appError('VALIDATION_FAILED'));
         const repo = ctx.tx.repo(coordinationRepo);
         const previous = repo.get(payload.subjectId);
-        if ((previous?.revision ?? 0) !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+        if ((previous?.revision ?? 0) !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: previous?.revision ?? 0 } }));
         if (previous && previous.data.ownerId !== ctx.actor.id) return err(appError('NOT_FOUND'));
         const all = repo.query({ where: { owner: ctx.actor.id }, limit: 500 });
         if (!all.ok) return all;
@@ -192,7 +193,7 @@ export function mutinyDefinitions(options: MutinyOptions) {
         });
         return ok(saved.value);
       } catch { return err(appError('VALIDATION_FAILED')); }
-    },
+    }),
   });
   const refresh = defineCommand({ name: 'mutiny.coordination.refresh', module: 'F02.S03.M01', capability: 'mutiny.coordination.ingest', idempotent: true,
     input: z.strictObject({ recoveryOnly: z.boolean().optional() }),

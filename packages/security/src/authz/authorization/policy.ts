@@ -64,11 +64,11 @@ export const CAPABILITY_ID_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9
 
 const capabilityEntrySchema = z.strictObject({
   name: z.string().regex(CAPABILITY_ID_RE),
-  module: z.string().regex(/^F\d+\.S\d+\.M\d+$/),
+  module: z.string().max(4096).regex(/^F\d+\.S\d+\.M\d+$/),
   surface: z.enum(CAPABILITY_SURFACES),
   minRole: z.enum(['anonymous', ...ROLES] as const),
   auditCategory: z.enum(AUDIT_CATEGORIES),
-  allowedRoles: z.array(z.enum(ROLES)).optional(),
+  allowedRoles: z.array(z.enum(ROLES)).max(64).optional(),
   scopeConstraint: z.enum(['relay', 'tenant', 'either']).optional(),
   allowOwner: z.boolean().optional(),
   ownerOnly: z.boolean().optional(),

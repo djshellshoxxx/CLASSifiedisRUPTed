@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defineCommand, ok, unwrap, z, type Actor } from '@classrup/kernel';
-import { createTestKernel } from '@classrup/kernel/testing';
+import { createTestKernel, testDid } from '@classrup/kernel/testing';
 import { didFromPublicKey, encodeBase64url } from '@classrup/security';
 import { currencyDefinitions, currencySnapshotSigningBytes, verifyCurrencySnapshot, type CurrencySnapshotPayload } from '../../valuation/currency/index.ts';
 import {
@@ -31,7 +31,7 @@ const TIP = 'c'.repeat(64);
 const TXID = 'a'.repeat(64);
 const ADDR = 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq';
 const BTC = { code: 'BTC', kind: 'crypto' as const, decimals: 8, chainId: 'bitcoin-mainnet' as const };
-const PAYER = 'did:key:z6MkPayer';
+const PAYER = testDid('z6MkPayer');
 
 type Res = { ok: boolean; value?: unknown; error?: { code: string } };
 const val = <T>(r: Res): T => {
@@ -41,7 +41,7 @@ const val = <T>(r: Res): T => {
 
 async function vault(opts: { readonly payer?: boolean; readonly verifier?: boolean } = {}) {
   const k = createTestKernel();
-  const payee = 'did:key:z6MkPayee';
+  const payee = testDid('z6MkPayee');
   const me = opts.payer ? PAYER : payee;
   const actor: Actor = { kind: 'user', id: me, roles: ['member'] };
 
@@ -164,7 +164,7 @@ async function vault(opts: { readonly payer?: boolean; readonly verifier?: boole
     },
   });
 
-  const deal = async () => {
+  const deal = async (over: Partial<Deal> = {}) => {
     const id = k.ids.next();
     val(await cmd('test.deal.seed', {
       deal: {
@@ -172,7 +172,7 @@ async function vault(opts: { readonly payer?: boolean; readonly verifier?: boole
         parties: [{ did: PAYER, role: 'payer' }, { did: payee, role: 'payee' }], recipients: [{ did: PAYER, mailboxId: 'mb' }],
         openerRole: 'seller', status: 'open', openCaseIds: [], disputeFlag: false, expiresAt: '2026-12-04T10:00:00.000Z',
         obligations: [{ obligationId: 'o1', payerId: PAYER, payeeId: payee, amount: { amount: '125000', currency: 'BTC' }, asset: BTC, purpose: 'goods', allowedMethods: ['crypto'] }],
-        dealCid: 'sha256-deal', peerSync: {}, cancelSigners: [], lastActivityAt: k.clock.iso(), revision: 1, createdAt: k.clock.iso(), updatedAt: k.clock.iso(),
+        dealCid: 'sha256-deal', peerSync: {}, cancelSigners: [], lastActivityAt: k.clock.iso(), revision: 1, createdAt: k.clock.iso(), updatedAt: k.clock.iso(), ...over,
       },
     }));
     return id;
@@ -287,6 +287,19 @@ describe('F09.S01.M03 payee payment requests and chain check driver', () => {
     expect(v.emitted().at(-1)).toBe('commerce.payment.finalized');
   });
 
+  it('CTR-PRV-001:PRV-10 account deletion pseudonymizes a stored crypto request', async () => {
+    const v = await vault();
+    const req = created(await v.request(await v.deal()));
+    const delivered = await v.k.outbox.deliver('commerce.crypto_request_deletion_completed', {
+      eventId: v.k.ids.next(), type: 'privacy.deletion.completed', version: 1, tenantId: v.k.tenantId,
+      aggregate: { type: 'deletion', id: v.k.ids.next() }, revision: 1, actor: { kind: 'system', id: 'test' },
+      occurredAt: v.k.clock.iso(), correlationId: v.k.ids.next(), causationId: v.k.ids.next(), privacy: 'P1',
+      payload: { principalDid: PAYER, pseudonym: 'pseudonym:del-1' }, provenance: { origin: 'vault:test', sig: null },
+    });
+    expect(delivered).toBe('delivered');
+    expect((await v.view(req.requestId)).request.payerId).toBe('pseudonym:del-1');
+  });
+
   it('PS-068-04.R04 PS-068-05.R02 a payer vault mirrors only the payee-signed request', async () => {
     const v = await vault();
     const dealId = await v.deal();
@@ -364,6 +377,14 @@ describe('F09.S01.M03 crypto method rule', () => {
     expect(released.sendHold).toBeUndefined();
     expect(released.claimCid).toBeDefined();
     expect((await v.pay(dealId, TXID)).rejected).toBe('COMMERCE_CRYPTO_TX_REUSED');
+  });
+
+  it('CTR-ERR-001:ERR-4 answers NOT_FOUND to a principal that is not a party of the deal, whatever revision it guesses', async () => {
+    const v = await vault({ payer: true });
+    const dealId = await v.deal({ parties: [{ did: testDid('stranger-a'), role: 'payer' }, { did: testDid('stranger-b'), role: 'payee' }] });
+    const refused = { ok: false, error: { code: 'NOT_FOUND' } };
+    expect(await v.cmd('commerce.deal.cancel', { dealId, expectedRevision: 99, mode: 'unilateral', reason: 'context_voided' })).toMatchObject(refused);
+    expect(await v.cmd('commerce.payment.claim', { dealId, obligationId: 'o1', method: 'cash', amount: { amount: '125000', currency: 'BTC' } })).toMatchObject(refused);
   });
 
   it('PS-068-04.R06 never signs a held claim once its deal is frozen', async () => {

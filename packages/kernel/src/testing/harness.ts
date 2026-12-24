@@ -5,6 +5,7 @@ import type { AppError } from '../errors/app-error.ts';
 import type { Result } from '../errors/result.ts';
 import { collectingSink, type EventEnvelope } from '../events/envelope.ts';
 import { createDeterministicIds, type Id, type IdGen } from '../ids/uuidv7.ts';
+import { testDid } from './did.ts';
 import { createLogger, createRingBufferSink, type Logger, type RingBufferSink } from '../observability/logger.ts';
 import { createMetricsRegistry, type MetricsRegistry } from '../observability/metrics.ts';
 import { createOutboxDispatcher, type DispatchStats, type OutboxDispatcher } from '../outbox/dispatcher.ts';
@@ -92,7 +93,7 @@ export function createTestKernel(opts: TestKernelOptions = {}): TestKernel {
   const bus = createBus({ registry, storage, clock, ids, authz: authzOf(opts.authz), audit, flags, rateLimit: opts.rateLimit ?? unlimitedRate, eventSink: sink, logger, metrics, ports, origin: 'vault:test' });
   const outbox = createOutboxDispatcher({ storage, registry, clock, ids, flags, logger, metrics, eventSink: sink, ports, origin: 'vault:test', random: opts.random ?? (() => 0.5) });
   const tenantId = ids.next<'Tenant'>();
-  const user = (roles: readonly string[] = ['member']): Actor => ({ kind: 'user', id: `did:key:z6Mk${ids.next().replace(/-/g, '')}`, roles });
+  const user = (roles: readonly string[] = ['member']): Actor => ({ kind: 'user', id: testDid(ids.next()), roles });
   const actor = user();
   const ctxOf = (o: CallOptions): DispatchContext => ({ actor: o.actor ?? actor, tenantId: o.tenantId ?? tenantId, ...(o.correlationId ? { correlationId: o.correlationId } : {}) });
   const keyOf = (name: string, o: CallOptions): string | undefined => {

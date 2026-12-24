@@ -70,7 +70,7 @@ export const receiptPeerSyncSchema = z.enum([
 export type ReceiptPeerSync = z.output<typeof receiptPeerSyncSchema>;
 
 export const receiptTextSchema = z
-  .string()
+  .string().max(4096)
   .refine((s) => codePointLen(s) <= 280, { message: 'TEXT_TOO_LONG' })
   .refine((s) => cleanPlainText(s), { message: 'TEXT_INVALID' });
 
@@ -86,8 +86,8 @@ export type ReceiptStatement = z.output<typeof receiptStatementSchema>;
 
 export const keyLinkSchema = z.strictObject({
   deviceLinkCids: z.array(cidSchema).max(32).optional(),
-  chain: z.array(z.record(z.string(), z.unknown())).max(32).optional(),
-  identityDocSnapshot: z.record(z.string(), z.unknown()).optional(),
+  chain: z.array(z.record(z.string().max(512), z.unknown())).max(32).optional(),
+  identityDocSnapshot: z.record(z.string().max(512), z.unknown()).optional(),
 });
 export type KeyLink = z.output<typeof keyLinkSchema>;
 
@@ -213,33 +213,33 @@ export const ingestReceiptOutputSchema = z.strictObject({
 
 export const verifyReceiptInputSchema = z.union([
   z.strictObject({ receiptId: z.string().regex(UUID_ANY_RE) }),
-  z.strictObject({ file: z.string().min(1) }),
+  z.strictObject({ file: z.string().min(1).max(MAX_RECEIPT_EXPORT_BYTES * 4) }),
 ]);
 
 export const verifyReceiptOutputSchema = z.strictObject({
   accepted: z.boolean(),
   result: z.enum(['valid', 'invalid']),
-  reasons: z.array(z.string()),
-  signerId: z.string(),
-  signingKeyId: z.string(),
+  reasons: z.array(z.string().max(4096)).max(100000),
+  signerId: z.string().max(512),
+  signingKeyId: z.string().max(512),
   partyBinding: receiptPartyBindingSchema,
-  signedAt: z.string(),
+  signedAt: z.string().max(64),
   keyStatus: receiptKeyStatusSchema,
   trustedReceiptTime: trustedReceiptTimeSchema.optional(),
-  label: z.string(),
+  label: z.string().max(4096),
   disclaimer: z.literal(RECEIPT_DISCLAIMER),
 });
 export type VerifyReceiptOutput = z.output<typeof verifyReceiptOutputSchema>;
 
 export const exportReceiptInputSchema = z.strictObject({ receiptId: z.string().regex(UUID_ANY_RE) });
 export const exportReceiptOutputSchema = z.strictObject({
-  file: z.string(),
+  file: z.string().max(MAX_RECEIPT_EXPORT_BYTES),
   sizeBytes: z.int().min(1).max(MAX_RECEIPT_EXPORT_BYTES),
 });
 
 export const listReceiptsForClaimInputSchema = z.strictObject({ claimId: uuidv7() });
 export const listReceiptsForClaimOutputSchema = z.strictObject({
-  items: z.array(receiptSchema),
+  items: z.array(receiptSchema).max(100000),
 });
 
 export const receiptIssuedPayloadSchema = z.strictObject({
@@ -249,7 +249,7 @@ export const receiptIssuedPayloadSchema = z.strictObject({
   statementType: receiptStatementTypeSchema,
   signerId: z.string().min(1).max(256),
   signingKeyId: z.string().min(1).max(256),
-  parties: z.array(z.strictObject({ did: z.string(), role: z.string() })),
+  parties: z.array(z.strictObject({ did: z.string().max(512), role: z.string().max(256) })).max(100),
   partyBinding: receiptPartyBindingSchema,
   provenance: z.enum(['local', 'peer']),
 });
@@ -261,7 +261,7 @@ export const deviceKeyRevokedView = defineEvent(
   1,
   'P1',
   z.object({
-    keyId: z.string().min(1),
+    keyId: z.string().max(512).min(1),
     effectiveFrom: timestamp(),
   }),
 );
@@ -271,9 +271,9 @@ export const deletionCompletedView = defineEvent(
   1,
   'P1',
   z.object({
-    requestId: z.string().min(1),
-    did: z.string().min(1).optional(),
-    pseudonym: z.string().min(1).optional(),
+    requestId: z.string().max(512).min(1),
+    did: z.string().max(512).min(1).optional(),
+    pseudonym: z.string().max(512).min(1).optional(),
   }),
 );
 
@@ -283,7 +283,7 @@ export const paymentAcknowledgedView = defineEvent(
   'P2',
   z.object({
     claimId: uuidv7().optional(),
-    dealId: z.string().optional(),
+    dealId: z.string().max(512).optional(),
   }),
 );
 
@@ -293,7 +293,7 @@ export const paymentFinalizedView = defineEvent(
   'P2',
   z.object({
     claimId: uuidv7().optional(),
-    dealId: z.string().optional(),
+    dealId: z.string().max(512).optional(),
   }),
 );
 

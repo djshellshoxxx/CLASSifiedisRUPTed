@@ -1,5 +1,5 @@
 // stripImage / verifyImageClean pipeline: analyze, optional caller-supplied downscale, rebuild, verify.
-import { appError, err, ok, type AppError, type Result } from '@classrup/kernel';
+import { appError, digestBytes, err, ok, type AppError, type Result } from '@classrup/kernel';
 import { metadataErrors } from './errors.ts';
 import { analyzeImage, MAX_INPUT_BYTES, MAX_SIDE_PX, type Finding, type ImageMime } from './formats.ts';
 
@@ -45,9 +45,8 @@ function reasonError(reason: 'unsupported' | 'too_large' | 'animated' | 'malform
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
   let out = '';
-  for (const b of new Uint8Array(digest)) out += b.toString(16).padStart(2, '0');
+  for (const b of await digestBytes(bytes)) out += b.toString(16).padStart(2, '0');
   return out;
 }
 

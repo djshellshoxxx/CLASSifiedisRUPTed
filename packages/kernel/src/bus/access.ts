@@ -83,7 +83,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const PURGE_PAGE = 500;
 const tokenRepo = defineRepo({
   type: 'platform.access_token',
-  schema: z.strictObject({ principal: z.string(), roles: z.array(z.string()), lastUsedAt: timestamp(), absoluteExpiresAt: timestamp() }),
+  schema: z.strictObject({ principal: z.string().max(512), roles: z.array(z.string().max(64)).max(64), lastUsedAt: timestamp(), absoluteExpiresAt: timestamp() }),
   indexes: { absoluteExpiresAt: (d) => d.absoluteExpiresAt, lastUsedAt: (d) => d.lastUsedAt },
 });
 

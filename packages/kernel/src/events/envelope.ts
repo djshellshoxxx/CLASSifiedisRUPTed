@@ -50,10 +50,18 @@ export function defineEvent<const T extends string, S extends z.ZodType>(type: T
   return Object.freeze({ type, version, privacy, payload });
 }
 
+/** The signed statement another party sent, after its signature verified (CTR-EVT-001 EVT-7, EVT-9). */
+export interface FederatedSource {
+  readonly author: string;
+  readonly sig: string;
+}
+
 export interface EmitInput<P> {
   readonly aggregate: AggregateRef;
   readonly revision: number;
   readonly payload: P;
+  /** Present when the event results from a received statement: actor `federated`, provenance.sig its signature. */
+  readonly federated?: FederatedSource | undefined;
 }
 
 export interface EnvelopeContext {
@@ -71,6 +79,9 @@ export function buildEnvelope<D extends EventDef>(def: D, input: EmitInput<Paylo
   const parsed = def.payload.safeParse(input.payload);
   if (!parsed.success) throw new Error(`event ${def.type}: payload does not match its schema`);
   if (!Number.isInteger(input.revision) || input.revision < 1) throw new Error(`event ${def.type}: revision must be >= 1`);
+  const actor = input.federated ? { kind: 'federated' as const, id: input.federated.author } : c.actor;
+  const sig = input.federated?.sig || null;
+  if (input.federated && !sig) throw new Error(`event ${def.type}: a federated event needs a verified signature`);
   return {
     eventId: c.eventId,
     type: def.type,
@@ -78,13 +89,13 @@ export function buildEnvelope<D extends EventDef>(def: D, input: EmitInput<Paylo
     tenantId: c.tenantId,
     aggregate: { type: input.aggregate.type, id: input.aggregate.id },
     revision: input.revision,
-    actor: c.actor,
+    actor,
     occurredAt: c.occurredAt,
     correlationId: c.correlationId,
     causationId: c.causationId,
     privacy: def.privacy,
     payload: parsed.data as PayloadOf<D>,
-    provenance: { origin: c.origin, sig: null },
+    provenance: { origin: c.origin, sig },
   };
 }
 

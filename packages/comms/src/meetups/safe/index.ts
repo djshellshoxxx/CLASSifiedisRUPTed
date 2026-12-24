@@ -12,6 +12,7 @@ import {
   type AppError,
   type Result,
   isDecodableDid,
+  decodableDid,
 } from '@classrup/kernel';
 import { type StatementSigner } from '@classrup/security';
 import {
@@ -56,14 +57,14 @@ export interface SafeSpotOptions {
 export const spotDraftRepo = defineRepo({
   type: 'comms.safe_spot_draft',
   schema: z.strictObject({
-    name: z.string(),
+    name: z.string().max(4096),
     kind: z.enum(SPOT_KINDS),
-    l2Cell: z.string(),
-    accessNote: z.string().optional(),
-    hours: z.array(hoursEntrySchema),
-    venueTz: z.string(),
+    l2Cell: z.string().max(256),
+    accessNote: z.string().max(4096).optional(),
+    hours: z.array(hoursEntrySchema).max(100000),
+    venueTz: z.string().max(256),
     validUntil: timestamp().optional(),
-    curatorDid: z.string(),
+    curatorDid: z.string().max(512),
     version: z.int().min(1),
     status: z.enum(['draft', 'signed', 'retired']),
     statement: safeSpotStatementSchema.optional(),
@@ -74,9 +75,9 @@ export const spotDraftRepo = defineRepo({
 export const publishedSpotRepo = defineRepo({
   type: 'comms.safe_spot',
   schema: z.strictObject({
-    l2Cell: z.string(),
-    curatorDid: z.string(),
-    venueKey: z.string(),
+    l2Cell: z.string().max(256),
+    curatorDid: z.string().max(512),
+    venueKey: z.string().max(512),
     version: z.int().min(1),
     status: z.enum(['active', 'retired']),
     retiredReason: z.enum(RETIRE_REASONS).optional(),
@@ -97,9 +98,9 @@ export const reportRepo = defineRepo({
   type: 'comms.safe_spot_report',
   schema: z.strictObject({
     spotId: uuidv7(),
-    reporterDid: z.string(),
+    reporterDid: z.string().max(512),
     reason: z.enum(REPORT_REASONS),
-    text: z.string().optional(),
+    text: z.string().max(4096).optional(),
     createdAt: timestamp(),
   }),
   indexes: { spotReporter: d => `${d.spotId}/${d.reporterDid}` },
@@ -108,8 +109,8 @@ export const reportRepo = defineRepo({
 export const trustRepo = defineRepo({
   type: 'comms.safe_spot_trust',
   schema: z.strictObject({
-    pinnedCurators: z.array(z.string()),
-    hiddenStarterEntries: z.array(z.string()),
+    pinnedCurators: z.array(z.string().max(512)).max(100000),
+    hiddenStarterEntries: z.array(z.string().max(512)).max(100000),
     acknowledgedListVersion: z.int().min(0),
     lastSeenListVersion: z.int().min(0),
   }),
@@ -121,8 +122,8 @@ const suggestedEvent = defineEvent(
   1,
   'P2',
   z.strictObject({
-    l2Cell: z.string(),
-    spotIds: z.array(z.string()).max(5),
+    l2Cell: z.string().max(256),
+    spotIds: z.array(z.string().max(512)).max(5),
     windowStart: timestamp(),
     windowEnd: timestamp(),
   }),
@@ -233,7 +234,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
     idempotent: true,
     input: z.strictObject({
       add: z.array(z.strictObject({ curatorDid: z.string().max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } }), label: z.string().min(1).max(80) })).max(50),
-      remove: z.array(z.string().startsWith('did:key:').max(128)).max(50),
+      remove: z.array(decodableDid()).max(50),
       expectedVersion: z.int().min(0),
     }),
     async handler(ctx, input) {
@@ -244,7 +245,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       const current = repo.get(options.relayId);
       const currentVersion = current?.data.payload.version ?? 0;
       if (currentVersion !== input.expectedVersion) {
-        return err(appError('CONFLICT_REVISION'));
+        return err(appError('CONFLICT_REVISION', { params: { currentRevision: currentVersion } }));
       }
       const nowIso = ctx.clock.iso();
       const map = new Map((current?.data.payload.curators ?? []).map(c => [c.curatorDid, c]));
@@ -284,9 +285,9 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
     idempotent: true,
     input: z.strictObject({
       spotId: uuidv7().optional(),
-      name: z.string(),
+      name: z.string().max(4096),
       kind: z.enum(SPOT_KINDS),
-      l2Cell: z.string(),
+      l2Cell: z.string().max(256),
       accessNote: z.string().max(160).optional(),
       hours: z.array(hoursEntrySchema).min(1).max(14),
       venueTz: z.string().min(1).max(64),
@@ -345,7 +346,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       const repo = ctx.tx.repo(spotDraftRepo);
       const existing = repo.get(input.spotId);
       if (!existing) return err(appError('NOT_FOUND'));
-      if (existing.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (existing.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: existing.revision } }));
       if (existing.data.status !== 'draft') return err(appError('CONFLICT_STATE'));
       const cellRes = checkCell(options, existing.data.l2Cell);
       if (!cellRes.ok) return cellRes;
@@ -436,7 +437,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       const repo = ctx.tx.repo(publishedSpotRepo);
       const existing = repo.get(input.spotId);
       if (!existing) return err(appError('NOT_FOUND'));
-      if (existing.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (existing.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: existing.revision } }));
       if (existing.data.status === 'retired') return err(appError('CONFLICT_STATE'));
       if (ctx.actor.id !== existing.data.curatorDid && !options.isOperator(ctx.actor.id)) {
         return err(appError('FORBIDDEN'));
@@ -471,7 +472,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
     input: z.strictObject({
       spotId: uuidv7(),
       reason: z.enum(REPORT_REASONS),
-      text: z.string().optional(),
+      text: z.string().max(4096).optional(),
     }),
     handler(ctx, input) {
       if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
@@ -515,7 +516,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
         'hide_starter_entry',
         'restore_starter_entry',
       ]),
-      curatorDid: z.string().startsWith('did:key:').max(128).optional(),
+      curatorDid: decodableDid().optional(),
       entryId: z.string().min(1).max(128).optional(),
     }),
     handler(ctx, input) {
@@ -565,7 +566,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
     module: MODULE,
     capability: 'comms.safe_spot.read_public',
     input: z.strictObject({
-      l2Cell: z.string(),
+      l2Cell: z.string().max(256),
       sinceVersion: z.int().min(0).optional(),
       limit: z.int().min(1).max(100).default(100),
     }),
@@ -596,7 +597,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
     capability: 'comms.safe_spot.suggest',
     idempotent: true,
     input: z.strictObject({
-      l2Cell: z.string(),
+      l2Cell: z.string().max(256),
       windowStart: timestamp(),
       windowEnd: timestamp(),
       kinds: z.array(z.enum(SPOT_KINDS)).max(SPOT_KINDS.length).optional(),

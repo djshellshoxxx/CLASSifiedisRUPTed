@@ -9,6 +9,7 @@ import {
   z,
   type AppError,
   uuidv7String,
+  decodableDid,
 } from '@classrup/kernel';
 
 export const JURISDICTION_MODULE = 'F18.S01.M01';
@@ -65,7 +66,8 @@ export const profileError = (code: JurisdictionErrorCode, params?: Readonly<Reco
   jurisdictionErrors.make(code, params ? { params } : undefined);
 
 export const uuid = uuidv7String;
-export const didKeySchema = z.string().startsWith('did:key:').min(10).max(128);
+// The bundled publisher is a reserved name, not a key: its profiles are never signature checked.
+export const didKeySchema = z.union([z.literal(BUNDLED_PROJECT_PUBLISHER_ID), decodableDid()]);
 export const profileCodeSchema = z.string().regex(/^[a-z0-9_-]{2,40}$/);
 export const countryCodeSchema = z.string().regex(/^[A-Z]{2}$/);
 export const localeKeySchema = z.string().regex(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/);
@@ -173,7 +175,7 @@ export const retirementPayloadSchema = z.strictObject({
 export type RetirementPayload = z.output<typeof retirementPayloadSchema>;
 
 export const jurisdictionProfileSchema = z.strictObject({
-  tenantId: z.string(),
+  tenantId: z.string().max(512),
   publisherId: didKeySchema,
   code: profileCodeSchema,
   version: z.int().min(1),
@@ -225,7 +227,7 @@ export type RetentionFloorSnapshot = z.output<typeof retentionFloorSnapshotSchem
 export const upgradePendingSchema = z.strictObject({
   profileRef: profileRefSchema,
   version: z.int().min(1),
-  looserFields: z.array(z.string()),
+  looserFields: z.array(z.string().max(4096)).max(100000),
   effectiveFrom: timestamp(),
 });
 export type UpgradePending = z.output<typeof upgradePendingSchema>;
@@ -236,7 +238,7 @@ export const selectionEntrySchema = z.strictObject({
   upgradePending: upgradePendingSchema.optional(),
   declinedVersion: z.int().min(1).optional(),
   retentionFloorBeforeUpgrade: retentionFloorSnapshotSchema.optional(),
-  retentionFloorHistory: z.array(retentionFloorSnapshotSchema).optional(),
+  retentionFloorHistory: z.array(retentionFloorSnapshotSchema).max(100000).optional(),
 });
 export type SelectionEntry = z.output<typeof selectionEntrySchema>;
 
@@ -257,8 +259,8 @@ export const selectionRepo = defineRepo({
 export const decisionHistorySchema = z.strictObject({
   publisherId: didKeySchema,
   code: profileCodeSchema,
-  decisionCids: z.array(z.string().min(1).max(200)),
-  proposalIds: z.array(uuid()),
+  decisionCids: z.array(z.string().min(1).max(200)).max(100000),
+  proposalIds: z.array(uuid()).max(100000),
 });
 export type DecisionHistory = z.output<typeof decisionHistorySchema>;
 
@@ -287,7 +289,7 @@ export const pendingProfileRecordSchema = z.strictObject({
   code: profileCodeSchema,
   version: z.int().min(1),
   proposalId: uuid().optional(),
-  envelope: z.looseObject({ cid: z.string(), type: z.string() }),
+  envelope: z.looseObject({ cid: z.string().max(512), type: z.string().max(256) }),
   receipt: z.looseObject({ receivedAt: timestamp() }).optional(),
   originRelay: z.string().max(200).optional(),
   receivedAt: timestamp(),
@@ -324,7 +326,7 @@ export const relayProfileRecordSchema = z.strictObject({
   version: z.int().min(1),
   status: z.enum(['active', 'retired']),
   statementCid: z.string().min(1).max(200),
-  envelope: z.looseObject({ cid: z.string(), type: z.string() }),
+  envelope: z.looseObject({ cid: z.string().max(512), type: z.string().max(256) }),
   receipt: relayReceiptSchema,
   profile: jurisdictionProfileSchema,
 });
@@ -341,7 +343,7 @@ export const relayRepo = defineRepo({
 });
 
 export const relayUploadLogSchema = z.strictObject({
-  uploads: z.array(timestamp()),
+  uploads: z.array(timestamp()).max(100000),
 });
 export const RELAY_LOG_ID = 'relay_uploads';
 export const relayLogRepo = defineRepo({
@@ -357,12 +359,12 @@ export const jurisdictionProfileActivated = defineEvent(
   'P3',
   z.strictObject({
     profileRef: profileRefSchema,
-    profileId: z.string().min(1),
+    profileId: z.string().max(512).min(1),
     version: z.int().min(1),
     change: z.enum(['released', 'retired', 'selected', 'deselected', 'upgrade_pending', 'upgraded']),
     status: z.enum(['active', 'retired']),
     scope: z.enum(['vault', 'relay']),
-    statementCid: z.string().optional(),
+    statementCid: z.string().max(512).optional(),
   }),
 );
 
@@ -371,19 +373,19 @@ export const policyProposalDecided = defineEvent(
   1,
   'P0',
   z.strictObject({
-    proposalId: z.string(),
-    publisherId: z.string(),
-    deciderId: z.string().optional(),
-    targetType: z.string(),
-    targetRefs: z.array(z.string()),
+    proposalId: z.string().max(512),
+    publisherId: z.string().max(512),
+    deciderId: z.string().max(512).optional(),
+    targetType: z.string().max(256),
+    targetRefs: z.array(z.string().max(4096)).max(100000),
     outcome: z.enum(['approved', 'rejected', 'conflicted', 'withdrawn']),
-    proposedChange: z.record(z.string(), z.unknown()).optional(),
-    proposedChangeCid: z.string().optional(),
-    changeDigest: z.string().optional(),
-    proposalStatementCid: z.string().optional(),
-    decisionCid: z.string().optional(),
-    changelogEntry: z.string().optional(),
-    validUntil: z.string().optional(),
+    proposedChange: z.record(z.string().max(512), z.unknown()).optional(),
+    proposedChangeCid: z.string().max(512).optional(),
+    changeDigest: z.string().max(4096).optional(),
+    proposalStatementCid: z.string().max(512).optional(),
+    decisionCid: z.string().max(512).optional(),
+    changelogEntry: z.string().max(4096).optional(),
+    validUntil: z.string().max(64).optional(),
     scope: z.enum(['vault', 'relay']).optional(),
   }),
 );

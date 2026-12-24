@@ -1,6 +1,6 @@
 // Receiving address validation (PS-068-02 V02). Public data only: nothing here derives an address
 // from key material. Secret rejection (V05) is noncustodial/secret-text.ts, shared with claims.
-import { sha256 } from '@noble/hashes/sha2.js';
+import { sha256 } from '@classrup/security';
 import { checksumEthereumContract } from '../../valuation/currency/index.ts';
 
 const BECH32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';

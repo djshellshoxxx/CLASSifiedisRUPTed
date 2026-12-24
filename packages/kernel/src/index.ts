@@ -25,7 +25,7 @@ export { deterministicId, uuidV8FromDigest } from './ids/uuidv8.ts';
 export { createSchemaRegistry, PREVIOUS_MAJOR_WINDOW_MS, type ResolvedSchema, type SchemaRegistry } from './validation/schema-registry.ts';
 export { deadLetterDefinitions } from './bus/dead-letter.ts';
 export { issuesToFields, parseInput } from './validation/parse.ts';
-export { boundedString, codePointLength, isTimestamp, MAX_AMOUNT_DIGITS, minorAmountPattern, money, revision, strictObject, timestamp, uuidv7, uuidv7String, z, type MoneySign } from './validation/schemas.ts';
+export { boundedString, codePointLength, decodableDid, isTimestamp, MAX_AMOUNT_DIGITS, minorAmountPattern, money, revision, strictObject, timestamp, uuidv7, uuidv7String, z, type MoneySign } from './validation/schemas.ts';
 export {
   buildEnvelope,
   collectingSink,
@@ -112,6 +112,8 @@ export { createStorage, createMemoryStorage, type Storage, type TxMode } from '.
 export { DEFAULT_LEASE_TTL_MS, MAX_BLOB_BYTES, blobRefOf, isBlobRef, type BlobInfo, type MediaBlob, type DeadLetter, type IdempotencyRecord, type Lease, type ShreddedBlob, type SignedEnvelope, type StoredRecord, type SyncEntry, type Tx } from './storage/tx.ts';
 export { copyBoundedBlobBytes, MAX_VERIFIED_BLOB_BATCH_BYTES, MAX_VERIFIED_BLOB_BATCH_ITEMS, readVerifiedBlob, readVerifiedBlobBatch, verifyStoredBlob } from './storage/verified-blob.ts';
 export { DEAD_LETTER_RETENTION_MS, OUTBOX_RETENTION_MS, runRetentionSweep, sweepRetention, type RetentionOptions, type RetentionReport } from './storage/maintenance.ts';
+export { receivedFrom } from './bus/emit.ts';
+export { intakeQuarantineSchema, MAX_INTAKE_QUARANTINE, quarantiningIntake, type IntakeQuarantineRecord, type IntakeQuarantineRepo } from './bus/quarantine.ts';
 export { defineRepo, type IndexFn, type Page, type Range, type ReadRepo, type Repo, type RepoDef, type RepoQuery } from './storage/repo.ts';
 export { recordPeerAck, type ReadScope, type ScopedDeadLetters, type ScopedLeases, type ScopedSync, type WriteScope } from './storage/scope.ts';
 export { migrationStatus, runMigrations, type Migration, type MigrationStatus } from './storage/migrations.ts';

@@ -261,6 +261,7 @@ fn limitless() -> MatchLimits {
         max_expansion_budget: i64::MAX,
         max_time_budget_ms: i64::MAX,
         max_suggestions: i64::MAX,
+        max_estimated_bytes: None,
     }
 }
 
@@ -477,12 +478,104 @@ fn clamping_never_loosens_and_keeps_tighter_values() {
         max_expansion_budget: 99,
         max_time_budget_ms: 20,
         max_suggestions: 2,
+        max_estimated_bytes: None,
     };
     assert_eq!(tight.clamped(), tight);
+    let capped = tight.with_max_memory_bytes(1024);
+    assert_eq!(capped.max_estimated_bytes, Some(1024));
+    assert_eq!(capped.clamped().max_estimated_bytes, Some(1024));
     // a negative bound stays negative: every value is then out of range
     let negative = MatchLimits {
         max_lmax: -1,
         ..LIMITS
     };
     assert_eq!(negative.clamped().max_lmax, -1);
+}
+
+#[test]
+fn max_retained_candidates_zero_retains_zero_candidates() {
+    let limits = MatchLimits {
+        max_retained_candidates: 0,
+        ..LIMITS
+    };
+    let ring = vec![edge("a", "b", "i1"), edge("b", "a", "i2")];
+    let result =
+        discover_cycles(&ring, &MatchOptions::new(NOW), &limits, &mut FixedAtZero).unwrap();
+    assert!(result.suggestions.is_empty());
+    assert_eq!(result.stats.cycles_found, 1);
+    assert_eq!(result.stats.truncated, Truncation::Results);
+
+    // No accepted cycles: does not falsely report Truncation::Results.
+    let acyclic = vec![edge("a", "b", "i1")];
+    let empty =
+        discover_cycles(&acyclic, &MatchOptions::new(NOW), &limits, &mut FixedAtZero).unwrap();
+    assert!(empty.suggestions.is_empty());
+    assert_eq!(empty.stats.cycles_found, 0);
+    assert_eq!(empty.stats.truncated, Truncation::None);
+}
+
+#[test]
+fn max_memory_bytes_rejects_oversized_payload_before_cloning_or_hashing() {
+    let mut e1 = edge("a", "b", "i1");
+    e1.receiver_offering_listing_cid = Some("x".repeat(4 * 1024 * 1024));
+    let e2 = edge("b", "a", "i2");
+    let edges = vec![e1, e2];
+
+    let tight = LIMITS.with_max_memory_bytes(1024 * 1024);
+    let started = Instant::now();
+    assert_eq!(
+        discover_cycles(&edges, &MatchOptions::new(NOW), &tight, &mut FixedAtZero).unwrap_err(),
+        MatchError::GraphTooLarge
+    );
+    assert!(started.elapsed().as_secs() < 5);
+
+    // Just enough room for the two small edges (without the 4 MiB offer).
+    let small = vec![edge("a", "b", "i1"), edge("b", "a", "i2")];
+    let fits = LIMITS.with_max_memory_bytes(4096);
+    assert_eq!(
+        discover_cycles(&small, &MatchOptions::new(NOW), &fits, &mut FixedAtZero)
+            .unwrap()
+            .suggestions
+            .len(),
+        1
+    );
+    // An even tighter cap rejects even small edges.
+    let tiny = LIMITS.with_max_memory_bytes(16);
+    assert_eq!(
+        discover_cycles(&small, &MatchOptions::new(NOW), &tiny, &mut FixedAtZero).unwrap_err(),
+        MatchError::GraphTooLarge
+    );
+}
+
+#[test]
+fn adversarial_sigma_combining_marks_lowercases_in_linear_time() {
+    use classrupted_codec::{parse_strict, ParseOptions};
+    use classrupted_matching::local::{match_local_candidates_value, NeverCancelled, UnicodeNfc};
+
+    let desc = "\u{03A3}\u{0307}".repeat(2500);
+    let criteria_json = r#"{"query":"σ̇"}"#;
+    let candidate_json = format!(
+        r#"[{{"ownerId":"did:key:zOwner001","listingId":"0195aaaa-0000-7000-8000-000000000001","remoteRevision":1,"cid":"cid-1","envelopes":[{{"synthetic":true}}],"projection":{{"listingId":"0195aaaa-0000-7000-8000-000000000001","ownerId":"did:key:zOwner001","revision":1,"kind":"sell","title":"Greek","description":"{desc}","categoryId":"0195aaaa-0000-7000-8000-000000000384","condition":"good","tags":["sigma"],"locale":"en","regionCell":"u4pru","barterOptIn":false,"availability":"available","value":{{"amount":"100","currency":"CAD"}},"expiresAt":"2026-11-26T00:01:00.000Z"}},"observedAt":"2026-11-25T23:59:59.000Z","conflicted":false,"evidenceCids":["cid-1"]}}]"#
+    );
+    let options_json = r#"{"ownerId":"did:key:me","now":1795651200000}"#;
+
+    let criteria = parse_strict(criteria_json, &ParseOptions::default()).unwrap();
+    let candidates = parse_strict(&candidate_json, &ParseOptions::default()).unwrap();
+    let options = parse_strict(options_json, &ParseOptions::default()).unwrap();
+
+    let started = Instant::now();
+    let found = match_local_candidates_value(
+        &criteria,
+        &candidates,
+        &options,
+        &NeverCancelled,
+        &UnicodeNfc,
+    )
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(found.len(), 1);
+    assert!(
+        elapsed.as_millis() < 200,
+        "adversarial Sigma description took {elapsed:?} (expected linear time)"
+    );
 }

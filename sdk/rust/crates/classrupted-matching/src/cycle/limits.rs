@@ -5,6 +5,7 @@
 //! `packages/mutiny/src/cycle_matching/index.ts`; an implementation claiming protocol conformance
 //! uses [`MatchLimits::PROTOCOL_DEFAULT`].
 
+use super::edge::MatchEdge;
 use super::error::MatchError;
 
 /// Largest integer a JavaScript `number` represents exactly (`Number.MAX_SAFE_INTEGER`), `2^53 - 1`.
@@ -67,6 +68,13 @@ pub struct MatchLimits {
     pub max_time_budget_ms: i64,
     /// Upper bound for `max_suggestions` ([`MAX_SUGGESTIONS`]).
     pub max_suggestions: i64,
+    /// Optional opt-in ceiling on estimated input and index byte footprint (`None` = protocol default).
+    ///
+    /// When `Some(max_bytes)`, [`crate::cycle::discover_cycles`] rejects inputs whose estimated
+    /// byte size (struct/index overhead plus all string payload lengths, including unvalidated
+    /// `receiver_offering_listing_cid`) exceeds `max_bytes` with [`MatchError::GraphTooLarge`] before
+    /// sorting, cloning, or hashing.
+    pub max_estimated_bytes: Option<usize>,
 }
 
 impl MatchLimits {
@@ -80,7 +88,17 @@ impl MatchLimits {
         max_expansion_budget: MAX_EXPANSION_BUDGET,
         max_time_budget_ms: MAX_TIME_BUDGET_MS,
         max_suggestions: MAX_SUGGESTIONS,
+        max_estimated_bytes: None,
     };
+
+    /// Returns a copy of `self` with an opt-in ceiling on estimated input byte size.
+    #[must_use]
+    pub const fn with_max_memory_bytes(self, max_bytes: usize) -> Self {
+        Self {
+            max_estimated_bytes: Some(max_bytes),
+            ..self
+        }
+    }
 }
 
 impl MatchLimits {
@@ -120,8 +138,35 @@ impl MatchLimits {
             max_expansion_budget: min_i64(self.max_expansion_budget, MAX_EXPANSION_BUDGET),
             max_time_budget_ms: min_i64(self.max_time_budget_ms, MAX_TIME_BUDGET_MS),
             max_suggestions: min_i64(self.max_suggestions, MAX_SUGGESTIONS),
+            max_estimated_bytes: self.max_estimated_bytes,
         }
     }
+}
+
+/// Estimates the input and working-index byte footprint of `edges` using saturating arithmetic.
+pub(crate) fn estimate_input_bytes(edges: &[MatchEdge]) -> usize {
+    let fixed_per_edge = core::mem::size_of::<MatchEdge>()
+        .saturating_add(core::mem::size_of::<&MatchEdge>())
+        .saturating_add(48);
+    let mut total = 0usize;
+    for e in edges {
+        let offer_len = e
+            .receiver_offering_listing_cid
+            .as_deref()
+            .map_or(0, str::len);
+        let payload = e
+            .giver_id
+            .len()
+            .saturating_add(e.receiver_id.len())
+            .saturating_add(e.inventory_item_id.len())
+            .saturating_add(e.listing_cid.len())
+            .saturating_add(e.want_cid.len())
+            .saturating_add(offer_len)
+            .saturating_add(e.value_minor.len())
+            .saturating_add(e.currency.len());
+        total = total.saturating_add(fixed_per_edge).saturating_add(payload);
+    }
+    total
 }
 
 impl Default for MatchLimits {

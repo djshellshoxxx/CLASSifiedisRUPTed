@@ -8,9 +8,12 @@
 
 use super::clock::MonotonicClock;
 use super::error::MatchError;
-use super::graph::Graph;
-use super::policy::{CycleScore, RankingPolicy};
+use super::graph::{EdgeIx, Graph, OFFER_NONE};
+use super::limits::MAX_LMAX;
+use super::policy::{score_protocol_ix, CycleScore, RankingPolicy};
 use alloc::vec::Vec;
+
+const MAX_RING_LEN: usize = MAX_LMAX as usize;
 
 /// Why the search stopped early. First cause wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,11 +41,18 @@ impl Truncation {
     }
 }
 
-/// A retained ring: edge indices in canonical rotation plus its score.
-#[derive(Clone, Debug)]
+/// A retained ring: stack-stored edge indices in canonical rotation plus its score.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Candidate {
-    pub(crate) legs: Vec<usize>,
+    pub(crate) legs: [u32; MAX_RING_LEN],
+    pub(crate) len: u8,
     pub(crate) score: CycleScore,
+}
+
+impl Candidate {
+    pub(crate) fn legs(&self) -> &[u32] {
+        self.legs.get(..usize::from(self.len)).unwrap_or(&[])
+    }
 }
 
 /// Result of the enumeration stage.
@@ -55,6 +65,13 @@ pub(crate) struct SearchOutcome {
     pub(crate) duration_ms: f64,
 }
 
+/// Selects between the pre-parsed `ProtocolRanking` fast path and a caller-injected policy.
+#[derive(Clone, Copy)]
+pub(crate) enum Scorer<'a> {
+    Protocol,
+    Custom(&'a dyn RankingPolicy),
+}
+
 /// Parameters of one search, already validated.
 pub(crate) struct SearchParams<'a> {
     pub(crate) now: i64,
@@ -63,13 +80,15 @@ pub(crate) struct SearchParams<'a> {
     pub(crate) time_budget_ms: f64,
     pub(crate) max_candidates: usize,
     pub(crate) has_local_principal: bool,
-    pub(crate) ranking: &'a dyn RankingPolicy,
+    pub(crate) scorer: Scorer<'a>,
 }
 
+#[inline]
 fn is_set(flags: &[bool], i: usize) -> bool {
     flags.get(i).copied().unwrap_or(false)
 }
 
+#[inline]
 fn set(flags: &mut [bool], i: usize, value: bool) {
     if let Some(slot) = flags.get_mut(i) {
         *slot = value;
@@ -77,7 +96,7 @@ fn set(flags: &mut [bool], i: usize, value: bool) {
 }
 
 struct Search<'g, 'p, 'c> {
-    graph: &'g Graph,
+    graph: &'g Graph<'g>,
     params: &'p SearchParams<'p>,
     clock: &'c mut dyn MonotonicClock,
     start_time: f64,
@@ -89,12 +108,15 @@ struct Search<'g, 'p, 'c> {
     start: usize,
     seen: Vec<bool>,
     items: Vec<bool>,
-    path: Vec<usize>,
+    path: [u32; MAX_RING_LEN],
+    path_len: usize,
+    anchor_currency: Option<[u8; 3]>,
 }
 
 impl Search<'_, '_, '_> {
     /// TS `stopped()` (L130-135): a clock call per invocation while still running; time is checked
     /// before expansions.
+    #[inline]
     fn stopped(&mut self) -> bool {
         if self.truncated != Truncation::None {
             return true;
@@ -118,79 +140,133 @@ impl Search<'_, '_, '_> {
             }
             self.expansions += 1;
             let ix = *graph.ix.get(ei).ok_or(MatchError::Internal)?;
-            let edge = graph.edges.get(ei).ok_or(MatchError::Internal)?;
-            if ix.receiver < self.start || is_set(&self.items, ix.item) {
+            let receiver = ix.receiver as usize;
+            let item = ix.item as usize;
+            if receiver < self.start || is_set(&self.items, item) {
                 continue;
             }
-            if let Some(&first) = self.path.first() {
-                let anchor = graph.edges.get(first).ok_or(MatchError::Internal)?;
-                if edge.currency != anchor.currency {
+            if let Some(anchor_currency) = self.anchor_currency {
+                if ix.currency != anchor_currency {
                     continue;
                 }
             }
-            if ix.receiver == self.start {
-                if self.path.is_empty() {
+            if receiver == self.start {
+                if self.path_len == 0 {
                     continue;
                 }
-                let mut ring: Vec<usize> = Vec::with_capacity(self.path.len() + 1);
-                ring.extend_from_slice(&self.path);
-                ring.push(ei);
                 self.cycles_found += 1;
-                if self.offer_mismatch(&ring)? {
+                if self.offer_mismatch_path(ix)? {
                     continue;
                 }
-                if self.params.has_local_principal {
-                    let present = graph.local_node.is_some_and(|n| is_set(&self.seen, n));
-                    if !present {
-                        continue;
-                    }
+                if self.params.has_local_principal
+                    && !graph.local_node.is_some_and(|n| is_set(&self.seen, n))
+                {
+                    continue;
                 }
-                let legs: Vec<&_> = ring
-                    .iter()
-                    .map(|&i| graph.edges.get(i).ok_or(MatchError::Internal))
-                    .collect::<Result<_, _>>()?;
-                let score = self.params.ranking.score(&legs, self.params.now)?;
-                self.candidates.push(Candidate { legs: ring, score });
+                // Check before pushing so `max_candidates == 0` retains zero candidates.
+                if self.candidates.len() >= self.params.max_candidates {
+                    self.truncated = Truncation::Results;
+                    return Ok(());
+                }
+                let ring_len = self.path_len + 1;
+                let mut ring = self.path;
+                if let Some(slot) = ring.get_mut(self.path_len) {
+                    *slot = u32::try_from(ei).map_err(|_| MatchError::Internal)?;
+                } else {
+                    return Err(MatchError::InvalidRingLength);
+                }
+                let score = match self.params.scorer {
+                    Scorer::Protocol => {
+                        let mut ix_buf = [ix; MAX_RING_LEN];
+                        for (slot, &re) in ix_buf.iter_mut().zip(ring.iter().take(ring_len)) {
+                            *slot = *graph.ix.get(re as usize).ok_or(MatchError::Internal)?;
+                        }
+                        score_protocol_ix(
+                            ix_buf
+                                .get(..ring_len)
+                                .ok_or(MatchError::InvalidRingLength)?,
+                            self.params.now,
+                        )?
+                    }
+                    Scorer::Custom(policy) => {
+                        let first_edge = graph.edges.get(ei).ok_or(MatchError::Internal)?;
+                        let mut edge_buf = [*first_edge; MAX_RING_LEN];
+                        for (slot, &re) in edge_buf.iter_mut().zip(ring.iter().take(ring_len)) {
+                            *slot = graph.edges.get(re as usize).ok_or(MatchError::Internal)?;
+                        }
+                        policy.score(
+                            edge_buf
+                                .get(..ring_len)
+                                .ok_or(MatchError::InvalidRingLength)?,
+                            self.params.now,
+                        )?
+                    }
+                };
+                self.candidates.push(Candidate {
+                    legs: ring,
+                    len: u8::try_from(ring_len).map_err(|_| MatchError::InvalidRingLength)?,
+                    score,
+                });
                 // Bounds retained candidates and the hashing that follows, not just the final output.
                 if self.candidates.len() >= self.params.max_candidates {
                     self.truncated = Truncation::Results;
                     return Ok(());
                 }
-            } else if self.path.len() + 1 < self.params.lmax && !is_set(&self.seen, ix.receiver) {
-                set(&mut self.seen, ix.receiver, true);
-                set(&mut self.items, ix.item, true);
-                self.path.push(ei);
-                let result = self.visit(ix.receiver);
-                self.path.pop();
-                set(&mut self.items, ix.item, false);
-                set(&mut self.seen, ix.receiver, false);
+            } else if self.path_len + 1 < self.params.lmax && !is_set(&self.seen, receiver) {
+                let was_empty = self.path_len == 0;
+                if was_empty {
+                    self.anchor_currency = Some(ix.currency);
+                }
+                let slot = self
+                    .path
+                    .get_mut(self.path_len)
+                    .ok_or(MatchError::Internal)?;
+                *slot = u32::try_from(ei).map_err(|_| MatchError::Internal)?;
+                self.path_len += 1;
+                set(&mut self.seen, receiver, true);
+                set(&mut self.items, item, true);
+                let result = self.visit(receiver);
+                set(&mut self.items, item, false);
+                set(&mut self.seen, receiver, false);
+                self.path_len -= 1;
+                if was_empty {
+                    self.anchor_currency = None;
+                }
                 result?;
             }
         }
         Ok(())
     }
 
-    /// `ring.some((leg, i) => leg.receiverOfferingListingCid !== undefined && leg.receiverOfferingListingCid !== ring[(i+1) % n].listingCid)`.
-    fn offer_mismatch(&self, ring: &[usize]) -> Result<bool, MatchError> {
-        let n = ring.len();
-        for (i, &ei) in ring.iter().enumerate() {
-            let leg = self.graph.edges.get(ei).ok_or(MatchError::Internal)?;
-            let next_ix = ring.get((i + 1) % n).ok_or(MatchError::Internal)?;
-            let next = self.graph.edges.get(*next_ix).ok_or(MatchError::Internal)?;
-            if let Some(offer) = &leg.receiver_offering_listing_cid {
-                if *offer != next.listing_cid {
-                    return Ok(true);
-                }
+    /// `ring.some((leg, i) => leg.receiverOfferingListingCid !== undefined && leg.receiverOfferingListingCid !== ring[(i+1) % n].listingCid)`
+    /// checked directly over `self.path[..self.path_len]` followed by `closing_ix` using interned u32 ids.
+    fn offer_mismatch_path(&self, closing_ix: EdgeIx) -> Result<bool, MatchError> {
+        let first_ei = *self.path.first().ok_or(MatchError::Internal)?;
+        let first_ix = *self
+            .graph
+            .ix
+            .get(first_ei as usize)
+            .ok_or(MatchError::Internal)?;
+        let mut prev_ix = first_ix;
+        for &ei in self.path.get(1..self.path_len).unwrap_or(&[]) {
+            let cur_ix = *self.graph.ix.get(ei as usize).ok_or(MatchError::Internal)?;
+            if prev_ix.offer_cid_id != OFFER_NONE && prev_ix.offer_cid_id != cur_ix.listing_cid_id {
+                return Ok(true);
             }
+            prev_ix = cur_ix;
         }
-        Ok(false)
+        if prev_ix.offer_cid_id != OFFER_NONE && prev_ix.offer_cid_id != closing_ix.listing_cid_id {
+            return Ok(true);
+        }
+        Ok(closing_ix.offer_cid_id != OFFER_NONE
+            && closing_ix.offer_cid_id != first_ix.listing_cid_id)
     }
 }
 
 /// Runs the enumeration. Clock protocol: one reading at the start (must be finite), one per
 /// `stopped()` call while untruncated (once per start node and once per edge examined), one at the end.
 pub(crate) fn enumerate(
-    graph: &Graph,
+    graph: &Graph<'_>,
     params: &SearchParams<'_>,
     clock: &mut dyn MonotonicClock,
 ) -> Result<SearchOutcome, MatchError> {
@@ -210,15 +286,16 @@ pub(crate) fn enumerate(
         start: 0,
         seen: alloc::vec![false; graph.node_count],
         items: alloc::vec![false; graph.item_count],
-        // a path holds distinct parties, so it never outgrows the graph (and `lmax` is not trusted)
-        path: Vec::with_capacity(params.lmax.min(graph.node_count)),
+        path: [0u32; MAX_RING_LEN],
+        path_len: 0,
+        anchor_currency: None,
     };
     for start in 0..graph.node_count {
         if search.stopped() {
             break;
         }
         search.start = start;
-        // The depth-first walk restores `seen`, `items` and `path` as it unwinds.
+        // The depth-first walk restores `seen`, `items`, `path_len`, and `anchor_currency` as it unwinds.
         set(&mut search.seen, start, true);
         search.visit(start)?;
         set(&mut search.seen, start, false);

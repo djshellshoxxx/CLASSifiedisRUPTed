@@ -6,6 +6,7 @@
 
 use super::edge::MatchEdge;
 use super::error::MatchError;
+use super::graph::EdgeIx;
 use core::cmp::Ordering;
 
 /// Quality summary of one ring.
@@ -50,6 +51,42 @@ pub trait RankingPolicy {
 pub struct ProtocolRanking;
 
 const MS_PER_DAY: i64 = 86_400_000;
+
+/// Computes [`ProtocolRanking::score`] directly from pre-parsed [`EdgeIx`] metadata.
+pub(crate) fn score_protocol_ix(legs: &[EdgeIx], now: i64) -> Result<CycleScore, MatchError> {
+    let n = legs.len();
+    let mut incoming = legs
+        .last()
+        .ok_or(MatchError::InvalidRingLength)?
+        .value_minor;
+    let mut imbalance: u128 = 0;
+    let mut max_distance: u8 = 0;
+    let mut oldest = i64::MAX;
+    for leg in legs {
+        let outgoing = leg.value_minor;
+        let max = outgoing.max(incoming);
+        let difference = outgoing.abs_diff(incoming);
+        // ceil(difference * 1000 / max), 0 when max == 0 (then difference == 0 too). difference < 10^30,
+        // so the numerator fits in u128.
+        let numerator = difference
+            .checked_mul(1000)
+            .and_then(|d| d.checked_add(max.saturating_sub(1)))
+            .ok_or(MatchError::InvalidEdgeMoney)?;
+        let gap = numerator.checked_div(max).unwrap_or(0);
+        imbalance = imbalance.max(gap);
+        max_distance = max_distance.max(leg.distance_bucket);
+        oldest = oldest.min(leg.want_created_at);
+        incoming = outgoing;
+    }
+    let age_ms = now.saturating_sub(oldest).max(0);
+    Ok(CycleScore {
+        participants: u32::try_from(n).map_err(|_| MatchError::InvalidRingLength)?,
+        imbalance_permille: u32::try_from(imbalance).map_err(|_| MatchError::InvalidEdgeMoney)?,
+        max_distance_bucket: u32::from(max_distance),
+        oldest_want_age_days: u64::try_from(age_ms / MS_PER_DAY)
+            .map_err(|_| MatchError::InvalidWantTimestamp)?,
+    })
+}
 
 impl RankingPolicy for ProtocolRanking {
     fn score(&self, legs: &[&MatchEdge], now: i64) -> Result<CycleScore, MatchError> {

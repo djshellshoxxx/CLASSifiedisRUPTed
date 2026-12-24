@@ -2,12 +2,11 @@
 
 use super::error::LocalMatchError;
 use super::schema::{
-    cmp_amount, parse_criteria, parse_listing, parse_meta, Criteria, Listing, LocalMatchOptions,
-    ParsedOptions, MAX_LOCAL_MATCH_CANDIDATES,
+    cmp_amount, parse_criteria, parse_listing, parse_meta, BorrowedCriteria, Listing,
+    LocalMatchOptions, ParsedOptions, MAX_LOCAL_MATCH_CANDIDATES,
 };
 use super::text::{lowercase, TextNormalizer};
 use alloc::collections::BTreeSet;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use classrupted_codec::Value;
@@ -135,15 +134,16 @@ fn run(
     if cancel.is_cancelled() {
         return Err(LocalMatchError::PreconditionFailed);
     }
-    let query = lowercase(&criteria.query);
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let query = lowercase(criteria.query);
+    let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
     let mut suggestions: Vec<LocalMatchSuggestion> = Vec::new();
+    let mut haystack_buf = String::new();
     for row in rows {
         if cancel.is_cancelled() {
             return Err(LocalMatchError::PreconditionFailed);
         }
         let meta = parse_meta(row).ok_or(LocalMatchError::ValidationFailed)?;
-        if !seen.insert((meta.owner_id.clone(), meta.listing_id.clone())) {
+        if !seen.insert((meta.owner_id, meta.listing_id)) {
             return Err(LocalMatchError::ConflictRevision);
         }
         let listing = if meta.projection.is_null() {
@@ -162,21 +162,21 @@ fn run(
         let Some(listing) = listing else { continue };
         if meta.conflicted
             || meta.owner_id == parsed_options.owner_id
-            || parsed_options.blocked.contains(&meta.owner_id)
+            || parsed_options.blocked.contains(meta.owner_id)
             || !listing.available
             || listing.expires_at_ms <= parsed_options.now
         {
             continue;
         }
-        if !passes_filters(&criteria, &query, &listing, text) {
+        if !passes_filters(&criteria, &query, &listing, text, &mut haystack_buf) {
             continue;
         }
         suggestions.push(LocalMatchSuggestion {
-            owner_id: meta.owner_id,
-            listing_id: meta.listing_id,
+            owner_id: String::from(meta.owner_id),
+            listing_id: String::from(meta.listing_id),
             revision: u64::try_from(meta.remote_revision)
                 .map_err(|_| LocalMatchError::ValidationFailed)?,
-            cid: meta.cid,
+            cid: String::from(meta.cid),
         });
     }
     if cancel.is_cancelled() {
@@ -192,35 +192,35 @@ fn run(
 }
 
 /// The hard filters, each applied only if the criterion is present.
-fn passes_filters(c: &Criteria, query_lower: &str, p: &Listing, text: &dyn TextNormalizer) -> bool {
-    if c.category_id
-        .as_ref()
-        .is_some_and(|id| *id != p.category_id)
+fn passes_filters(
+    c: &BorrowedCriteria<'_>,
+    query_lower: &str,
+    p: &Listing<'_>,
+    text: &dyn TextNormalizer,
+    haystack_buf: &mut String,
+) -> bool {
+    if c.category_id.is_some_and(|id| id != p.category_id)
         || c.kind.is_some_and(|k| k != p.kind)
         || c.condition.is_some_and(|k| Some(k) != p.condition)
-        || c.region_cell
-            .as_ref()
-            .is_some_and(|r| !p.region_cell.starts_with(r.as_str()))
+        || c.region_cell.is_some_and(|r| !p.region_cell.starts_with(r))
     {
         return false;
     }
-    if let Some(price) = &c.price {
-        let Some((amount, currency)) = &p.value else {
+    if let Some(price) = c.price {
+        let Some((amount, currency)) = p.value else {
             return false;
         };
-        if *currency != price.currency {
+        if currency != price.currency {
             return false;
         }
         if price
             .min
-            .as_ref()
             .is_some_and(|min| cmp_amount(amount, min) == Ordering::Less)
         {
             return false;
         }
         if price
             .max
-            .as_ref()
             .is_some_and(|max| cmp_amount(amount, max) == Ordering::Greater)
         {
             return false;
@@ -228,9 +228,29 @@ fn passes_filters(c: &Criteria, query_lower: &str, p: &Listing, text: &dyn TextN
     }
     if !query_lower.is_empty() {
         // `${title} ${description} ${tags.join(' ')}` — note the trailing space when there are no tags.
-        let haystack = format!("{} {} {}", p.title, p.description, p.tags.join(" "));
-        if !lowercase(&text.nfc(&haystack)).contains(query_lower) {
-            return false;
+        haystack_buf.clear();
+        haystack_buf.push_str(p.title);
+        haystack_buf.push(' ');
+        haystack_buf.push_str(p.description);
+        haystack_buf.push(' ');
+        for (i, tag) in p.tags.iter().enumerate() {
+            if i > 0 {
+                haystack_buf.push(' ');
+            }
+            if let Some(s) = tag.as_str() {
+                haystack_buf.push_str(s);
+            }
+        }
+        if haystack_buf.is_ascii() {
+            haystack_buf.make_ascii_lowercase();
+            if !haystack_buf.contains(query_lower) {
+                return false;
+            }
+        } else {
+            let nfc = text.nfc(haystack_buf);
+            if !lowercase(&nfc).contains(query_lower) {
+                return false;
+            }
         }
     }
     true

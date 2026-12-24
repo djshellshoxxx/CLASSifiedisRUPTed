@@ -67,10 +67,14 @@ pub(crate) fn parse_value_minor(s: &str) -> Option<u128> {
     Some(acc)
 }
 
-/// `^[A-Z]{3}$`.
-fn is_currency(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 3 && b.iter().all(u8::is_ascii_uppercase)
+/// `^[A-Z]{3}$`, returning the three ASCII bytes on success.
+fn parse_currency(s: &str) -> Option<[u8; 3]> {
+    match s.as_bytes() {
+        [a, b, c] if a.is_ascii_uppercase() && b.is_ascii_uppercase() && c.is_ascii_uppercase() => {
+            Some([*a, *b, *c])
+        }
+        _ => None,
+    }
 }
 
 /// TS `validateEdge(e, now)` (L54-59): identity, then money, then distance, then timestamp.
@@ -79,6 +83,16 @@ pub(crate) fn validate_edge(
     now: i64,
     limits: &MatchLimits,
 ) -> Result<(), MatchError> {
+    validate_edge_parsed(e, now, limits).map(|_| ())
+}
+
+/// Validates an edge with the exact same error order as [`validate_edge`] and returns its parsed
+/// `value_minor` and 3-byte ASCII `currency` so callers do not parse them a second time.
+pub(crate) fn validate_edge_parsed(
+    e: &MatchEdge,
+    now: i64,
+    limits: &MatchLimits,
+) -> Result<(u128, [u8; 3]), MatchError> {
     let ids = [
         &e.giver_id,
         &e.receiver_id,
@@ -89,14 +103,13 @@ pub(crate) fn validate_edge(
     if !ids.iter().all(|s| is_valid_id(s, limits.max_id_units)) || e.giver_id == e.receiver_id {
         return Err(MatchError::InvalidEdgeIdentity);
     }
-    if parse_value_minor(&e.value_minor).is_none() || !is_currency(&e.currency) {
-        return Err(MatchError::InvalidEdgeMoney);
-    }
+    let value = parse_value_minor(&e.value_minor).ok_or(MatchError::InvalidEdgeMoney)?;
+    let currency = parse_currency(&e.currency).ok_or(MatchError::InvalidEdgeMoney)?;
     if !in_range(e.distance_bucket, 0, MAX_DISTANCE_BUCKET) {
         return Err(MatchError::InvalidDistanceBucket);
     }
     if !in_range(e.want_created_at, 0, now.min(MAX_SAFE_INTEGER)) {
         return Err(MatchError::InvalidWantTimestamp);
     }
-    Ok(())
+    Ok((value, currency))
 }

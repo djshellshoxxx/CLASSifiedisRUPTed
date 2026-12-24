@@ -1,0 +1,69 @@
+# Relay server
+
+Runs the federation relay inbox (`POST /fed/v1/inbox`, CTR-FED-001 FED-5 and FED-10) on SQLite.
+No build step: Node 22.18 or newer runs the TypeScript directly. `node:sqlite` needs no flag (Node 22
+prints an `ExperimentalWarning`).
+
+## Run
+
+Install, create a config and start:
+
+```sh
+corepack pnpm install
+cp apps/relay/config.example.json relay.json   # replace every placeholder
+node apps/relay/src/main.ts relay.json         # or CLASSRUP_RELAY_CONFIG=relay.json
+```
+
+Test: `corepack pnpm exec vitest run apps/relay --maxWorkers=1`
+
+## Deployment
+
+The process speaks plain HTTP on `127.0.0.1:8787`. Put a reverse proxy that terminates TLS in front of it
+and forward `/fed/v1/inbox` (and `/healthz` to your monitor only). The proxy must pass the `Signature`,
+`Signature-Input` and `Content-Digest` headers and the body unchanged. Rate-limit unauthenticated clients
+at the proxy, and allow request bodies up to `maxBodyBytes`.
+
+## Configuration
+
+Unknown keys are rejected. The file holds public keys only, no secrets.
+
+| Key | Meaning |
+|---|---|
+| `inboxUri` | Public URL peers sign, ending in `/fed/v1/inbox`. https, or http on loopback. |
+| `tenantScope` | This relay's tenant id. |
+| `databasePath` | SQLite file; relative paths are resolved against the config file's folder. |
+| `listen.host`, `listen.port` | Default `127.0.0.1`, `8787`. |
+| `peers[]` | Allowlist: `keyId`, `relayId`, `requestPublicKey` and `statementKeys` (Ed25519 did:key), `quota`. |
+| `blocklist` | `relayIds`, `dids`, `cids`. |
+| `federationOff` | `true` refuses every peer batch. |
+| `maintenanceIntervalSeconds` | Default 60. |
+| `maxBodyBytes`, `maxConcurrentBatches` | Body limit and parallel uploads (default 8). |
+
+Changes take effect on restart. `SIGINT` or `SIGTERM` finishes in-flight requests and closes the database.
+
+## HTTP
+
+- `200` `{ batchId, relayId, replayed, results[] }`, one result per envelope.
+- Request-level failures are `application/problem+json`; nothing was ingested.
+- `GET /healthz`: `{"status":"ok"}`, `degraded` after a failed maintenance pass or an overdue deletion,
+  `503` when the database cannot be read.
+
+## Maintenance
+
+Runs at start and on the timer: releases expired gaps, finishes pending deletions, prunes tombstones,
+quarantine rows, batch results and nonces, truncates the SQLite WAL so purged content does not stay in it,
+and runs the daily signal retention sweep (CTR-PRV-001 PRV-8).
+
+## Not implemented yet
+
+- **Backups (CTR-IOX-001 IOX-3).** Nothing is backed up. The policy core is
+  `@classrup/platform/backups`; it still needs runtime adapters: online snapshot, WAL archiving,
+  encryption with an operator-supplied key, a backup catalog, retention deletion and the restore drill.
+  Until then, do not copy the database file of a running relay; use SQLite's own backup tooling and
+  encrypt the result.
+- **Gap fetch.** Missing predecessors are counted in the maintenance log but not requested from peers.
+- **Outbound federation and read APIs.** The relay only receives.
+- **Key revocation statements** are stored like other statements and do not yet revoke a signer; block the
+  did in `blocklist` instead.
+- **Delegated device keys** and roles that need authority or curator lists are quarantined.
+- **Signal recording.** The sweeper runs, but no relay module records signals yet.

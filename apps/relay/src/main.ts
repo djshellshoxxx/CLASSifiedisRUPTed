@@ -1,0 +1,37 @@
+// Entry point: node apps/relay/src/main.ts <config.json>   (or CLASSRUP_RELAY_CONFIG=<config.json>)
+import { consoleSink, createLogger, createSystemClock } from '@classrup/kernel';
+import { loadRelayConfig } from './config.ts';
+import { startRelay } from './server.ts';
+
+async function main(): Promise<void> {
+  const path = process.argv[2] ?? process.env['CLASSRUP_RELAY_CONFIG'];
+  if (!path) throw new Error('usage: node apps/relay/src/main.ts <config.json>  (or set CLASSRUP_RELAY_CONFIG)');
+  // Database, WAL and shared-memory files are readable by the relay's own account only.
+  process.umask(0o077);
+  const config = loadRelayConfig(path);
+  const clock = createSystemClock();
+  const log = createLogger({ sink: consoleSink, clock });
+  const relay = await startRelay({ config, clock, logger: log });
+  log.info('relay.listening', { host: config.host, port: relay.port, peers: Object.keys(config.peers).length });
+
+  let stopping = false;
+  const stop = (): void => {
+    if (stopping) return;
+    stopping = true;
+    relay.close().then(
+      () => log.info('relay.stopped'),
+      (error: unknown) => {
+        log.error('relay.stop_failed', { error });
+        process.exitCode = 1;
+      },
+    );
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}
+
+main().catch((error: unknown) => {
+  // Startup errors only (usage, config field paths, port in use); no request data exists yet.
+  process.stderr.write(`${error instanceof Error ? error.message : 'relay failed to start'}\n`);
+  process.exitCode = 1;
+});

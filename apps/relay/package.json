@@ -1,0 +1,19 @@
+{
+  "name": "@classrup/relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Federation relay server: POST /fed/v1/inbox backed by SQLite (CTR-FED-001 FED-5, FED-10).",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@classrup/federation": "workspace:*",
+    "@classrup/kernel": "workspace:*",
+    "@classrup/moderation": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

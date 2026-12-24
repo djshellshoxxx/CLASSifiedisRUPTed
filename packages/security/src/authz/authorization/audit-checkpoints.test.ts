@@ -93,6 +93,11 @@ function toStored(statement: AuditAnchorStatement): AuditAnchor {
   return { ...rest, statementId: statement.id };
 }
 
+function toStatement(anchor: AuditAnchor): Omit<AuditAnchorStatement, 'signature'> {
+  const { statementId, signature: _signature, ...rest } = anchor;
+  return { ...rest, id: statementId, schema: 'classrup.security.audit_anchor/v1' };
+}
+
 /** Checkpoint over [seqFrom, seqTo] whose hashes come from the given entries. */
 function checkpoint(entries: readonly AuditEntry[], seqFrom: number, seqTo: number, over: Partial<StatementFields> = {}, signer = RELAY): AuditAnchor {
   return toStored(
@@ -296,6 +301,21 @@ describe('range verification against checkpoints', () => {
     expect(verifyAuditChain(entries.slice(0, 7), { ...PIN, anchors })).toMatchObject({ status: 'broken', reason: 'tail_truncated_before_anchor' });
   });
 
+  it('reports truncation that checkpoints prove, also when it lies outside the requested range', async () => {
+    const entries = makeEntries(10);
+    const anchors = [checkpoint(entries, 1, 5), checkpoint(entries, 6, 10)];
+    expect(verifyAuditChain(entries.slice(0, 5), { ...PIN, seqTo: 5, anchors })).toMatchObject({ status: 'broken', reason: 'tail_truncated_before_anchor', breakAtSeq: 10 });
+    expect(verifyAuditChain(entries.slice(5), { ...PIN, seqFrom: 8, anchors })).toMatchObject({ status: 'broken', reason: 'prefix_truncated', breakAtSeq: 1 });
+
+    const s = await createTwoCheckpointStore();
+    await s.removeEntries((e) => e.seq > 7);
+    expect(await s.verify({ seqTo: 5 })).toMatchObject({ status: 'broken', reason: 'tail_truncated_before_anchor' });
+    const purged = await createPurgedStore();
+    await purged.publish();
+    await purged.removeEntries(() => true);
+    expect(await purged.verify({ seqTo: 4 })).toMatchObject({ status: 'broken', reason: 'tail_truncated_before_anchor' });
+  });
+
   it('reports a gap at the end of the range instead of a shorter ok range', () => {
     const entries = makeEntries(10).filter((e) => e.seq !== 5);
     expect(verifyAuditChain(entries, { seqTo: 5 })).toMatchObject({ status: 'broken', reason: 'sequence_gap', breakAtSeq: 6 });
@@ -333,6 +353,11 @@ describe('checkpoint list rules', () => {
     expect(check([cp1, { ...cp1, id: 'anc_1_5_copy', statementId: 'anc_1_5_copy' }, cp2])).toMatchObject({ status: 'broken', reason: 'anchor_duplicate', breakAtSeq: 5 });
   });
 
+  it('reports an inverted range and an emptied log', () => {
+    expect(check([checkpoint(entries, 6, 5)])).toMatchObject({ status: 'broken', reason: 'invalid_anchor_range', breakAtSeq: 5 });
+    expect(verifyAuditChain([], { ...PIN, anchors: [cp1, cp2] })).toMatchObject({ status: 'broken', reason: 'tail_truncated_before_anchor', breakAtSeq: 10 });
+  });
+
   it('ties prevAnchorHash of the first checkpoint to its seqFrom', () => {
     expect(check([checkpoint(entries, 1, 5, { prevAnchorHash: fakeHash('e') })])).toMatchObject({ status: 'broken', reason: 'anchor_chain_mismatch' });
     expect(check([checkpoint(entries, 6, 10, { prevAnchorHash: undefined })])).toMatchObject({ status: 'broken', reason: 'anchor_chain_mismatch' });
@@ -348,6 +373,9 @@ describe('checkpoint list rules', () => {
   it('rejects a purge boundary that moves backwards', () => {
     const first = checkpoint(entries, 1, 5, { purgeBoundary: boundaryAt(entries, 4) });
     const second = checkpoint(entries, 6, 10, { purgeBoundary: boundaryAt(entries, 2) });
+    // Row 4 is below the range, so only the first checkpoint contradicts the second.
+    const contradicting = checkpoint(entries, 6, 10, { purgeBoundary: { seq: 4, entryHash: fakeHash('e') } });
+    expect(verifyAuditChain(entries, { ...PIN, seqFrom: 7, anchors: [first, contradicting] })).toMatchObject({ status: 'broken', reason: 'purge_boundary_invalid', breakAtSeq: 10 });
     expect(check([first, second])).toMatchObject({ status: 'broken', reason: 'purge_boundary_invalid', breakAtSeq: 10 });
   });
 });
@@ -436,6 +464,8 @@ describe('purge boundary', () => {
     expect(await s.verify()).toMatchObject({ status: 'ok', verifiedCount: 2, seqFrom: 5, seqTo: 6, survivorsBelowBoundary: 2 });
     expect(await s.verify({ seqFrom: 3 })).toMatchObject({ status: 'ok', survivorsBelowBoundary: 1 });
 
+    expect(await s.verify({ seqTo: 2 })).toMatchObject({ status: 'empty', survivorsBelowBoundary: 1 });
+
     // Releasing the hold purges a row below the boundary; the boundary stays.
     await s.run((tx) => s.audit.releaseLegalHold(tx, 'held-actor'));
     expect(await s.purge()).toMatchObject({ purgedCount: 1 });
@@ -450,6 +480,58 @@ describe('purge boundary', () => {
       return repo.put(rec.id, { ...rec.data, outcome: 'deny' }, { expectedRevision: rec.revision });
     });
     expect(await s.verify()).toMatchObject({ status: 'broken', reason: 'entry_hash_mismatch', breakAtSeq: 3 });
+  });
+
+  it('rejects duplicated, reordered, relinked and rewritten survivors', () => {
+    const entries = makeEntries(10);
+    const anchors = [checkpoint(entries, 1, 10, { purgeBoundary: boundaryAt(entries, 6) })];
+    const check = (...survivors: readonly AuditEntry[]) => verifyAuditChain([...survivors, ...entries.slice(6)], { ...PIN, anchors });
+    const rehashed = (entry: AuditEntry, over: Partial<AuditEntry>): AuditEntry => {
+      const { entryHash: _old, ...base } = { ...entry, ...over };
+      return { ...base, entryHash: computeAuditEntryHash(base) };
+    };
+    const [first, , third, fourth] = entries as [AuditEntry, AuditEntry, AuditEntry, AuditEntry];
+
+    expect(check(first, third, fourth)).toMatchObject({ status: 'ok', survivorsBelowBoundary: 3 });
+    expect(check(third, rehashed(third, { id: 'aud_copy' }))).toMatchObject({ status: 'broken', reason: 'duplicate_or_out_of_order_seq', breakAtSeq: 3 });
+    expect(check(fourth, third)).toMatchObject({ status: 'broken', reason: 'duplicate_or_out_of_order_seq', breakAtSeq: 3 });
+    expect(check(rehashed(third, { outcome: 'deny' }), fourth)).toMatchObject({ status: 'broken', reason: 'prev_hash_mismatch', breakAtSeq: 4 });
+    expect(check(rehashed(first, { prevHash: fakeHash('e') }))).toMatchObject({ status: 'broken', reason: 'prev_hash_mismatch', breakAtSeq: 1 });
+  });
+
+  it('compares survivors with held checkpoints without claiming an external anchor for them', () => {
+    const entries = makeEntries(10);
+    const anchors = [checkpoint(entries, 1, 10, { purgeBoundary: boundaryAt(entries, 6) })];
+    const rows = [entries[2]!, ...entries.slice(6)];
+    const heldAt3 = (rootHash: string) => makeStatement({ seqFrom: 1, seqTo: 3, rootHash });
+    const match = verifyAuditChain(rows, { ...PIN, anchors, heldAnchors: [heldAt3(entries[2]!.entryHash)] });
+    expect(match.status).toBe('ok');
+    expect('externallyAnchoredThrough' in match).toBe(false);
+    expect(verifyAuditChain(rows, { ...PIN, anchors, heldAnchors: [heldAt3(fakeHash('e'))] })).toMatchObject({ status: 'broken', reason: 'history_rewritten', breakAtSeq: 3 });
+  });
+
+  it('keeps the signed boundary in later checkpoints when the local record was lost or set back', async () => {
+    for (const local of [undefined, 2, 5]) {
+      const s = await createPurgedStore();
+      await s.publish();
+      if (local === undefined) await s.run((tx) => tx.repo(auditPurgeBoundaryRepo).remove('boundary', { expectedRevision: 1 }));
+      else await s.setBoundary({ ...boundaryAt(s.entries, local), ...(local === 5 ? { entryHash: fakeHash('e') } : {}) });
+      await s.append(1);
+      expect((await s.publish())!.purgeBoundary).toEqual(boundaryAt(s.entries, 5));
+    }
+  });
+
+  it('does not copy the boundary of a forged checkpoint into the next signed one', async () => {
+    for (const forge of [
+      (a: AuditAnchor): AuditAnchor => ({ ...a, signature: 'unsigned-local-anchor-placeholder' }),
+      (a: AuditAnchor): AuditAnchor => toStored(signAuditAnchorStatement({ ...toStatement(a), signerDid: ROGUE.signerDid }, ROGUE.privateKey)),
+    ]) {
+      const s = createStore();
+      const entries = await s.append(6);
+      await s.putAnchor(forge(checkpoint(entries, 1, 6, { purgeBoundary: boundaryAt(entries, 4) })));
+      await s.append(1);
+      expect((await s.publish())!.purgeBoundary).toBeUndefined();
+    }
   });
 
   it('is never supplied by a forged checkpoint', async () => {
@@ -475,6 +557,28 @@ describe('purge boundary', () => {
     await s.putAnchor({ ...checkpoint(s.entries, 4, 10, { purgeBoundary: boundaryAt(s.entries, 5) }), signature: 'unsigned-local-anchor-placeholder' });
     expect(await s.verify()).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned' });
     expect(await s.verify({ allowUnsignedLocalAnchors: false })).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned' });
+  });
+
+  it('needs an authentic checkpoint also when the checkpoint list itself is not verified', async () => {
+    const s = createStore();
+    const entries = await s.append(6);
+    const covering = checkpoint(entries, 1, 3);
+    await s.putAnchor({ ...covering, signature: 'unsigned-local-anchor-placeholder' });
+    await s.removeEntries((e) => e.seq <= 3);
+    await s.setBoundary(boundaryAt(entries, 3));
+    expect(await s.verify({ verifyAnchors: false })).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned' });
+
+    const outOfRange = createStore();
+    await outOfRange.append(6);
+    await outOfRange.putAnchor(checkpoint(entries, 1, 3, { purgeBoundary: boundaryAt(entries, 3) }));
+    await outOfRange.removeEntries((e) => e.seq <= 3);
+    expect(await outOfRange.verify({ verifyAnchors: false })).toMatchObject({ status: 'broken', reason: 'prefix_truncated' });
+  });
+
+  it('is ignored when the caller sets the start of the chain', () => {
+    const entries = makeEntries(10);
+    const start = { seqFrom: 6, expectedPrevHash: entries[4]!.entryHash };
+    expect(verifyAuditChain(entries.slice(5), { ...start, purgeBoundary: { seq: 3, entryHash: fakeHash('e') } })).toMatchObject({ status: 'ok', seqFrom: 6, verifiedCount: 5 });
   });
 
   it('works for a store without a signer only when unsigned checkpoints are allowed', async () => {
@@ -549,10 +653,23 @@ describe('externally held checkpoints', () => {
     expect(check([held(10)], [])).toMatchObject({ status: 'broken', reason: 'rollback_detected', breakAtSeq: 10 });
     expect(check([held(6, { rootHash: fakeHash('e') })])).toMatchObject({ status: 'broken', reason: 'history_rewritten', breakAtSeq: 6 });
     expect(check([held(6, {}, ROGUE)])).toMatchObject({ status: 'broken', reason: 'held_checkpoint_invalid', breakAtSeq: 6 });
+    expect(check([held(6, { seqFrom: 7 })])).toMatchObject({ status: 'broken', reason: 'held_checkpoint_invalid', breakAtSeq: 6 });
     expect(check([{ ...held(6), seqTo: 7 }])).toMatchObject({ status: 'broken', reason: 'held_checkpoint_invalid' });
     expect(check([{ ...held(6), extra: true } as AuditAnchorStatement])).toMatchObject({ status: 'broken', reason: 'held_checkpoint_invalid' });
     const unsigned = { ...held(6), signature: 'unsigned-local-anchor-placeholder' };
     expect(verifyAuditChain(entries, { heldAnchors: [unsigned], allowUnsignedLocalAnchors: true })).toMatchObject({ status: 'broken', reason: 'held_checkpoint_invalid' });
+  });
+
+  it('rejects malformed held checkpoints without throwing or echoing their content', () => {
+    for (const malformed of [null, 'text', 7, {}, { seqTo: 'private text' }, { statementId: 'x', seqTo: 1.5 }]) {
+      const result = verifyAuditChain(entries, { ...PIN, heldAnchors: [malformed as unknown as AuditAnchorStatement] });
+      expect(result).toMatchObject({ status: 'broken', reason: 'held_checkpoint_invalid' });
+      expect('breakAtSeq' in result).toBe(false);
+    }
+    for (const unknownMember of [{ schema: 'classrup.security.audit_anchor/v2' }, { extra: 'x' }]) {
+      const stored = { ...toStored(held(6)), ...unknownMember };
+      expect(verifyAuditChain(entries, { ...PIN, heldAnchors: [stored] })).toMatchObject({ status: 'broken', reason: 'held_checkpoint_invalid', breakAtSeq: 6 });
+    }
   });
 
   it('catches an operator who rewrites and signs the whole stored log again', async () => {

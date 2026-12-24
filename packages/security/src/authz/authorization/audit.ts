@@ -251,6 +251,15 @@ function isAuthenticAnchor(anchor: AuditAnchor, options: VerifyChainOptions): bo
   return verifyAuditAnchorSignature(toAnchorStatement(anchor), options);
 }
 
+/** Held checkpoints come from outside, so their shape is checked at run time; unknown members are an error. */
+function parseHeldAnchor(held: unknown): AuditAnchorStatement | undefined {
+  if (typeof held !== 'object' || held === null) return undefined;
+  const stored = 'statementId' in held ? auditAnchorSchema.safeParse(held) : undefined;
+  if (stored?.success === false) return undefined;
+  const parsed = auditAnchorStatementSchema.safeParse(stored ? toAnchorStatement(stored.data) : held);
+  return parsed.success && parsed.data.seqFrom <= parsed.data.seqTo ? parsed.data : undefined;
+}
+
 export interface VerifyChainResult {
   readonly status: 'ok' | 'broken' | 'empty';
   readonly verifiedCount: number;
@@ -264,7 +273,7 @@ export interface VerifyChainResult {
   readonly reason?: string;
   /** Trusted retention boundary the verification started from. */
   readonly purgeBoundary?: AuditPurgeBoundary;
-  /** Rows kept below the boundary (legal hold, newer `occurredAt`), each checked on its own hash only. */
+  /** Rows kept below the boundary (legal hold, newer `occurredAt`), linked only where they are adjacent. */
   readonly survivorsBelowBoundary?: number;
   /** Highest `seqTo` of a matching `heldAnchors` statement; absent when nothing external was compared. */
   readonly externallyAnchoredThrough?: number;
@@ -359,27 +368,38 @@ function verifyFromBoundary(
   // A copy taken before the purge still has the boundary row, so it must verify from its own start.
   if (rows.some((row) => row.seq === boundary.seq)) return verifyChainRows(rows, options);
 
-  let survivorsBelowBoundary = 0;
+  const survivorHashes = new Map<number, string>();
+  let prev = { seq: 0, entryHash: AUDIT_GENESIS_PREV_HASH };
   for (const row of rows) {
     if (row.seq > boundary.seq) continue;
     if (options.seqFrom !== undefined && row.seq < options.seqFrom) continue;
     if (options.seqTo !== undefined && row.seq > options.seqTo) continue;
-    if (row.entryHash !== computeAuditEntryHash(row)) {
-      options.logger?.error('audit.chain.broken', { breakAtSeq: row.seq, reason: 'entry_hash_mismatch' });
-      return { status: 'broken', verifiedCount: 0, breakAtSeq: row.seq, reason: 'entry_hash_mismatch', purgeBoundary: boundary };
+    const reason =
+      row.seq <= prev.seq
+        ? 'duplicate_or_out_of_order_seq'
+        : row.seq === prev.seq + 1 && row.prevHash !== prev.entryHash
+          ? 'prev_hash_mismatch'
+          : row.entryHash !== computeAuditEntryHash(row)
+            ? 'entry_hash_mismatch'
+            : undefined;
+    if (reason !== undefined) {
+      options.logger?.error('audit.chain.broken', { breakAtSeq: row.seq, reason });
+      return { status: 'broken', verifiedCount: 0, breakAtSeq: row.seq, reason, purgeBoundary: boundary };
     }
-    survivorsBelowBoundary += 1;
+    survivorHashes.set(row.seq, row.entryHash);
+    prev = row;
   }
-  const result = verifyChainRows(rows.filter((row) => row.seq > boundary.seq), options, boundary);
-  return { ...result, purgeBoundary: boundary, survivorsBelowBoundary };
+  const result = verifyChainRows(rows.filter((row) => row.seq > boundary.seq), options, { boundary, survivorHashes });
+  return { ...result, purgeBoundary: boundary, survivorsBelowBoundary: survivorHashes.size };
 }
 
-/** Verifies contiguous rows; with `boundary`, the rows all lie above it and the log starts right after it. */
+/** Verifies contiguous rows; with `purged`, the rows all lie above its boundary and the log starts right after it. */
 function verifyChainRows(
   entries: Iterable<AuditEntry>,
   callerOptions: VerifyChainOptions,
-  boundary?: AuditPurgeBoundary,
+  purged?: { readonly boundary: AuditPurgeBoundary; readonly survivorHashes: ReadonlyMap<number, string> },
 ): VerifyChainResult {
+  const boundary = purged?.boundary;
   const options =
     boundary !== undefined && (callerOptions.seqFrom ?? 1) <= boundary.seq + 1
       ? { ...callerOptions, seqFrom: boundary.seq + 1, expectedPrevHash: boundary.entryHash }
@@ -495,13 +515,13 @@ function verifyChainRows(
     verifiedCount += 1;
   }
 
-  const broken = (breakAtSeq: number, reason: string): VerifyChainResult => {
+  const broken = (breakAtSeq: number | undefined, reason: string): VerifyChainResult => {
     options.logger?.error('audit.chain.broken', { breakAtSeq, reason });
     return {
       status: 'broken',
       verifiedCount,
       ...(verifiedCount > 0 ? { seqFrom: firstSeq, seqTo: lastSeq, headHash } : {}),
-      breakAtSeq,
+      ...(breakAtSeq !== undefined ? { breakAtSeq } : {}),
       reason,
     };
   };
@@ -512,11 +532,10 @@ function verifyChainRows(
   if (firstSeqAboveRange !== undefined && (lastSeq ?? reqFirstSeq - 1) < options.seqTo!) {
     return broken(firstSeqAboveRange, 'sequence_gap');
   }
-  const rangeFilled = options.seqTo !== undefined && (lastSeq ?? boundary?.seq ?? 0) >= options.seqTo;
 
   const sorted = [...anchors].sort((a, b) => a.seqTo - b.seqTo);
   const latestAnchor = sorted.at(-1);
-  if (verifiedCount === 0 && latestAnchor !== undefined && latestAnchor.seqTo > logEndSeq && !rangeFilled) {
+  if (verifiedCount === 0 && latestAnchor !== undefined && latestAnchor.seqTo > logEndSeq) {
     return broken(latestAnchor.seqTo, 'tail_truncated_before_anchor');
   }
 
@@ -535,14 +554,14 @@ function verifyChainRows(
       if (anchor.seqFrom !== prevAnchor.seqTo + 1) return broken(anchor.seqTo, 'anchor_sequence_gap');
       if (anchor.prevAnchorHash !== prevAnchor.rootHash) return broken(anchor.seqTo, 'anchor_chain_mismatch');
     }
-    // An explicit start is the caller's claim, not a proven purge, so a checkpoint below it has lost its rows.
-    if (options.expectedFirstSeq !== undefined && anchor.seqFrom < options.expectedFirstSeq) {
+    // Only a trusted boundary excuses missing rows; without one, a checkpoint below the start of the log has lost them.
+    if (boundary === undefined && logStartSeq !== undefined && anchor.seqFrom < logStartSeq) {
       return broken(anchor.seqFrom, 'prefix_truncated');
     }
     if (options.verifyAnchorSignatures !== false && !isAuthenticAnchor(anchor, options)) {
       return broken(anchor.seqTo, 'anchor_signature_invalid');
     }
-    if (anchor.seqTo > logEndSeq && !rangeFilled) return broken(anchor.seqTo, 'tail_truncated_before_anchor');
+    if (anchor.seqTo > logEndSeq) return broken(anchor.seqTo, 'tail_truncated_before_anchor');
     const rowHash = knownHashAt(anchor.seqTo);
     if (rowHash !== undefined) {
       if (rowHash !== anchor.rootHash) return broken(anchor.seqTo, 'anchor_root_mismatch');
@@ -565,12 +584,16 @@ function verifyChainRows(
 
   let externallyAnchoredThrough: number | undefined;
   for (const held of heldAnchors) {
-    const parsed = auditAnchorStatementSchema.safeParse('statementId' in held ? toAnchorStatement(held) : held);
-    if (!parsed.success || parsed.data.seqFrom > parsed.data.seqTo || !verifyAuditAnchorSignature(parsed.data, options)) {
-      return broken(held.seqTo, 'held_checkpoint_invalid');
+    const statement = parseHeldAnchor(held);
+    if (statement === undefined || !verifyAuditAnchorSignature(statement, options)) {
+      const seqTo: unknown = (held as Partial<AuditAnchorStatement> | null)?.seqTo;
+      return broken(Number.isSafeInteger(seqTo) ? (seqTo as number) : undefined, 'held_checkpoint_invalid');
     }
-    const { seqTo, rootHash } = parsed.data;
+    const { seqTo, rootHash } = statement;
     if (seqTo > logEndSeq) return broken(seqTo, 'rollback_detected');
+    // A survivor shows a rewrite, but a match proves nothing about the verified range.
+    const survivorHash = purged?.survivorHashes.get(seqTo);
+    if (survivorHash !== undefined && survivorHash !== rootHash) return broken(seqTo, 'history_rewritten');
     const rowHash = knownHashAt(seqTo);
     if (rowHash === undefined) continue;
     if (rowHash !== rootHash) return broken(seqTo, 'history_rewritten');
@@ -918,10 +941,17 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
 
     const publishedAt = clock.iso();
     const statementId = `anc_${nextFrom}_${tail.seq}_${nextId()}`;
-    // A boundary at the tail is stated by rootHash itself; purgeBoundary must lie below seqTo.
-    const purged = tx.repo(auditPurgeBoundaryRepo).get('boundary')?.data;
-    const purgeBoundary = purged && purged.seq < tail.seq ? { seq: purged.seq, entryHash: purged.entryHash } : undefined;
     const signerDid = options.anchorSigner?.signerDid ?? 'did:key:z6MkiY62766b1L4v9Q8L3k4x5B6c7D8e9F1g2H3j4K5m6N7';
+    // The last own checkpoint outranks a lost or older local record: a signed boundary must never move backwards.
+    const recorded = tx.repo(auditPurgeBoundaryRepo).get('boundary')?.data;
+    const stated =
+      lastAnchor?.purgeBoundary !== undefined &&
+      isAuthenticAnchor(lastAnchor, { expectedSignerDid: signerDid, allowUnsignedLocalAnchors: options.anchorSigner === undefined })
+        ? lastAnchor.purgeBoundary
+        : undefined;
+    const purged = stated !== undefined && (recorded === undefined || recorded.seq <= stated.seq) ? stated : recorded;
+    // A boundary at the tail is stated by rootHash itself; purgeBoundary must lie below seqTo.
+    const purgeBoundary = purged && purged.seq < tail.seq ? { seq: purged.seq, entryHash: purged.entryHash } : undefined;
     let signature = UNSIGNED_LOCAL_ANCHOR_SIGNATURE;
     if (options.anchorSigner) {
       const signed = signAuditAnchorStatement(

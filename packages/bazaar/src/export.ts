@@ -1,7 +1,7 @@
 // F10.S01.M03 export sections of bazaar (CTR-IOX-001 IOX-5): listings with their history, offers and negotiations.
 import { dataExport } from '@classrup/privacy';
 import { archiveRecordRepo, inventoryHoldRepo, listingRepo, listingRevisionRepo, publicationRepo } from './listings/index.ts';
-import { offerRepo, pricingStatementRepo } from './pricing/offers/index.ts';
+import { offerIntakeQuarantineRepo, offerRepo, pricingStatementRepo } from './pricing/offers/index.ts';
 import { negotiationRepo, roundRepo } from './pricing/negotiation/index.ts';
 
 type Data = Record<string, unknown>;
@@ -23,6 +23,7 @@ export const bazaarExportSections = [
     { repo: pricingStatementRepo, schema: 'classrup.bazaar.pricing_statement_record/v1', class: 'P2',
       mine: (data, { ownerDid, get }) => author(data) === ownerDid
         || [offerRepo.type, negotiationRepo.type].some((type) => party(get(type, String(data['subjectId'])), ownerDid)) },
+    { repo: offerIntakeQuarantineRepo, schema: 'classrup.bazaar.intake_quarantine/v1', class: 'P2' },
   ], excluded: { 'bazaar.pricing_quarantine': 'log of rejected inbound statements' } }),
   section({ name: 'bazaar.negotiations', moduleId: 'F01.S04.M02', records: [
     { repo: negotiationRepo, schema: 'classrup.bazaar.negotiation/v1', class: 'P2', mine: (data, { ownerDid }) => party(data, ownerDid) }] }),

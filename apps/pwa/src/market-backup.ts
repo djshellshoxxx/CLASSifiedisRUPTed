@@ -1,6 +1,6 @@
 // Backup coverage for offer, agreement and payment records. Without it, a vault holding them could not be exported.
 import {
-  negotiationRepo, offerRepo, pricingQuarantineRepo, pricingStatementRepo, roundRepo,
+  negotiationRepo, offerIntakeQuarantineRepo, offerRepo, pricingQuarantineRepo, pricingStatementRepo, roundRepo,
 } from '../../../packages/bazaar/src/index.ts';
 import {
   chainObservationRepo, cryptoRequestRepo, currencyRepo, currencySeedRepo, dealRepo, paymentClaimRepo, verifyStatementSignature,
@@ -29,6 +29,7 @@ export const marketBackupCodecs: readonly BackupCodec[] = [
   backupCodec(roundRepo),
   { ...backupCodec(pricingStatementRepo), async validate(input: unknown) { signed(pricingStatementRepo.schema.parse(input).envelope); } },
   backupCodec(pricingQuarantineRepo),
+  backupCodec(offerIntakeQuarantineRepo),
   owned(dealRepo, (deal) => deal.parties.map((party) => party.did)),
   owned(paymentClaimRepo, (claim) => [claim.payerId, claim.payeeId]),
   owned(cryptoRequestRepo, (request) => [request.payerId, request.payeeId]),

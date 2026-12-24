@@ -72,7 +72,12 @@ export interface PricingPorts {
   importListing?(ctx: CommandContext, envelope: unknown, relayId: string): Promise<Result<{ readonly cid: string }, AppError>>;
   /** comms.mailbox.list_own */
   ownMailboxes(tx: ReadScope): readonly Mailbox[];
-  readonly deals: Pick<DealPort, 'open' | 'cancel'> & Partial<Pick<DealPort, 'unfreeze'>>;
+  /**
+   * `liveUntil` is commerce's dealLiveUntil: how long a Deal is still open or disputed. The sweeps renew its sale hold
+   * from it (PS-008-03.R05); a host without it renews nothing.
+   */
+  readonly deals: Pick<DealPort, 'open' | 'cancel'> & Partial<Pick<DealPort, 'unfreeze'>>
+    & { liveUntil?(ctx: CommandContext, dealId: string): number | undefined };
   readonly consent: PricingConsentPort;
   /** SHA-256 (hex) of the localized consent wording shown to the user. */
   consentTextHash(statementKey: string): string | undefined;

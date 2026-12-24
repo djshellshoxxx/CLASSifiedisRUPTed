@@ -9,7 +9,7 @@ import { didFromPublicKey } from '../../packages/identity/src/index.ts';
 import { createHourlyPublicUuidV7, isHourlyPublicUuidV7 } from '../../packages/identity/src/accounts/recovery/index.ts';
 import { signEnvelope, verifyEnvelope } from '../../packages/federation/src/index.ts';
 import { bazaarDefinitions } from '../../packages/bazaar/src/index.ts';
-import { currencyDefinitions, currencySnapshotSigningBytes, releaseCurrencySnapshotPayload, verifyCurrencySnapshot, type PaymentClaim } from '../../packages/commerce/src/index.ts';
+import { currencyDefinitions, currencySnapshotSigningBytes, dealRepo, releaseCurrencySnapshotPayload, verifyCurrencySnapshot, type PaymentClaim } from '../../packages/commerce/src/index.ts';
 import { matchEdgeSchema } from '../../packages/mutiny/src/index.ts';
 import { discoveryDefinitions, locationDefinitions } from '../../packages/discovery/src/index.ts';
 import { localNotificationDefinitions } from '../../packages/notify/src/index.ts';
@@ -59,6 +59,12 @@ async function app(name: string) {
   const stated = defineCommand({ name: 'test.statement.publish', module: 'F09.S03.M01', capability: 'market.pwa.prepare', idempotent: false,
     input: z.strictObject({}), handler: (ctx: CommandContext) => signing.signed(ctx.tx, async tx => signing.publisher.publish(tx,
       { stream: 'test-stream', type: 'classrup.test.statement', body: { amount: '1000', parties: { [session.principal]: true } } } as never)) });
+  // Stands in for a dispute case, which the app does not compose.
+  const disputed = defineCommand({ name: 'test.deal.dispute', module: 'F09.S01.M01', capability: 'market.pwa.prepare', idempotent: false,
+    input: z.strictObject({ dealId: z.string() }), handler: (ctx: CommandContext, { dealId }: { dealId: string }) => {
+      const row = ctx.tx.repo(dealRepo).get(dealId)!;
+      return ctx.tx.repo(dealRepo).put(dealId, { ...row.data, status: 'disputed', revision: row.revision + 1 }, { expectedRevision: row.revision });
+    } });
   const { bus, pruneAuditLog } = await createAppBus({ principal: session.principal, storage: session.storage, clock, ids, isActive: () => true,
     definitions: [
       ...bazaarDefinitions({ categoryAllowed: id => id === CATEGORY,
@@ -68,7 +74,7 @@ async function app(name: string) {
       ...locationDefinitions({ localPrincipal: () => session.principal }).all,
       ...barter.definitions,
       ...localNotificationDefinitions({ localPrincipal: () => session.principal, isBlocked: barter.isBlocked, isThreadMuted: () => false }).all,
-      ...market.definitions, ...maintenanceDefinitions(), ...listingListDefinitions(), seedOld, stated,
+      ...market.definitions, ...maintenanceDefinitions(), ...listingListDefinitions(), seedOld, stated, disputed,
     ] });
   const user = { kind: 'user' as const, id: session.principal, roles: ['member'] };
   const context = { actor: user, tenantId: session.principal };
@@ -121,6 +127,48 @@ describe('PWA composition', () => {
     await h.pruneAuditLog();
     // Only the retention run's own entry remains.
     expect(await h.auditCount()).toBe(1);
+  }, 60_000);
+
+  it('PS-008-03.R05 money-6: an expired payment request and a lapsing sale hold are due, swept once, then idle', async () => {
+    const seller = await app('seller');
+    const buyer = await app('buyer');
+    await seller.command('market.pwa.prepare', {});
+    await buyer.command('market.pwa.prepare', {});
+    const listingId = createHourlyPublicUuidV7(seller.clock.now());
+    await seller.command('bazaar.listing.create', listing(listingId));
+    const published = await seller.command('bazaar.listing.publish', { listingId, expectedRevision: 1 }) as { envelope: { cid: string } };
+    await buyer.command('discovery.listing.retain', { envelope: published.envelope });
+    await buyer.command('bazaar.offer.make', { listingId, listingCid: published.envelope.cid, amount: { amount: '125000', currency: 'BTC' } });
+    type Overview = { statements: { envelope: { type: string } }[]; offers: { id: string }[];
+      deals: { id: string; data: { obligations: { obligationId: string }[] } }[]; requests: { data: { status: string } }[] };
+    const overview = async (h: typeof seller) => {
+      const result = await h.query('market.pwa.overview', {});
+      if (!result.ok) throw new Error(result.error.code);
+      return result.value.value as Overview;
+    };
+    const sent = (await overview(buyer)).statements.find(item => item.envelope.type === 'classrup.bazaar.offer/v1')!;
+    await seller.command('bazaar.offer.receive', { envelope: sent.envelope });
+    const offerId = (await overview(seller)).offers[0]!.id;
+    const accepted = await seller.command('bazaar.offer.accept', { offerId, expectedRevision: 1, readConfirmed: true }) as { dealId: string; holdId: string };
+    const deal = (await overview(seller)).deals[0]!;
+    await seller.command('commerce.crypto_request.create', { dealId: accepted.dealId, obligationId: deal.data.obligations[0]!.obligationId,
+      chainId: 'bitcoin-mainnet', asset: 'BTC', address: 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq',
+      amount: { amount: '125000', currency: 'BTC' }, validForMs: DAY });
+
+    expect(await seller.due()).toMatchObject({ offers: false, payments: false });
+    seller.clock.advance(2 * DAY);
+    expect(await seller.due()).toMatchObject({ offers: false, payments: true });
+    await seller.command('market.pwa.sweep_payments', {});
+    expect((await overview(seller)).requests[0]!.data.status).toBe('expired');
+    expect((await seller.due()).payments).toBe(false);
+
+    await seller.command('test.deal.dispute', { dealId: accepted.dealId });
+    seller.clock.advance(4.5 * DAY);
+    expect((await seller.due()).offers).toBe(true);
+    await seller.command('bazaar.offer.sweep', {});
+    const hold = await seller.session.storage.read(tx => tx.records.get<{ state: string; expiresAt: string }>(seller.session.principal, 'bazaar.inventory_hold', accepted.holdId));
+    expect(hold!.data).toMatchObject({ state: 'active', expiresAt: new Date(seller.clock.now() + 7 * DAY).toISOString() });
+    expect((await seller.due()).offers).toBe(false);
   }, 60_000);
 
   it('CTR-MNY-001:MNY-2 the full ISO 4217 registry is signed, and a vault seeded by an earlier release gains it', async () => {

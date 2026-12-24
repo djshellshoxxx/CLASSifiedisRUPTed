@@ -4,13 +4,6 @@ import { describe, expect, it } from 'vitest';
 // CTR-SCH-001:SCH-6: every z.string() declares a maximum length and every z.array() a maximum item count.
 const PACKAGES = ['auctions', 'bazaar', 'blindmatch', 'commerce', 'comms', 'discovery', 'governance', 'identity', 'kernel', 'mutiny', 'notify', 'platform', 'privacy', 'security', 'vault'];
 
-// Not yet bounded, each owned by the offer, negotiation and deal rewrite. Remove an entry when its file is done.
-const PENDING: readonly (readonly [file: string, linePrefix: string])[] = [
-  ['bazaar/src/pricing/', ''],
-  ['bazaar/src/listings/model.ts', 'export const publicationRepo'],
-  ['bazaar/src/listings/model.ts', 'const holdSchema'],
-];
-
 // Named patterns that accept any length; a schema using one still needs .max().
 const OPEN_PATTERNS = new Set(['B64URL_RE', 'SECRET_ENV_NAME_RE', 'SECRET_SHORT_NAME_RE', 'TENANT_SCOPE_RE']);
 const boundsLength = (pattern: string): boolean =>
@@ -65,12 +58,7 @@ describe('schema size limits', () => {
       const root = new URL(`../../packages/${name}/src/`, import.meta.url);
       for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
         if (!file.endsWith('.ts') || /\.test\.ts$|\.d\.ts$|contract-suite|testkit|(^|\/)testing\//.test(file)) continue;
-        const source = readFileSync(new URL(file, root), 'utf8');
-        const rows = source.split('\n');
-        const path = `${name}/src/${file}`;
-        for (const line of unboundedSchemas(source)) {
-          if (!PENDING.some(([prefix, start]) => path.startsWith(prefix) && rows[line - 1]!.startsWith(start))) offenders.push(`${path}:${line}`);
-        }
+        for (const line of unboundedSchemas(readFileSync(new URL(file, root), 'utf8'))) offenders.push(`${name}/src/${file}:${line}`);
       }
     }
     expect(offenders).toEqual([]);

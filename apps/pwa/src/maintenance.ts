@@ -1,9 +1,9 @@
 // Which sweeps have work. Every dispatched command is audited (CAP-7), so the app asks first and dispatches a sweep only
 // when a record is due. A query is not audited. Each rule below is at least as wide as its sweep: the sweep still decides.
 import { appError, defineQuery, err, ok, z, type ReadScope, type RepoDef, type StoredRecord } from '../../../packages/kernel/src/index.ts';
-import { allRows, archiveRecordRepo, AUTO_ARCHIVE_AFTER_MS, inventoryHoldRepo, listingRepo, negotiationRepo, offerRepo } from '../../../packages/bazaar/src/index.ts';
+import { allRows, archiveRecordRepo, AUTO_ARCHIVE_AFTER_MS, dueSaleHoldRenewals, inventoryHoldRepo, listingRepo, negotiationRepo, offerRepo } from '../../../packages/bazaar/src/index.ts';
 import {
-  CLAIM_EXPIRY_MS, dealRepo, DISPUTED_DEAL_GRACE_MS, HOLD_TTL_MS, paymentClaimRepo,
+  CLAIM_EXPIRY_MS, cryptoRequestRepo, dealLiveUntil, dealRepo, DISPUTED_DEAL_GRACE_MS, HOLD_TTL_MS, paymentClaimRepo,
 } from '../../../packages/commerce/src/index.ts';
 import { coordinationRepo } from '../../../packages/mutiny/src/index.ts';
 import { inApp } from '../../../packages/notify/src/index.ts';
@@ -30,21 +30,32 @@ function any<T, K extends string>(tx: ReadScope, repo: RepoDef<T, K>, where: Rec
 }
 
 function listingsDue(tx: ReadScope, owner: string, now: number): boolean {
+  // The sweep leaves a listing with a live hold alone.
+  const held = (id: string) => any(tx, inventoryHoldRepo, { listing: id, state: 'active', expiry: { gt: new Date(now).toISOString() } });
   return rows(tx, listingRepo, { owner }).some(({ id, data }) => {
-    if (data.status === 'published') return !!data.expiresAt && Date.parse(data.expiresAt) <= now;
+    if (data.status === 'published') return !!data.expiresAt && Date.parse(data.expiresAt) <= now && !held(id);
     if (data.status !== 'expired' && data.status !== 'closed') return false;
     const active = rows(tx, archiveRecordRepo, { listing: id }).filter((record) => record.data.status !== 'restored');
-    return active.length !== 1 || Date.parse(active[0]!.data.endedAt) + AUTO_ARCHIVE_AFTER_MS <= now;
+    return active.length !== 1 || (Date.parse(active[0]!.data.endedAt) + AUTO_ARCHIVE_AFTER_MS <= now && !held(id));
   });
+}
+
+/** A seller's sale hold whose Deal still lives and whose lease needs extending (PS-008-03.R05). */
+function renewalDue(tx: ReadScope, records: (status: 'accepted' | 'frozen') => StoredRecord<{ localRole: 'buyer' | 'seller'; dealId?: string | undefined }>[], now: number): boolean {
+  return (['accepted', 'frozen'] as const).some((status) => records(status).some(({ id, data }) => {
+    const liveUntil = data.localRole === 'seller' && data.dealId ? dealLiveUntil(tx, data.dealId, now) : undefined;
+    return liveUntil !== undefined && dueSaleHoldRenewals(tx, id, liveUntil, now).length > 0;
+  }));
 }
 
 function offersDue(tx: ReadScope, now: number): boolean {
   return rows(tx, offerRepo, { status: 'made' })
-    .some(({ data }) => Date.parse(data.expiresAt) + (data.localRole === 'buyer' ? GRACE_MS : 0) <= now);
+    .some(({ data }) => Date.parse(data.expiresAt) + (data.localRole === 'buyer' ? GRACE_MS : 0) <= now)
+    || renewalDue(tx, (status) => rows(tx, offerRepo, { status }), now);
 }
 
 function negotiationsDue(tx: ReadScope, me: string, now: number): boolean {
-  return ['open', 'accept_sent', 'frozen'].some((status) => rows(tx, negotiationRepo, { status }).some(({ data: chain }) => {
+  return renewalDue(tx, (status) => rows(tx, negotiationRepo, { status }), now) || ['open', 'accept_sent', 'frozen'].some((status) => rows(tx, negotiationRepo, { status }).some(({ data: chain }) => {
     if (Date.parse(chain.hardDeadline) <= now) return true;
     if (chain.status === 'frozen') {
       const hold = chain.frozenReason === 'hold_fork' && chain.holdId ? tx.repo(inventoryHoldRepo).get(chain.holdId) : undefined;
@@ -58,6 +69,7 @@ function negotiationsDue(tx: ReadScope, me: string, now: number): boolean {
 function paymentsDue(tx: ReadScope, now: number): boolean {
   const claims = rows(tx, paymentClaimRepo, { expiring: { lte: new Date(now - CLAIM_EXPIRY_MS).toISOString() } });
   if (claims.some(({ data }) => !data.sendHold || now - Date.parse(data.receivedAt) >= HOLD_TTL_MS)) return true;
+  if (rows(tx, cryptoRequestRepo, { status: 'open' }).some(({ data }) => Date.parse(data.expiresAt) <= now)) return true;
   const deals = rows(tx, dealRepo, { expires: { lte: new Date(now).toISOString() } });
   if (!deals.length) return false;
   const all = rows(tx, paymentClaimRepo);

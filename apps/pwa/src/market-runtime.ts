@@ -7,7 +7,7 @@ import {
   NEGOTIATION_CONSENT_KEY, OFFER_CONSENT_KEY, type ListingView, type PricingPorts,
 } from '../../../packages/bazaar/src/index.ts';
 import {
-  cryptoMethodRule, cryptoRequestDefinitions, cryptoRequestRepo, cryptoRequestStatementHandler, currencyDefinitions, currencyRepo, currencySeedRepo, dealRepo,
+  cryptoMethodRule, cryptoRequestDefinitions, cryptoRequestRepo, cryptoRequestStatementHandler, currencyDefinitions, currencyRepo, currencySeedRepo, dealLiveUntil, dealRepo,
   noncustodialDefinitions, paymentClaimRepo, storedStatementEnvelopeSchema, verifyCurrencySnapshot, verifyStatementSignature,
   type DealPort, type VerifiedCurrencySnapshot,
 } from '../../../packages/commerce/src/index.ts';
@@ -130,7 +130,8 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
       mailboxes: [mailbox(row.data.ownerId)] };
   }
 
-  const deals: Pick<DealPort, 'open' | 'cancel' | 'unfreeze'> = {
+  const deals: PricingPorts['deals'] & Pick<DealPort, 'unfreeze'> = {
+    liveUntil: (ctx, dealId) => dealLiveUntil(ctx.tx, dealId, ctx.clock.now()),
     open: (ctx, input) => commerce.dealPort.open(inVault(ctx), input),
     cancel: (ctx, dealId, reason) => commerce.dealPort.cancel(inVault(ctx), dealId, reason),
     unfreeze: (ctx, dealId) => commerce.dealPort.unfreeze(inVault(ctx), dealId),
@@ -193,7 +194,13 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
     } });
   const sweepPayments = defineCommand({ name: 'market.pwa.sweep_payments', module: 'F09.S01.M01', capability: 'market.pwa.sweep', idempotent: true,
     input: z.strictObject({}),
-    handler(ctx) { return commerce.sweepExpired(inVault(ctx)); } });
+    handler(ctx) {
+      const swept = commerce.sweepExpired(inVault(ctx));
+      if (!swept.ok) return swept;
+      // A payment request left open past its expiry would refuse a new one for the same obligation.
+      const requested = requests.sweepExpired(inVault(ctx));
+      return requested.ok ? ok({ ...swept.value, expiredRequests: requested.value.expired }) : requested;
+    } });
 
   const overview = defineQuery({ name: 'market.pwa.overview', module: 'F01.S04.M01', capability: 'market.pwa.read', input: z.strictObject({}),
     handler(ctx) {

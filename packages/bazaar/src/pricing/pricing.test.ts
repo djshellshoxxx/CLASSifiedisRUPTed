@@ -4,14 +4,14 @@ import { describe, expect, it } from 'vitest';
 import { appError, canonicalJson, defineCommand, err, ok, unwrap, z } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
 import {
-  currencyDefinitions, currencySnapshotSigningBytes, dealCompletedEvent, dealRepo, deriveDealId, noncustodialDefinitions, verifyCurrencySnapshot,
+  currencyDefinitions, currencySnapshotSigningBytes, dealCompletedEvent, dealLiveUntil, dealRepo, deriveDealId, noncustodialDefinitions, verifyCurrencySnapshot,
   type CurrencySnapshotPayload, type StatementPublisherPort, type StoredStatementEnvelope,
 } from '@classrup/commerce';
 import { consent } from '@classrup/comms';
 import { decodeBase64url, didFromPublicKey, ed25519GetPublicKey, ed25519Sign, ed25519VerifyStrict, encodeBase64url, publicKeyFromDid } from '@classrup/security';
 import { bazaarDefinitions } from '../listings/index.ts';
 import {
-  consentPortFrom, createOfferContextTerms, offerConsentSubject, offerConsentWording, offerDefinitions, offerRepo,
+  consentPortFrom, createOfferContextTerms, offerConsentSubject, offerConsentWording, offerDefinitions, offerRepo, offerSchema,
   type ListingView, type Offer,
 } from './offers/index.ts';
 import { negotiationConsentSubject, negotiationConsentWording, negotiationDefinitions, negotiationTerms, type Negotiation } from './negotiation/index.ts';
@@ -81,6 +81,7 @@ async function vault(seed: number, world: World) {
     deals: {
       open: (...args: Parameters<typeof commerce.dealPort.open>) => (faults.deal ? err(appError('DEPENDENCY_UNAVAILABLE')) : commerce.dealPort.open(...args)),
       cancel: commerce.dealPort.cancel,
+      liveUntil: (ctx: Parameters<typeof commerce.dealPort.open>[0], dealId: string) => dealLiveUntil(ctx.tx, dealId, ctx.clock.now()),
     },
     consent: consentPortFrom(consentDefs), consentTextHash: () => TEXT_HASH,
   };
@@ -101,7 +102,13 @@ async function vault(seed: number, world: World) {
   const roundTerms = defineCommand({ name: 'test.round.terms', module: 'F01.S04.M02', capability: 'test.round.terms', idempotent: true,
     input: z.strictObject({ rootOfferId: z.string(), roundCid: z.string() }),
     handler: (ctx, input) => ok({ agreeable: negotiationTerms.terms(ctx.tx, input.rootOfferId, input.roundCid)?.agreeable ?? false }) });
-  k.registry.add(...listings.all, ...consentDefs.all, ...offers.all, ...negotiation.all, seedCurrencies, completeDeal, roundTerms);
+  // Stands in for a dispute case: the Deal then outlives the first lease of its sale hold.
+  const disputeDeal = defineCommand({ name: 'test.deal.dispute', module: 'F09.S01.M01', capability: 'test.deal.dispute', idempotent: true,
+    input: z.strictObject({ dealId: z.string() }), handler(ctx, { dealId }) {
+      const row = ctx.tx.repo(dealRepo).get(dealId)!;
+      return ctx.tx.repo(dealRepo).put(dealId, { ...row.data, status: 'disputed', revision: row.revision + 1 }, { expectedRevision: row.revision });
+    } });
+  k.registry.add(...listings.all, ...consentDefs.all, ...offers.all, ...negotiation.all, seedCurrencies, completeDeal, disputeDeal, roundTerms);
   unwrap(await k.cmd('test.currency.seed', {}, { actor }));
 
   async function run<T = Record<string, unknown>>(name: string, input: unknown): Promise<T> {
@@ -189,6 +196,44 @@ describe('purchase offers', () => {
     rival.k.clock.advance(8 * 86_400_000);
     await rival.run('bazaar.offer.make', makeInput('4600'));
     expect(await seller.code('bazaar.offer.receive', { envelope: rival.sent[0] })).toBe('VALIDATION_FAILED');
+    // CTR-CAP-001:CAP-8: the refusal is on record with its reason.
+    const refused = await seller.k.storage.read((tx) => tx.records.listTypes(seller.k.tenantId, 100).find((entry) => entry.type === 'bazaar.intake_quarantine')?.count);
+    expect(refused).toBe(1);
+  });
+
+  it('PS-008-03.R05: the sweep renews a sale hold only while its Deal lives, and never touches a converted one', async () => {
+    const { seller, buyer, makeInput } = await market();
+    const made = await buyer.run<{ offerId: string }>('bazaar.offer.make', makeInput('4500'));
+    await seller.receive(buyer);
+    // CTR-EVT-001:EVT-9: an event caused by the buyer's verified statement is federated and carries its signature.
+    expect(seller.k.events.find((event) => event.type === 'bazaar.offer.made')).toMatchObject({
+      actor: { kind: 'federated', id: buyer.who.did }, provenance: { sig: buyer.sent[0]!.sig } });
+    // CTR-IDM-001:IDM-2
+    const stale = await seller.k.cmd('bazaar.offer.accept', { offerId: made.offerId, expectedRevision: 9, readConfirmed: true }, { actor: seller.actor });
+    expect(!stale.ok && stale.error.params).toMatchObject({ currentRevision: 1 });
+    const accepted = await seller.run<{ dealId: string; holdId: string }>('bazaar.offer.accept', { offerId: made.offerId, expectedRevision: 1, readConfirmed: true });
+    const hold = async () => (await seller.read<{ state: string; expiresAt: string }>('bazaar.inventory_hold', accepted.holdId))!.data;
+    const first = await hold();
+
+    seller.k.clock.advance(6.5 * 86_400_000);
+    await seller.run('bazaar.offer.sweep', {});
+    // An open Deal ends with its hold, so there is nothing to extend.
+    expect(await hold()).toEqual(first);
+    await seller.run('test.deal.dispute', { dealId: accepted.dealId });
+    expect(await seller.run('bazaar.offer.sweep', {})).toMatchObject({ renewed: 1 });
+    const renewed = await hold();
+    expect(Date.parse(renewed.expiresAt)).toBe(seller.k.clock.now() + 7 * 86_400_000);
+
+    await seller.run('test.deal.complete', { dealId: accepted.dealId });
+    seller.k.clock.advance(30 * 86_400_000);
+    await seller.run('bazaar.offer.sweep', {});
+    expect(await hold()).toEqual({ ...renewed, state: 'converted' });
+  });
+
+  it('DIV-06: an offer record takes a did:key or a deletion pseudonym, and no malformed DID', () => {
+    for (const [value, ok_] of [[identity(1).did, true], ['deleted-buyer-1', true], ['pseudonym:del-1', true], ['did:key:abc', false], ['did:web:example.org', false]] as const) {
+      expect(offerSchema.shape.buyerId.safeParse(value).success, value).toBe(ok_);
+    }
   });
 
   it('TEST-PS-011-09.T07 (PS-011-04.R03): a material listing change blocks acceptance until the buyer reconfirms', async () => {

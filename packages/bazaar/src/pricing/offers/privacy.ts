@@ -2,13 +2,13 @@
 import { appError, err, ok, z, type AppError, type ReadScope, type Result, type StoredRecord, type WriteScope } from '@classrup/kernel';
 import { storedStatementEnvelopeSchema } from '@classrup/commerce';
 import type { VerifiedStatement } from '@classrup/discovery';
-import { DAY_MS, offerRepo, offerSchema, pricingQuarantineRepo, pricingStatementRepo, type Offer } from './schema.ts';
+import { DAY_MS, offerIntakeQuarantineRepo, offerRepo, offerSchema, pricingQuarantineRepo, pricingStatementRepo, type Offer } from './schema.ts';
 import { allRows } from './shared.ts';
 
 const RETENTION_MS = 730 * DAY_MS;
 const QUARANTINE_MS = 30 * DAY_MS;
 const TERMINAL = new Set<Offer['status']>(['rejected', 'withdrawn', 'expired']);
-export const offerExportRowSchema = z.strictObject({ id: z.string(), offer: offerSchema, statements: z.array(storedStatementEnvelopeSchema).max(100) });
+export const offerExportRowSchema = z.strictObject({ id: z.string().max(200), offer: offerSchema, statements: z.array(storedStatementEnvelopeSchema).max(100) });
 export type OfferExportRow = z.output<typeof offerExportRowSchema>;
 
 const offers = (tx: ReadScope) => allRows((cursor) => tx.repo(offerRepo).query({ limit: 500, ...(cursor ? { cursor } : {}) }));
@@ -90,6 +90,11 @@ export function offerPrivacyPorts(options: { localPrincipal(): string }) {
       for (const row of allRows((cursor) => tx.repo(pricingQuarantineRepo).query({ limit: 500, ...(cursor ? { cursor } : {}) }))) {
         if (Date.parse(row.data.at) + QUARANTINE_MS > nowMs) continue;
         const removed = drop((id, opts) => tx.repo(pricingQuarantineRepo).remove(id, opts), row);
+        if (!removed.ok) return removed;
+      }
+      for (const row of allRows((cursor) => tx.repo(offerIntakeQuarantineRepo).query({ limit: 500, ...(cursor ? { cursor } : {}) }))) {
+        if (Date.parse(row.data.refusedAt) + QUARANTINE_MS > nowMs) continue;
+        const removed = drop((id, opts) => tx.repo(offerIntakeQuarantineRepo).remove(id, opts), row);
         if (!removed.ok) return removed;
       }
       return ok({ purgedOfferIds: purged });

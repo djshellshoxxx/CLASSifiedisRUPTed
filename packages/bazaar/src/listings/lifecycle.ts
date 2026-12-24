@@ -134,7 +134,10 @@ export function listingLifecycleDefinitions(options: LifecycleOptions) {
       const envelopes: SignedEnvelope[] = [];
       for (let record of page.value.items) {
         if (record.data.status === 'published' && record.data.expiresAt && Date.parse(record.data.expiresAt) <= observedAt) {
-          const result = await expireOne(ctx, record, observedAt); if (!result.ok) return result;
+          const result = await expireOne(ctx, record, observedAt);
+          // A live hold keeps its listing until it ends, without blocking the rest of the page. It wrote nothing.
+          if (!result.ok && result.error.code === 'BAZAAR_ARCHIVE_HOLD_ACTIVE') continue;
+          if (!result.ok) return result;
           if (result.value.envelope) envelopes.push(result.value.envelope);
           expiredCount++;
           record = ctx.tx.repo(listingRepo).get(record.id)!;
@@ -143,7 +146,9 @@ export function listingLifecycleDefinitions(options: LifecycleOptions) {
         const active = activeArchiveRecord(ctx, record.id); if (!active.ok) return active;
         if (!active.value || active.value.data.ownerId !== ctx.actor.id || active.value.data.status !== record.data.status) return err(appError('CONFLICT_STATE'));
         if (Date.parse(active.value.data.endedAt) + AUTO_ARCHIVE_AFTER_MS > observedAt) continue;
-        const result = await archiveOne(ctx, record, false, observedAt); if (!result.ok) return result;
+        const result = await archiveOne(ctx, record, false, observedAt);
+        if (!result.ok && result.error.code === 'BAZAAR_ARCHIVE_HOLD_ACTIVE') continue;
+        if (!result.ok) return result;
         archivedCount++;
       }
       return ok({ processed: page.value.items.length, expired: expiredCount, archived: archivedCount, envelopes,

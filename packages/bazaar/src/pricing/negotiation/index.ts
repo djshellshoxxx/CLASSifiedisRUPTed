@@ -1,6 +1,6 @@
 // F01.S04.M02 Price negotiation: counteroffer chains rooted in an F01.S04.M01 offer. Domain layer only.
 import {
-  appError, defineCommand, defineQuery, defineSubscriber, err, ok, uuidv7, z,
+  appError, defineCommand, defineQuery, defineSubscriber, err, ok, receivedFrom, uuidv7, z,
   type AppError, type CommandContext, type ReadScope, type Result, type StoredRecord,
 } from '@classrup/kernel';
 import { deriveDealId, type StoredStatementEnvelope } from '@classrup/commerce';
@@ -114,7 +114,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     const row = ctx.tx.repo(negotiationRepo).get(negotiationId);
     if (!row || !isLocal(ctx) || (row.data.localRole === 'buyer' ? row.data.buyerId : row.data.sellerId) !== me()) return err(appError('NOT_FOUND'));
     if (!statuses.includes(row.data.status)) return err(appError('CONFLICT_STATE'));
-    return row.revision === expectedRevision ? ok(row) : err(appError('CONFLICT_REVISION'));
+    return row.revision === expectedRevision ? ok(row) : err(appError('CONFLICT_REVISION', { params: { currentRevision: row.revision } }));
   }
 
   /** The published projection the seller's buyers can see; undefined when the listing cannot be negotiated. */
@@ -183,7 +183,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
         const found = ctx.tx.repo(offerRepo).get(input.offerId!);
         if (!found || found.data.localRole !== 'seller' || found.data.sellerId !== me() || found.data.hiddenFromSeller) return err(appError('NOT_FOUND'));
         if (found.data.status !== 'made' || Date.parse(found.data.expiresAt) <= now) return err(appError('CONFLICT_STATE'));
-        if (input.expectedRevision !== undefined && found.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+        if (input.expectedRevision !== undefined && found.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: found.revision } }));
         offer = found.data;
         const open = chainsWhere(ctx, { listing: offer.listingId }).filter((chain) => LIVE.has(chain.data.status));
         if (open.some((chain) => chain.data.buyerId === offer.buyerId)) return err(appError('CONFLICT_STATE'));
@@ -503,9 +503,11 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       if (!checked.ok) return checked;
       if ('done' in checked.value) return ok(checked.value.done);
       const { envelope } = checked.value;
-      if (envelope.type === ROUND_STATEMENT) return receiveRound(ctx, envelope);
-      if (envelope.type === CLOSE_STATEMENT) return receiveClose(ctx, envelope);
-      if (envelope.type === CONFIRM_STATEMENT) return receiveConfirm(ctx, envelope);
+      // EVT-9: what follows results from the other party's verified statement.
+      const received = receivedFrom(ctx, envelope, me());
+      if (envelope.type === ROUND_STATEMENT) return receiveRound(received, envelope);
+      if (envelope.type === CLOSE_STATEMENT) return receiveClose(received, envelope);
+      if (envelope.type === CONFIRM_STATEMENT) return receiveConfirm(received, envelope);
       return err(appError('UNSUPPORTED_SCHEMA_VERSION'));
     } });
 
@@ -515,6 +517,14 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     handler(ctx, input) {
       if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
       const now = ctx.clock.now();
+      // Renewal comes first: a kept hold fork ends below only if its hold really lapses.
+      let renewed = 0;
+      for (const row of [...chainsWhere(ctx, { status: 'accepted' }), ...chainsWhere(ctx, { status: 'frozen' })]) {
+        if (row.data.localRole !== 'seller') continue;
+        const held = kit.renewHold(ctx, { subjectId: row.id, listingId: row.data.listingId, dealId: row.data.dealId });
+        if (!held.ok) return held;
+        renewed += held.value;
+      }
       let expired = 0;
       for (const row of [...chainsWhere(ctx, { status: 'open' }), ...chainsWhere(ctx, { status: 'accept_sent' }), ...chainsWhere(ctx, { status: 'frozen' })]) {
         if (expired >= input.limit) break;
@@ -533,7 +543,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
         if (!closed.ok) return closed;
         expired++;
       }
-      return ok({ expired });
+      return ok({ expired, ...(renewed ? { renewed } : {}) });
     } });
 
   const get = defineQuery({ name: 'bazaar.negotiation.get', module: MODULE, capability: 'bazaar.negotiation.read',

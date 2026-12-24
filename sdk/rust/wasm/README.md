@@ -39,6 +39,7 @@ Standalone, portable WebAssembly (`wasm-bindgen`) binding crate for [`classrupte
 | `compute_content_digest(body)` | `computeContentDigest(body)` | Compute RFC 9530 `Content-Digest` (`sha-256=:...:`) |
 | `verify_content_digest(header, body)` | `verifyContentDigest(header, body)` | Verify RFC 9530 `Content-Digest` |
 | `sign_request(input_json, seed)` | `signRequest(input, seed)` | Sign HTTP request headers per RFC 9421 (CR-PROTO-0008) |
+| `build_relay_batch(input_json, seed)` | `buildRelayBatch(input, seed)` | Build and sign a relay inbox batch: canonical body, relay profile, `nonce = batchId`, 1..100 envelopes |
 | `discover_cycles(input_json)` | `discoverCycles(input)` | Bounded elementary barter cycle discovery (CR-PROTO-0004) |
 | `match_local_candidates(input_json)` | `matchLocalCandidates(input)` | Deterministic BlindMatch local candidate matcher (CR-PROTO-0005) |
 | `chain_decide(envelope_text, input_json, options_json)` | `chainDecide(envelopeText, input, options?)` | Verify an envelope, then place it: duplicate, held on fork, fork, anchor, next, backfill, reanchor or buffer (CRP-ENV-070/071) |

@@ -5,6 +5,7 @@
 //!   `Content-Digest`) with an injected [`classrupted_crypto::Signer`], nonce and clock.
 //! * [`verify_request`] checks them (steps RS01..RS12) against an injected [`KeyResolver`] and
 //!   [`NonceStore`]; there is no global state and no clock read.
+//! * [`sign_relay_batch`] builds and signs a relay-to-relay inbox batch.
 //! * [`build_signature_base`], [`compute_content_digest`], [`verify_content_digest`] are the
 //!   building blocks, exposed for conformance tests.
 //!
@@ -75,6 +76,7 @@
 //! ```
 
 mod base;
+mod batch;
 mod digest;
 mod header;
 mod sign;
@@ -82,6 +84,10 @@ mod uri;
 mod verify;
 
 pub use base::build_signature_base;
+pub use batch::{
+    sign_relay_batch, RelayBatch, RelayBatchError, SignedRelayBatch, MAX_RELAY_BATCH_ENVELOPES,
+    MAX_RELAY_BATCH_ID_UNITS,
+};
 pub use digest::{compute_content_digest, verify_content_digest};
 pub use sign::{generate_nonce, sign_request, SignRequestOptions, SignedRequestHeaders};
 pub use verify::{verify_request, VerifiedRequest, VerifyRequestOptions};

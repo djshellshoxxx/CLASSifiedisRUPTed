@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Relay inbox batches:** `classrupted_core::request::sign_relay_batch` (`RelayBatch`, `SignedRelayBatch`, `RelayBatchError`) builds the canonical `{batchId, envelopes}` body and signs it with the RFC 9421 relay profile and `nonce = batchId`. WASM export `build_relay_batch`. The `ProtocolPort` adapters expose it, with the chain operations, as `ExtendedProtocolPort`.
+
 - **Chain and replication rules (`CR-PROTO-0003` `CRP-ENV-070..073`):** `classrupted_core::chain` (facade `classrupted_sdk::chain`): verified chain links, placement (dedup, fork, anchor, next, backfill, reanchor, bounded gap buffer), drain, 24 h expiry with `chainGap`, chain audit, tombstone effects, the `createdAt` window and supersession. Pure and `no_std`, time injected. WASM exports `chain_decide`, `chain_drain`, `chain_expired`, `chain_verify`, `tombstone_effect`, `check_record_time`, `record_supersedes`. Vectors `protocol/test-vectors/federation/chain-order.json` (advisory suite `chain-order`). Delegation of `ext.signerKey` is still not checked (`OD-03`).
 
 - **Workspace crates (`sdk/rust/crates/`, Rust edition 2021, MSRV `1.88`, `#![forbid(unsafe_code)]`, panic lints denied):**

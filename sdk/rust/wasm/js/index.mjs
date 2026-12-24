@@ -300,6 +300,14 @@ export function createClassRuptedWasm(raw) {
       return callJson(() => raw.sign_request(inputJson.value, s.value));
     },
 
+    buildRelayBatch(input, seed) {
+      const inputJson = toJsonString(input, 'input');
+      if (!inputJson.ok) return inputJson;
+      const s = requireBytes(seed, 'seed');
+      if (!s.ok) return s;
+      return callJson(() => raw.build_relay_batch(inputJson.value, s.value));
+    },
+
     discoverCycles(input) {
       const inputJson = toJsonString(input, 'input');
       if (!inputJson.ok) return inputJson;

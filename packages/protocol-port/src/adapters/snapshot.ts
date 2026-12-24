@@ -12,6 +12,7 @@
 // The walker mirrors the legacy JSON-domain rules (same texts, same depth counting) so a snapshot that survives it is a
 // value legacy would also accept; legacy validation still runs on the snapshot (non-finite numbers, lone surrogates).
 // Nothing here is a protocol primitive: no canonicalization, hashing or encoding.
+import type { ExtensionErrorCode, ExtensionResult } from '../port.ts';
 
 export type SnapshotErrorKind =
   /** A nesting limit was hit (depth). */
@@ -126,4 +127,142 @@ function walkArray(value: unknown[], proto: unknown, keyCount: number, depth: nu
     out.push(walk(desc.value, depth, maxDepth, active));
   }
   return out;
+}
+
+/* ---------------------------------------------------------------- extension inputs (shared by both adapters) */
+
+export type InputResult =
+  | { readonly ok: true; readonly value: Record<string, unknown> }
+  | { readonly ok: false; readonly code: 'PORT_INVALID_INPUT' | 'PORT_LIMIT_EXCEEDED' | 'PORT_ENVELOPE_INVALID' | 'PORT_CANONICALIZATION_FAILED'; readonly message: string };
+
+/** Largest row list the chain rules accept (the SDK's bound, twice the tenant buffer cap). */
+const MAX_CHAIN_ROWS = 10_000;
+const MAX_RELAY_ENVELOPES = 100;
+const MAX_BATCH_ID_LENGTH = 128;
+const ENVELOPE_DEPTH = 32;
+
+type Check = (x: unknown) => boolean;
+
+const isRecord = (x: unknown): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x);
+const text: Check = (x) => typeof x === 'string';
+const named: Check = (x) => typeof x === 'string' && x.length > 0;
+const int: Check = (x) => Number.isSafeInteger(x);
+const uint: Check = (x) => Number.isSafeInteger(x) && (x as number) >= 0;
+const bool: Check = (x) => typeof x === 'boolean';
+const optional = (c: Check): Check => (x) => x === undefined || x === null || c(x);
+const shape = (members: Readonly<Record<string, Check>>): Check => (x) =>
+  isRecord(x) && Object.entries(members).every(([k, c]) => c(Object.hasOwn(x, k) ? x[k] : undefined));
+const rows = (c: Check): Check => (x) => Array.isArray(x) && x.every(c);
+
+const linkMembers = { cid: named, author: named, signerKey: named, stream: named, seq: int, prev: optional(named) };
+/** `prev` is absent exactly at `seq` 1. */
+const chained: Check = (x) => {
+  const r = x as Record<string, unknown>;
+  return (r['seq'] as number) >= 1 && (r['seq'] === 1) === ((r['prev'] ?? null) === null);
+};
+const link: Check = (x) => shape(linkMembers)(x) && chained(x);
+const buffered: Check = (x) =>
+  shape({ ...linkMembers, id: named, source: text, isFreshAuthor: bool, receivedAtMs: int, bufferedUntilMs: int, heldOnFork: optional(bool) })(x) && chained(x);
+const head = shape({ seq: uint, cid: text });
+const version = shape({ registryVersion: optional(uint), author: text, signerKey: text, stream: text, seq: uint });
+
+const CHAIN_INPUTS = {
+  chainDecide: shape({
+    source: named,
+    nowMs: int,
+    view: shape({
+      head: optional(head),
+      knownCids: optional(rows(text)),
+      neighbours: optional(rows(shape({ cid: text, seq: uint, prev: optional(text) }))),
+      openForks: optional(shape({ cids: rows(text), conflictSeqs: optional(rows(uint)) })),
+      authorAnchoredAtMs: optional(int),
+      authorAcceptedCount: optional(uint),
+      bufferedEntries: optional(rows(buffered)),
+    }),
+  }),
+  chainDrain: shape({ head, bufferedEntries: rows(buffered) }),
+  chainExpired: shape({
+    bufferedEntries: rows(buffered),
+    nowMs: int,
+    headSeq: optional(uint),
+    headSeqByChain: optional((x) => isRecord(x) && Object.values(x).every(uint)),
+    lastObservedNowMs: optional(int),
+    heldOnForkIds: optional(rows(text)),
+  }),
+  chainVerify: shape({ links: rows(link) }),
+  tombstoneEffect: shape({
+    type: text,
+    author: text,
+    signerKey: text,
+    signerAuthorized: optional(bool),
+    signerIsRelay: optional(bool),
+    targetAuthor: optional(text),
+    receiver: (x) => x === 'issuing_relay' || x === 'peer_relay' || x === 'vault',
+  }),
+  checkRecordTime: shape({ createdAtMs: int, nowMs: int, maxAgeMs: optional(uint), ownImport: optional(bool) }),
+  recordSupersedes: shape({ newer: version, older: version }),
+} as const;
+
+export type ChainOperation = keyof typeof CHAIN_INPUTS;
+
+/** A list anywhere in the input longer than the row bound. */
+function oversized(x: unknown): boolean {
+  if (Array.isArray(x)) return x.length > MAX_CHAIN_ROWS || x.some(oversized);
+  return isRecord(x) && Object.values(x).some(oversized);
+}
+
+function snapshotInput(input: unknown, maxDepth: number): InputResult {
+  try {
+    return { ok: true, value: snapshotRecord(input, maxDepth, { undefinedIsAbsent: true }) };
+  } catch (e) {
+    if (!(e instanceof SnapshotError)) throw e;
+    return { ok: false, code: e.kind === 'limit' ? 'PORT_LIMIT_EXCEEDED' : 'PORT_INVALID_INPUT', message: e.message };
+  }
+}
+
+/** The caller's chain input as one validated snapshot. Chain state is caller-owned, so every defect is a caller bug. */
+export function snapshotChainInput(operation: ChainOperation, input: unknown): InputResult {
+  const snap = snapshotInput(input, ENVELOPE_DEPTH);
+  if (!snap.ok) return snap;
+  if (oversized(snap.value)) return { ok: false, code: 'PORT_LIMIT_EXCEEDED', message: `${operation}: more than ${MAX_CHAIN_ROWS} rows` };
+  return CHAIN_INPUTS[operation](snap.value) ? snap : { ok: false, code: 'PORT_INVALID_INPUT', message: `${operation}: malformed input` };
+}
+
+const hasNonFinite = (x: unknown): boolean =>
+  typeof x === 'number' ? !Number.isFinite(x) : x !== null && typeof x === 'object' && Object.values(x).some(hasNonFinite);
+
+/** The caller's relay batch as one validated snapshot; `value.envelopes` are plain objects (1..100). */
+export function snapshotRelayBatch(input: unknown): InputResult {
+  const invalid = (message: string): InputResult => ({ ok: false, code: 'PORT_INVALID_INPUT', message });
+  // Two levels (the input and its list) above the envelopes.
+  const snap = snapshotInput(input, ENVELOPE_DEPTH + 2);
+  if (!snap.ok) return snap;
+  const { targetUri, keyid, batchId, nowMs, expiresInSec, envelopes } = snap.value;
+  if (typeof targetUri !== 'string' || typeof keyid !== 'string' || keyid.length === 0) return invalid('targetUri and keyid must be strings');
+  if (typeof batchId !== 'string' || batchId.length === 0 || batchId.length > MAX_BATCH_ID_LENGTH || /\p{Cs}/u.test(batchId)) {
+    return invalid(`batchId must be 1..${MAX_BATCH_ID_LENGTH} characters`);
+  }
+  if (!uint(nowMs)) return invalid('nowMs must be a non-negative integer');
+  if (expiresInSec !== undefined && !int(expiresInSec)) return invalid('expiresInSec must be an integer');
+  if (!Array.isArray(envelopes) || envelopes.length === 0) return invalid('envelopes must be a non-empty array');
+  if (envelopes.length > MAX_RELAY_ENVELOPES) return { ok: false, code: 'PORT_LIMIT_EXCEEDED', message: `more than ${MAX_RELAY_ENVELOPES} envelopes` };
+  if (!envelopes.every(isRecord) || envelopes.some((e) => Object.hasOwn(e, '__proto__'))) {
+    return { ok: false, code: 'PORT_ENVELOPE_INVALID', message: 'every envelope must be a plain object without a reserved member' };
+  }
+  if (hasNonFinite(envelopes)) return { ok: false, code: 'PORT_CANONICALIZATION_FAILED', message: 'an envelope contains a non-finite number' };
+  return snap;
+}
+
+export const extensionErr = (code: ExtensionErrorCode, message: string, cause?: unknown): ExtensionResult<never> => ({
+  ok: false,
+  error: cause === undefined ? { code, message } : { code, message, cause },
+});
+
+/** The extension operations' last-resort net: a throw is an adapter defect, never a protocol verdict, never escapes. */
+export async function guardExtension<T>(adapter: string, fn: () => ExtensionResult<T> | Promise<ExtensionResult<T>>): Promise<ExtensionResult<T>> {
+  try {
+    return await fn();
+  } catch (e) {
+    return extensionErr('PORT_INTERNAL', `${adapter} adapter threw ${e instanceof Error ? e.name : typeof e}`, e);
+  }
 }

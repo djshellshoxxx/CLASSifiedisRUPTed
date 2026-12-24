@@ -14,15 +14,31 @@ import type { PortErrorCode } from '../errors.ts';
 import {
   portErr,
   portOk,
+  type ChainDecideInput,
   type EnvelopeDraft,
+  type ExtendedProtocolPort,
+  type ExtensionErrorCode,
+  type ExtensionResult,
   type PortInfo,
   type PortResult,
   type PortVerifiedEnvelope,
   type ProtocolPort,
+  type RelayBatchInput,
   type SignedEnvelope,
+  type SignedRelayBatch,
+  type TombstoneEffectOutcome,
   type VerifyOptions,
 } from '../port.ts';
-import { SnapshotError, snapshotRecord, snapshotValue } from './snapshot.ts';
+import {
+  SnapshotError,
+  extensionErr,
+  guardExtension,
+  snapshotChainInput,
+  snapshotRecord,
+  snapshotRelayBatch,
+  snapshotValue,
+  type ChainOperation,
+} from './snapshot.ts';
 
 const MAX_ENVELOPE_BYTES = 262_144;
 const MAX_ENVELOPE_DEPTH = 32;
@@ -141,6 +157,15 @@ export interface RustSdkWasmBindings {
     rawText: string,
     options?: RustSdkVerifyOptions | string,
   ): RustSdkResult<RustSdkVerifiedEnvelopeValue>;
+  // Optional: a binding without them still works; the matching port operation answers PORT_UNSUPPORTED.
+  buildRelayBatch?(input: string, seed: Uint8Array): RustSdkResult<unknown>;
+  chainDecide?(envelopeText: string, input: string, options?: RustSdkVerifyOptions): RustSdkResult<unknown>;
+  chainDrain?(input: string): RustSdkResult<unknown>;
+  chainExpired?(input: string): RustSdkResult<unknown>;
+  chainVerify?(input: string): RustSdkResult<unknown>;
+  tombstoneEffect?(input: string): RustSdkResult<unknown>;
+  checkRecordTime?(input: string): RustSdkResult<unknown>;
+  recordSupersedes?(input: string): RustSdkResult<unknown>;
 }
 
 export interface RustSdkPortOptions {
@@ -587,10 +612,42 @@ function parseVerifiedObject(canonicalJson: unknown): SignedEnvelope | null {
   }
 }
 
+const TOMBSTONE_REFUSALS: Readonly<Record<string, TombstoneEffectOutcome['effect']>> = Object.freeze({
+  FEDERATION_TOMBSTONE_UNAUTHORIZED: 'refused_unauthorized',
+  VALIDATION_FAILED: 'refused_invalid',
+});
+
+function mapChainError(error: RustSdkError, operation: ChainOperation): ExtensionErrorCode {
+  if (typeof error.step === 'string') return mapSdkError(error, 'verify');
+  if (error.code === 'FEDERATION_BUFFER_FULL') return 'PORT_BUFFER_FULL';
+  // Chain state is validated before the call, so for chainDecide this is the envelope's chain metadata.
+  if (error.code === 'VALIDATION_FAILED') return operation === 'chainDecide' ? 'PORT_ENVELOPE_INVALID' : 'PORT_INVALID_INPUT';
+  if (error.code === 'CODEC_REJECTED' && error.reason !== null && LIMIT_REASONS.has(error.reason)) return 'PORT_LIMIT_EXCEEDED';
+  return 'PORT_INTERNAL';
+}
+
+/** The object value of a successful binding call, or the failure to report. */
+function readValue(
+  res: unknown,
+  what: string,
+  toCode: (error: RustSdkError) => ExtensionErrorCode,
+): ExtensionResult<Record<string, unknown>> {
+  if (!isResultEnvelope(res)) return extensionErr('PORT_INTERNAL', `rust-sdk ${what} returned malformed envelope`);
+  if (!res.ok) return extensionErr(toCode(res.error), describeSdkError(res.error), res.error);
+  if (res.value === null || typeof res.value !== 'object') return extensionErr('PORT_INTERNAL', `rust-sdk ${what} returned malformed value`);
+  return { ok: true, value: res.value as Record<string, unknown> };
+}
+
+function mapBatchError(error: RustSdkError): ExtensionErrorCode {
+  if (typeof error.step === 'string') return error.reason === 'lone_surrogate' ? 'PORT_CANONICALIZATION_FAILED' : mapSdkError(error, 'verify');
+  if (error.code === 'FEDERATION_REQUEST_SIGNATURE_INVALID' || error.code === 'VALIDATION_FAILED') return 'PORT_INVALID_INPUT';
+  return 'PORT_INTERNAL';
+}
+
 /**
  * Creates a portable `ProtocolPort` backed by the compiled Rust SDK (`classrupted-wasm`).
  */
-export function createRustSdkPort(bindings: RustSdkWasmBindings, options: RustSdkPortOptions = {}): ProtocolPort {
+export function createRustSdkPort(bindings: RustSdkWasmBindings, options: RustSdkPortOptions = {}): ExtendedProtocolPort {
   if (bindings === null || typeof bindings !== 'object') {
     throw new TypeError('createRustSdkPort requires an initialized RustSdkWasmBindings object');
   }
@@ -866,7 +923,76 @@ export function createRustSdkPort(bindings: RustSdkWasmBindings, options: RustSd
     });
   }
 
-  return Object.freeze<ProtocolPort>({
+  const unsupported = (operation: string): ExtensionResult<never> =>
+    extensionErr('PORT_UNSUPPORTED', `these bindings do not provide ${operation}`);
+
+  function runBuildRelayBatch(input: RelayBatchInput, secretKey: Uint8Array): Promise<ExtensionResult<SignedRelayBatch>> {
+    return guardExtension<SignedRelayBatch>('rust-sdk', () => {
+      if (typeof bindings.buildRelayBatch !== 'function') return unsupported('buildRelayBatch');
+      if (!isBytes(secretKey) || secretKey.length !== 32) return extensionErr('PORT_INVALID_INPUT', 'secretKey must be a 32-byte Uint8Array');
+      const snap = snapshotRelayBatch(input);
+      if (!snap.ok) return extensionErr(snap.code, snap.message);
+      const { targetUri, keyid, batchId, nowMs, expiresInSec, envelopes } = snap.value as unknown as RelayBatchInput;
+      const request = JSON.stringify({
+        targetUri,
+        keyid,
+        batchId,
+        nowMs,
+        ...(expiresInSec === undefined ? {} : { expiresInSec }),
+        envelopes: envelopes.map((e) => JSON.stringify(e)),
+      });
+      const res = readValue(bindings.buildRelayBatch(request, secretKey), 'buildRelayBatch', mapBatchError);
+      if (!res.ok) return res;
+      const { body, signatureInput, signature, contentDigest } = res.value;
+      if (typeof body !== 'string' || typeof signatureInput !== 'string' || typeof signature !== 'string' || typeof contentDigest !== 'string') {
+        return extensionErr('PORT_INTERNAL', 'rust-sdk buildRelayBatch returned incomplete value');
+      }
+      const headers = Object.freeze({ 'Signature-Input': signatureInput, Signature: signature, 'Content-Digest': contentDigest });
+      return { ok: true, value: Object.freeze({ method: 'POST', targetUri, headers, body: textEncoder.encode(body) }) };
+    });
+  }
+
+  function runChain<T>(
+    operation: Exclude<ChainOperation, 'chainDecide'>,
+    input: unknown,
+    convert: (value: Record<string, unknown>) => unknown = (value) => value,
+  ): Promise<ExtensionResult<T>> {
+    return guardExtension<T>('rust-sdk', () => {
+      const call = bindings[operation];
+      if (typeof call !== 'function') return unsupported(operation);
+      const snap = snapshotChainInput(operation, input);
+      if (!snap.ok) return extensionErr(snap.code, snap.message);
+      const res = readValue(call.call(bindings, JSON.stringify(snap.value)), operation, (e) => mapChainError(e, operation));
+      return res.ok ? { ok: true, value: deepFreeze(convert(res.value)) as T } : res;
+    });
+  }
+
+  function runChainDecide(raw: string, input: ChainDecideInput) {
+    return guardExtension<never>('rust-sdk', () => {
+      if (typeof bindings.chainDecide !== 'function') return unsupported('chainDecide');
+      const snap = snapshotChainInput('chainDecide', input);
+      if (!snap.ok) return extensionErr(snap.code, snap.message);
+      if (typeof raw !== 'string') return extensionErr('PORT_INVALID_INPUT', 'raw must be a string');
+      if (raw.length > MAX_RAW_WIRE_BYTES) return extensionErr('PORT_LIMIT_EXCEEDED', 'raw wire input exceeds limit');
+      if (hasLoneSurrogate(raw)) return extensionErr('PORT_NOT_CANONICAL', 'raw wire string contains an unpaired UTF-16 surrogate');
+      const verifyOpts: RustSdkVerifyOptions = { nowMs: snap.value['nowMs'] as number, profile, strictDidKeys, rejectReservedProto: true };
+      const res = readValue(bindings.chainDecide(raw, JSON.stringify(snap.value), verifyOpts), 'chainDecide', (e) => mapChainError(e, 'chainDecide'));
+      return res.ok ? { ok: true, value: deepFreeze(res.value) as never } : res;
+    });
+  }
+
+  return Object.freeze<ExtendedProtocolPort>({
+    buildRelayBatch: runBuildRelayBatch,
+    chainDecide: runChainDecide,
+    chainDrain: (input) => runChain('chainDrain', input),
+    chainExpired: (input) => runChain('chainExpired', input),
+    chainVerify: (input) => runChain('chainVerify', input),
+    tombstoneEffect: (input) =>
+      runChain('tombstoneEffect', input, (v) => ({
+        effect: typeof v['error'] === 'string' ? (TOMBSTONE_REFUSALS[v['error']] ?? 'refused_invalid') : v['effect'],
+      })),
+    checkRecordTime: (input) => runChain('checkRecordTime', input),
+    recordSupersedes: (input) => runChain('recordSupersedes', input),
     info: runInfo,
     canonicalize: runCanonicalize,
     sha256Base64url: runHash,

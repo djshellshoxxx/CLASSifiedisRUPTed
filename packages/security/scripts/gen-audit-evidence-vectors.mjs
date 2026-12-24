@@ -181,9 +181,14 @@ const policies = {
   'held-6': policy({ held: [c46] }),
   'held-3-and-6': policy({ held: [c46, c13] }),
   'held-8': policy({ held: [c78] }),
+  'held-3-then-6': policy({ held: [c13, c46] }),
+  'held-8-then-other-3': policy({ held: [c78, anchor(1, 3, { rootHash: hashOf(2) })] }),
+  'active-from': policy({ signers: [{ did: A.did, activeFrom: '2026-03-01T00:00:00Z' }] }),
+  'other-exporter-and-signer': policy({ signers: [{ did: B.did }], exporters: [Y.did] }),
   'held-3-unpinned': policy({ signers: [], exporters: [], held: [c13] }),
   'held-tampered': policy({ held: [{ ...c13, id: 'anc_vector_changed' }] }),
   'held-stranger': policy({ held: [anchor(1, 3, {}, STRANGER)] }),
+  'held-stranger-above-head': policy({ held: [anchor(7, 8, {}, STRANGER)] }),
 };
 
 // --- Expected reports ---
@@ -257,6 +262,11 @@ add('optional-fields-and-escapes', 'pinned', { records: rich, checkpoints: [anch
 add('json-need-not-be-canonical', 'pinned', { editLines: editLine(2, (l) => ` ${l.replaceAll('":', '" : ').replace('security.audit', 'security\\u002eaudit')}\t`) }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE]));
 add('integer-written-with-fraction', 'pinned', { editLines: editLine(2, swap('"seq":1}', '"seq":1.0}')) }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE]));
 
+add('integer-written-with-exponent', 'pinned', { editLines: editLine(2, swap('"seq":1}', '"seq":10e-1}')) }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE]));
+add('integer-written-as-negative-zero', 'pinned', { editText: swap('"redactedCount":0', '"redactedCount":-0') }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE]));
+// Eight UTF-16 units in four characters, 128 units in 64.
+add('text-bounds-count-utf16-units', 'pinned', { manifest: { evidenceId: '🔍'.repeat(4), authorizationRef: '🔍'.repeat(64) } }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE]));
+
 // Partial ranges and purged prefixes.
 add('partial-range', 'pinned', { chainHeadSeq: 8 }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE, 'partial_range']));
 add('starts-after-genesis-with-purge-boundary', 'pinned', { records: range(4, 6), checkpoints: [anchor(4, 6, { purgeBoundary: purged })] }, passes('signed_checkpoints', 4, 6, [3, 0, 1, 3, 0, 0, 0], [REWRITE, LATE]));
@@ -298,6 +308,10 @@ add('rotation-time-with-offset', 'rotation', { checkpoints: [anchor(1, 3), ancho
 add('rotation-time-impossible-date', 'rotation-without-times', { checkpoints: [anchor(1, 3), anchor(4, 6, { publishedAt: '2026-02-30T00:00:00.000Z' }, B)] }, atSeq('anchor_time_invalid', 6));
 add('rotation-previous-time-unreadable', 'rotation-without-times', { checkpoints: twoKeys('some time in the spring', '2026-03-11T00:00:00.000Z') }, atSeq('anchor_time_invalid', 6));
 add('time-not-needed-for-one-key', 'pinned', { checkpoints: [c13, anchor(4, 6, { publishedAt: 'some time in the spring' })] }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE]));
+add('rotation-old-key-at-same-time', 'rotation', { checkpoints: twoKeys('2026-03-12T00:00:00.000Z', '2026-03-12T00:00:00Z') }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE], { signers: BOTH_SIGNERS }));
+add('rotation-new-key-dated-before-old-key', 'rotation', { checkpoints: [anchor(1, 3, { publishedAt: '2026-03-12T00:00:00.000Z' }), anchor(4, 6, { publishedAt: '2026-03-11T00:00:00.000Z' }, B)] }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE], { signers: BOTH_SIGNERS }));
+add('rotation-new-key-after-unreadable-time', 'rotation-without-times', { checkpoints: [anchor(1, 3, { publishedAt: 'some time in the spring' }), anchor(4, 6, {}, B)] }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE], { signers: BOTH_SIGNERS }));
+add('time-needed-for-active-from', 'active-from', { checkpoints: [anchor(1, 3, { publishedAt: 'some time in the spring' })] }, atSeq('anchor_time_invalid', 3));
 const revokedThenActive = { checkpoints: [c13, anchor(4, 6, {}, B)] };
 add('revoked-signer', 'revoked', revokedThenActive, atSeq('anchor_signer_revoked', 3));
 add('revoked-signer-with-held-copy', 'revoked-held-copy', revokedThenActive, passes('externally_anchored', 1, 6, [6, 0, 2, 6, 0, 0, 0], [], { through: 3, signers: BOTH_SIGNERS }));
@@ -307,6 +321,9 @@ add('revoked-signer-with-other-held-copy', 'revoked-held-other-copy', revokedThe
 add('held-match-at-head', 'held-6', {}, passes('externally_anchored', 1, 6, [6, 0, 2, 6, 0, 0, 0], [], { through: 6 }));
 add('held-match-below-head', 'held-3', {}, passes('externally_anchored', 1, 6, [6, 0, 2, 6, 0, 0, 0], [], { through: 3 }));
 add('held-highest-match-wins', 'held-3-and-6', {}, passes('externally_anchored', 1, 6, [6, 0, 2, 6, 0, 0, 0], [], { through: 6 }));
+add('held-highest-match-wins-in-any-order', 'held-3-then-6', {}, passes('externally_anchored', 1, 6, [6, 0, 2, 6, 0, 0, 0], [], { through: 6 }));
+add('held-match-in-records-then-one-below', 'held-3-and-6', { records: range(4, 6) }, passes('externally_anchored', 4, 6, [3, 0, 2, 3, 0, 0, 0], [LATE], { through: 6 }));
+add('held-out-of-range-does-not-end-the-checks', 'held-8-then-other-3', { chainHeadSeq: 8 }, atSeq('history_rewritten', 3));
 add('held-match-without-pinned-signer', 'held-3-unpinned', {}, passes('self_consistent', 1, 6, [6, 0, 2, 6, 0, 0, 0], ['checkpoint_signer_unpinned', 'exporter_unpinned', REWRITE], { through: 3 }));
 add('held-match-one-below-the-records', 'held-3', { records: range(4, 6) }, passes('signed_checkpoints', 4, 6, [3, 0, 2, 3, 0, 0, 0], [REWRITE, LATE], { through: 3 }));
 add('held-out-of-range-above', 'held-8', { chainHeadSeq: 8 }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [HELD_OUT, REWRITE, 'partial_range']));
@@ -316,6 +333,7 @@ add('held-history-rewritten', 'held-3', { records: rewritten, checkpoints: [anch
 add('history-rewritten-without-held-copy', 'pinned', { records: rewritten, checkpoints: [anchor(1, 3, {}, A, rewritten)] }, passes('signed_checkpoints', 1, 3, [3, 0, 1, 3, 0, 0, 0], [REWRITE], { head: hashOf(3, rewritten) }));
 add('held-signature-invalid', 'held-tampered', {}, atSeq('held_checkpoint_invalid', 3));
 add('held-signer-not-listed', 'held-stranger', {}, atSeq('held_checkpoint_invalid', 3));
+add('held-signer-checked-before-rollback', 'held-stranger-above-head', {}, atSeq('held_checkpoint_invalid', 8));
 
 // Checkpoint list rules (section 3).
 add('anchor-range-reversed', 'pinned', { checkpoints: [anchor(4, 3)] }, atSeq('invalid_anchor_range', 3));
@@ -323,6 +341,7 @@ add('anchor-first-with-previous-hash', 'pinned', { checkpoints: [anchor(1, 3, { 
 add('anchor-first-without-previous-hash', 'pinned', { records: range(4, 6), checkpoints: [anchor(4, 6, { prevAnchorHash: undefined })] }, atSeq('anchor_chain_mismatch', 6));
 add('anchor-later-other-previous-hash', 'pinned', { checkpoints: [c13, anchor(4, 6, { prevAnchorHash: hashOf(2) })] }, atSeq('anchor_chain_mismatch', 6));
 add('anchor-prefix-missing', 'pinned', { checkpoints: [c46] }, atSeq('anchor_prefix_missing', 6));
+add('anchor-prefix-missing-by-one', 'pinned', { checkpoints: [anchor(2, 6)] }, atSeq('anchor_prefix_missing', 6));
 add('anchor-duplicate', 'pinned', { checkpoints: [c13, c13, c46] }, atSeq('anchor_duplicate', 3));
 add('anchor-gap', 'pinned', { checkpoints: [anchor(1, 2), c46] }, atSeq('anchor_sequence_gap', 6));
 add('anchor-overlap', 'pinned', { checkpoints: [c13, anchor(3, 6)] }, atSeq('anchor_sequence_gap', 6));
@@ -338,12 +357,27 @@ add('purge-boundary-at-own-end', 'pinned', { records: range(4, 6), checkpoints: 
 add('purge-boundary-other-hash-one-below', 'pinned', { records: range(4, 6), checkpoints: [anchor(4, 6, { purgeBoundary: { seq: 3, entryHash: hashOf(2) } })] }, atSeq('purge_boundary_invalid', 6));
 add('purge-boundary-other-hash-in-records', 'pinned', { checkpoints: [c13, anchor(4, 6, { purgeBoundary: { seq: 2, entryHash: hashOf(3) } })] }, atSeq('purge_boundary_invalid', 6));
 
+// Evidence with two defects: the order of the checks decides which one is reported.
+const badRoot = { rootHash: hashOf(2) };
+const unsealed = (statement, over) => ({ ...statement, ...over });
+add('two-defects-exporter-and-signature', 'other-exporter', { editText: swap('authz-decision-0001', 'authz-decision-0002') }, atLine('exporter_untrusted', 1));
+add('two-defects-exporter-and-record', 'other-exporter-and-signer', { records: [{ ...main[0], outcome: 'deny' }], checkpoints: [] }, atLine('exporter_untrusted', 1));
+add('two-defects-record-and-checkpoint', 'other-signer', { records: [{ ...main[0], outcome: 'deny' }, ...range(2, 6)] }, atSeq('entry_hash_mismatch', 1));
+add('two-defects-range-and-duplicate', 'pinned', { checkpoints: [c13, anchor(4, 3)] }, atSeq('invalid_anchor_range', 3));
+add('two-defects-link-and-signer', 'other-signer', { checkpoints: [c46] }, atSeq('anchor_prefix_missing', 6));
+add('two-defects-signer-and-signature', 'other-signer', { checkpoints: [unsealed(c13, { id: 'anc_vector_changed' })] }, atSeq('anchor_signer_untrusted', 3));
+add('two-defects-signature-and-root', 'pinned', { checkpoints: [unsealed(c13, badRoot)] }, atSeq('anchor_signature_invalid', 3));
+add('two-defects-root-and-purge-boundary', 'pinned', { checkpoints: [anchor(1, 3, { ...badRoot, purgeBoundary: { seq: 3, entryHash: hashOf(3) } })] }, atSeq('anchor_root_mismatch', 3));
+add('two-defects-first-and-second-checkpoint', 'pinned', { checkpoints: [anchor(1, 3, badRoot), c46, c46] }, atSeq('anchor_root_mismatch', 3));
+add('two-defects-checkpoint-and-held', 'held-stranger', { checkpoints: [unsealed(c13, { id: 'anc_vector_changed' })] }, atSeq('anchor_signature_invalid', 3));
+
 // Records (step 5). Each file has a manifest that agrees with its broken records.
 const three = { checkpoints: [] };
 add('record-missing', 'pinned', { ...three, records: [main[0], main[1], main[3]] }, atSeq('sequence_gap', 4));
 add('record-repeated', 'pinned', { ...three, records: [main[0], main[1], main[1]] }, atSeq('duplicate_or_out_of_order_seq', 2));
 add('records-out-of-order', 'pinned', { ...three, records: [main[1], main[0], main[2]] }, atSeq('duplicate_or_out_of_order_seq', 1));
 add('record-other-previous-hash', 'pinned', { ...three, records: [main[0], rehash({ ...main[1], prevHash: ZERO }), main[2]] }, atSeq('prev_hash_mismatch', 2));
+add('record-previous-hash-changed', 'pinned', { ...three, records: [main[0], { ...main[1], prevHash: ZERO }, main[2]] }, atSeq('prev_hash_mismatch', 2));
 add('record-first-not-at-genesis', 'pinned', { ...three, records: [rehash({ ...main[0], prevHash: hashOf(1) })] }, atSeq('prev_hash_mismatch', 1));
 add('record-content-changed', 'pinned', { ...three, records: [main[0], { ...main[1], outcome: 'deny' }, main[2]] }, atSeq('entry_hash_mismatch', 2));
 add('record-optional-field-added', 'pinned', { ...three, records: [main[0], { ...main[1], reason: '' }, main[2]] }, atSeq('entry_hash_mismatch', 2));
@@ -355,6 +389,7 @@ add('body-changed', 'pinned', { editText: swap('aud_vector_2', 'aud_vector_9') }
 add('body-line-removed', 'pinned', { editText: (text) => `${text.split('\n').slice(0, -2).join('\n')}\n` }, atLine('body_digest_mismatch', 1));
 add('manifest-other-entry-count', 'pinned', { manifest: { entryCount: 5 } }, atLine('manifest_count_mismatch', 1));
 add('manifest-other-redacted-count', 'pinned', { redact: [5], manifest: { entryCount: 6, redactedCount: 0 } }, atLine('manifest_count_mismatch', 1));
+add('manifest-only-redacted-count-differs', 'pinned', { redact: [5], manifest: { redactedCount: 2 } }, atLine('manifest_count_mismatch', 1));
 add('manifest-other-checkpoint-count', 'pinned', { manifest: { checkpointCount: 0 } }, atLine('manifest_count_mismatch', 1));
 add('manifest-other-first-seq', 'pinned', { manifest: { seqFrom: 2 } }, atLine('manifest_count_mismatch', 1));
 add('manifest-other-last-seq', 'pinned', { manifest: { seqTo: 7, chainHeadSeq: 7 } }, atLine('manifest_count_mismatch', 1));
@@ -370,14 +405,29 @@ add('framing-crlf', 'pinned', { ...small, editText: (text) => text.replaceAll('\
 add('framing-blank-line', 'pinned', { ...small, editText: swap('\n', '\n\n') }, atLine('line_framing_invalid', 2));
 add('framing-blank-line-at-end', 'pinned', { ...small, editText: (text) => `${text}\n` }, atLine('line_framing_invalid', 3));
 add('framing-byte-order-mark', 'pinned', { ...small, editText: (text) => `\ufeff${text}` }, atLine('line_framing_invalid', 1));
+add('framing-cr-inside-line', 'pinned', { ...small, editLines: editLine(0, swap(',', ',\r')) }, atLine('line_framing_invalid', 2));
+add('json-byte-order-mark-in-later-line', 'pinned', { ...small, editLines: editLine(0, (l) => `\ufeff${l}`) }, atLine('line_json_invalid', 2));
 add('line-too-long', 'pinned', { ...small, editLines: () => ['x'.repeat(65_537)] }, atLine('line_too_long', 2));
 add('json-duplicate-member', 'pinned', { ...small, editLines: editLine(0, swap('"seq":1}', '"seq":1,"seq":1}')) }, atLine('line_json_invalid', 2));
 add('json-trailing-text', 'pinned', { ...small, editLines: editLine(0, (l) => `${l} {}`) }, atLine('line_json_invalid', 2));
 add('json-lone-surrogate', 'pinned', { ...small, editLines: editLine(0, swap('aud_vector_1', '\\ud800')) }, atLine('line_json_invalid', 2));
 add('version-unsupported', 'pinned', { ...small, manifest: { schema: 'classrup.security.audit_evidence/v2', extra: true } }, atLine('evidence_version_unsupported', 1));
+add('version-only-for-a-manifest', 'pinned', { ...small, editText: (text) => `{"kind":"note","schema":"classrup.security.audit_evidence/v2"}\n${text}` }, atLine('line_shape_invalid', 1));
+add('version-only-for-the-first-line', 'pinned', { ...small, editLines: () => ['{"kind":"manifest","schema":"classrup.security.audit_evidence/v2"}'] }, atLine('line_shape_invalid', 2));
 add('shape-manifest-schema-not-text', 'pinned', { ...small, manifest: { schema: 1 } }, atLine('line_shape_invalid', 1));
 add('shape-manifest-unknown-member', 'pinned', { ...small, manifest: { note: 'x' } }, atLine('line_shape_invalid', 1));
 add('shape-manifest-authorization-missing', 'pinned', { ...small, manifest: { authorizationRef: '' } }, atLine('line_shape_invalid', 1));
+for (const [name, over] of [
+  ['authorization-too-long', { authorizationRef: 'x'.repeat(129) }],
+  ['authorization-too-many-utf16-units', { authorizationRef: '🔍'.repeat(65) }],
+  ['evidence-id-too-short', { evidenceId: 'evd_123' }],
+  ['created-at-too-short', { createdAt: '2026-03-02T00:00:00' }],
+  ['source-unknown', { source: 'other' }],
+  ['count-negative', { redactedCount: -1 }],
+  ['digest-malformed', { bodyDigest: `sha256-${'A'.repeat(42)}` }],
+]) add(`shape-manifest-${name}`, 'pinned', { ...small, manifest: over }, atLine('line_shape_invalid', 1));
+add('shape-manifest-signature-too-short', 'pinned', { ...small, editText: (text) => text.replace(/"signature":"[^"]*"/, () => `"signature":"${'A'.repeat(31)}"`) }, atLine('line_shape_invalid', 1));
+add('shape-signature-without-exporter', 'pinned', { ...small, exporter: null, manifest: { signature: 'A'.repeat(86) } }, atLine('line_shape_invalid', 1));
 add('shape-exporter-without-signature', 'pinned', { ...small, exporter: null, manifest: { exporterDid: X.did } }, atLine('line_shape_invalid', 1));
 add('shape-line-is-array', 'pinned', { ...small, editLines: () => ['[]'] }, atLine('line_shape_invalid', 2));
 add('shape-kind-unknown', 'pinned', { ...small, editLines: editLine(0, swap('"kind":"entry"', '"kind":"note"')) }, atLine('line_shape_invalid', 2));
@@ -388,9 +438,12 @@ add('shape-entry-member-missing', 'pinned', { ...small, records: [without(main[0
 add('shape-entry-optional-null', 'pinned', { ...small, records: [{ ...main[0], reason: null }] }, atLine('line_shape_invalid', 2));
 add('shape-entry-outcome-unknown', 'pinned', { ...small, records: [{ ...main[0], outcome: 'maybe' }] }, atLine('line_shape_invalid', 2));
 add('shape-entry-hash-upper-case', 'pinned', { ...small, records: [{ ...main[0], actorKey: 'A1'.repeat(32) }] }, atLine('line_shape_invalid', 2));
+add('shape-entry-id-empty', 'pinned', { ...small, records: [{ ...main[0], id: '' }] }, atLine('line_shape_invalid', 2));
+add('shape-entry-count-zero', 'pinned', { ...small, records: [{ ...main[0], coalescedCount: 0 }] }, atLine('line_shape_invalid', 2));
 add('shape-entry-seq-fraction', 'pinned', { ...small, editLines: editLine(0, swap('"seq":1}', '"seq":1.5}')) }, atLine('line_shape_invalid', 2));
 add('shape-entry-seq-too-large', 'pinned', { ...small, editLines: editLine(0, swap('"seq":1}', '"seq":9007199254740992}')) }, atLine('line_shape_invalid', 2));
 add('shape-redacted-with-content', 'pinned', { ...small, editLines: () => [line({ kind: 'redacted', entry: main[0] })] }, atLine('line_shape_invalid', 2));
+add('shape-redacted-hash-malformed', 'pinned', { ...small, records: [{ ...main[0], prevHash: '0' }], redact: [1] }, atLine('line_shape_invalid', 2));
 add('shape-checkpoint-other-schema', 'pinned', { ...small, checkpoints: [anchor(1, 1, { schema: 'classrup.security.audit_anchor/v2' })] }, atLine('line_shape_invalid', 2));
 add('shape-checkpoint-signer-not-did-key', 'pinned', { ...small, checkpoints: [anchor(1, 1, { signerDid: 'did:web:relay.example' })] }, atLine('line_shape_invalid', 2));
 add('shape-checkpoint-stored-record', 'pinned', { ...small, checkpoints: [storedRecord(anchor(1, 1), 1)] }, atLine('line_shape_invalid', 2));
@@ -438,9 +491,9 @@ function checkProducer({ name, evidence, expect, spec }) {
     entries: records,
     checkpoints,
     source: manifest.source ?? 'relay',
-    evidenceId: 'evd_vector_0001',
+    evidenceId: manifest.evidenceId ?? 'evd_vector_0001',
     createdAt: '2026-03-02T00:00:00.000Z',
-    authorizationRef: 'authz-decision-0001',
+    authorizationRef: manifest.authorizationRef ?? 'authz-decision-0001',
     chainHeadSeq: chainHeadSeq ?? records.at(-1).seq,
     disclosure: { mode: 'select', seqs: records.map((r) => r.seq).filter((seq) => !redact.includes(seq)) },
     ...(exporter ? { exporter: { signerDid: exporter.did, privateKey: exporter.privateKey } } : {}),

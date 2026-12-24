@@ -48,6 +48,7 @@ import {
   createAuditService,
   createCapabilityRegistry,
   createRelayAuthzPort,
+  createVaultAuthzPort,
   createSecurityAuthzBundle,
   DEFAULT_CAPABILITY_ENTRIES,
   hashScopedIdempotencyKey,
@@ -2757,5 +2758,18 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         }),
       ).rejects.toThrow('role store down');
     });
+  });
+
+  it('CTR-CAP-001:CAP-1 the ranking config read serves both surfaces and curator list updates are operator only', async () => {
+    const registry = createCapabilityRegistry(DEFAULT_CAPABILITY_ENTRIES);
+    const request = { tenantId: TENANT_T1, operation: 'a.b.c', kind: 'query' as const, origin: 'remote' as const, now: Date.parse('2026-12-21T10:00:00.000Z') };
+    const member = { kind: 'user' as const, id: 'did:key:zMember', roles: [] };
+    const relay = createRelayAuthzPort({ registry, roleResolver: { roleFor: async () => null } });
+    const vault = createVaultAuthzPort({ registry });
+    const anonymous = { kind: 'anonymous' as const, id: 'anonymous', roles: [] };
+    expect((await relay.authorize(anonymous, 'discovery.ranking_config.read_public', undefined, request)).allow).toBe(true);
+    expect((await vault.authorize(member, 'discovery.ranking_config.read_public', undefined, request)).allow).toBe(true);
+    expect((await vault.authorize(member, 'comms.curator_list.update', undefined, request)).allow).toBe(false);
+    expect((await vault.authorize({ ...member, roles: ['operator'] }, 'comms.curator_list.update', undefined, request)).allow).toBe(true);
   });
 });

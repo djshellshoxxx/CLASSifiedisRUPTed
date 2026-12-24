@@ -1,3 +1,4 @@
+import { testDid } from '../../packages/kernel/src/testing/did.ts';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
 import {
@@ -9,7 +10,7 @@ import { openVault, type UnlockedVault, type Vault } from '../../packages/vault/
 import { productionBackupCodecs } from '../../apps/pwa/src/backup-codecs.ts';
 
 const passphrase = 'production notification recovery acceptance passphrase';
-const peer = 'did:key:notification-source';
+const peer = testDid('notification-source');
 type NotificationView = inApp.Notification & { id: string; revision: number };
 interface NotificationPage { items: NotificationView[]; nextCursor?: string }
 interface PreferenceMatrix {

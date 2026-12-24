@@ -1,7 +1,7 @@
 // CTR-PRV-001:PRV-10 notification channel exception: the only identifiers a relay may hold (email address and locale;
 // Web Push endpoint, p256dh, auth and topic key). Stored as P3: sealed at rest, never evented, logged, federated or
 // backed up, and removed when the consent ends or the channel is removed.
-import { defineRepo, timestamp, z, type WriteScope } from '@classrup/kernel';
+import { defineRepo, timestamp, z, type WriteScope, decodableDid } from '@classrup/kernel';
 import { classification, retention } from '@classrup/privacy';
 import { decodeBase64url } from '@classrup/security';
 
@@ -22,7 +22,7 @@ export type ChannelIdentifiers = z.output<typeof channelIdentifiersSchema>;
 
 /** Signed by the consenting user and sent to the consented relay only. `identifiers: null` removes the channel. */
 export const channelIdentifiersStatementSchema = z.strictObject({
-  consentId: z.string().min(1).max(64), userDid: z.string().startsWith('did:key:').max(128), relayId: z.string().min(1).max(253),
+  consentId: z.string().min(1).max(64), userDid: decodableDid(), relayId: z.string().min(1).max(253),
   issuedAt: timestamp(), identifiers: channelIdentifiersSchema.nullable(),
 });
 export type ChannelIdentifiersStatement = z.output<typeof channelIdentifiersStatementSchema>;

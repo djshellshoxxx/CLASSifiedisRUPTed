@@ -32,6 +32,8 @@ describe('typed errors (CTR-ERR-001)', () => {
     expect(mod.make('BAZAAR_OFFER_SELF', { params: { offerId: 'o' } })).toEqual({ code: 'BAZAAR_OFFER_SELF', status: 422, retryable: false, messageKey: 'error.bazaar_offer_self', params: { offerId: 'o' } });
     expect(mod.has('BAZAAR_OFFER_SELF') && !mod.has('NOPE')).toBe(true);
     expect(() => defineErrors({ NOT_FOUND: { status: 404, retryable: false } })).toThrow('shadows');
+    // CTR-ERR-001:ERR-1
+    expect(() => defineErrors({ RANKING_CONFIG_INVALID: { status: 422, retryable: false } })).toThrow('slug prefix');
     expect(() => defineErrors({ bazaar_bad: { status: 422, retryable: false } })).toThrow('invalid');
     expect(() => defineErrors({ BAZAAR_OK: { status: 200, retryable: false } })).toThrow('status');
     expect(isAppError(e) && !isAppError(new Error('x'))).toBe(true);

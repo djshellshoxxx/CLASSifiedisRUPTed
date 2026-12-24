@@ -68,6 +68,7 @@ import {
   type PeerSyncState,
   type StoredStatementEnvelope,
   type UnilateralCancelReason,
+  toContractClaim,
 } from './schema.ts';
 import { assertSameCurrency } from '../../valuation/precision/index.ts';
 import { looksLikeSecretTxRef } from './secret-text.ts';
@@ -144,7 +145,11 @@ export const paymentClaimRepo = defineRepo({
     dealId: (d) => d.dealId,
     obligation: (d) => `${d.dealId}:${d.obligationId}`,
     status: (d) => d.status,
-    expiring: (d) => (EXPIRE_ELIGIBLE_CLAIM_STATUSES.has(d.status) && !d.ackCid ? d.lastProgressAt : null),
+    // A held claim lives 24 h, not 14 days, so its key is moved back to reach the sweep's cutoff that much sooner.
+    expiring: (d) => {
+      if (!EXPIRE_ELIGIBLE_CLAIM_STATUSES.has(d.status) || d.ackCid) return null;
+      return d.sendHold ? new Date(Date.parse(d.receivedAt) - (CLAIM_EXPIRY_MS - HOLD_TTL_MS)).toISOString() : d.lastProgressAt;
+    },
   },
 });
 
@@ -277,7 +282,7 @@ const confirmingEventView = defineEvent('commerce.payment.confirming', 1, 'P2', 
   confirmations: z.int().min(0).optional(),
   requiredConfirmations: z.int().min(1).optional(),
   finalityPolicy: z.string().min(1).max(64).optional(),
-  verifierVersion: z.string().optional(),
+  verifierVersion: z.string().max(256).optional(),
 }));
 const confirmedEventView = defineEvent('commerce.payment.confirmed', 1, 'P2', z.object({
   claimId: uuidv7(),
@@ -285,7 +290,7 @@ const confirmedEventView = defineEvent('commerce.payment.confirmed', 1, 'P2', z.
   confirmations: z.int().min(0).optional(),
   requiredConfirmations: z.int().min(1).optional(),
   finalityPolicy: z.string().min(1).max(64).optional(),
-  verifierVersion: z.string().optional(),
+  verifierVersion: z.string().max(256).optional(),
 }));
 const finalizedEventView = defineEvent('commerce.payment.finalized', 1, 'P2', z.object({
   claimId: uuidv7(),
@@ -293,7 +298,7 @@ const finalizedEventView = defineEvent('commerce.payment.finalized', 1, 'P2', z.
   confirmations: z.int().min(0).optional(),
   requiredConfirmations: z.int().min(1).optional(),
   finalityPolicy: z.string().min(1).max(64).optional(),
-  verifierVersion: z.string().optional(),
+  verifierVersion: z.string().max(256).optional(),
 }));
 const reorgedEventView = defineEvent('commerce.payment.reorged', 1, 'P2', z.object({
   claimId: uuidv7(),
@@ -307,13 +312,13 @@ const disputeOpenedView = defineEvent('commerce.dispute.opened', 1, 'P2', z.obje
   caseId: z.string().min(1).max(128),
   dealId: z.string().regex(UUID_ANY_RE).optional(),
   claimId: uuidv7().optional(),
-  contextRef: z.object({ type: z.string(), id: z.string() }).optional(),
+  contextRef: z.object({ type: z.string().max(256), id: z.string().max(512) }).optional(),
 }));
 const disputeResolvedView = defineEvent('commerce.dispute.resolved', 1, 'P2', z.object({
   caseId: z.string().min(1).max(128),
   dealId: z.string().regex(UUID_ANY_RE).optional(),
   claimId: uuidv7().optional(),
-  outcome: z.string().optional(),
+  outcome: z.string().max(256).optional(),
 }));
 const disputeWithdrawnView = defineEvent('commerce.dispute.withdrawn', 1, 'P2', z.object({
   caseId: z.string().min(1).max(128),
@@ -825,10 +830,10 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     const actorId = localUserId(ctx);
     if (!actorId) return err(appError('FORBIDDEN'));
     const rec = ctx.tx.repo(dealRepo).get(input.dealId);
-    if (!rec) return err(appError('NOT_FOUND'));
-    if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+    // ERR-4: to a non-party the Deal is indistinguishable from a missing one, whatever revision it sends.
+    if (!rec || !rec.data.parties.some((p) => p.did === actorId)) return err(appError('NOT_FOUND'));
+    if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: rec.revision } }));
     const deal = rec.data;
-    if (!deal.parties.some((p) => p.did === actorId)) return err(appError('FORBIDDEN'));
     if (deal.status === 'completed' || deal.status === 'cancelled' || deal.status === 'expired') {
       return err(appError('CONFLICT_STATE'));
     }
@@ -949,7 +954,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       method: paymentMethodSchema,
       amount: moneyWireSchema,
       txRef: z.string().max(140).optional(),
-      note: z.string().optional(),
+      note: z.string().max(4096).optional(),
       cryptoRequestId: z.string().regex(UUID_ANY_RE).optional(),
       txidAttested: z.boolean().optional(),
     }),
@@ -964,7 +969,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
         return err(noncustodialErrors.make('COMMERCE_CLAIM_METHOD_RULE', { params: { code: 'COMMERCE_CRYPTO_SECRET_REJECTED' } }));
       }
       const deal = findDeal(ctx.tx, input.dealId);
-      if (!deal) return err(appError('NOT_FOUND'));
+      if (!deal || !deal.parties.some((p) => p.did === actorId)) return err(appError('NOT_FOUND'));
       if (deal.status !== 'open' || Date.parse(deal.expiresAt) <= ctx.clock.now()) {
         return err(appError('CONFLICT_STATE'));
       }
@@ -1120,7 +1125,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     input: z.strictObject({
       claimId: uuidv7(),
       expectedRevision: z.int().min(1),
-      note: z.string().optional(),
+      note: z.string().max(4096).optional(),
     }),
     handler: (ctx, input) => {
       const actorId = localUserId(ctx);
@@ -1129,8 +1134,8 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
         return err(appError('VALIDATION_FAILED', { fields: [{ path: 'note', code: 'INVALID_TEXT' }] }));
       }
       const cRec = findClaim(ctx.tx, input.claimId);
-      if (!cRec) return err(appError('NOT_FOUND'));
-      if (cRec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (!cRec || (cRec.data.payeeId !== actorId && cRec.data.payerId !== actorId)) return err(appError('NOT_FOUND'));
+      if (cRec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: cRec.revision } }));
       const c = cRec.data;
       if (c.payeeId !== actorId) return err(appError('FORBIDDEN'));
 
@@ -1182,7 +1187,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       claimId: uuidv7(),
       expectedRevision: z.int().min(1),
       reason: disputeClaimReasonSchema,
-      note: z.string().optional(),
+      note: z.string().max(4096).optional(),
     }),
     handler: (ctx, input) => {
       const actorId = localUserId(ctx);
@@ -1191,8 +1196,8 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
         return err(appError('VALIDATION_FAILED', { fields: [{ path: 'note', code: 'INVALID_TEXT' }] }));
       }
       const cRec = findClaim(ctx.tx, input.claimId);
-      if (!cRec) return err(appError('NOT_FOUND'));
-      if (cRec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (!cRec || (cRec.data.payeeId !== actorId && cRec.data.payerId !== actorId)) return err(appError('NOT_FOUND'));
+      if (cRec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: cRec.revision } }));
       const c = cRec.data;
       if (c.payeeId !== actorId) return err(appError('FORBIDDEN'));
       if (c.status !== 'claimed' || c.sendHold || c.forkDetected) return err(appError('CONFLICT_STATE'));
@@ -1262,6 +1267,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       return ok({
         deal,
         claims,
+        paymentClaims: claims.map(toContractClaim), // CTR-COM-001:COM-2 shape
         syncStates: deal.peerSync,
         labels: {
           dealLabel: dLbl.chip,
@@ -1279,7 +1285,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     input: z.strictObject({
       status: z.union([dealStatusSchema, z.literal('all')]).default('all'),
       contextType: z.string().min(1).max(64).optional(),
-      cursor: z.string().optional(),
+      cursor: z.string().max(4096).optional(),
       limit: z.int().min(1).max(50).default(20),
     }),
     handler: (ctx, input) => {
@@ -1307,7 +1313,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     input: z.strictObject({
       dealId: z.string().regex(UUID_ANY_RE),
       status: claimStatusSchema.optional(),
-      cursor: z.string().optional(),
+      cursor: z.string().max(4096).optional(),
       limit: z.int().min(1).max(50).default(20),
     }),
     handler: (ctx, input) => {
@@ -1325,6 +1331,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       if (!page.ok) return page;
       return ok({
         items: page.value.items.map((r) => r.data),
+        paymentClaims: page.value.items.map((r) => toContractClaim(r.data)), // CTR-COM-001:COM-2 shape
         ...(page.value.nextCursor ? { nextCursor: page.value.nextCursor } : {}),
       });
     },
@@ -1720,7 +1727,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       const rec = ctx.tx.repo(dealRepo).get(dealId);
       if (!rec) return err(appError('NOT_FOUND'));
       const d = rec.data;
-      if (!d.parties.some((p) => p.did === actorId)) return err(appError('FORBIDDEN'));
+      if (!d.parties.some((p) => p.did === actorId)) return err(appError('NOT_FOUND'));
       const ctxRes = options.contextTerms.resolveContext(d.contextRef, d.contextCid, ctx.tx);
       if (!ctxRes.ok || ctxRes.value.ownerDid !== actorId) return err(appError('FORBIDDEN'));
       if (!d.frozen) return ok({ dealId: d.id, unfrozen: false, dealStatus: d.status });
@@ -1837,11 +1844,10 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       for (const rec of items) {
         const c = rec.data;
         if (c.sendHold) {
-          if (nowMs - Date.parse(c.receivedAt) >= HOLD_TTL_MS) {
-            const rm = cRepo.remove(c.id, { expectedRevision: rec.revision });
-            if (!rm.ok) return rm;
-            discardedHeld++;
-          }
+          // The index admits a held claim only once it is HOLD_TTL_MS old.
+          const rm = cRepo.remove(c.id, { expectedRevision: rec.revision });
+          if (!rm.ok) return rm;
+          discardedHeld++;
           continue;
         }
         const deal = findDeal(ctx.tx, c.dealId);
@@ -1958,7 +1964,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
           const d = parsed.data;
           const existing = dRepo.get(d.id);
           if (existing) {
-            if (existing.data.dealCid !== d.dealCid) return err(appError('CONFLICT_REVISION'));
+            if (existing.data.dealCid !== d.dealCid) return err(appError('CONFLICT_REVISION', { params: { currentRevision: existing.revision } }));
             continue;
           }
           let nextSync = d.peerSync;
@@ -1975,7 +1981,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
           const c = parsed.data;
           const existing = cRepo.get(c.id);
           if (existing) {
-            if (existing.data.claimCid !== c.claimCid) return err(appError('CONFLICT_REVISION'));
+            if (existing.data.claimCid !== c.claimCid) return err(appError('CONFLICT_REVISION', { params: { currentRevision: existing.revision } }));
             continue;
           }
           const staleProgress = nowMs - Date.parse(c.lastProgressAt) > CLAIM_EXPIRY_MS;

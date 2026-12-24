@@ -1,5 +1,5 @@
 // F04.S02.M02 domain schemas (PS-038-01), repositories, command/query I/O (PS-038-04) and events.
-import { defineEvent, defineRepo, isUuidV7, strictObject, timestamp, z } from '@classrup/kernel';
+import { defineEvent, defineRepo, uuidv7String, strictObject, timestamp, z } from '@classrup/kernel';
 import { jsonWithinBudget } from './bounds.ts';
 import {
   EXTENSION_SCHEMA_ID,
@@ -8,7 +8,6 @@ import {
   MAX_EXTENSION_ENVELOPE_BYTES,
 } from './constants.ts';
 
-const uuidV7String = () => z.string().refine((v): boolean => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } });
 const cidString = () => z.string().regex(/^sha256-[A-Za-z0-9_-]{43}$/, { message: 'INVALID_CID' });
 const signatureString = () => z.string().regex(/^[A-Za-z0-9_-]{86}$/, { message: 'INVALID_SIGNATURE' });
 /** Safe integers only: bid ledger sequences are integers well below 2^53 (CTR-ID-001 ID-4 style counters). */
@@ -16,7 +15,7 @@ const positiveSafeInt = () => z.int().min(1).max(Number.MAX_SAFE_INTEGER);
 
 /** Payload of classrup.auctions.extension/v1; it names no bidder, DID or key (PS-038-01.R02, T16). */
 export const extensionPayloadSchema = strictObject({
-  auctionId: uuidV7String(),
+  auctionId: uuidv7String(),
   termsCid: cidString(),
   seq: z.int().min(1).max(MAX_EXTENSIONS),
   triggerBidSeq: positiveSafeInt(),
@@ -48,9 +47,9 @@ export type ExtensionEnvelope = z.output<typeof extensionEnvelopeSchema>;
 
 /** Stored Extension (classrup.auctions.extension/v1, P0, RET-EVIDENCE): one immutable row per extension. */
 export const extensionSchema = strictObject({
-  id: uuidV7String(),
-  tenantId: uuidV7String(),
-  auctionId: uuidV7String(),
+  id: uuidv7String(),
+  tenantId: uuidv7String(),
+  auctionId: uuidv7String(),
   termsCid: cidString(),
   seq: z.int().min(1).max(MAX_EXTENSIONS),
   triggerBidSeq: positiveSafeInt(),
@@ -86,7 +85,7 @@ export const extensionRepo = defineRepo({
 
 /** Per-auction bookkeeping for the history cache: final mark (after auctions.auction.closed) and import state. */
 export const extensionMetaSchema = strictObject({
-  auctionId: uuidV7String(),
+  auctionId: uuidv7String(),
   final: z.boolean(),
   finalizedAt: timestamp().optional(),
   /** Import of an open auction stays read-only until a live host statement is accepted (PS-038-10). */
@@ -107,7 +106,7 @@ export const extensionMetaRepo = defineRepo({
 
 /** Host-signed envelopes that are ahead of the verified chain; re-evaluated when the gap closes. */
 export const quarantineSchema = strictObject({
-  auctionId: uuidV7String(),
+  auctionId: uuidv7String(),
   statementCid: cidString(),
   seq: z.int().min(1).max(MAX_EXTENSIONS),
   reason: z.string().min(1).max(64),
@@ -133,7 +132,7 @@ export type TriggerKind = (typeof TRIGGER_KINDS)[number];
 
 /** Internal command called inside the host bid transaction; carries host-side data only (PS-038-02.R01). */
 export const applyExtensionInput = strictObject({
-  auctionId: uuidV7String(),
+  auctionId: uuidv7String(),
   triggerBidSeq: positiveSafeInt(),
   triggerKind: z.enum(TRIGGER_KINDS),
   hasVisibleAmount: z.boolean(),
@@ -158,7 +157,7 @@ export const receiveExtensionInput = strictObject({
   envelope: z.union([
     z.string().max(MAX_EXTENSION_ENVELOPE_BYTES * 4),
     // size, depth and node budget are checked by a bounded walk BEFORE anything is serialized (cyclic or huge input costs O(budget))
-    z.record(z.string(), z.unknown()).refine((o) => jsonWithinBudget(o, MAX_EXTENSION_ENVELOPE_BYTES), { params: { code: 'ENVELOPE_TOO_LARGE' } }),
+    z.record(z.string().max(512), z.unknown()).refine((o) => jsonWithinBudget(o, MAX_EXTENSION_ENVELOPE_BYTES), { params: { code: 'ENVELOPE_TOO_LARGE' } }),
   ]),
   via: z.enum(RECEIVE_VIA).optional(),
 });
@@ -167,7 +166,7 @@ export type ReceiveExtensionInput = z.input<typeof receiveExtensionInput>;
 export const receiveExtensionOutput = strictObject({
   accepted: z.boolean(),
   quarantined: z.boolean().optional(),
-  code: z.string().optional(),
+  code: z.string().max(256).optional(),
   currentEndsAt: timestamp(),
 });
 export type ReceiveExtensionOutput = z.output<typeof receiveExtensionOutput>;
@@ -175,7 +174,7 @@ export type ReceiveExtensionOutput = z.output<typeof receiveExtensionOutput>;
 export const extensionViewSchema = extensionSchema.extend({ revision: z.int().min(1) });
 export type ExtensionView = z.output<typeof extensionViewSchema>;
 
-export const listExtensionsInput = strictObject({ auctionId: uuidV7String() });
+export const listExtensionsInput = strictObject({ auctionId: uuidv7String() });
 export const listExtensionsOutput = strictObject({
   items: z.array(extensionViewSchema).max(MAX_EXTENSIONS),
   extensionsLeft: z.int().min(0).max(MAX_EXTENSIONS),
@@ -185,7 +184,7 @@ export const listExtensionsOutput = strictObject({
 });
 export type ListExtensionsOutput = z.output<typeof listExtensionsOutput>;
 
-export const previewExtensionInput = strictObject({ auctionId: uuidV7String(), hostTime: timestamp().optional() });
+export const previewExtensionInput = strictObject({ auctionId: uuidv7String(), hostTime: timestamp().optional() });
 export const previewExtensionOutput = strictObject({
   inFinalWindow: z.boolean(),
   remainingMs: z.int().min(0),
@@ -198,7 +197,7 @@ export type PreviewExtensionOutput = z.output<typeof previewExtensionOutput>;
 
 /** auctions.auction.extended (P0): derived on the host by apply and in a vault when a verified statement arrives. */
 export const extendedPayloadSchema = strictObject({
-  auctionId: uuidV7String(),
+  auctionId: uuidv7String(),
   seq: z.int().min(1).max(MAX_EXTENSIONS),
   triggerBidSeq: positiveSafeInt(),
   previousEndsAt: timestamp(),
@@ -214,12 +213,12 @@ export const auctionExtendedEvent = defineEvent('auctions.auction.extended', 1, 
  * because the cap was reached. It only carries the post-commit signal for classrup_auctions_extension_cap_reached_total
  * so that a rolled back bid never leaves a count behind; it is not part of the public event catalogue of the spec.
  */
-export const extensionCapReachedPayloadSchema = strictObject({ auctionId: uuidV7String(), triggerBidSeq: positiveSafeInt() });
+export const extensionCapReachedPayloadSchema = strictObject({ auctionId: uuidv7String(), triggerBidSeq: positiveSafeInt() });
 export const extensionCapReachedEvent = defineEvent('auctions.extension.cap_reached', 1, 'P0', extensionCapReachedPayloadSchema);
 
 /** Consumed events: local views of events owned by F04.S01.M03 and F10.S01.M04 (only the fields read here). */
-export const auctionClosedView = defineEvent('auctions.auction.closed', 1, 'P0', z.object({ auctionId: uuidV7String() }));
-export const deletionCompletedView = defineEvent('privacy.deletion.completed', 1, 'P1', z.object({ requestId: z.string().optional() }));
+export const auctionClosedView = defineEvent('auctions.auction.closed', 1, 'P0', z.object({ auctionId: uuidv7String() }));
+export const deletionCompletedView = defineEvent('privacy.deletion.completed', 1, 'P1', z.object({ requestId: z.string().max(512).optional() }));
 
 // ------------------------------------------------------------------ field classification (F10.S02.M02, PS-038-07.R04)
 

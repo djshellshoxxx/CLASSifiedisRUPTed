@@ -140,7 +140,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
         const rec = repo.get(profileId);
         if (!rec || rec.data.publisherId !== who.value) return err(appError('NOT_FOUND'));
         if (expectedRevision === undefined) return err(appError('VALIDATION_FAILED', { fields: [{ path: 'expectedRevision', code: 'REQUIRED' }] }));
-        if (rec.revision !== expectedRevision) return err(appError('CONFLICT_REVISION'));
+        if (rec.revision !== expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: rec.revision } }));
         if (rec.data.status !== 'draft') return err(appError('CONFLICT_STATE'));
         if (rec.data.code !== content.code) return err(appError('VALIDATION_FAILED', { fields: [{ path: 'code', code: 'IMMUTABLE' }] }));
 
@@ -249,7 +249,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
       const repo = ctx.tx.repo(profileRepo);
       const rec = repo.get(input.profileId);
       if (!rec || rec.data.publisherId !== who.value) return err(appError('NOT_FOUND'));
-      if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: rec.revision } }));
       if (rec.data.status !== 'draft') return err(appError('CONFLICT_STATE'));
 
       const validated = validateProfileContent(
@@ -438,7 +438,7 @@ export function jurisdictionsDefinitions(options: JurisdictionsOptions) {
       const repo = ctx.tx.repo(profileRepo);
       const rec = repo.get(input.profileId);
       if (!rec || rec.data.publisherId !== who.value) return err(appError('NOT_FOUND'));
-      if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: rec.revision } }));
       if (rec.data.status === 'retired') return err(appError('CONFLICT_STATE'));
 
       const now = nowIso(ctx);

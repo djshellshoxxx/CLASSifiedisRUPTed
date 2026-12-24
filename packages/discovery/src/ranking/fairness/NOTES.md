@@ -4,9 +4,9 @@ Pure library: no commands, queries, events, repos or stored state.
 
 ## Implemented
 - `rerank(candidates, { pageSize?, windowPosition? }, { now, promotionEnabled })` returns `Result<{ items, nextWindowPosition, stats }>`.
-- Constants `FAIRNESS_CONSTANTS` (frozen, version 1; hashed in the golden test), `EXPLAIN_KEYS`, `newAuthorSlotPositions(pageSize)`, `fairnessCandidateSchema` (strict), `fairnessErrors` (`FAIRNESS_PROMOTION_NOT_ALLOWED`, `FAIRNESS_INPUT_UNSORTED`).
+- Constants `FAIRNESS_CONSTANTS` (frozen, version 1; hashed in the golden test), `EXPLAIN_KEYS`, `newAuthorSlotPositions(pageSize)`, `fairnessCandidateSchema` (strict), `fairnessErrors` (`DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED`, `DISCOVERY_FAIRNESS_INPUT_UNSORTED`).
 - Rules: window of the first 200 candidates; max 3 per author per page; new-author slots (2 per 20, at least 1 for pages of 5 or more) for non-promoted authors first seen less than 30 days ago with score >= 50 percent of the page's top score; promoted cap floor(page size / 5), excess promoted items move to following pages; cap relaxation with `only_seller` only when nobody else is left to fill the page; explanation keys with parameters.
-- Errors: schema/range/duplicate violations are `VALIDATION_FAILED`; unsorted input `FAIRNESS_INPUT_UNSORTED`; a promoted flag while `promotionEnabled` is false `FAIRNESS_PROMOTION_NOT_ALLOWED`. Nothing is returned partially.
+- Errors: schema/range/duplicate violations are `VALIDATION_FAILED`; unsorted input `DISCOVERY_FAIRNESS_INPUT_UNSORTED`; a promoted flag while `promotionEnabled` is false `DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED`. Nothing is returned partially.
 
 ## Ports
 None. The caller supplies the clock value (`now`) and whether the index sells promotion. `stats` (`authorCapped`, `newAuthorSlotsFilled`, `promotedDemoted`) are for the caller to feed the three fairness counters; the library records no metrics.

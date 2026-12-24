@@ -1729,6 +1729,27 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     }))).toBe('COMMERCE_CLAIM_METHOD_RULE');
   });
 
+  it('TEST-PS-069-09.T28 the sweep discards a held claim after 24 h, not after the 14 day claim expiry', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay, heldTxids: new Set(['0xtypo']) });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode('t28-ttl'))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+    for (const vault of [seller, buyer]) vault.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    await buyer.deliverNewMail(relay);
+    // CTR-EVT-001:EVT-9: the mirrored Deal is the seller's act, not the buyer's own.
+    expect(buyer.k.events.find(x => x.type === 'commerce.deal.opened')).toMatchObject({ actor: { kind: 'federated', id: seller.id.did }, provenance: { sig: expect.stringMatching(/./) } });
+    expect(seller.k.events.find(x => x.type === 'commerce.deal.opened')).toMatchObject({ actor: { kind: 'user' }, provenance: { sig: null } });
+    val(await buyer.cmd('commerce.payment.claim', { dealId: d.dealId, obligationId: 'o1', method: 'crypto', amount: { amount: '4500', currency: 'EUR' }, cryptoRequestId: buyer.k.ids.next(), txRef: '0xtypo' }));
+    buyer.k.clock.advance(23 * 3_600_000);
+    expect(val<{ discardedHeld: number }>(await buyer.cmd('test.deal.sweep', {})).discardedHeld).toBe(0);
+    buyer.k.clock.advance(2 * 3_600_000);
+    expect(val<{ discardedHeld: number }>(await buyer.cmd('test.deal.sweep', {})).discardedHeld).toBe(1);
+    expect(val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d.dealId })).claims).toEqual([]);
+  });
+
   it('TEST-PS-069-09.T29 executes listing_fee Deals via promotion.operatorDid in operator vault and rejects moderator/other-relay actors', async () => {
     const relay = createSharedRelayDouble();
     const operatorId = makeIdentity(55);
@@ -2196,6 +2217,9 @@ describe('CTR-COM-001 non-custodial claims', () => {
     val(await t.claim('0x1'));
     const stored = (await t.claims())[0]!;
     const contract = toContractClaim(stored);
+    const got = val<{ paymentClaims: unknown[] }>(await t.buyer.ask('commerce.deal.get', { dealId: stored.dealId }));
+    expect(got.paymentClaims).toEqual([contract]); // CTR-COM-001:COM-2: the query a host calls emits the contract shape
+    expect(val<{ paymentClaims: unknown[] }>(await t.buyer.ask('commerce.payment.list_for_deal', { dealId: stored.dealId })).paymentClaims).toEqual([contract]);
     expect(Object.keys(contract).sort()).toEqual(
       ['amount', 'claimedAt', 'contextRef', 'id', 'method', 'payeeId', 'payerId', 'status', 'tenantId', 'txRef', 'verification'],
     );

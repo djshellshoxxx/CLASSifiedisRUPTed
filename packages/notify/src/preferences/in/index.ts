@@ -2,7 +2,9 @@
 // The in-app column never leaves the device; only the push and email columns are mirrored, as a signed statement, to relays that
 // hold the user's channel consent (ADR-0016: a relay never authors or changes the user's matrix).
 import { appError, canonicalJson, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, defineSubscriber, err, ok, timestamp, z,
-  type AppError, type CommandContext, type ConsumerContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
+  type AppError, type CommandContext, type ConsumerContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord,
+  decodableDid,
+} from '@classrup/kernel';
 import { hasActiveConsent, optedIn, optedOut } from '../opt/index.ts';
 
 export const MODULE = 'F13.S02.M04';
@@ -26,28 +28,28 @@ export const isCategory = (v: unknown): v is Category => typeof v === 'string' &
 export const prefErrors = defineErrors({ NOTIFY_PREF_LOCKED: { status: 422, retryable: false } });
 
 const preferenceSchema = z.strictObject({
-  userDid: z.string().startsWith('did:key:').max(128), category: z.enum(CATEGORIES), inApp: z.boolean(), push: z.boolean(), email: z.boolean(), inAppLocked: z.boolean(),
+  userDid: decodableDid(), category: z.enum(CATEGORIES), inApp: z.boolean(), push: z.boolean(), email: z.boolean(), inAppLocked: z.boolean(),
   defaultsVersion: z.int().min(1), mirrorSeq: z.int().min(0), updatedAtClaim: timestamp(),
 }).refine(d => d.category !== 'security' || (d.inApp && d.inAppLocked), { message: 'security in-app is locked on' })
   .refine(d => d.inAppLocked === (d.category === 'security'));
 export type NotificationPreference = z.output<typeof preferenceSchema>;
 export const preferenceRepo = defineRepo({ type: 'notify.preference', schema: preferenceSchema, indexes: {} });
-const stateRepo = defineRepo({ type: 'notify.pref_state', schema: z.strictObject({ mirrorSeq: z.int().min(0), lastMirrorCid: z.string().optional() }), indexes: {} });
+const stateRepo = defineRepo({ type: 'notify.pref_state', schema: z.strictObject({ mirrorSeq: z.int().min(0), lastMirrorCid: z.string().max(512).optional() }), indexes: {} });
 export const channelRepo = defineRepo({ type: 'notify.pref_channel', schema: z.strictObject({ relayIds: z.array(z.string().max(253)).max(32) }), indexes: {} });
 export const counterRepo = defineRepo({ type: 'notify.pref_counter', schema: z.strictObject({ count: z.int().min(0) }), indexes: {} });
-const mirrorSchema = z.strictObject({ userDid: z.string(), seq: z.int().min(1), cid: z.string(), cells: z.array(z.strictObject({ category: z.enum(CATEGORIES), push: z.boolean(), email: z.boolean() })).length(7), receiptAt: timestamp() });
+const mirrorSchema = z.strictObject({ userDid: z.string().max(512), seq: z.int().min(1), cid: z.string().max(512), cells: z.array(z.strictObject({ category: z.enum(CATEGORIES), push: z.boolean(), email: z.boolean() })).length(7), receiptAt: timestamp() });
 export const mirrorRepo = defineRepo({ type: 'notify.pref_mirror', schema: mirrorSchema, indexes: {} });
 
 /** Mirror statement body: only category, push and email, plus userDid and a strictly increasing seq; no in-app column. */
 export const mirrorStatementSchema = z.strictObject({
-  userDid: z.string().startsWith('did:key:').max(128), seq: z.int().min(1),
+  userDid: decodableDid(), seq: z.int().min(1),
   cells: z.array(z.strictObject({ category: z.enum(CATEGORIES), push: z.boolean(), email: z.boolean() })).length(7),
 }).refine(v => new Set(v.cells.map(c => c.category)).size === 7);
 export type MirrorStatement = z.output<typeof mirrorStatementSchema>;
 
 const CHANNELS_CHANGED = ['in_app', 'push', 'email'] as const;
 export const preferenceChanged = defineEvent('notify.preference.changed', 1, 'P2', z.strictObject({
-  userDid: z.string(), categories: z.array(z.enum(CATEGORIES)).max(7), channelsChanged: z.array(z.enum(CHANNELS_CHANGED)).max(3), mirrorSeq: z.int().min(1).optional(), defaultsVersion: z.int().min(1),
+  userDid: z.string().max(512), categories: z.array(z.enum(CATEGORIES)).max(7), channelsChanged: z.array(z.enum(CHANNELS_CHANGED)).max(3), mirrorSeq: z.int().min(1).optional(), defaultsVersion: z.int().min(1),
 }));
 
 export interface VerifiedStatement { readonly author: string; readonly type: string; readonly payload: unknown; readonly cid: string; readonly seq: number }
@@ -142,7 +144,7 @@ export function prefDefinitions(options: PreferenceOptions) {
       const next: Cell = { ...cellOf(row.data), ...want };
       const same = next.inApp === row.data.inApp && next.push === row.data.push && next.email === row.data.email;
       const expected = checkRevision?.get(category);
-      if (expected !== undefined && expected !== row.revision && !same) return err(appError('CONFLICT_REVISION'));
+      if (expected !== undefined && expected !== row.revision && !same) return err(appError('CONFLICT_REVISION', { params: { currentRevision: row.revision } }));
       if (same) continue;
       plan.push({ row, next });
       if (next.inApp !== row.data.inApp) channels.add('in_app');
@@ -242,7 +244,7 @@ export function prefDefinitions(options: PreferenceOptions) {
   });
 
   const resolve = defineQuery({ name: 'notify.preference.resolve', module: MODULE, capability: 'notify.preference.resolve', surface: 'relay',
-    input: z.strictObject({ userDid: z.string().startsWith('did:key:').max(128), category: z.string().min(1).max(32), channel: z.enum(['push', 'email']) }),
+    input: z.strictObject({ userDid: decodableDid(), category: z.string().min(1).max(32), channel: z.enum(['push', 'email']) }),
     handler(ctx, input) {
       // Relay-internal: only the relay's own dispatch gate (a system or relay actor) may ask; no user can read another user's matrix.
       if (ctx.actor.kind !== 'system' && ctx.actor.kind !== 'relay') return err(appError('FORBIDDEN'));

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { parse } from 'yaml';
 import { defineCommand, defineEvent, ok, z, type Actor, type EventEnvelope } from '@classrup/kernel';
-import { createTestKernel, type TestKernel } from '@classrup/kernel/testing';
+import { createTestKernel, type TestKernel, testDid } from '@classrup/kernel/testing';
 import { prefDefinitions } from '../../preferences/in/index.ts';
 import { GENERIC_FALLBACK, INBOX_CAP, ROUTES, ROUTE_BY_TYPE, URGENT_TEMPLATES, inAppDefinitions, notificationCreated, notificationRead, notificationRepo, readDiagnostics, renderNotification, type Route } from './index.ts';
 
@@ -104,6 +104,8 @@ describe('F13.S01.M03 in-app notifications', () => {
     // V07: mark_read revision and ownership.
     const row = (await rowsOf(e))[0];
     expect(code(await e.k.cmd('notify.notification.mark_read', { notificationId: row?.id, expectedRevision: 7 }, { actor: e.me }))).toBe('CONFLICT_REVISION');
+    // CTR-IDM-001:IDM-2 the conflict names the revision to retry with.
+    expect(await e.k.cmd('notify.notification.mark_read', { notificationId: row?.id, expectedRevision: 7 }, { actor: e.me })).toMatchObject({ error: { params: { currentRevision: 1 } } });
     expect(code(await e.k.cmd('notify.notification.mark_read', { notificationId: row?.id, expectedRevision: 1 }, { actor: e.other }))).toBe('NOT_FOUND');
     expect(code(await e.k.cmd('notify.notification.mark_read', { notificationId: idOf(e.k), expectedRevision: 1 }, { actor: e.me }))).toBe('NOT_FOUND');
     expect((await rowsOf(e))[0]).toMatchObject({ status: 'unread', revision: 1 });
@@ -259,7 +261,7 @@ describe('F13.S01.M03 in-app notifications', () => {
     const e = setup();
     const listing = idOf(e.k);
     const row = route('bazaar.offer.made');
-    await Promise.all(Array.from({ length: 100 }, () => emitEvent(e, row.type, { sellerId: didOf(e.me), buyerId: `did:key:z6Mk${idOf(e.k).replace(/-/g, '')}`, listingId: listing, offerId: idOf(e.k) })));
+    await Promise.all(Array.from({ length: 100 }, () => emitEvent(e, row.type, { sellerId: didOf(e.me), buyerId: testDid(idOf(e.k)), listingId: listing, offerId: idOf(e.k) })));
     await e.k.drainOutbox();
     const rows = await rowsOf(e);
     expect(rows).toHaveLength(1);

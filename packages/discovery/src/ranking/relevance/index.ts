@@ -7,7 +7,7 @@ import { DEFAULT_RANKING_PARAMS, distanceNonIncreasing, rankingParamsShape, rank
 
 export * from './scoring.ts';
 
-export const rankingErrors = defineErrors({ RANKING_CONFIG_INVALID: { status: 422, retryable: false } });
+export const rankingErrors = defineErrors({ DISCOVERY_RANKING_CONFIG_INVALID: { status: 422, retryable: false } });
 export const RANKING_CONFIG_STATEMENT_TYPE = 'classrup.discovery.ranking_config/v1';
 export const BUNDLED_CONFIG_ID = '00000000-0000-7000-8000-000000000001';
 export const BUNDLED_ACTIVATED_AT = '1970-01-01T00:00:00.000Z';
@@ -16,7 +16,7 @@ export const MAX_HISTORY = 20;
 const DAY_MS = 86_400_000;
 
 export const rankingConfigSchema = z.strictObject({
-  tenantId: z.string(), version: z.int().min(1), origin: z.enum(['bundled', 'relay_published']), relayId: z.string().max(200).optional(),
+  tenantId: z.string().max(512), version: z.int().min(1), origin: z.enum(['bundled', 'relay_published']), relayId: z.string().max(200).optional(),
   ...rankingParamsShape,
   reasonNote: reasonNoteSchema.optional(), statementCid: z.string().max(200).optional(),
   status: z.enum(['active', 'retired']), activatedAt: timestamp(), retiredAt: timestamp().optional(), createdAt: timestamp(), updatedAt: timestamp(),
@@ -35,7 +35,7 @@ export const rankingStatementPayloadSchema = z.strictObject({
 export type RankingStatementPayload = z.output<typeof rankingStatementPayloadSchema>;
 
 const published = defineEvent('discovery.ranking_config.published', 1, 'P0', z.strictObject({
-  configId: z.string(), version: z.int().min(1), origin: z.enum(['bundled', 'relay_published']), relayId: z.string().optional(), statementCid: z.string(), activatedAt: timestamp(),
+  configId: z.string().max(512), version: z.int().min(1), origin: z.enum(['bundled', 'relay_published']), relayId: z.string().max(512).optional(), statementCid: z.string().max(512), activatedAt: timestamp(),
 }));
 
 export interface RankingConfigOptions {
@@ -59,7 +59,7 @@ export const toScoringConfig = (c: Pick<RankingConfig, 'origin' | 'version'> & R
 });
 
 function invalidConfig(issues: readonly { path: PropertyKey[]; code: string }[]): AppError {
-  return rankingErrors.make('RANKING_CONFIG_INVALID', { fields: issues.map(i => ({ path: i.path.map(String).join('.'), code: i.code })) });
+  return rankingErrors.make('DISCOVERY_RANKING_CONFIG_INVALID', { fields: issues.map(i => ({ path: i.path.map(String).join('.'), code: i.code })) });
 }
 function parseParams(input: unknown): Result<RankingParams, AppError> {
   const parsed = rankingParamsSchema.safeParse(input);
@@ -82,7 +82,7 @@ function loadActive(ctx: { tx: { repo: CommandContext['tx']['repo'] }; tenantId:
 async function activateConfig(ctx: CommandContext, options: RankingConfigOptions, args: { params: RankingParams; reasonNote: string | undefined; expectedActiveVersion: number }): Promise<Result<{ configId: string; version: number; statementCid: string }, AppError>> {
   const active = loadActive(ctx);
   if (!active.ok) return active;
-  if (active.value.data.version !== args.expectedActiveVersion) return err(appError('CONFLICT_REVISION'));
+  if (active.value.data.version !== args.expectedActiveVersion) return err(appError('CONFLICT_REVISION', { params: { currentRevision: active.value.data.version } }));
   const repo = ctx.tx.repo(rankingConfigRepo);
   const nowMs = ctx.clock.now();
   const now = new Date(nowMs).toISOString();

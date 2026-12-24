@@ -16,15 +16,15 @@ export const BUS_AUDIT_OPERATION = 'security.auditentry.record';
 const SYSTEM_ACTOR = Object.freeze({ kind: 'system' as const, id: 'security.audit', roles: Object.freeze([] as string[]) });
 
 const busAuditInputSchema = z.strictObject({
-  at: z.string().min(20),
-  tenantId: z.string().min(1),
-  actorId: z.string().min(1),
-  capability: z.string().min(1),
-  operation: z.string().min(1),
-  resourceType: z.string().optional(),
-  resourceId: z.string().optional(),
+  at: z.string().min(20).max(64),
+  tenantId: z.string().max(512).min(1),
+  actorId: z.string().max(512).min(1),
+  capability: z.string().max(256).min(1),
+  operation: z.string().max(256).min(1),
+  resourceType: z.string().max(4096).optional(),
+  resourceId: z.string().max(4096).optional(),
   outcome: z.enum(['allow', 'deny', 'error']),
-  code: z.string().optional(),
+  code: z.string().max(256).optional(),
 });
 
 export interface BusAudit {

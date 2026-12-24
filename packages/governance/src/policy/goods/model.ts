@@ -1,5 +1,5 @@
 // Goods taxonomy (F18.S01.M03): schemas, repos, errors, machine and pure tree validation.
-import { appError, boundedString, canonicalJson, defineErrors, defineEvent, defineMachine, defineRepo, err, ok, timestamp, z, type AppError, type Result, uuidv7String } from '@classrup/kernel';
+import { appError, boundedString, canonicalJson, defineErrors, defineEvent, defineMachine, defineRepo, err, ok, timestamp, z, type AppError, type Result, uuidv7String, decodableDid } from '@classrup/kernel';
 
 export const GOODS_MODULE = 'F18.S01.M03';
 export const TAXONOMY_PACK_TYPE = 'classrup.governance.taxonomy_pack/v1';
@@ -26,7 +26,7 @@ export const goodsError = (code: GoodsErrorCode): AppError => goodsErrors.make(c
 export const treeInvalid = (): AppError => goodsError('GOVERNANCE_CATEGORY_TREE_INVALID');
 
 const uuidv7 = uuidv7String;
-const didKey = z.string().startsWith('did:key:').max(128);
+const publisherDid = decodableDid();
 const categoryKey = z.string().regex(/^[a-z0-9_]{2,40}$/);
 const reasonKey = z.string().regex(/^[a-z0-9_.]{3,120}$/);
 const localeKey = z.string().regex(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$/);
@@ -57,7 +57,7 @@ export const packEntrySchema = z.strictObject(packEntryShape);
 export type PackEntry = z.output<typeof packEntrySchema>;
 
 const { id: _id, ...entryRest } = packEntryShape;
-const stagedShape = { ...entryRest, tenantId: z.string(), publisherId: didKey, createdAt: timestamp(), updatedAt: timestamp() };
+const stagedShape = { ...entryRest, tenantId: z.string().max(512), publisherId: publisherDid, createdAt: timestamp(), updatedAt: timestamp() };
 export const stagedSchema = z.strictObject(stagedShape);
 export type StagedData = z.output<typeof stagedSchema>;
 
@@ -66,12 +66,12 @@ export const categorySchema = z.strictObject({ ...stagedShape, packVersion: z.in
 export type CategoryData = z.output<typeof categorySchema>;
 
 export const packPayloadSchema = z.strictObject({
-  publisherId: didKey,
+  publisherId: publisherDid,
   version: z.int().min(1),
   fullSnapshot: z.boolean(),
   changelogEntry: z.string().max(500),
   releasedAt: timestamp(),
-  categories: z.array(packEntrySchema),
+  categories: z.array(packEntrySchema).max(100000),
 });
 export type PackPayload = z.output<typeof packPayloadSchema>;
 
@@ -86,9 +86,9 @@ export const stagedRepo = defineRepo({
   indexes: { key: (d) => d.key, parent: (d) => d.parentId ?? 'root', publisher: (d) => d.publisherId },
 });
 const packRecordSchema = z.strictObject({
-  publisherId: didKey,
+  publisherId: publisherDid,
   version: z.int().min(1),
-  envelope: z.looseObject({ cid: z.string(), type: z.string() }),
+  envelope: z.looseObject({ cid: z.string().max(512), type: z.string().max(256) }),
   status: z.enum(['pending', 'applied', 'superseded']),
   receivedAt: timestamp(),
   appliedAt: timestamp().optional(),
@@ -99,13 +99,13 @@ const packRecordSchema = z.strictObject({
 });
 export type PackRecord = z.output<typeof packRecordSchema>;
 export const packRepo = defineRepo({ type: 'governance.taxonomy_pack', schema: packRecordSchema, indexes: { publisher: (d) => d.publisherId, status: (d) => d.status, received: (d) => d.receivedAt } });
-export const trustRepo = defineRepo({ type: 'governance.taxonomy_trust', schema: z.strictObject({ publisherId: didKey, trustedAt: timestamp() }), indexes: {} });
+export const trustRepo = defineRepo({ type: 'governance.taxonomy_trust', schema: z.strictObject({ publisherId: publisherDid, trustedAt: timestamp() }), indexes: {} });
 const stateSchema = z.strictObject({
-  publisherId: didKey.optional(),
+  publisherId: publisherDid.optional(),
   appliedVersion: z.int().min(0),
   appliedCid: z.string().max(200).optional(),
   dirty: z.boolean(),
-  activePublisherId: didKey.optional(),
+  activePublisherId: publisherDid.optional(),
   appliedLog: z.array(timestamp()).max(MAX_APPLIES_PER_DAY),
 });
 export type TaxonomyState = z.output<typeof stateSchema>;
@@ -118,12 +118,12 @@ export const categoryChanged = defineEvent(
   1,
   'P0',
   z.strictObject({
-    categoryId: z.string(),
+    categoryId: z.string().max(512),
     change: z.enum(['created', 'renamed', 'moved', 'restricted_changed', 'deprecated', 'reactivated', 'retired']),
     restricted: z.boolean(),
-    mergedInto: z.string().optional(),
+    mergedInto: z.string().max(4096).optional(),
     packVersion: z.int().min(1),
-    publisherId: z.string(),
+    publisherId: z.string().max(512),
   }),
 );
 

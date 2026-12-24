@@ -37,7 +37,7 @@ export interface GenerationOutput {
 }
 
 const catalogShape = z.object({
-  modules: z.array(z.object({ id: z.string(), title: z.string(), code: z.string(), path: z.string(), surface: z.string().optional() })),
+  modules: z.array(z.object({ id: z.string().max(512), title: z.string().max(4096), code: z.string().max(256), path: z.string().max(4096), surface: z.string().max(256).optional() })).max(100000),
 });
 
 const FEATURE_HEADER_RE = /^#\s*-+\s*(F\d{2})\s+(.+?)\s+\(slug\s+([a-z0-9_]+)\)\s*-+\s*$/gm;

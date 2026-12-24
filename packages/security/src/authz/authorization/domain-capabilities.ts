@@ -27,7 +27,7 @@ const vaultOwnerOr = (name: string, module: string, roles: readonly Role[], audi
   entry(name, module, 'shared', roles[0] ?? 'admin', auditCategory, { allowedRoles: roles, allowVaultOwnerRead: true });
 
 export const DOMAIN_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = Object.freeze([
-  write('comms.curator_list.update', 'F08.S03.M01'),
+  entry('comms.curator_list.update', 'F08.S03.M01', 'vault', 'operator', 'audit_privileged', { allowedRoles: ['operator', 'relay_operator', 'admin'] }),
   publicRead('comms.curator_list.read_public', 'F08.S03.M01'),
   write('comms.safe_spot.author', 'F08.S03.M01'),
   write('comms.safe_spot.publish', 'F08.S03.M01'),
@@ -44,7 +44,8 @@ export const DOMAIN_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = O
   read('comms.consent.read', 'F08.S02.M02', own),
   write('discovery.location_setting.write_own', 'F06.S02.M02'),
   read('discovery.location_setting.read_own', 'F06.S02.M02', own),
-  publicRead('discovery.ranking_config.read_public', 'F06.S03.M01'),
+  // 'shared': the vault query and the relay get_active both serve this public read (PS-051-05.R02).
+  entry('discovery.ranking_config.read_public', 'F06.S03.M01', 'shared', 'anonymous', 'audit_denied_read'),
   relayConfig('discovery.ranking_config.publish', 'F06.S03.M01'),
   relayConfig('discovery.ranking_config.rollback', 'F06.S03.M01'),
   write('discovery.listing.retain', 'F06.S01.M01'),

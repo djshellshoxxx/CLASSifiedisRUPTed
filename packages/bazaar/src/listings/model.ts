@@ -9,9 +9,9 @@ export const fields = {
   barterOptIn: z.boolean().default(false), value: money({ sign: 'nonNegative' }).optional(),
   privateNotes: boundedString({ max: 2000 }).default(''),
 };
-export const listingSchema = z.strictObject({ ...fields, ownerId: z.string(), kind: z.enum(['sell', 'wanted', 'giveaway']),
+export const listingSchema = z.strictObject({ ...fields, ownerId: z.string().max(512), kind: z.enum(['sell', 'wanted', 'giveaway']),
   status: z.enum(['draft', 'published', 'unpublished', 'expired', 'closed', 'archived']), onHand: z.int().min(0).max(1),
-  publicationCid: z.string().optional(), expiresAt: timestamp().optional(),
+  publicationCid: z.string().max(512).optional(), expiresAt: timestamp().optional(),
 });
 export type Listing = z.output<typeof listingSchema>;
 export const listingRepo = defineRepo({ type: 'bazaar.listing', schema: listingSchema, indexes: { owner: d => d.ownerId, status: d => d.status } });

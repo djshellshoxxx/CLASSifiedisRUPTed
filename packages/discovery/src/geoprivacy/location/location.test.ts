@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defineCommand, ok, z } from '@classrup/kernel';
-import { createTestKernel } from '@classrup/kernel/testing';
+import { createTestKernel, testDid } from '@classrup/kernel/testing';
 import { locationDefinitions, locationSettingRepo, locationUpdated, type LocationView } from './index.ts';
 
 function fixture() {
@@ -111,7 +111,7 @@ describe('location record ownership refusals', () => {
     const f = fixture();
     f.k.registry.add(defineCommand({ name: 'test.location.seed', module: 'F99.S01.M01', capability: 'test.location.seed', idempotent: false, input: z.strictObject({}),
       handler(ctx) {
-        const put = ctx.tx.repo(locationSettingRepo).put(f.principal, { settingId: ctx.ids.next(), ownerDid: 'did:key:zOtherOwner', homeCell5: 'u4pru', publicLevel: 'L1',
+        const put = ctx.tx.repo(locationSettingRepo).put(f.principal, { settingId: ctx.ids.next(), ownerDid: testDid('zOtherOwner'), homeCell5: 'u4pru', publicLevel: 'L1',
           entryMode: 'map_tile', changeTimes: [], changeCount24h: 0 }, { expectedRevision: 0 });
         return put.ok ? ok(null) : put;
       } }));

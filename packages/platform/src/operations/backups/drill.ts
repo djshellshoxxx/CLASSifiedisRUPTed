@@ -3,7 +3,7 @@
 // adapter behind RestoreDrillPort. This module decides, from the adapter's observations and the authenticated record facts,
 // whether the drill passed, maps every failure to its stable code and record transition, and computes when the next drill is
 // due. It fails closed: an observation it cannot validate, a missing digest or a throwing port is a failed verification.
-import { err, ok, strictObject, z, isUuidV7, type AppError, type Clock, type Result } from '@classrup/kernel';
+import { err, ok, strictObject, z, uuidv7String, type AppError, type Clock, type Result } from '@classrup/kernel';
 import { DRILL_ALERT_AGE_MS, DRILL_CADENCE_MS, RTO_MS, backupErrors } from './schema.ts';
 
 const HEX16 = /^[0-9a-f]{16}$/;
@@ -73,7 +73,7 @@ export interface DrillReport {
 }
 
 const expectationSchema = strictObject({
-  backupId: z.string().refine((v): boolean => isUuidV7(v)),
+  backupId: uuidv7String(),
   kind: z.literal('full'),
   keyFingerprint: z.string().regex(HEX16),
   sha256: z.string().regex(HEX64),

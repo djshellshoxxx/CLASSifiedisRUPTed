@@ -1,7 +1,7 @@
 // F10.S01.M03 export sections of discovery (CTR-IOX-001 IOX-5): location preference and retained peer listings.
 import { dataExport } from '@classrup/privacy';
 import { locationSettingRepo } from './geoprivacy/location/index.ts';
-import { retainedListingRepo } from './search/index.ts';
+import { listingQuarantineRepo, retainedListingRepo } from './search/index.ts';
 
 export const locationExportSection = dataExport.recordSection({
   name: 'discovery.location_setting', moduleId: 'F06.S02.M02',
@@ -12,7 +12,8 @@ export const locationExportSection = dataExport.recordSection({
 export const peerListingExportSection = dataExport.recordSection({
   name: 'discovery.peer_listings', moduleId: 'F06.S01.M01',
   records: [{ repo: retainedListingRepo, schema: 'classrup.discovery.retained_listing/v1', class: 'P0',
-    classes: { observedAt: 'P2', conflicted: 'P2', evidenceCids: 'P2' } }],
+    classes: { observedAt: 'P2', conflicted: 'P2', evidenceCids: 'P2' } },
+    { repo: listingQuarantineRepo, schema: 'classrup.discovery.intake_quarantine/v1', class: 'P2' }],
   excluded: { 'discovery.ranking_config': 'public relay configuration', 'discovery.ranking_config_statement': 'public relay configuration' },
 });
 

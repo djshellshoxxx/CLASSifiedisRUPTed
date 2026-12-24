@@ -1,11 +1,12 @@
+import { testDid } from '@classrup/kernel/testing';
 import { describe, expect, it } from 'vitest';
 import { createFakeClock, createMemoryStorage, createMemoryDriver, createStorage, ok,
   type AppError, type Result } from '@classrup/kernel';
 import { createLocalIntentStore, MAX_LOCAL_INTENTS, privateIntentBackupCodecs, privateIntentCriteriaSchema,
   privateIntentRepo, type LocalIntentStoreOptions, type PrivateIntent } from './index.ts';
 
-const OWNER = 'did:key:owner';
-const OTHER = 'did:key:other';
+const OWNER = testDid('owner');
+const OTHER = testDid('other');
 const EXPIRY = '2026-11-05T10:00:00.000Z';
 const ID = '00000000-0000-4000-8000-000000000001';
 const input = { criteria: { query: 'private-canary' }, expiresAt: EXPIRY };

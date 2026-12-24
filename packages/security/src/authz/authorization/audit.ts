@@ -11,6 +11,7 @@ import {
   type AppError,
   type Clock,
   type Logger,
+  canonicalJson,
   type MetricsRegistry,
   type ReadScope,
   type Result,
@@ -72,10 +73,10 @@ export const auditAnchorRepo = defineRepo({
 export const auditLegalHoldRepo = defineRepo({
   type: 'security.legal_hold',
   schema: z.strictObject({
-    id: z.string().min(1),
+    id: z.string().max(512).min(1),
     actorKey: z.string().regex(/^[0-9a-f]{64}$/),
-    holdId: z.string().optional(),
-    placedAt: z.string().min(1),
+    holdId: z.string().max(512).optional(),
+    placedAt: z.string().max(64).min(1),
   }),
   indexes: {
     actorKey: (r) => r.actorKey,
@@ -132,33 +133,28 @@ export function hashScopedIdempotencyKey(
   );
 }
 
-function jsonStrOrNull(v: string | undefined): string {
-  return v === undefined ? 'null' : JSON.stringify(v);
-}
-
 /**
- * Deterministic canonical v1 JCS + SHA-256 entryHash computation (PS-126-03, T09, T13, T15).
- * Serializes keys in exact RFC 8785 sorted ASCII order without per-entry Object.keys().sort().
+ * Canonical v1 JCS + SHA-256 entryHash computation (PS-126-03, T09, T13, T15). Absent optional fields hash as null.
  */
 export function computeAuditEntryHash(entry: Omit<AuditEntry, 'entryHash'>): string {
-  const canonicalJson =
-    `{"actorKey":${JSON.stringify(entry.actorKey)}` +
-    `,"capability":${JSON.stringify(entry.capability)}` +
-    `,"coalescedCount":${entry.coalescedCount}` +
-    `,"errorCode":${jsonStrOrNull(entry.errorCode)}` +
-    `,"id":${JSON.stringify(entry.id)}` +
-    `,"idempotencyKeyHash":${jsonStrOrNull(entry.idempotencyKeyHash)}` +
-    `,"occurredAt":${JSON.stringify(entry.occurredAt)}` +
-    `,"outcome":${JSON.stringify(entry.outcome)}` +
-    `,"prevHash":${JSON.stringify(entry.prevHash)}` +
-    `,"reason":${jsonStrOrNull(entry.reason)}` +
-    `,"recordedAt":${JSON.stringify(entry.recordedAt)}` +
-    `,"resourceId":${jsonStrOrNull(entry.resourceId)}` +
-    `,"resourceType":${jsonStrOrNull(entry.resourceType)}` +
-    `,"seq":${entry.seq}` +
-    `,"tenantId":${jsonStrOrNull(entry.tenantId)}` +
-    `,"v":1}`;
-  return bytesToHex(sha256(TEXT_ENCODER.encode(canonicalJson)));
+  return bytesToHex(sha256(TEXT_ENCODER.encode(canonicalJson({
+    actorKey: entry.actorKey,
+    capability: entry.capability,
+    coalescedCount: entry.coalescedCount,
+    errorCode: entry.errorCode ?? null,
+    id: entry.id,
+    idempotencyKeyHash: entry.idempotencyKeyHash ?? null,
+    occurredAt: entry.occurredAt,
+    outcome: entry.outcome,
+    prevHash: entry.prevHash,
+    reason: entry.reason ?? null,
+    recordedAt: entry.recordedAt,
+    resourceId: entry.resourceId ?? null,
+    resourceType: entry.resourceType ?? null,
+    seq: entry.seq,
+    tenantId: entry.tenantId ?? null,
+    v: 1,
+  }))));
 }
 
 export function computeAuditAnchorSigningBytes(

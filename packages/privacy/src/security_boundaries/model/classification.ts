@@ -25,7 +25,7 @@ export interface ClassificationMap {
 const rawMapSchema = z.strictObject({
   schema: z.string().min(3).max(200),
   libraryMajor: z.int().min(1).optional(),
-  fields: z.record(z.string(), z.strictObject({ class: z.string(), level: z.string().optional(), redact: z.string().optional() })),
+  fields: z.record(z.string().max(512), z.strictObject({ class: z.string().max(256), level: z.string().max(256).optional(), redact: z.string().max(256).optional() })),
 });
 
 const invalid = (path: string, code: string): AppError => appError('VALIDATION_FAILED', { fields: [{ path, code }] });

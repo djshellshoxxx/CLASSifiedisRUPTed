@@ -3,7 +3,7 @@
 // must declare AES-256-GCM with a per-artifact salt and the fingerprint of the operator key, the byte stream must look like
 // ciphertext (no SQLite or WAL signature, no readable text, no low-entropy pattern) and follow the 1 MiB chunk geometry. The key
 // itself comes from a port, is never read here and never appears in a descriptor, record or error.
-import { appError, err, isUuidV7, ok, strictObject, z, type AppError, type Result } from '@classrup/kernel';
+import { appError, err, uuidv7String, ok, strictObject, z, type AppError, type Result } from '@classrup/kernel';
 import {
   BACKUP_KINDS,
   CHUNK_BYTES,
@@ -46,14 +46,14 @@ export interface ArtifactSinkPort {
 // base64url without padding: 32 bytes are 43 characters whose last character carries only 4 payload bits.
 const SALT_RE = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const descriptorSchema = strictObject({
-  backupId: z.string().refine((v): boolean => isUuidV7(v)),
+  backupId: uuidv7String(),
   kind: z.enum(BACKUP_KINDS),
   plainBytes: z.int().min(0),
   sizeBytes: z.int().min(1),
   encryption: strictObject({
     algorithm: z.literal(ENCRYPTION_ALGORITHM),
     salt: z.string().regex(SALT_RE),
-    keyFingerprint: z.string().refine(isKeyFingerprint),
+    keyFingerprint: z.string().max(16).refine(isKeyFingerprint),
     chunkBytes: z.literal(CHUNK_BYTES),
   }),
 });

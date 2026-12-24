@@ -1,3 +1,4 @@
+import { testDid } from '../../packages/kernel/src/testing/did.ts';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { allowAllAuthz, createBus, createDeterministicIds, createFakeClock, createMemoryStorage,
   createRegistry, unwrap, type Storage } from '../../packages/kernel/src/index.ts';
@@ -8,7 +9,7 @@ import { discoveryDefinitions, retainedListingId, retainedListingRepo,
 import { matchLocalCandidates } from '../../packages/blindmatch/src/index.ts';
 import { createLocalCandidateLoader } from '../../apps/pwa/src/blindmatch-candidates.ts';
 
-const principal = 'did:key:synthetic-local-reader';
+const principal = testDid('synthetic-local-reader');
 let peer: Awaited<ReturnType<typeof createIdentity>>;
 beforeAll(async () => { peer = await createIdentity('local candidate public evidence fixture passphrase'); });
 afterAll(() => { peer.identity.lock(); });

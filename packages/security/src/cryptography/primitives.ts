@@ -2,7 +2,7 @@
 // node: imports). The JCS serializer, base64url codec and did:key codec live in @classrup/kernel; this module adds the
 // stricter input rules and error behaviour on top.
 import { base64urlToBytes, bytesToBase64url, canonicalJson, didFromPublicKey, publicKeyFromDid } from '@classrup/kernel';
-import { ED25519_TORSION_SUBGROUP, ed25519 } from '@noble/curves/ed25519.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 as nobleSha256, sha512 as nobleSha512 } from '@noble/hashes/sha2.js';
 
 const encoder = new TextEncoder();
@@ -419,8 +419,6 @@ export function ed25519Sign(message: Uint8Array, privateKey: Uint8Array): Uint8A
   return ed25519.sign(message, privateKey);
 }
 
-const SMALL_ORDER_POINT_HEXES = new Set<string>(ED25519_TORSION_SUBGROUP.map((h) => h.toLowerCase()));
-
 function decodeScalarLE(bytes: Uint8Array): bigint {
   let s = 0n;
   for (let i = bytes.length - 1; i >= 0; i--) {
@@ -512,6 +510,27 @@ function getValidatedPublicKeyEntry(publicKey: Uint8Array, countHit = true): Val
   return entry;
 }
 
+const PRIME_ORDER_R_CACHE = new Map<string, boolean>();
+/** Larger than any evidence set that is re-verified in order: a smaller first-in cache would miss on every entry. */
+const PRIME_ORDER_R_CACHE_LIMIT = 4096;
+
+/** On the curve, canonically encoded and of order L. Memoised because one envelope is often re-verified. */
+function isPrimeOrderPoint(bytes: Uint8Array): boolean {
+  const hex = bytesToHexLower(bytes);
+  let verdict = PRIME_ORDER_R_CACHE.get(hex);
+  if (verdict === undefined) {
+    try {
+      const point = ed25519.Point.fromBytes(bytes, false);
+      verdict = !point.isSmallOrder() && point.isTorsionFree();
+    } catch {
+      verdict = false;
+    }
+    if (PRIME_ORDER_R_CACHE.size >= PRIME_ORDER_R_CACHE_LIMIT) PRIME_ORDER_R_CACHE.delete(PRIME_ORDER_R_CACHE.keys().next().value!);
+    PRIME_ORDER_R_CACHE.set(hex, verdict);
+  }
+  return verdict;
+}
+
 function cachePubEntry(keyHex: string, entry: ValidatedPubEntry | null): void {
   if (VALIDATED_PUB_CACHE.size >= VALIDATED_PUB_CACHE_LIMIT) {
     const oldest = VALIDATED_PUB_CACHE.keys().next().value;
@@ -583,11 +602,10 @@ export async function ed25519VerifyStrictAsync(
   const pubCopy = new Uint8Array(publicKey);
 
   if (hasCanonicalScalarS(sigCopy) === null) return false;
-  const rBytes = sigCopy.subarray(0, 32);
-  if (!isCanonicalPointEncoding(rBytes) || SMALL_ORDER_POINT_HEXES.has(bytesToHexLower(rBytes))) {
-    return false;
-  }
   if (!getValidatedPublicKeyEntry(pubCopy, false)) return false;
+  // R is judged here, never by the engine: off-curve, small-order and mixed-order R are exactly what engines disagree on.
+  // With A and R both in the prime-order subgroup, cofactored and cofactorless engines give the sync verifier's verdict.
+  if (!isPrimeOrderPoint(sigCopy.subarray(0, 32))) return false;
 
   const subtle = globalThis.crypto?.subtle;
   if (subtle) {

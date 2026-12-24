@@ -1,7 +1,9 @@
 // F13.S01.M03 (PS-103) In-app notifications: a local, content-free inbox derived from domain events through a routing table.
 // Rows hold category, template key and an opaque reference only; titles are rendered on the device. Nothing here needs a relay.
 import { appError, defineCommand, defineEvent, defineQuery, defineRepo, defineSubscriber, err, isUuidV7, ok, timestamp, uuidv7, z,
-  type AppError, type CommandContext, type ConsumerContext, type EventEnvelope, type ReadScope, type Result, type StoredRecord } from '@classrup/kernel';
+  type AppError, type CommandContext, type ConsumerContext, type EventEnvelope, type ReadScope, type Result, type StoredRecord,
+  decodableDid,
+} from '@classrup/kernel';
 import { inAppEnabled, preferenceChanged } from '../../preferences/in/index.ts';
 import { CATEGORIES, REF_TYPES, ROUTES, ROUTE_BY_TYPE, TEMPLATE_KEYS, URGENT_TEMPLATES, type NotifyCategory, type Route } from './routing.ts';
 
@@ -18,9 +20,9 @@ const UUID_V8_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9
 const isRefId = (type: (typeof REF_TYPES)[number], id: string): boolean => isUuidV7(id) || (type === 'deal' && UUID_V8_RE.test(id));
 
 const notificationSchema = z.strictObject({
-  userDid: z.string().startsWith('did:key:').max(128), category: z.enum(CATEGORIES), templateKey: z.string().min(1).max(80),
-  ref: z.strictObject({ type: z.enum(REF_TYPES), id: z.string() }).optional(), collapseKey: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/).optional(),
-  count: z.int().min(1).max(MAX_COUNT), urgency: z.enum(['normal', 'urgent']), muted: z.boolean(), sourceEventIds: z.array(z.string()).max(20),
+  userDid: decodableDid(), category: z.enum(CATEGORIES), templateKey: z.string().min(1).max(80),
+  ref: z.strictObject({ type: z.enum(REF_TYPES), id: z.string().max(512) }).optional(), collapseKey: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/).optional(),
+  count: z.int().min(1).max(MAX_COUNT), urgency: z.enum(['normal', 'urgent']), muted: z.boolean(), sourceEventIds: z.array(z.string().max(512)).max(20),
   status: z.enum(['unread', 'read']), createdAt: timestamp(), updatedAt: timestamp(), readAt: timestamp().optional(),
 }).refine(d => d.urgency === 'normal' || d.category === 'security');
 export type Notification = z.output<typeof notificationSchema>;
@@ -28,7 +30,7 @@ export const notificationRepo = defineRepo({ type: 'notify.notification', schema
   status: d => d.status, category: d => d.category, created: d => d.createdAt,
   collapse: d => (d.status === 'unread' && d.collapseKey ? `${d.templateKey}\u0001${d.collapseKey}` : null),
 } });
-export const seenRepo = defineRepo({ type: 'notify.notification_seen', schema: z.strictObject({ notificationId: z.string().nullable(), at: timestamp() }), indexes: { at: d => d.at } });
+export const seenRepo = defineRepo({ type: 'notify.notification_seen', schema: z.strictObject({ notificationId: z.string().max(512).nullable(), at: timestamp() }), indexes: { at: d => d.at } });
 export const dayRepo = defineRepo({ type: 'notify.notification_day', schema: z.strictObject({ count: z.int().min(0) }), indexes: {} });
 const diagSchema = z.strictObject({ created: z.int().min(0), collapsed: z.int().min(0), read: z.int().min(0), dropped: z.int().min(0), hidden: z.int().min(0), total: z.int().min(0) });
 type Diagnostics = z.output<typeof diagSchema>;
@@ -36,10 +38,10 @@ export const diagRepo = defineRepo({ type: 'notify.notification_diag', schema: d
 const ZERO: Diagnostics = { created: 0, collapsed: 0, read: 0, dropped: 0, hidden: 0, total: 0 };
 
 export const notificationCreated = defineEvent('notify.notification.created', 1, 'P2', z.strictObject({
-  notificationId: z.string(), category: z.enum(CATEGORIES), templateKey: z.string(), ref: z.strictObject({ type: z.enum(REF_TYPES), id: z.string() }).optional(),
+  notificationId: z.string().max(512), category: z.enum(CATEGORIES), templateKey: z.string().max(512), ref: z.strictObject({ type: z.enum(REF_TYPES), id: z.string().max(512) }).optional(),
   urgency: z.enum(['normal', 'urgent']), collapsed: z.boolean(), count: z.int().min(1).max(MAX_COUNT), muted: z.boolean(),
 }));
-export const notificationRead = defineEvent('notify.notification.read', 1, 'P2', z.strictObject({ notificationId: z.string(), category: z.enum(CATEGORIES), readAt: timestamp() }));
+export const notificationRead = defineEvent('notify.notification.read', 1, 'P2', z.strictObject({ notificationId: z.string().max(512), category: z.enum(CATEGORIES), readAt: timestamp() }));
 /** Routed events are declared by their spec names; payloads are read leniently and validated against the routing row. */
 const routedEvents = ROUTES.map(row => defineEvent(row.type, 1, 'P2', z.looseObject({})));
 
@@ -170,9 +172,9 @@ export function inAppDefinitions(options: InAppOptions) {
 
   const create = defineCommand({ name: 'notify.notification.create', module: MODULE, capability: 'notify.notification.create', idempotent: true,
     input: z.strictObject({
-      sourceEventId: uuidv7(), category: z.enum(CATEGORIES), templateKey: z.string().min(1).max(80), ref: z.strictObject({ type: z.enum(REF_TYPES), id: z.string() }).refine(ref => isRefId(ref.type, ref.id)).optional(),
+      sourceEventId: uuidv7(), category: z.enum(CATEGORIES), templateKey: z.string().min(1).max(80), ref: z.strictObject({ type: z.enum(REF_TYPES), id: z.string().max(512) }).refine(ref => isRefId(ref.type, ref.id)).optional(),
       collapseKey: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/).optional(), urgency: z.enum(['normal', 'urgent']).optional(), muted: z.boolean().optional(),
-      actorDid: z.string().startsWith('did:key:').max(128).optional(), eventAt: timestamp().optional(),
+      actorDid: decodableDid().optional(), eventAt: timestamp().optional(),
     }),
     handler(ctx, input) {
       // Vault-internal: the local principal or the vault's own consumers act; nobody else can create rows.
@@ -199,7 +201,7 @@ export function inAppDefinitions(options: InAppOptions) {
       const rec = isLocal(ctx) ? ctx.tx.repo(notificationRepo).get(input.notificationId) : undefined;
       if (!rec || rec.data.userDid !== options.localPrincipal()) return err(appError('NOT_FOUND'));
       if (rec.data.status === 'read') return ok({ notificationId: rec.id, status: 'read' as const, revision: rec.revision });
-      if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (rec.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: rec.revision } }));
       const saved = markRead(ctx, rec);
       return saved.ok ? ok({ notificationId: rec.id, status: 'read' as const, revision: saved.value.revision }) : saved;
     },

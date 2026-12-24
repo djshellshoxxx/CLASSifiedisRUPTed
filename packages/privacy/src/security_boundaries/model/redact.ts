@@ -1,7 +1,7 @@
 // Sink-aware redaction: per-path classification, fail-closed defaults, location snapping, bounded traversal.
 import { appError, isIP, truncateIp, type AppError } from '@classrup/kernel';
 import { canFlowTo, capLocation, classRank, levelRank, maxClass, SINKS, type FlowContext, type LocationLevel, type PrivacyClass, type Sink } from './classes.ts';
-import { defaultClassificationRegistry, lookup, type ClassificationMap, type ClassificationRegistry } from './classification.ts';
+import { defaultClassificationRegistry, isHomeAddressPath, lookup, type ClassificationMap, type ClassificationRegistry } from './classification.ts';
 import { modelErrors } from './errors.ts';
 import { geohashEncode, GEOHASH_RE } from './geohash.ts';
 
@@ -305,9 +305,16 @@ function placeholder(st: State, cls: PrivacyClass): unknown {
 
 const DROP = Symbol('drop');
 
+/** PRV-3: a subtree classed as one entry still carries its address keys. Depth is bounded by withinBounds. */
+function holdsHomeAddress(v: unknown): boolean {
+  if (Array.isArray(v)) return v.some(holdsHomeAddress);
+  return isPlain(v) && Object.keys(v).some((k) => isHomeAddressPath(k) || holdsHomeAddress(v[k]));
+}
+
 function leaf(v: unknown, path: string, st: State): unknown {
   const entry = lookup(st.map, path);
-  const cls = entry?.class ?? 'P3';
+  const declared = entry?.class ?? 'P3';
+  const cls = holdsHomeAddress(v) ? maxClass(declared, 'P3') : declared;
   st.cls = maxClass(st.cls, cls);
   if (!entry) return blocked(v, path, st, cls, 'missing', undefined);
   if (!canFlowTo(cls, st.sink, st.ctx)) return blocked(v, path, st, cls, 'class', entry.redact);

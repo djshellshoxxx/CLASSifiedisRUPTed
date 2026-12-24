@@ -30,6 +30,8 @@ export const REQUEST_CLOCK_WINDOW_MS = 300_000;
 export const NONCE_REPLAY_WINDOW_MS = 600_000;
 export const MAX_PENDING_REQUESTS_PER_DID = 5;
 export const MAX_PENDING_REQUESTS_TOTAL = 100;
+/** base64url length of the largest envelope; the byte limits above are enforced with their own codes. */
+const MAX_CIPHERTEXT_CHARS = Math.ceil(DEFAULT_MAX_ENVELOPE_BYTES / 3) * 4;
 
 export const privateMessageErrors = defineErrors({
   COMMS_MESSAGE_SIGNATURE_INVALID: { status: 422, retryable: false },
@@ -78,7 +80,7 @@ export const messageEnvelopeUnsignedSchema = z.strictObject({
   prev: z.string().regex(CID_RE).nullable(),
   alg: z.literal('xchacha20poly1305-x25519-v1'),
   nonce: z.string().regex(B64URL_24_RE),
-  ciphertext: z.string().regex(B64URL_RE),
+  ciphertext: z.string().max(MAX_CIPHERTEXT_CHARS).regex(B64URL_RE),
   keyCommitment: z.string().regex(B64URL_32_RE),
   wrappedKeys: z.array(wrappedKeySchema).min(1).max(MAX_WRAPPED_KEYS),
   replyToId: z.string().min(1).max(128).optional(),
@@ -98,7 +100,7 @@ export type MessageEnvelope = z.output<typeof messageEnvelopeSchema>;
 export const sealedWrapperSchema = z.strictObject({
   v: z.literal(1),
   mailboxId: z.string().regex(B64URL_16_RE),
-  ciphertext: z.string().regex(B64URL_RE),
+  ciphertext: z.string().max(MAX_CIPHERTEXT_CHARS).regex(B64URL_RE),
   size: z.int().min(WRAPPER_BUCKET_BYTES),
   sentAt: timestamp(),
 });

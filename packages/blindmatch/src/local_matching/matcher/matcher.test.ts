@@ -1,16 +1,17 @@
+import { testDid } from '@classrup/kernel/testing';
 import { describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import { publicListingSchema, type RetainedListing } from '@classrup/discovery';
 import { matchLocalCandidates } from './index.ts';
 
 const NOW = Date.UTC(2026, 10, 26);
-const OWNER = 'did:key:local-owner';
+const OWNER = testDid('local-owner');
 const id = (n: number) => `0195aaaa-0000-7000-8000-${String(n).padStart(12, '0')}`;
 
 /** Synthetic verified-adapter outputs; this fixture does not perform signature verification. */
 function listing(n: number, amount = String(n * 100)): RetainedListing {
   const projection = publicListingSchema.parse({
-    listingId: id(n), ownerId: `did:key:peer-${n}`, revision: 1,
+    listingId: id(n), ownerId: testDid(`peer-${n}`), revision: 1,
     kind: 'sell', title: `Bicycle ${n}`, description: 'A public bicycle description.',
     categoryId: id(999), condition: 'good', tags: ['bicycle'], locale: 'en',
     regionCell: 'u4pru', barterOptIn: false, availability: 'available',
@@ -69,7 +70,7 @@ describe('bounded local BlindMatch suggestions over verified public candidates',
     const row = listing(1);
     for (const changed of [
       { ...row, extra: true }, { ...row, remoteRevision: Number.MAX_SAFE_INTEGER + 1 },
-      { ...row, projection: { ...row.projection, ownerId: 'did:key:somebody-else' } },
+      { ...row, projection: { ...row.projection, ownerId: testDid('somebody-else') } },
       { ...row, projection: { ...row.projection, revision: 2 } },
       { ...row, projection: { ...row.projection, listingId: id(2) } },
       { ...row, projection: { ...row.projection, value: { amount: '-1', currency: 'CAD' } } },
@@ -131,13 +132,14 @@ describe('bounded local BlindMatch suggestions over verified public candidates',
     expect(matchLocalCandidates({}, [oversizedEvidence], options)).toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
     const oversizedText = { ...listing(1), projection: { ...listing(1).projection, description: 'x'.repeat(10001) } };
     expect(matchLocalCandidates({}, [oversizedText], options)).toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
-    expect(matchLocalCandidates({}, [], { ...options, blockedOwners: Array(2001).fill('did:key:blocked') })).toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+    expect(matchLocalCandidates({}, [], { ...options, blockedOwners: Array(2001).fill(testDid('blocked')) })).toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
   });
 
   it('uses code-point owner order then listing identity, independent of locale and arrival order', () => {
     const first = listing(3), second = listing(2), third = listing(1);
-    first.ownerId = first.projection!.ownerId = 'did:key:\u{10000}';
-    second.ownerId = second.projection!.ownerId = 'did:key:\ue000';
+    const [low, high] = [testDid('order-a'), testDid('order-b')].sort() as [string, string];
+    first.ownerId = first.projection!.ownerId = high;
+    second.ownerId = second.projection!.ownerId = low;
     third.ownerId = third.projection!.ownerId = second.ownerId;
     expect(matchLocalCandidates({}, [first, second, third], options)).toEqual({ ok: true, value: refs([third, second, first]) });
   });

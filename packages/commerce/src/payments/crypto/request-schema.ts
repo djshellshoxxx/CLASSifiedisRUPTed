@@ -1,6 +1,6 @@
 // CryptoPaymentRequest and ChainObservation records and the events this module produces
 // (PS-068-01, PS-068-04). Both records are P2 and hold no key material.
-import { defineErrors, defineEvent, defineRepo, minorAmountPattern, timestamp, uuidv7, z } from '@classrup/kernel';
+import { defineErrors, defineEvent, defineRepo, minorAmountPattern, timestamp, uuidv7, z, decodableDid, isDecodableDid } from '@classrup/kernel';
 import { classification } from '@classrup/privacy';
 import {
   UUID_ANY_RE,
@@ -41,7 +41,9 @@ export type ObservationStatus = z.output<typeof observationStatusSchema>;
 export const verifierTrustSchema = z.enum(['user-node', 'user-endpoint', 'relay-signed']);
 export type VerifierTrust = z.output<typeof verifierTrustSchema>;
 
-const did = z.string().min(1).max(200);
+const did = decodableDid();
+// A stored party is a did:key, or the pseudonym account deletion leaves in its place; a did:key must still decode (DIV-06).
+const party = z.string().min(1).max(200).refine((v) => !v.startsWith('did:key:') || isDecodableDid(v), { params: { code: 'INVALID_DID_KEY' } });
 const coveredMoneySchema = z.strictObject({ amount: z.string().regex(minorAmountPattern({ sign: 'nonNegative', maxDigits: 38 })), currency: cryptoAssetCodeSchema });
 
 export const cryptoPaymentRequestSchema = z.strictObject({
@@ -50,8 +52,8 @@ export const cryptoPaymentRequestSchema = z.strictObject({
   dealId: z.string().regex(UUID_ANY_RE),
   obligationId: z.string().min(1).max(64),
   contextRef: contextRefSchema,
-  payeeId: did,
-  payerId: did,
+  payeeId: party,
+  payerId: party,
   chainId: cryptoChainIdSchema,
   asset: cryptoAssetCodeSchema,
   assetDescriptor: dealAssetDescriptorSchema,
@@ -88,7 +90,7 @@ export const cryptoRequestStatementSchema = cryptoPaymentRequestSchema.pick({
   chainTipAtCreation: true,
   expiresAt: true,
   createdAt: true,
-});
+}).extend({ payeeId: did, payerId: did });
 
 export const chainObservationSchema = z.strictObject({
   id: uuidv7(),
@@ -145,8 +147,8 @@ const routed = {
   dealId: z.string().regex(UUID_ANY_RE),
   contextRef: contextRefSchema,
   obligationId: z.string().min(1).max(64),
-  payerId: did,
-  payeeId: did,
+  payerId: party,
+  payeeId: party,
   chainId: cryptoChainIdSchema,
   txid: z.string().min(1).max(140),
 };

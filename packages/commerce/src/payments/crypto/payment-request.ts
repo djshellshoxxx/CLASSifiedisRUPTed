@@ -122,9 +122,9 @@ export interface ApplyOutcome {
 
 const claimedView = defineEvent('commerce.payment.claimed', 1, 'P2', z.object({
   claimId: uuidv7(),
-  method: z.string(),
-  cryptoRequestId: z.string().optional(),
-  methodRef: z.object({ requestId: z.string().optional(), requestCid: z.string().optional() }).optional(),
+  method: z.string().max(256),
+  cryptoRequestId: z.string().max(512).optional(),
+  methodRef: z.object({ requestId: z.string().max(512).optional(), requestCid: z.string().max(512).optional() }).optional(),
 }));
 const claimRefShape = z.object({ claimId: uuidv7() });
 const acknowledgedView = defineEvent('commerce.payment.acknowledged', 1, 'P2', claimRefShape);
@@ -455,9 +455,9 @@ export function cryptoRequestDefinitions(options: CryptoRequestOptions) {
       const actorId = local(ctx);
       if (!actorId) return err(appError('FORBIDDEN'));
       const request = ctx.tx.repo(cryptoRequestRepo).get(input.requestId)?.data;
-      if (!request) return err(appError('NOT_FOUND'));
+      if (!request || (request.payeeId !== actorId && request.payerId !== actorId)) return err(appError('NOT_FOUND'));
       if (request.payeeId !== actorId || request.origin !== 'local') return err(appError('FORBIDDEN'));
-      if (request.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (request.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: request.revision } }));
       if (request.status !== 'open') return err(appError('CONFLICT_STATE'));
       const deal = ctx.tx.repo(dealRepo).get(request.dealId)?.data;
       if (!deal) return err(appError('NOT_FOUND'));

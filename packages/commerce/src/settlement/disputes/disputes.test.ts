@@ -594,7 +594,11 @@ describe('F09.S02.M02 Disputes', () => {
     // Withdraw c1 so there is 1 withdrawn and 1 open case
     unwrap(await env.cmd('commerce.dispute.withdraw', { caseId: c1.caseId, expectedRevision: 1 }, ALICE));
 
-    expect(errCode(await env.qry('commerce.dispute.get', { caseId: c2.caseId }, STRANGER))).toBe('FORBIDDEN');
+    // CTR-ERR-001:ERR-4 a non-party cannot tell the case from a missing one, whatever revision it guesses.
+    expect(errCode(await env.qry('commerce.dispute.get', { caseId: c2.caseId }, STRANGER))).toBe('NOT_FOUND');
+    for (const expectedRevision of [1, 99]) {
+      expect(errCode(await env.cmd('commerce.dispute.withdraw', { caseId: c2.caseId, expectedRevision }, STRANGER))).toBe('NOT_FOUND');
+    }
 
     const strangerList = unwrap(await env.qry<{ items: unknown[] }>('commerce.dispute.list_mine', {}, STRANGER));
     expect(strangerList.items).toHaveLength(0);

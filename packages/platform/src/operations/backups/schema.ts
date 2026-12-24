@@ -1,7 +1,7 @@
 // F15.S03.M02 Relay backups: policy constants, error codes and the BackupRecord shape (CTR-IOX-001 IOX-3, IOX-7).
 // Pure policy core. No SQLite, no filesystem, no network and no key material live here; the runtime pieces
 // (node:sqlite backup(), WAL copying, AES-GCM, fsync) sit behind the ports in guard.ts, retention.ts and drill.ts.
-import { defineErrors, isUuidV7, strictObject, timestamp, z } from '@classrup/kernel';
+import { defineErrors, uuidv7String, strictObject, timestamp, z } from '@classrup/kernel';
 
 export const BACKUP_MODULE_ID = 'F15.S03.M02';
 export const BACKUP_RECORD_SCHEMA_ID = 'classrup.platform.backup_record/v1';
@@ -91,9 +91,8 @@ const HEX64 = /^[0-9a-f]{64}$/;
 export const isKeyFingerprint = (v: unknown): v is string => typeof v === 'string' && HEX16.test(v);
 export const isArtifactChecksum = (v: unknown): v is string => typeof v === 'string' && HEX64.test(v);
 
-const uuidV7String = () => z.string().refine((v): boolean => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } });
 const backupSaltSchema = () =>
-  z.string().refine((v) => /^[A-Za-z0-9_-]{43}$/.test(v), { params: { code: 'INVALID_SALT' } });
+  z.string().max(43).refine((v) => /^[A-Za-z0-9_-]{43}$/.test(v), { params: { code: 'INVALID_SALT' } });
 const walPositionSchema = strictObject({ salt1: z.int().min(0), salt2: z.int().min(0), mxFrame: z.int().min(0) });
 
 /**
@@ -101,7 +100,7 @@ const walPositionSchema = strictObject({ salt1: z.int().min(0), salt2: z.int().m
  * record can never carry key material (PS-120-01.R01). `keyFingerprint` is the first 16 hex of SHA-256(backup key).
  */
 export const backupRecordSchema = strictObject({
-  id: uuidV7String(),
+  id: uuidv7String(),
   kind: z.enum(BACKUP_KINDS),
   tier: z.enum(BACKUP_TIERS),
   status: z.enum(BACKUP_STATUSES),

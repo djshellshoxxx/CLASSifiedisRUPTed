@@ -487,6 +487,19 @@ describe('relay channel identifiers', () => {
     }
   });
 
+  it('CTR-PRV-001:PRV-10 a removal from a vault clock slightly ahead of the relay is accepted, a far-future one is not', async () => {
+    const c = await consented();
+    await c.share(email);
+    expect(await c.send((await c.statements())[0])).toBe('ok');
+    c.e.vault.clock.advance(2_000);
+    await c.share(null);
+    expect(await c.send((await c.statements())[1])).toBe('ok');
+    expect((await c.stored())[0]?.sealed).toBeUndefined();
+    c.e.vault.clock.advance(10 * 60_000);
+    await c.share(email);
+    expect(await c.send((await c.statements())[2])).toBe('VALIDATION_FAILED');
+  });
+
   it('CTR-PRV-001:PRV-10 withdrawal and channel removal delete identifiers and an older statement cannot restore them', async () => {
     const c = await consented();
     await c.share(email);

@@ -1,4 +1,4 @@
-import { appError, defineErrors, err, ok, z, type AppError, type Result } from '@classrup/kernel';
+import { appError, defineErrors, err, ok, z, type AppError, type Result, decodableDid } from '@classrup/kernel';
 import {
   decodeBase64url,
   ed25519VerifyStrict,
@@ -76,13 +76,13 @@ function isValidRelayUrl(raw: string): boolean {
 }
 
 export const portableDocPayloadSchema = z.strictObject({
-  pseudonym: z.string().refine(s => {
+  pseudonym: z.string().max(64).refine(s => {
     const len = [...s].length;
     return len >= 3 && len <= 32;
   }),
-  deviceKeys: z.array(deviceKeyEntrySchema),
-  revokedKeyHashes: z.array(z.string().regex(B64URL_16_RE)),
-  relays: z.array(z.string()),
+  deviceKeys: z.array(deviceKeyEntrySchema).max(100000),
+  revokedKeyHashes: z.array(z.string().regex(B64URL_16_RE)).max(100000),
+  relays: z.array(z.string().max(4096)).max(100000),
   issuedAt: isoTimestamp,
   expiresAt: isoTimestamp,
 });
@@ -91,7 +91,7 @@ export type PortableDocPayload = z.output<typeof portableDocPayloadSchema>;
 export const portableIdentityEnvelopeSchema = z.strictObject({
   v: z.literal(1),
   type: z.literal(PORTABLE_DOC_TYPE),
-  author: z.string().startsWith('did:key:').max(128),
+  author: decodableDid(),
   createdAt: isoTimestamp,
   seq: z.int().min(1),
   prev: z.string().regex(CID_RE).nullable(),

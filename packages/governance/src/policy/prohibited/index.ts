@@ -108,7 +108,7 @@ export function prohibitedDefinitions(options: ProhibitedOptions) {
         const record = same.find((r) => r.id === input.ruleId);
         if (!record) return err(appError('NOT_FOUND'));
         if (input.expectedRevision === undefined) return err(validation('expectedRevision', 'REQUIRED'));
-        if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+        if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
         if (record.data.status !== 'draft') return err(appError('CONFLICT_STATE'));
         const saved = repo.put(record.id, { ...base, version: record.data.version, createdAt: record.data.createdAt }, { expectedRevision: input.expectedRevision });
         if (!saved.ok) return saved;
@@ -134,7 +134,7 @@ export function prohibitedDefinitions(options: ProhibitedOptions) {
       const draftRec = records.find((r) => r.data.status === 'draft');
       const target = active ?? draftRec;
       if (!target) return err(appError('NOT_FOUND'));
-      if (target.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (target.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: target.revision } }));
       const now = nowIso(ctx);
       if (active) {
         if (active.data.retirementStaged) return err(appError('CONFLICT_STATE'));
@@ -166,7 +166,7 @@ export function prohibitedDefinitions(options: ProhibitedOptions) {
       const who = publisherOf(ctx); if (!who.ok) return who;
       const swept = expireEmergencyRules(ctx); if (!swept.ok) return swept;
       const state = loadPublisherState(ctx, who.value);
-      if (state.data.appliedVersion !== input.expectedPackVersion) return err(appError('CONFLICT_REVISION'));
+      if (state.data.appliedVersion !== input.expectedPackVersion) return err(appError('CONFLICT_REVISION', { params: { currentRevision: state.data.appliedVersion } }));
       const now = ctx.clock.now();
       const active = rulesOf(ctx, who.value, 'active');
       const drafts = rulesOf(ctx, who.value, 'draft');

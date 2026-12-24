@@ -1,12 +1,14 @@
 // Backup coverage for offer, agreement and payment records. Without it, a vault holding them could not be exported.
 import {
-  negotiationRepo, offerRepo, pricingQuarantineRepo, pricingStatementRepo, roundRepo,
+  negotiationRepo, offerIntakeQuarantineRepo, offerRepo, pricingQuarantineRepo, pricingStatementRepo, roundRepo,
 } from '../../../packages/bazaar/src/index.ts';
 import {
   chainObservationRepo, cryptoRequestRepo, currencyRepo, currencySeedRepo, dealRepo, paymentClaimRepo, verifyStatementSignature,
   type StoredStatementEnvelope,
 } from '../../../packages/commerce/src/index.ts';
 import { consentCounterRepo, consentRepo } from '../../../packages/comms/src/index.ts';
+import { listingQuarantineRepo } from '../../../packages/discovery/src/index.ts';
+import { barterQuarantineRepo } from '../../../packages/mutiny/src/index.ts';
 import type { RepoDef } from '../../../packages/kernel/src/index.ts';
 import { backupCodec, type BackupCodec } from '../../../packages/vault/src/index.ts';
 import { outboundRepo, statementChainRepo } from './market-statements.ts';
@@ -29,6 +31,10 @@ export const marketBackupCodecs: readonly BackupCodec[] = [
   backupCodec(roundRepo),
   { ...backupCodec(pricingStatementRepo), async validate(input: unknown) { signed(pricingStatementRepo.schema.parse(input).envelope); } },
   backupCodec(pricingQuarantineRepo),
+  backupCodec(offerIntakeQuarantineRepo),
+  // One refused peer intake must not block the whole vault backup, so every quarantine type needs a codec.
+  backupCodec(listingQuarantineRepo),
+  backupCodec(barterQuarantineRepo),
   owned(dealRepo, (deal) => deal.parties.map((party) => party.did)),
   owned(paymentClaimRepo, (claim) => [claim.payerId, claim.payeeId]),
   owned(cryptoRequestRepo, (request) => [request.payerId, request.payeeId]),

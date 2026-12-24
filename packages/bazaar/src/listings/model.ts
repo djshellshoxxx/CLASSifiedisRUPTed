@@ -15,6 +15,6 @@ export const listingSchema = z.strictObject({ ...fields, ownerId: z.string().max
 });
 export type Listing = z.output<typeof listingSchema>;
 export const listingRepo = defineRepo({ type: 'bazaar.listing', schema: listingSchema, indexes: { owner: d => d.ownerId, status: d => d.status } });
-export const publicationRepo = defineRepo({ type: 'bazaar.publication', schema: z.strictObject({ envelope: z.custom<SignedEnvelope>(v => typeof v === 'object' && v !== null), listingId: z.string() }), indexes: { listing: d => d.listingId } });
-const holdSchema = z.strictObject({ listingId: z.string(), ownerId: z.string(), subjectId: z.string(), revisionHash: z.string(), expiresAt: timestamp(), state: z.enum(['active', 'released', 'converted']) });
+export const publicationRepo = defineRepo({ type: 'bazaar.publication', schema: z.strictObject({ envelope: z.custom<SignedEnvelope>(v => typeof v === 'object' && v !== null), listingId: z.string().max(512) }), indexes: { listing: d => d.listingId } });
+const holdSchema = z.strictObject({ listingId: z.string().max(512), ownerId: z.string().max(512), subjectId: z.string().max(512), revisionHash: z.string().max(512), expiresAt: timestamp(), state: z.enum(['active', 'released', 'converted']) });
 export const inventoryHoldRepo = defineRepo({ type: 'bazaar.inventory_hold', schema: holdSchema, indexes: { listing: d => d.listingId, state: d => d.state, expiry: d => d.expiresAt, subject: d => d.subjectId } });

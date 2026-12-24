@@ -5,8 +5,8 @@ import { negotiationRepo, negotiationSchema, roundRepo, roundSchema, type Negoti
 
 const RETENTION_MS = 730 * DAY_MS;
 const TERMINAL = new Set<Negotiation['status']>(['rejected', 'withdrawn', 'expired']);
-const chainRow = z.strictObject({ id: z.string(), negotiation: negotiationSchema });
-const roundRow = z.strictObject({ id: z.string(), round: roundSchema });
+const chainRow = z.strictObject({ id: z.string().max(200), negotiation: negotiationSchema });
+const roundRow = z.strictObject({ id: z.string().max(200), round: roundSchema });
 const chains = (tx: ReadScope) => allRows((cursor) => tx.repo(negotiationRepo).query({ limit: 500, ...(cursor ? { cursor } : {}) }));
 const rounds = (tx: ReadScope, negotiationId: string) =>
   allRows((cursor) => tx.repo(roundRepo).query({ where: { negotiation: negotiationId }, limit: 500, ...(cursor ? { cursor } : {}) }));

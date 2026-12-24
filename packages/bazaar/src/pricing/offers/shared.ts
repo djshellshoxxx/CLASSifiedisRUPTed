@@ -2,7 +2,7 @@
 import { appError, canonicalJson, err, ok, sha256Hex, type AppError, type CommandContext, type ConsumerContext, type ReadScope, type Result, type WriteScope } from '@classrup/kernel';
 import { signerIsAuthor, storedStatementEnvelopeSchema, type StoredStatementEnvelope, type UnilateralCancelReason } from '@classrup/commerce';
 import { consentRepo } from '@classrup/comms';
-import { releaseSubjectReservations } from '../../listings/index.ts';
+import { releaseSubjectReservations, renewSaleHolds } from '../../listings/index.ts';
 import { pricingQuarantineRepo, pricingStatementRepo, type ListingTerms, type Mailbox } from './schema.ts';
 import type { PricingPorts } from './ports.ts';
 import type { OfferContextTerms } from './terms.ts';
@@ -114,11 +114,18 @@ export function pricingKit(options: PricingPorts & { readonly contextTerms: Offe
     return sent.ok ? ok(undefined) : sent;
   }
 
+  /** Keeps the seller's sale hold alive while its Deal is. A frozen reservation is the owner's to decide (V16). */
+  function renewHold(ctx: CommandContext, record: { readonly subjectId: string; readonly listingId: string; readonly dealId?: string | undefined }): Result<number, AppError> {
+    const liveUntil = record.dealId ? options.deals.liveUntil?.(ctx, record.dealId) : undefined;
+    if (liveUntil === undefined || !guard(ctx.tx, `reservation:bazaar_listing:${record.listingId}`).ok) return ok(0);
+    return renewSaleHolds(ctx, record.subjectId, liveUntil);
+  }
+
   function withinLimit(amount: { readonly amount: string; readonly currency: string }): boolean {
     const max = options.maxAmount(amount.currency);
     return max !== undefined && BigInt(amount.amount) <= max;
   }
 
-  return { me, isLocal, asLocal, guard, answers, publish, sendConsent, remember, quarantine, inbound, voidDeal, withinLimit };
+  return { me, isLocal, asLocal, guard, answers, publish, sendConsent, remember, quarantine, inbound, voidDeal, renewHold, withinLimit };
 }
 export type PricingKit = ReturnType<typeof pricingKit>;

@@ -1,4 +1,4 @@
-import { boundedString, defineErrors, defineEvent, defineRepo, money, timestamp, uuidv7, z } from '@classrup/kernel';
+import { boundedString, decodableDid, defineErrors, defineEvent, defineRepo, intakeQuarantineSchema, money, timestamp, uuidv7, z } from '@classrup/kernel';
 import { dealAssetDescriptorSchema, moneyWireSchema, paymentMethodSchema, storedStatementEnvelopeSchema, UUID_ANY_RE } from '@classrup/commerce';
 import { classification } from '@classrup/privacy';
 
@@ -11,7 +11,8 @@ export const OFFER_CONSENT_KEY = 'consent.bazaar.offer.accept.v1';
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
 
-export const didSchema = z.string().min(1).max(200);
+/** A decodable did:key (DIV-06), or the pseudonym account deletion writes over a deleted party in stored records. */
+export const didSchema = z.union([decodableDid(), z.string().min(1).max(200).regex(/^(?!did:)/)]);
 export const cidSchema = z.string().min(1).max(200);
 export const hexHashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const streamSchema = z.string().regex(/^thr:[A-Za-z0-9_-]{22}$/);
@@ -23,7 +24,7 @@ export const lifetimeSchema = z.int().min(HOUR_MS).max(7 * DAY_MS).default(2 * D
 
 /** The listing terms a counterparty reviewed; a difference in any of them is material (PS-003-02). */
 export const listingTermsSchema = z.strictObject({
-  categoryId: z.string(), condition: z.string().optional(), value: money({ sign: 'nonNegative' }).optional(),
+  categoryId: z.string().max(512), condition: z.string().max(64).optional(), value: money({ sign: 'nonNegative' }).optional(),
 });
 export type ListingTerms = z.output<typeof listingTermsSchema>;
 
@@ -66,6 +67,8 @@ export const pricingStatementRepo = defineRepo({ type: 'bazaar.pricing_statement
 export const pricingQuarantineRepo = defineRepo({ type: 'bazaar.pricing_quarantine',
   schema: z.strictObject({ cid: cidSchema.optional(), reason: z.enum(['signature_invalid', 'role_mismatch', 'binding_mismatch', 'unknown_offer']), at: timestamp() }),
   indexes: {} });
+/** CAP-8: offer intake that is refused outright, with the error code; the content is never kept. */
+export const offerIntakeQuarantineRepo = defineRepo({ type: 'bazaar.intake_quarantine', schema: intakeQuarantineSchema, indexes: { at: (d) => d.refusedAt } });
 
 export const offerStatementSchema = z.strictObject({
   offerId: uuidv7(), listingId: uuidv7(), listingCid: cidSchema, listingRevision: z.int().min(1), variantId: uuidv7().optional(),
@@ -89,10 +92,10 @@ const base = { offerId: uuidv7(), listingId: uuidv7(), buyerId: didSchema, selle
 const role = z.enum(['buyer', 'seller']);
 const terms = { variantId: uuidv7().optional(), quantity: z.int().min(1), amount: amountSchema };
 export const offerMadeEvent = defineEvent('bazaar.offer.made', 1, 'P2', z.strictObject({ ...base, ...terms, expiresAt: timestamp(), localRole: role }));
-export const offerAcceptedEvent = defineEvent('bazaar.offer.accepted', 1, 'P2', z.strictObject({ ...base, ...terms, dealId: z.string(), holdId: uuidv7().optional(), localRole: role }));
+export const offerAcceptedEvent = defineEvent('bazaar.offer.accepted', 1, 'P2', z.strictObject({ ...base, ...terms, dealId: z.string().max(128), holdId: uuidv7().optional(), localRole: role }));
 export const offerRejectedEvent = defineEvent('bazaar.offer.rejected', 1, 'P2', z.strictObject({ ...base, reason: offerReasonSchema, localRole: role }));
-export const offerWithdrawnEvent = defineEvent('bazaar.offer.withdrawn', 1, 'P2', z.strictObject({ ...base, reason: z.enum(['buyer_withdrew', 'blocked']), dealId: z.string().optional(), localRole: role }));
-export const offerExpiredEvent = defineEvent('bazaar.offer.expired', 1, 'P2', z.strictObject({ ...base, reason: offerReasonSchema, dealId: z.string().optional(), localRole: role }));
+export const offerWithdrawnEvent = defineEvent('bazaar.offer.withdrawn', 1, 'P2', z.strictObject({ ...base, reason: z.enum(['buyer_withdrew', 'blocked']), dealId: z.string().max(128).optional(), localRole: role }));
+export const offerExpiredEvent = defineEvent('bazaar.offer.expired', 1, 'P2', z.strictObject({ ...base, reason: offerReasonSchema, dealId: z.string().max(128).optional(), localRole: role }));
 
 /** Every offer field is P2: known to the two parties only, never public (PS-011-07.R01, F10.S02.M02). */
 const OFFER_CLASSIFICATION: classification.ClassificationMap = {

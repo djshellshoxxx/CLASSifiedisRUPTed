@@ -22,7 +22,7 @@ export type StatementOutcome = z.output<typeof statementOutcomeSchema>;
 export const negotiationSchema = z.strictObject({
   localRole: z.enum(['buyer', 'seller']), listingId: uuidv7(), variantId: uuidv7().optional(),
   buyerId: didSchema, sellerId: didSchema, rootOfferId: uuidv7(), streamId: streamSchema,
-  currency: z.string(), quantity: z.int().min(1).max(100),
+  currency: z.string().max(32), quantity: z.int().min(1).max(100),
   status: negotiationStatusSchema, frozenReason: z.enum(['conflicting_rounds', 'hold_fork']).optional(),
   awaiting: didSchema, lastRoundNo: z.int().min(0).max(MAX_ROUNDS), lastRoundCid: cidSchema, listingRevision: z.int().min(1),
   listingChangedSinceRound: z.boolean(), closeOutcome: closeOutcomeSchema.optional(),
@@ -69,7 +69,7 @@ export const counteredEvent = defineEvent('bazaar.negotiation.countered', 1, 'P2
 }));
 export const closedEvent = defineEvent('bazaar.negotiation.closed', 1, 'P2', z.strictObject({
   negotiationId: uuidv7(), listingId: uuidv7(), variantId: uuidv7().optional(), buyerId: didSchema, sellerId: didSchema,
-  outcome: closeOutcomeSchema, finalAmount: amountSchema.optional(), quantity: z.int(), dealId: z.string().optional(),
+  outcome: closeOutcomeSchema, finalAmount: amountSchema.optional(), quantity: z.int(), dealId: z.string().max(128).optional(),
   holdId: uuidv7().optional(), localRole: z.enum(['buyer', 'seller']),
 }));
 

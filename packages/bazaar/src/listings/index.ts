@@ -1,7 +1,7 @@
 import { archiveDefinitions } from './archive.ts';
 import { listingLifecycleDefinitions } from './lifecycle.ts';
 export { archiveRecordRepo, archiveRecordSchema, RESTORE_WINDOW_MS, AUTO_ARCHIVE_AFTER_MS } from './archive.ts';
-import { appError, canonicalJson, defineCommand, defineEvent, defineQuery, err, ok, timestamp, uuidv7, z, type AppError, type CommandContext, type QueryContext, type Result, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
+import { appError, canonicalJson, defineCommand, defineEvent, defineQuery, err, ok, timestamp, uuidv7, z, type AppError, type CommandContext, type QueryContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
 import { publicListingSchema, tombstoneSchema, type PublicListingProjection, type VerifiedStatement } from '@classrup/discovery';
 
 import { fields, listingSchema, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
@@ -253,6 +253,45 @@ export function placeSaleHold(ctx: CommandContext, input: { readonly listingId: 
   if (!saved.ok) return saved;
   ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: input.holdId }, revision: saved.value.revision, payload: { listingId: listing.id, state: 'active' } });
   return saved;
+}
+
+/** A Deal-linked sale hold gets a new lease once less than this is left, of at most the first lease's length. */
+const RENEW_WINDOW_MS = 86_400_000;
+const RENEW_STEP_MS = 7 * 86_400_000;
+
+/**
+ * PS-008-03.R05: the holds of a subject that are due for a new lease while its Deal lives (`liveUntil`), each with its new
+ * end. Only active holds, so a converted or released one never changes. A hold that lapsed while the app was closed comes
+ * back, unless the item has since been sold or is held for someone else.
+ */
+export function dueSaleHoldRenewals(tx: ReadScope, subjectId: string, liveUntil: number, now: number) {
+  const holds = tx.repo(inventoryHoldRepo);
+  const page = holds.query({ where: { subject: subjectId, state: 'active' }, limit: 500 });
+  if (!page.ok) throw new Error('invalid hold query');
+  const next = Math.min(now + RENEW_STEP_MS, liveUntil);
+  return page.value.items.flatMap((hold) => {
+    const ends = Date.parse(hold.data.expiresAt);
+    if (ends - now >= RENEW_WINDOW_MS || next <= ends || next <= now) return [];
+    if (tx.repo(listingRepo).get(hold.data.listingId)?.data.onHand !== 1) return [];
+    if (ends <= now) {
+      const live = holds.query({ where: { listing: hold.data.listingId, state: 'active', expiry: { gt: new Date(now).toISOString() } }, limit: 500 });
+      if (!live.ok || live.value.items.some((other) => other.data.subjectId !== subjectId)) return [];
+    }
+    return [{ hold, expiresAt: new Date(next).toISOString() }];
+  });
+}
+
+/** Extends what dueSaleHoldRenewals names, inside the caller's sweep. The signed reservation is not re-issued. */
+export function renewSaleHolds(ctx: CommandContext, subjectId: string, liveUntil: number): Result<number, AppError> {
+  if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
+  const due = dueSaleHoldRenewals(ctx.tx, subjectId, liveUntil, ctx.clock.now());
+  for (const { hold, expiresAt } of due) {
+    if (hold.data.ownerId !== ctx.actor.id) return err(appError('FORBIDDEN'));
+    const saved = ctx.tx.repo(inventoryHoldRepo).put(hold.id, { ...hold.data, expiresAt }, { expectedRevision: hold.revision });
+    if (!saved.ok) return saved;
+    ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: hold.id }, revision: saved.value.revision, payload: { listingId: hold.data.listingId, state: 'active' } });
+  }
+  return ok(due.length);
 }
 
 /**

@@ -1,6 +1,6 @@
 // F01.S04.M01 Purchase offers. Domain layer only: every external authority arrives through PricingPorts.
 import {
-  appError, defineCommand, defineEvent, defineQuery, defineSubscriber, err, ok, timestamp, uuidv7, z,
+  appError, defineCommand, defineEvent, defineQuery, defineSubscriber, err, ok, quarantiningIntake, receivedFrom, timestamp, uuidv7, z,
   type AppError, type CommandContext, type Result, type StoredRecord,
 } from '@classrup/kernel';
 import { deriveDealId, type StoredStatementEnvelope } from '@classrup/commerce';
@@ -10,7 +10,7 @@ import { encodeBase64url } from '@classrup/security';
 import { completeSale, inventoryHoldRepo, listingRepo, placeSaleHold, publicationRepo, releaseSubjectReservations } from '../../listings/index.ts';
 import {
   amountSchema, cidSchema, DAY_MS, DECISION_STATEMENT, decisionStatementSchema, HOUR_MS, lifetimeSchema, noteSchema,
-  OFFER_CONSENT_KEY, OFFER_STATEMENT, offerAcceptedEvent, offerErrors, offerExpiredEvent, offerMadeEvent, offerRejectedEvent, offerRepo,
+  OFFER_CONSENT_KEY, OFFER_STATEMENT, offerAcceptedEvent, offerErrors, offerExpiredEvent, offerIntakeQuarantineRepo, offerMadeEvent, offerRejectedEvent, offerRepo,
   offerStatementSchema, offerStatusSchema, offerWithdrawnEvent, RESERVATION_STATEMENT, WITHDRAWAL_STATEMENT,
   withdrawalStatementSchema, type DecisionReason, type Offer, type OfferReason,
 } from './schema.ts';
@@ -32,18 +32,22 @@ const RATE_PER_HOUR = 20;
 const GRACE_MS = DAY_MS;
 const DEAL_DAYS = 7;
 
-export const listingEditedView = defineEvent('bazaar.listing.edited', 1, 'P1', z.object({ listingId: z.string(), material: z.boolean() }));
-export const listingChangedView = defineEvent('bazaar.listing.changed', 1, 'P3', z.object({ listingId: z.string(), action: z.string() }));
-export const inventoryChangedView = defineEvent('bazaar.inventory.changed', 1, 'P2', z.object({ listingId: z.string(), state: z.string() }));
-export const inventoryConflictView = defineEvent('bazaar.inventory.conflict_detected', 1, 'P2', z.object({ holdIds: z.array(z.string()).max(50).optional() }));
-export const blockAddedView = defineEvent('identity.block.added', 1, 'P3', z.object({ blockerDid: z.string(), blockedDid: z.string() }));
-export const recordAcceptedView = defineEvent('federation.record.accepted', 1, 'P2', z.object({ cid: z.string(), type: z.string(), author: z.string() }));
-export const tombstoneAppliedView = defineEvent('federation.tombstone.applied', 1, 'P0', z.object({ targetCid: z.string().optional(), issuerKind: z.string() }));
-export const consentReceivedView = defineEvent('comms.consent.received', 1, 'P2', z.object({ consentId: z.string(), subjectType: z.string(), subjectRef: z.string() }));
-export const conflictDetectedView = defineEvent('federation.conflict.detected', 1, 'P2', z.object({ freezeScope: z.union([z.string(), z.array(z.string())]) }));
-export const conflictResolvedView = defineEvent('federation.conflict.resolved', 1, 'P2', z.object({ freezeScope: z.union([z.string(), z.array(z.string())]), decision: z.string() }));
-export const dealCancelledView = defineEvent('commerce.deal.cancelled', 1, 'P2', z.object({ dealId: z.string() }));
-export const dealCompletedView = defineEvent('commerce.deal.completed', 1, 'P2', z.object({ dealId: z.string() }));
+/** Intake refusals that leave a CAP-8 record; transient failures (dependencies, a stale revision) do not. */
+const REFUSED_INTAKE: readonly AppError['code'][] = ['VALIDATION_FAILED', 'UNSUPPORTED_SCHEMA_VERSION', 'CONFLICT_STATE', 'RATE_LIMITED',
+  'BAZAAR_LISTING_NOT_OFFERABLE', 'BAZAAR_OFFER_CURRENCY_NOT_ACCEPTED', 'BAZAAR_OFFER_SELF', 'BAZAAR_OFFER_DUPLICATE'];
+
+export const listingEditedView = defineEvent('bazaar.listing.edited', 1, 'P1', z.object({ listingId: z.string().max(512), material: z.boolean() }));
+export const listingChangedView = defineEvent('bazaar.listing.changed', 1, 'P3', z.object({ listingId: z.string().max(512), action: z.string().max(256) }));
+export const inventoryChangedView = defineEvent('bazaar.inventory.changed', 1, 'P2', z.object({ listingId: z.string().max(512), state: z.string().max(64) }));
+export const inventoryConflictView = defineEvent('bazaar.inventory.conflict_detected', 1, 'P2', z.object({ holdIds: z.array(z.string().max(512)).max(50).optional() }));
+export const blockAddedView = defineEvent('identity.block.added', 1, 'P3', z.object({ blockerDid: z.string().max(512), blockedDid: z.string().max(512) }));
+export const recordAcceptedView = defineEvent('federation.record.accepted', 1, 'P2', z.object({ cid: z.string().max(512), type: z.string().max(256), author: z.string().max(512) }));
+export const tombstoneAppliedView = defineEvent('federation.tombstone.applied', 1, 'P0', z.object({ targetCid: z.string().max(512).optional(), issuerKind: z.string().max(64) }));
+export const consentReceivedView = defineEvent('comms.consent.received', 1, 'P2', z.object({ consentId: z.string().max(512), subjectType: z.string().max(256), subjectRef: z.string().max(512) }));
+export const conflictDetectedView = defineEvent('federation.conflict.detected', 1, 'P2', z.object({ freezeScope: z.union([z.string().max(1024), z.array(z.string().max(1024)).max(10_000)]) }));
+export const conflictResolvedView = defineEvent('federation.conflict.resolved', 1, 'P2', z.object({ freezeScope: z.union([z.string().max(1024), z.array(z.string().max(1024)).max(10_000)]), decision: z.string().max(256) }));
+export const dealCancelledView = defineEvent('commerce.deal.cancelled', 1, 'P2', z.object({ dealId: z.string().max(128) }));
+export const dealCompletedView = defineEvent('commerce.deal.completed', 1, 'P2', z.object({ dealId: z.string().max(128) }));
 
 /** Ids named by a freeze scope such as consent:bazaar_offer:<id>. */
 export function frozenIds(scope: string | readonly string[], subjectType: string): string[] {
@@ -128,7 +132,7 @@ export function offerDefinitions(options: OfferOptions) {
     const found = own(ctx, input.offerId, localRole);
     if (!found.ok) return found;
     if (found.value.data.status !== 'made') return err(appError('CONFLICT_STATE'));
-    if (found.value.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+    if (found.value.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: found.value.revision } }));
     const clear = guard(ctx.tx, subject(input.offerId));
     return clear.ok ? found : clear;
   }
@@ -334,17 +338,20 @@ export function offerDefinitions(options: OfferOptions) {
 
   const receive = defineCommand({ name: 'bazaar.offer.receive', module: MODULE, capability: 'bazaar.offer.receive', idempotent: true,
     input: z.strictObject({ envelope: z.unknown(), provenance: z.unknown().optional() }),
-    async handler(ctx, input): Promise<Result<Inbound, AppError>> {
-      if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
-      const checked = await kit.inbound(ctx, input.envelope);
-      if (!checked.ok) return checked;
-      if ('done' in checked.value) return ok(checked.value.done);
-      const { envelope } = checked.value;
-      if (envelope.type === OFFER_STATEMENT) return receiveOffer(ctx, envelope);
-      if (envelope.type === WITHDRAWAL_STATEMENT) return receiveWithdrawal(ctx, envelope);
-      if (envelope.type === DECISION_STATEMENT) return receiveDecision(ctx, envelope);
-      return err(appError('UNSUPPORTED_SCHEMA_VERSION'));
-    } });
+    handler: quarantiningIntake(offerIntakeQuarantineRepo, 'bazaar.offer.receive', REFUSED_INTAKE,
+      async (ctx, input: { envelope?: unknown; provenance?: unknown }): Promise<Result<Inbound, AppError>> => {
+        if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
+        const checked = await kit.inbound(ctx, input.envelope);
+        if (!checked.ok) return checked;
+        if ('done' in checked.value) return ok(checked.value.done);
+        const { envelope } = checked.value;
+        // EVT-9: what follows results from the other party's verified statement.
+        const received = receivedFrom(ctx, envelope, me());
+        if (envelope.type === OFFER_STATEMENT) return receiveOffer(received, envelope);
+        if (envelope.type === WITHDRAWAL_STATEMENT) return receiveWithdrawal(received, envelope);
+        if (envelope.type === DECISION_STATEMENT) return receiveDecision(received, envelope);
+        return err(appError('UNSUPPORTED_SCHEMA_VERSION'));
+      }) });
 
   const accept = defineCommand({ name: 'bazaar.offer.accept', module: MODULE, capability: 'bazaar.offer.accept', idempotent: true,
     // readConfirmed is the F08.S02.M02 attestation that the user saw the wording; it cannot be assumed here.
@@ -410,7 +417,8 @@ export function offerDefinitions(options: OfferOptions) {
     } });
 
   const resolveConflict = defineCommand({ name: 'bazaar.offer.resolve_conflict', module: MODULE, capability: 'bazaar.offer.resolve_conflict', idempotent: true,
-    input: z.strictObject({ keepOfferId: uuidv7(), dropOfferIds: z.array(uuidv7()).min(1).max(10) }),
+    // expectedRevision is the kept offer's. Optional, so a caller that does not send it keeps working.
+    input: z.strictObject({ keepOfferId: uuidv7(), dropOfferIds: z.array(uuidv7()).min(1).max(10), expectedRevision: z.int().min(1).optional() }),
     handler(ctx, input) {
       const keep = own(ctx, input.keepOfferId, 'seller');
       if (!keep.ok) return keep;
@@ -425,6 +433,9 @@ export function offerDefinitions(options: OfferOptions) {
         if (row.data.status !== 'frozen' || row.data.listingId !== keep.value.data.listingId) return err(appError('CONFLICT_STATE'));
         const clear = guard(ctx.tx, subject(row.id));
         if (!clear.ok) return clear;
+      }
+      if (input.expectedRevision !== undefined && keep.value.revision !== input.expectedRevision) {
+        return err(appError('CONFLICT_REVISION', { params: { currentRevision: keep.value.revision } }));
       }
       const dropped: { offerId: string; decisionCid: string; cancelledDealId: string }[] = [];
       for (const row of drops) {
@@ -453,7 +464,15 @@ export function offerDefinitions(options: OfferOptions) {
     input: z.strictObject({ limit: z.int().min(1).max(500).default(500) }),
     handler(ctx, input) {
       if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
-      const rows = allRows((cursor) => ctx.tx.repo(offerRepo).query({ where: { status: 'made' }, limit: 500, ...(cursor ? { cursor } : {}) }));
+      const withStatus = (status: Offer['status']) => allRows((cursor) => ctx.tx.repo(offerRepo).query({ where: { status }, limit: 500, ...(cursor ? { cursor } : {}) }));
+      let renewed = 0;
+      for (const row of [...withStatus('accepted'), ...withStatus('frozen')]) {
+        if (row.data.localRole !== 'seller') continue;
+        const held = kit.renewHold(ctx, { subjectId: row.id, listingId: row.data.listingId, dealId: row.data.dealId });
+        if (!held.ok) return held;
+        renewed += held.value;
+      }
+      const rows = withStatus('made');
       let expired = 0;
       for (const row of rows) {
         if (expired >= input.limit) break;
@@ -470,7 +489,7 @@ export function offerDefinitions(options: OfferOptions) {
         if (!saved.ok) return saved;
         expired++;
       }
-      return ok({ expired });
+      return ok({ expired, ...(renewed ? { renewed } : {}) });
     } });
 
   const page = <T>(rows: readonly T[], cursor: string | undefined, limit: number) => {

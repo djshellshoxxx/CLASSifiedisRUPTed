@@ -153,6 +153,28 @@ export const paymentClaimRepo = defineRepo({
   },
 });
 
+/** A final crypto observation still awaiting the payee: the expiry sweep keeps the Deal until it is acknowledged. */
+const awaitsPayee = (claim: PaymentClaim) => claim.method === 'crypto' && claim.status === 'final' && !claim.ackCid;
+/** When the expiry sweep takes an open or disputed Deal; a disputed one gets its grace on top. */
+const expiryDueAt = (deal: Deal) => Date.parse(deal.expiresAt) + (deal.status === 'disputed' ? DISPUTED_DEAL_GRACE_MS : 0);
+
+/**
+ * How long the expiry sweep still leaves a Deal open (Infinity while a final crypto observation awaits the payee), for
+ * holds that must live as long as it does. Undefined once it is cancelled, completed, expired or due to expire.
+ */
+export function dealLiveUntil(tx: ReadScope, dealId: string, nowMs: number): number | undefined {
+  const deal = tx.repo(dealRepo).get(dealId)?.data;
+  if (!deal || (deal.status !== 'open' && deal.status !== 'disputed')) return undefined;
+  let cursor: string | undefined;
+  do {
+    const page = tx.repo(paymentClaimRepo).query({ where: { dealId }, limit: 500, ...(cursor ? { cursor } : {}) });
+    if (!page.ok) throw new Error('invalid claim query');
+    if (page.value.items.some((row) => awaitsPayee(row.data))) return Infinity;
+    cursor = page.value.nextCursor;
+  } while (cursor);
+  return expiryDueAt(deal) > nowMs ? expiryDueAt(deal) : undefined;
+}
+
 export const dealOpenedEvent = defineEvent(
   'commerce.deal.opened',
   1,
@@ -1888,11 +1910,10 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       let mutatedAny = false;
       for (const rec of dItems) {
         const d = rec.data;
-        const expMs = Date.parse(d.expiresAt);
-        if (d.status === 'disputed' && nowMs < expMs + DISPUTED_DEAL_GRACE_MS) continue;
+        if (d.status === 'disputed' && nowMs < expiryDueAt(d)) continue;
         const claims = findClaimsForDeal(ctx.tx, d.id);
         // Never expire Deal while local vault holds a final crypto observation awaiting payee ack
-        if (claims.some((c) => c.method === 'crypto' && c.status === 'final' && !c.ackCid)) {
+        if (claims.some(awaitsPayee)) {
           continue;
         }
         const covered = coveredObligationCount(claims, d);

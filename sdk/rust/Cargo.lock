@@ -250,6 +250,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "classrupted-verify"
+version = "0.1.0"
+dependencies = [
+ "classrupted-audit",
+ "classrupted-codec",
+ "classrupted-crypto",
+ "serde_json",
+]
+
+[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

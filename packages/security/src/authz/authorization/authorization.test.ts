@@ -623,13 +623,15 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         tenantScope: 'relay',
       });
       if (!p2.ok) return p2;
-      // Add an old audit entry for USER_M 400 days ago (simulated by direct occurredAt):
+      // Add an audit entry for USER_M that was recorded 400 days ago:
+      const now = h.clock.now();
+      h.clock.set(now - 400 * 86_400_000);
       h.bundle.audit.appendEntry(tx, {
         actorIdentifier: USER_M.did,
         capability: 'vault.item.write',
         outcome: 'allow',
-        occurredAt: new Date(h.clock.now() - 400 * 86_400_000).toISOString(),
       });
+      h.clock.set(now);
       return ok(undefined);
     });
 
@@ -2144,15 +2146,15 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
     // [LOW-3] enforceRetention paginates cleanly past 500 entries:
     const hRet = createHarness();
-    const oldIso = new Date(hRet.clock.now() - 400 * 86_400_000).toISOString();
+    const retNow = hRet.clock.now();
     await hRet.runInTx((tx) => {
       hRet.bundle.audit.placeLegalHold(tx, USER_OTHER.did, 'hold_ret_650');
+      hRet.clock.set(retNow - 400 * 86_400_000);
       for (let i = 0; i < 650; i += 1) {
         const res = hRet.bundle.audit.appendEntry(tx, {
           actorIdentifier: USER_M.did,
           capability: 'vault.item.write',
           outcome: 'allow',
-          occurredAt: oldIso,
         });
         if (!res.ok) return res;
       }
@@ -2161,10 +2163,10 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
           actorIdentifier: USER_OTHER.did,
           capability: 'vault.item.write',
           outcome: 'allow',
-          occurredAt: oldIso,
         });
         if (!res.ok) return res;
       }
+      hRet.clock.set(retNow);
       for (let i = 0; i < 10; i += 1) {
         const res = hRet.bundle.audit.appendEntry(tx, {
           actorIdentifier: ADMIN_1.did,

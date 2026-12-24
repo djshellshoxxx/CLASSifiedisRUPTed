@@ -36,6 +36,8 @@ A locally stored hash chain, signed or not, is never protection against an opera
 
 A signed checkpoint proves that its records existed, never that retention removed them. A store may therefore start after
 a purge only if a signed checkpoint states that purge in `purgeBoundary`; until then the stored chain is `purge_boundary_unsigned`.
+Retention counts from `recordedAt`, which the store sets, never from the caller-supplied `occurredAt`; otherwise one
+backdated entry would move the boundary past recent records.
 The signer takes the boundary from its own store, so someone who can write to the store *before* the next checkpoint is
 signed can still have a false boundary signed. Only a held checkpoint, or a copy of the log, shows what was removed.
 

@@ -275,7 +275,7 @@ export interface VerifyChainResult {
   readonly reason?: string;
   /** Trusted retention boundary the verification started from. */
   readonly purgeBoundary?: AuditPurgeBoundary;
-  /** Rows kept below the boundary (legal hold, newer `occurredAt`), linked only where they are adjacent. */
+  /** Rows kept below the boundary (legal hold, newer `recordedAt`), linked only where they are adjacent. */
   readonly survivorsBelowBoundary?: number;
   /** Highest `seqTo` of a matching `heldAnchors` statement; absent when nothing external was compared. */
   readonly externallyAnchoredThrough?: number;
@@ -734,6 +734,7 @@ export interface AuditService {
       readonly heldAnchors?: VerifyChainOptions['heldAnchors'];
     },
   ): Result<VerifyChainResult, AppError>;
+  /** Removes rows whose `recordedAt` is more than `retentionDays` (default 365) ago, except those under legal hold. */
   enforceRetention(
     tx: WriteScope,
     options?: { readonly retentionDays?: number; readonly hasLegalHold?: boolean },
@@ -1215,7 +1216,8 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
           skippedLegalHold = true;
           continue;
         }
-        if (Date.parse(rec.data.occurredAt) < cutoffMs) {
+        // Not occurredAt: callers supply it, and one backdated entry would move the boundary past recent rows.
+        if (Date.parse(rec.data.recordedAt) < cutoffMs) {
           toRemove.push({ id: rec.id, revision: rec.revision, seq: rec.data.seq, entryHash: rec.data.entryHash });
         }
       }

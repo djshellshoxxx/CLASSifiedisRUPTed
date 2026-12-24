@@ -151,21 +151,30 @@ function createStore(options: { readonly signer?: ReturnType<typeof makeSigner> 
     return res.value.value as T;
   };
 
-  const append = (count: number, over: { readonly actor?: string; readonly ageDays?: number } = {}): Promise<AuditEntry[]> =>
-    run((tx) => {
+  /** `ageDays` is how long ago the rows were recorded. `occurredAt` defaults to that time. */
+  const append = async (
+    count: number,
+    over: { readonly actor?: string; readonly ageDays?: number; readonly occurredAt?: string } = {},
+  ): Promise<AuditEntry[]> => {
+    const now = clock.now();
+    clock.set(now - (over.ageDays ?? 0) * DAY_MS);
+    const appended = await run((tx) => {
       const out: AuditEntry[] = [];
       for (let i = 0; i < count; i += 1) {
         const res = audit.appendEntry(tx, {
           actorIdentifier: over.actor ?? 'actor-a',
           capability: 'vault.item.write',
           outcome: 'allow',
-          occurredAt: new Date(clock.now() - (over.ageDays ?? 0) * DAY_MS).toISOString(),
+          ...(over.occurredAt !== undefined ? { occurredAt: over.occurredAt } : {}),
         });
         if (!res.ok) return res;
         out.push(res.value);
       }
       return ok(out);
     });
+    clock.set(now);
+    return appended;
+  };
   const publish = (): Promise<AuditAnchor | undefined> => run((tx) => audit.maybePublishAnchor(tx, { force: true }));
   const verify = (opts?: Parameters<AuditService['verifyStoredChain']>[1]): Promise<VerifyChainResult> => run((tx) => audit.verifyStoredChain(tx, opts));
   const purge = () => run((tx) => audit.enforceRetention(tx, { retentionDays: 365 }));
@@ -463,6 +472,18 @@ describe('purge boundary', () => {
     expect(await s.verify()).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned', breakAtSeq: 12 });
     await s.publish();
     expect(await s.verify()).toMatchObject({ status: 'ok', seqFrom: 13, verifiedCount: 1 });
+  });
+
+  it('counts retention from recordedAt, so a caller cannot move the boundary with occurredAt', async () => {
+    const s = createStore();
+    const dayFromNow = (days: number) => new Date(s.clock.now() + days * DAY_MS).toISOString();
+    const old = await s.append(1, { ageDays: 400, occurredAt: dayFromNow(1000) });
+    await s.append(3);
+    await s.append(1, { occurredAt: dayFromNow(-400) });
+    expect(await s.purge()).toEqual({ purgedCount: 1, skippedLegalHold: false });
+    expect(await s.boundary()).toMatchObject(boundaryAt(old, 1));
+    await s.publish();
+    expect(await s.verify()).toMatchObject({ status: 'ok', seqFrom: 2, seqTo: 5, verifiedCount: 4 });
   });
 
   it('keeps held and newer rows below the boundary and verifies them individually', async () => {

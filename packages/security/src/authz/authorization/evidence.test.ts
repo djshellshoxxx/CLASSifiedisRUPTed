@@ -484,6 +484,15 @@ describe('verifyAuditEvidence: framing and shape', () => {
     }
   });
 
+  it('checks the framing of a line before its length, and its length before the line limit', () => {
+    const [manifest] = linesOf(bytes);
+    const long = 'x'.repeat(AUDIT_EVIDENCE_MAX_LINE_BYTES + 1);
+    expect(failure(`${manifest}\n${long}\r\n`)).toEqual({ code: 'line_framing_invalid', line: 2, seq: null });
+    expect(failure(`${manifest}\n${long}`)).toEqual({ code: 'line_framing_invalid', line: 2, seq: null });
+    const limited = verifyAuditEvidence(`${manifest}\n${long}\n`, POLICY, { maxLines: 1 });
+    expect(limited.ok && limited.value.failure).toEqual({ code: 'line_too_long', line: 2, seq: null });
+  });
+
   it('never throws and never repeats input content for mutated evidence', () => {
     fc.assert(
       fc.property(fc.nat(bytes.length - 1), fc.integer({ min: 0, max: 255 }), (at, value) => {
@@ -518,6 +527,15 @@ describe('verifyLegacyAuditLog', () => {
       counts: { disclosed: 4, redacted: 0, checkpoints: 1, boundByCheckpoint: 3, boundByExporterOnly: 0, unbound: 0, residual: 1 },
       limitations: ['history_rewrite_undetectable', 'manifest_absent', 'residual_window'],
     });
+  });
+
+  it('reads an entry longer than an evidence line, in JSON Lines as in an array', () => {
+    const long = chain(2, () => ({ reason: 'x'.repeat(AUDIT_EVIDENCE_MAX_LINE_BYTES) }));
+    const checkpoints = JSON.stringify([checkpoint(long, 1, 2)]);
+    const array = verifyLegacyAuditLog({ entries: JSON.stringify(long), checkpoints }, POLICY);
+    const jsonl = verifyLegacyAuditLog({ entries: long.map((e) => JSON.stringify(e)).join('\n'), checkpoints }, POLICY);
+    expect(array.ok && array.value.verdict).toBe('verified');
+    expect(jsonl).toEqual(array);
   });
 
   it('treats unreadable input as a usage error', () => {

@@ -645,17 +645,13 @@ function readLegacyValues(text: string): readonly unknown[] {
     if (!Array.isArray(values)) throw new Error('Expected a JSON array');
     return values;
   }
-  const encoder = new TextEncoder();
+  // The line length limit belongs to the container. Entries written before it existed can be longer.
   const values: unknown[] = [];
   for (let start = 0; start < text.length;) {
     const lf = text.indexOf('\n', start);
     const end = lf < 0 ? text.length : lf;
-    const line = text.slice(start, end);
-    if (line.length > AUDIT_EVIDENCE_MAX_LINE_BYTES || encoder.encode(line).length > AUDIT_EVIDENCE_MAX_LINE_BYTES) {
-      throw new Error('Line exceeds the size limit');
-    }
     if (values.length >= AUDIT_EVIDENCE_MAX_LINES) throw new Error('Too many lines');
-    values.push(parseStrictJson(line));
+    values.push(parseLegacyJson(text.slice(start, end)));
     start = end + 1;
   }
   return values;

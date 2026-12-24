@@ -421,8 +421,8 @@ if (batch.ok) await fetch(batch.value.targetUri, batch.value); // method, header
 - `tombstoneEffect` needs `issuerPending` and `tenantPending` when the target is unseen, and answers `refused_pending_limit` over 50 and 1000.
 - `legacy-ts` has no pure form of `tombstoneEffect`, `checkRecordTime` and `recordSupersedes`: they answer `PORT_UNSUPPORTED`. So does the Rust adapter for any operation its bindings lack.
 - Known difference: legacy `chainDecide` requires `ext.signerKey`; the SDK falls back to `author`.
-- A `neighbours` cid counts as known in both adapters, so its redelivery is `duplicate`. The legacy adapter adds this:
-  the TypeScript `decide` itself checks only `knownCids` and `head.cid` (vector `diverge-neighbour-redelivered`).
+- A `neighbours` cid counts as known in both adapters, so its redelivery is `duplicate` (vector
+  `diverge-neighbour-redelivered`).
 
 ## Test cost
 

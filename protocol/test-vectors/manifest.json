@@ -269,8 +269,8 @@
       "suite": "chain-order",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "30eb3c8d4038812d3a5c28021ba78853a4b308f21478a9829350add4f4fdfac9",
-      "bytes": 54024,
+      "sha256": "c3c77927b8a79d3ab9eacaf8f90b3729e7a9734edbcd1b0fcd550cb432123be0",
+      "bytes": 53622,
       "caseCount": 47,
       "caseCountBasis": "cases.length",
       "specRefs": [

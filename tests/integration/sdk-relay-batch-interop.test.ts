@@ -214,8 +214,7 @@ describe('relay batch and chain rules through the legacy-ts port', () => {
 
   it('answers the chain-order vectors, and says so when it has no implementation', async () => {
     const port = createLegacyTsPort();
-    // The one TypeScript difference the adapter closes itself; see the protocol-port README.
-    await runChainVectors(port, (c) => (c.id === 'diverge-neighbour-redelivered' && c.rust ? c.rust : c.expect));
+    await runChainVectors(port, (c) => c.expect);
     // An optional member set to `undefined` is the same as one left out, at any depth.
     expect(await port.chainVerify({ links: [{ cid: 'sha256-a', author: 'did:a', signerKey: 'did:d', stream: 'pub', seq: 1, prev: undefined as unknown as null }] })).toMatchObject({ ok: true });
     expect(await port.checkRecordTime({ createdAtMs: 0, nowMs: 0 })).toMatchObject({ ok: false, error: { code: 'PORT_UNSUPPORTED' } });

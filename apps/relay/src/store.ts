@@ -77,6 +77,14 @@ CREATE INDEX inbox_record_content ON inbox_record (received_at_ms)
   WHERE status IN ('accepted', 'buffered') AND json_type(data, '$.envelope') IS NOT NULL;
 `,
   },
+  {
+    // Counting the V17 caps must not scan every applied tombstone.
+    id: 'relay:0004_pending_tombstone_index',
+    sql: `
+CREATE INDEX inbox_tombstone_pending ON inbox_tombstone (author, retain_until_ms)
+  WHERE json_extract(data, '$.pendingTarget') = 1;
+`,
+  },
 ];
 
 /** Expired record contents removed per maintenance pass; the rest follows on the next one. */
@@ -286,6 +294,15 @@ export function openRelayDatabase(path: string, options: { readonly walArchived?
         tombstone.retainUntilMs,
         JSON.stringify(tombstone),
       );
+    },
+    countPendingTombstones: async (author, nowMs) => {
+      const row = get(
+        `SELECT COUNT(*) AS tenant, COUNT(*) FILTER (WHERE author = ?) AS issuer FROM inbox_tombstone
+         WHERE json_extract(data, '$.pendingTarget') = 1 AND retain_until_ms > ?`,
+        author,
+        nowMs,
+      );
+      return { issuer: Number(row?.['issuer'] ?? 0), tenant: Number(row?.['tenant'] ?? 0) };
     },
     putDeletion: async (job) => {
       run(

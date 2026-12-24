@@ -106,6 +106,16 @@ describe('F11.S02.M02 Federated Dedup & Bounded Gap Buffer (PS-087)', () => {
     );
     expect(dDup.kind).toBe('duplicate');
 
+    // A stored neighbour redelivered below the head is a duplicate even when `knownCids` omits it.
+    const redelivered = unwrap(
+      decide(
+        e2,
+        { head: { seq: 4, cid: e4.cid }, knownCids: new Set(), neighbours: new Map([[2, continuityStub(e2)]]) },
+        { source: 'relay-2', nowMs: BASE_NOW_MS },
+      ),
+    );
+    expect(redelivered.kind).toBe('duplicate');
+
     // 4. buffer (gap <= 100)
     const dBuf = unwrap(
       decide(

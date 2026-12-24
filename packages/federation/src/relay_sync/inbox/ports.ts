@@ -111,6 +111,8 @@ export interface InboxTombstone {
   readonly reason: string;
   readonly receivedAtMs: number;
   readonly retainUntilMs: number;
+  /** Set while the target has not arrived (`pending_target`): counts against the V17 caps and lasts 180 days. */
+  readonly pendingTarget?: true;
   /** Signed evidence, kept so the relay can re-serve the tombstone for the whole retention window. */
   readonly envelope: ProtocolEnvelope;
 }
@@ -161,6 +163,8 @@ export interface RelayInboxTx {
   getTombstone(cid: string): Promise<InboxTombstone | undefined>;
   findTombstones(author: string): Promise<readonly InboxTombstone[]>;
   putTombstone(tombstone: InboxTombstone): Promise<void>;
+  /** Unexpired `pendingTarget` tombstones: those of this author, and all of this relay tenant. */
+  countPendingTombstones(author: string, nowMs: number): Promise<{ readonly issuer: number; readonly tenant: number }>;
   putDeletion(job: InboxDeletionJob): Promise<void>;
   listDeletions(): Promise<readonly InboxDeletionJob[]>;
   /** Removes the content and every derived copy for this cid, keeps the stub, and clears its deletion job. */

@@ -567,7 +567,58 @@ describe('relay operations', () => {
     const db = new DatabaseSync(own.databasePath, { readOnly: true });
     const applied = db.prepare("SELECT id FROM schema_migrations WHERE id LIKE 'relay:%' ORDER BY id").all();
     db.close();
-    expect(applied.map((row) => row['id'])).toEqual(['relay:0001_inbox', 'relay:0002_directory', 'relay:0003_content_expiry_index']);
+    expect(applied.map((row) => row['id'])).toEqual([
+      'relay:0001_inbox',
+      'relay:0002_directory',
+      'relay:0003_content_expiry_index',
+      'relay:0004_pending_tombstone_index',
+    ]);
+  });
+
+  it('CTR-ERR-001:ERR-2 problem responses carry the correlationId of their log lines', async () => {
+    const lines: Record<string, unknown>[] = [];
+    const logger = createLogger({ sink: (line) => lines.push(JSON.parse(line) as Record<string, unknown>), clock: createFakeClock(NOW) });
+    const relay = await startRelay({ config: configFor('problems.sqlite'), clock: createFakeClock(NOW), logger });
+    try {
+      const forged = signed([listing(1, null)], 'e-1');
+      const refused = await post(relay, { ...forged, body: forged.body.replace('Road', 'Raod') });
+      const missing = (await (await fetch(url(relay, '/nowhere'))).json()) as Record<string, unknown>;
+      expect(refused.body['correlationId']).toEqual(expect.any(String));
+      expect(missing['correlationId']).toEqual(expect.any(String));
+      expect(missing['correlationId']).not.toBe(refused.body['correlationId']);
+      expect(lines.find((line) => line['msg'] === 'inbox.refused')?.['correlationId']).toBe(refused.body['correlationId']);
+      await relay.runMaintenance();
+      expect(lines.every((line) => typeof line['correlationId'] === 'string')).toBe(true);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('CTR-FED-001:FED-9 the SQLite store counts unexpired pending tombstones by issuer and tenant', async () => {
+    const db = openRelayDatabase(join(dir, 'pending.sqlite'));
+    const held = (cid: string, author: string, retainUntilMs: number, pendingTarget?: true) => ({
+      cid,
+      author,
+      signerKey: author,
+      stream: 'pub',
+      seq: 1,
+      createdAtMs: NOW,
+      target: `unseen-${cid}`,
+      reason: 'owner',
+      receivedAtMs: NOW,
+      retainUntilMs,
+      ...(pendingTarget ? { pendingTarget } : {}),
+      envelope: listing(1, null),
+    });
+    const counts = await db.store.transaction(async (tx) => {
+      await tx.putTombstone(held('a', alice.did, NOW + HOUR, true));
+      await tx.putTombstone(held('b', bob.did, NOW + HOUR, true));
+      await tx.putTombstone(held('expired', alice.did, NOW, true));
+      await tx.putTombstone(held('applied', alice.did, NOW + HOUR));
+      return tx.countPendingTombstones(alice.did, NOW);
+    });
+    await db.close();
+    expect(counts).toEqual({ issuer: 1, tenant: 2 });
   });
 
   it('CTR-CAP-001:CAP-7 CTR-EVT-001:EVT-6 role, unsuspend and dead-letter replay are audited operator actions', async () => {

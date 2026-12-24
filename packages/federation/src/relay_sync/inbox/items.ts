@@ -1,6 +1,6 @@
 // One envelope of a peer batch: verify, block, age (FED-11), shape, role, CAP-8 gate, then store in one transaction.
 import { appError, type AppError } from '@classrup/kernel';
-import { entryFor, maxAgeOf, subjectKeyOf, validateInbound, allTypes, portableError } from '../../protocol/portable/index.ts';
+import { entryFor, maxAgeOf, subjectKeyOf, validateInbound, portableError } from '../../protocol/portable/index.ts';
 import type { ProtocolEnvelope } from '../../protocol/signatures/index.ts';
 import { verifyChainEnvelope, type VerifiedChainEnvelope } from '../dedup/index.ts';
 import { authorizeIngest } from '../ingest_gate/index.ts';
@@ -17,6 +17,9 @@ const LISTING_TYPE = 'classrup.bazaar.listing/v1';
 /** L2, the finest location a federated payload may carry, is a 5 character geohash (CTR-PRV-001). */
 const L2_CELL_LENGTH = 5;
 export const DELETION_DEADLINE_MS = 24 * 3_600_000;
+/** mod_records V17: tombstones held while their target is unseen. Excess ones are refused, not stored. */
+export const MAX_PENDING_TOMBSTONES_PER_ISSUER = 50;
+export const MAX_PENDING_TOMBSTONES_PER_TENANT = 1_000;
 /** Participant, relay-local and community statements never travel relay to relay (FED-1, FED-10). */
 const PEER_AUDIENCES: ReadonlySet<string> = new Set(['public', 'as_target', 'relay_to_relay']);
 
@@ -48,10 +51,9 @@ function finerThanL2(payload: unknown, field: unknown): boolean {
   return typeof value === 'string' && value.length > L2_CELL_LENGTH;
 }
 
+/** max(180 days, target maxAge). With no target yet (`pending_target`) this is the 180 days alone. */
 function retentionFor(types: readonly string[]): number {
-  // An unknown (not yet seen) target gets the longest age any registered type allows.
-  const candidates = types.length > 0 ? types : allTypes();
-  return Math.max(RELAY_TOMBSTONE_RETENTION_MS, ...candidates.map((t) => maxAgeOf(t) ?? 0));
+  return Math.max(RELAY_TOMBSTONE_RETENTION_MS, ...types.map((t) => maxAgeOf(t) ?? 0));
 }
 
 export async function ingestItem(
@@ -172,13 +174,20 @@ export async function ingestItem(
   if (KEY_REVOCATION_TYPES.has(type)) return applyKeyRevocation(envelope, record, context, peer, deps);
 
   return deps.store.transaction(async (tx): Promise<Reply> => {
-    const blocking = (await tx.findTombstones(author)).some(
+    const blocking = (await tx.findTombstones(author)).filter(
       (t) =>
         t.retainUntilMs > nowMs &&
         (t.target === cid ||
           (recordKey !== undefined && (t.target === recordKey || t.recordKey === recordKey) && atOrBefore(record, t))),
     );
-    if (blocking) return refuse(cid, 'FEDERATION_TOMBSTONED');
+    if (blocking.length > 0) {
+      // The target arrived, so pending_target becomes applied: it leaves the V17 caps and is kept for the target's age.
+      for (const { pendingTarget, ...applied } of blocking) {
+        if (!pendingTarget) continue;
+        await tx.putTombstone({ ...applied, retainUntilMs: Math.max(applied.retainUntilMs, nowMs + retentionFor([type])) });
+      }
+      return refuse(cid, 'FEDERATION_TOMBSTONED');
+    }
     if (await tx.getRecord(cid)) return { cid, status: 'duplicate' };
     const placed = await placeOnChain(tx, envelope, record, context);
     if (!placed.ok) return rejected(cid, placed.error);
@@ -229,7 +238,18 @@ async function applyTombstone(
     // Held revisions of the same record at or before the tombstone go with it; a later republish stays.
     const older = recordKey === undefined ? [] : await tx.findRecordsByKey(author, recordKey);
     const held = [...(direct ? [direct] : []), ...older.filter((r) => r.cid !== direct?.cid && atOrBefore(r, tombstone))];
-    await tx.putTombstone({ ...tombstone, retainUntilMs: nowMs + retentionFor(held.map((r) => r.type)) });
+    const pendingTarget = held.length === 0;
+    if (pendingTarget) {
+      const pending = await tx.countPendingTombstones(author, nowMs);
+      if (pending.issuer >= MAX_PENDING_TOMBSTONES_PER_ISSUER || pending.tenant >= MAX_PENDING_TOMBSTONES_PER_TENANT) {
+        return rejected(cid, appError('RATE_LIMITED'));
+      }
+    }
+    await tx.putTombstone({
+      ...tombstone,
+      retainUntilMs: nowMs + retentionFor(held.map((r) => r.type)),
+      ...(pendingTarget ? { pendingTarget } : {}),
+    });
 
     const dueAtMs = nowMs + DELETION_DEADLINE_MS;
     const cids: string[] = [];
@@ -240,7 +260,7 @@ async function applyTombstone(
       cids.push(r.cid);
     }
     await recordTombstoneOnChain(tx, envelope, record, context);
-    return { cid, status: 'accepted', deletion: { cids, dueAtMs, pendingTarget: held.length === 0 } };
+    return { cid, status: 'accepted', deletion: { cids, dueAtMs, pendingTarget } };
   });
 
   // Purge now; anything that fails stays queued with its deadline for runRelayInboxMaintenance.

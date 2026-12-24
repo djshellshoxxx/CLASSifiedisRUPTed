@@ -35,3 +35,5 @@ html{scroll-padding-top:var(--scroll-pad-top,0px);scroll-padding-bottom:var(--sc
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; } }
 :root[data-a11y-motion="reduced"] *, :root[data-a11y-motion="reduced"] *::before, :root[data-a11y-motion="reduced"] *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 @media print { .cdl-home { color: #111; background: #fff; border-color: #555; } }
+/* CTR-IOX-001 IOX-6: an overdue backup stands out without relying on colour alone. */
+.note.warning{color:var(--cdl-text);font-weight:650;border-inline-start:3px solid var(--cdl-accent);padding-inline-start:10px}

@@ -7,9 +7,9 @@ import {
   NEGOTIATION_CONSENT_KEY, OFFER_CONSENT_KEY, type ListingView, type PricingPorts,
 } from '../../../packages/bazaar/src/index.ts';
 import {
-  cryptoMethodRule, cryptoRequestDefinitions, cryptoRequestRepo, cryptoRequestStatementHandler, currencyDefinitions, currencyRepo, dealRepo,
+  cryptoMethodRule, cryptoRequestDefinitions, cryptoRequestRepo, cryptoRequestStatementHandler, currencyDefinitions, currencyRepo, currencySeedRepo, dealRepo,
   noncustodialDefinitions, paymentClaimRepo, storedStatementEnvelopeSchema, verifyCurrencySnapshot, verifyStatementSignature,
-  type DealPort,
+  type DealPort, type VerifiedCurrencySnapshot,
 } from '../../../packages/commerce/src/index.ts';
 import { consentDefinitions } from '../../../packages/comms/src/index.ts';
 import { retainedListingRepo } from '../../../packages/discovery/src/index.ts';
@@ -56,6 +56,30 @@ const mailbox = (did: string) => ({ relayId: 'signed-file', mailboxId: did });
 
 function rowsOf<T, K extends string>(tx: ReadScope, repo: RepoDef<T, K>): StoredRecord<T>[] {
   return allRows((cursor) => tx.repo(repo).query({ limit: 500, ...(cursor ? { cursor } : {}) }));
+}
+
+/**
+ * MNY-2: a vault seeded by an earlier release gains the currencies added since. seed() refuses a second snapshot, so the
+ * missing rows are added here. A definition already stored (kind and decimals) is never changed.
+ */
+export function upgradeCurrencies(ctx: Pick<CommandContext, 'tx' | 'ids'>, snapshot: VerifiedCurrencySnapshot) {
+  const seeds = ctx.tx.repo(currencySeedRepo);
+  const state = seeds.get('seed');
+  const { version, sourceUrl, assets } = snapshot.payload;
+  if (!state || state.data.digest === snapshot.digest || state.data.version > version) return ok(undefined);
+  const repo = ctx.tx.repo(currencyRepo);
+  for (const asset of assets) {
+    const page = repo.query({ where: { code: asset.code }, limit: 1 });
+    if (!page.ok) return page;
+    const row = page.value.items[0];
+    const dated = asset.kind === 'fiat' ? { snapshotVersion: version } : {};
+    if (row && (asset.kind !== 'fiat' || row.data.kind !== asset.kind || row.data.decimals !== asset.decimals)) continue;
+    const saved = row ? repo.put(row.id, { ...row.data, ...dated }, { expectedRevision: row.revision })
+      : repo.put(ctx.ids.next(), { ...asset, status: 'active', ...dated }, { expectedRevision: 0 });
+    if (!saved.ok) return saved;
+  }
+  const moved = seeds.put('seed', { version, digest: snapshot.digest, signerDid: snapshot.signerDid, sourceUrl }, { expectedRevision: state.revision });
+  return moved.ok ? ok(undefined) : moved;
 }
 
 export async function createMarketRuntime(session: Pick<UnlockedVault, 'principal' | 'identity'>, isBlocked: (did: string) => boolean) {
@@ -143,8 +167,10 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
   const prepare = defineCommand({ name: 'market.pwa.prepare', module: 'F09.S03.M01', capability: 'market.pwa.prepare', idempotent: true,
     input: z.strictObject({}),
     handler(ctx: CommandContext) {
+      const upgraded = upgradeCurrencies(ctx, snapshot.value);
+      if (!upgraded.ok) return upgraded;
       const seeded = currencies.seed(inVault(ctx));
-      // An older snapshot stays readable; it must not stop the vault from opening.
+      // A newer snapshot than this release's stays readable; it must not stop the vault from opening.
       if (!seeded.ok && seeded.error.code !== 'PRECONDITION_FAILED') return seeded;
       for (const { data: deal } of rowsOf(ctx.tx, dealRepo)) {
         for (const envelope of [deal.dealEnvelope, ...Object.values(deal.cancelEnvelopes ?? {}), ...Object.values(deal.completionEnvelopes ?? {})]) {

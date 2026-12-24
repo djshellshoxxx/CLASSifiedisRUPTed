@@ -1,10 +1,11 @@
 import type * as Domain from './domain.ts';
 import { bindActionsToSession, createActionQueue, type ActionOptions } from './action-queue.ts';
-import { applyShellStrings, label, setShellLocale, t, tp } from './ui-text.ts';
-import { describeError, UiError } from './ui-error.ts';
+import { applyShellStrings, formatDaysAgo, formatWhen, label, setShellLocale, t, tp } from './ui-text.ts';
+import { describeError, refusedError, UiError } from './ui-error.ts';
 import { confirmDestructive, dismissConfirmations } from './confirm-dialog.ts';
 import { mountPassphraseToggles } from './passphrase-reveal.ts';
 import { publishRecallWarning } from './publish-warning.ts';
+import { whileLoading } from './loading.ts';
 import type { MoneyValue } from '../../../packages/i18n/src/index.ts';
 import type { Bus, OutboxDispatcher } from '../../../packages/kernel/src/index.ts';
 import type { UnlockedVault } from '../../../packages/vault/src/index.ts';
@@ -18,7 +19,8 @@ let {
   drainNotificationDelivery, parseImportJson, listingHistory, listingClosure, createListingMaintenance, mountListingEditor, mountLocationPreferences,
   mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, formatMoney, actorFor, createAppBus, createOutboxDispatcher,
   createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES, bazaarDefinitions,
-  listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions
+  listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions, maintenanceDefinitions, listingListDefinitions, createHourlyPublicUuidV7,
+  isoSpecOf, readBackupAge, recordBackup
 } = {} as typeof Domain;
 async function loadDomain(): Promise<void> {
   let domain: typeof Domain;
@@ -30,7 +32,8 @@ async function loadDomain(): Promise<void> {
     drainNotificationDelivery, parseImportJson, listingHistory, listingClosure, createListingMaintenance, mountListingEditor,
     mountLocationPreferences, mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, formatMoney,
     actorFor, createAppBus, createOutboxDispatcher, createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope,
-    MAX_ENVELOPE_BYTES, bazaarDefinitions, listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions
+    MAX_ENVELOPE_BYTES, bazaarDefinitions, listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions,
+    maintenanceDefinitions, listingListDefinitions, createHourlyPublicUuidV7, isoSpecOf, readBackupAge, recordBackup
   } = domain);
   ids ??= domain.createUuidV7Generator();
 }
@@ -62,6 +65,8 @@ let market: ReturnType<typeof Domain.mountMarket> | undefined;
 let notifications: ReturnType<typeof Domain.mountNotifications> | undefined;
 let notificationOutbox: OutboxDispatcher | undefined;
 let lastNotificationSweep = 0;
+let lastAuditPrune = 0;
+let pruneAuditLog: (() => Promise<void>) | undefined;
 let listingEditor: ReturnType<typeof Domain.mountListingEditor> | undefined;
 let locationPreferences: ReturnType<typeof Domain.mountLocationPreferences> | undefined;
 let blindMatch: ReturnType<typeof Domain.mountBlindMatch> | undefined;
@@ -121,9 +126,14 @@ async function command(name: string, input: unknown): Promise<unknown> {
       ? new UiError('error.archive_hold')
       // UX-2: the record moved on under this view; action() reloads it before reporting.
       : result.error.code === 'CONFLICT_REVISION' || result.error.code === 'CONFLICT_STATE' ? new UiError('error.conflict')
-      : new UiError('error.command_rejected', { params: { code: refusal ?? result.error.code }, retryable: result.error.retryable });
+      : refusedError(result.error, 'error.command_rejected', refusal);
     return result.value.value;
   }, syncNotifications);
+}
+/** Barter refresh writes every proposal, so it is dispatched only when one, or a hold, needs it: commands are audited. */
+async function barterCommand(name: string, input: unknown): Promise<unknown> {
+  if (name === 'mutiny.coordination.refresh' && !(await query('pwa.maintenance.due', {}) as Domain.MaintenanceDue).coordinations) return { refreshed: 0 };
+  return command(name, input);
 }
 async function syncNotifications(): Promise<void> {
   const session = unlocked;
@@ -134,9 +144,14 @@ async function syncNotifications(): Promise<void> {
     const { bus, context, vault } = current();
     const now = Date.now();
     if (lastNotificationSweep === 0 || now - lastNotificationSweep >= 3600000 || now < lastNotificationSweep) {
-      const swept = await bus.dispatch(context, 'notify.notification.sweep', {});
+      const due = await bus.query(context, 'pwa.maintenance.due', {});
       if (unlocked !== session) return;
-      if (!swept.ok) throw new Error('Inbox maintenance failed');
+      if (!due.ok) throw new Error('Inbox maintenance failed');
+      if ((due.value.value as Domain.MaintenanceDue).notifications) {
+        const swept = await bus.dispatch(context, 'notify.notification.sweep', {});
+        if (unlocked !== session) return;
+        if (!swept.ok) throw new Error('Inbox maintenance failed');
+      }
       lastNotificationSweep = now;
     }
     const pending = await drainNotificationDelivery(outbox, vault.storage, bus.registry);
@@ -155,13 +170,16 @@ async function query(name: string, input: unknown): Promise<unknown> {
   const { bus, context, vault } = current();
   return runForSession(vault, () => unlocked, async () => {
     const result = await bus.query(context, name, input);
-    if (!result.ok) throw new UiError('error.query_failed', { params: { code: result.error.code }, retryable: result.error.retryable });
+    if (!result.ok) throw refusedError(result.error, 'error.query_failed');
     return result.value.value;
   });
 }
 function download(session: UnlockedVault, name: string, content: unknown): void {
+  downloadBlob(session, name, new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
+}
+function downloadBlob(session: UnlockedVault, name: string, content: Blob): void {
   if (unlocked !== session) throw new UiError('error.session_ended_export');
-  const url = URL.createObjectURL(new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
+  const url = URL.createObjectURL(content);
   const link = document.createElement('a'); link.href = url; link.download = name; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
@@ -187,24 +205,15 @@ function destructiveButton(text: string, request: Parameters<typeof confirmDestr
   });
   return output;
 }
-/** Explicit loading state for a list that has nothing to show yet. */
-async function whileLoading(container: HTMLElement, fn: () => Promise<void>): Promise<void> {
-  const placeholder = container.childElementCount ? undefined : node('p', t('shell.loading_records'));
-  if (placeholder) container.append(placeholder);
-  container.setAttribute('aria-busy', 'true');
-  try { await fn(); }
-  finally { placeholder?.remove(); container.setAttribute('aria-busy', 'false'); }
-}
 // The alpha editor declares CAD amounts in cents. Other signed currency codes may
-// be custom, so keep their exact minor units until the currency registry is available.
-const listingCurrency = { code: 'CAD', exponent: 2, kind: 'iso' } as const;
+// be custom, so anything outside the ISO registry keeps its exact minor units.
+const listingCurrency = { code: 'CAD' } as const;
 function card(title: string, description: string, detail: string, value?: MoneyValue) {
   const article = node('article'); article.className = 'card';
   article.append(node('h3', title), node('p', description));
   if (value) {
-    const formatted = value.currency === listingCurrency.code
-      ? formatMoney(value, listingCurrency, navigator.language, { display: 'code' })
-      : undefined;
+    const spec = isoSpecOf(value.currency);
+    const formatted = spec ? formatMoney(value, spec, navigator.language, { display: 'code' }) : undefined;
     const amount = formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
     // UX-4: show the currency code and where the figure comes from. Declared values are exact, not quotes.
     article.append(node('p', t('money.declared_exact', { amount })));
@@ -216,7 +225,7 @@ function refreshListings(): Promise<void> { return whileLoading(element('listing
 async function loadListings(): Promise<void> {
   const session = current().vault;
   const loadedCursor = listingCursor;
-  const page = z.object({ items: z.array(z.object({ id: z.string(), revision: z.number(), data: listingSchema })), nextCursor: z.string().optional() }).parse(await query('bazaar.listing.list', listingCursor ? { cursor: listingCursor } : {}));
+  const page = z.object({ items: z.array(z.object({ id: z.string(), revision: z.number(), data: listingSchema })), nextCursor: z.string().optional() }).parse(await query('pwa.listing.list', listingCursor ? { cursor: listingCursor } : {}));
   const list = element('listings');
   const rendered: HTMLElement[] = [];
   if (!page.items.length) rendered.push(node('p', t('listings.empty')));
@@ -258,7 +267,7 @@ async function loadListings(): Promise<void> {
       title: t('listings.archive_title'), body: t('listings.archive_body'), confirmLabel: t('listings.archive_confirm') }, async () => {
       const result = z.object({ restoreUntil: z.string(), envelope: z.unknown().optional() }).parse(await command('bazaar.listing.archive', { listingId: item.id, expectedRevision: item.revision }));
       if (result.envelope) download(session, `withdraw-listing-${item.id}.json`, result.envelope);
-      message(t(result.envelope ? 'listings.archived_share' : 'listings.archived', { date: new Date(result.restoreUntil).toLocaleString() }));
+      message(t(result.envelope ? 'listings.archived_share' : 'listings.archived', { date: formatWhen(result.restoreUntil) }));
       await refresh();
     }));
     if (item.data.status === 'archived') actions.append(button(t('listings.restore'), async () => {
@@ -300,7 +309,16 @@ async function loadListings(): Promise<void> {
   if (unlocked !== session) return;
   list.replaceChildren(...rendered);
 }
+/** RET-AUDIT: at most daily. A failure is retried on the next pass and never blocks the app. */
+async function pruneAudit(): Promise<void> {
+  const session = unlocked;
+  const prune = pruneAuditLog;
+  const now = Date.now();
+  if (!session || !prune || (lastAuditPrune && now - lastAuditPrune < 86_400_000 && now >= lastAuditPrune)) return;
+  try { await runForSession(session, () => unlocked, prune); lastAuditPrune = now; } catch { /* retried next pass */ }
+}
 async function refresh(): Promise<void> {
+  await pruneAudit();
   await listingMaintenance?.run();
   await refreshListings();
   await refreshPeers();
@@ -317,7 +335,7 @@ async function loadPeers(): Promise<void> {
     const retained = value as RetainedListing;
     const p = retained.projection;
     if (!p) continue;
-    list.append(card(p.title, p.description, t('peers.meta', { region: String(p.regionCell), expires: p.expiresAt, observed: retained.observedAt }), p.value));
+    list.append(card(p.title, p.description, t('peers.meta', { region: String(p.regionCell), expires: formatWhen(p.expiresAt), observed: formatWhen(retained.observedAt) }), p.value));
   }
   if (!data.items.length) list.append(node('p', t('peers.empty')));
   element('peer-search-status').textContent = tp('peers.count', data.items.length);
@@ -358,8 +376,9 @@ async function connect(session: UnlockedVault): Promise<void> {
     clock: createSystemClock(), ids, isActive: () => unlocked === session,
     definitions: [...definitions.all, ...discoveryDefinitions({ verifyEnvelope }).all,
       ...locationDefinitions({ localPrincipal: () => session.principal }).all, ...barterRuntime.definitions, ...notifyDefinitions.all,
-      ...marketRuntime.definitions] }));
+      ...marketRuntime.definitions, ...maintenanceDefinitions(), ...listingListDefinitions()] }));
   bus = appBus.bus;
+  pruneAuditLog = appBus.pruneAuditLog; lastAuditPrune = 0;
   const registry = appBus.registry;
   element('access').hidden = true; element('workspace').hidden = false; element('principal').textContent = session.principal;
   // The access form is now hidden; focus a heading rather than a temporarily disabled button.
@@ -368,7 +387,7 @@ async function connect(session: UnlockedVault): Promise<void> {
   const sessionMessage = (text: string) => { if (unlocked === session) message(text); };
   blindMatch?.destroy(); blindMatch = undefined;
   const isCurrent = () => unlocked === session;
-  const barterView = mountBarter({ container: element('barter'), session, command, query, action: vaultAction, message: sessionMessage,
+  const barterView = mountBarter({ container: element('barter'), session, command: barterCommand, query, action: vaultAction, message: sessionMessage,
     download: (name, content) => download(session, name, content), refreshListings: refresh,
     setMatchingPolicy: barterRuntime.setMatchingPolicy,
     onBlockedOwnersChange() { if (isCurrent()) blindMatch?.invalidateResults(); },
@@ -406,7 +425,10 @@ async function connect(session: UnlockedVault): Promise<void> {
   });
   locationPreferences = locationView;
   listingMaintenance?.dispose();
-  listingMaintenance = createListingMaintenance({ command, isActive: () => unlocked === session,
+  listingMaintenance = createListingMaintenance({
+    command: async (name, input) => (await query('pwa.maintenance.due', {}) as Domain.MaintenanceDue).listings
+      ? command(name, input) : { processed: 0, expired: 0, archived: 0 },
+    isActive: () => unlocked === session,
     onStatus(status) {
       if (unlocked !== session) return;
       const summary = t('shell.maintenance_summary', { expired: status.expired, archived: status.archived });
@@ -424,6 +446,7 @@ async function connect(session: UnlockedVault): Promise<void> {
     void vaultAction(refresh, { retry: true }).finally(() => { maintenanceQueued = false; });
   }, 60_000);
   await command('market.pwa.prepare', {});
+  await showBackupAge();
   await runForSession(session, () => unlocked, syncNotifications);
   await runForSession(session, () => unlocked, () => locationView.refresh());
   await runForSession(session, () => unlocked, refresh);
@@ -441,6 +464,7 @@ function clearLocalViews() {
   locationPreferences?.destroy(); locationPreferences = undefined;
   blindMatch?.destroy(); blindMatch = undefined;
   notifications?.destroy(); notifications = undefined; notificationOutbox = undefined; lastNotificationSweep = 0;
+  pruneAuditLog = undefined; lastAuditPrune = 0;
   element('notification-delivery-status').textContent = '';
 }
 function clearVaultViews(): void {
@@ -454,7 +478,7 @@ function clearVaultViews(): void {
   element('workspace').hidden = true; element('access').hidden = false;
   element('listings').replaceChildren(); element('peers').replaceChildren(); element('principal').textContent = '';
   hideError(); element('error').textContent = '';
-  element<HTMLInputElement>('backup-password').value = ''; element('backup-coverage').textContent = ''; element<HTMLFormElement>('listing-form').reset(); resetPeerSearch(); element<HTMLInputElement>('peer-file').value = '';
+  element<HTMLInputElement>('backup-password').value = ''; element('backup-coverage').textContent = ''; element('backup-age').textContent = ''; element<HTMLFormElement>('listing-form').reset(); resetPeerSearch(); element<HTMLInputElement>('peer-file').value = '';
 }
 async function finishStorageClose(close: () => Promise<void>): Promise<void> {
   const previous = closingSession;
@@ -517,7 +541,8 @@ element('lock').addEventListener('click', () => { void vaultAction(async () => {
 element<HTMLFormElement>('listing-form').addEventListener('submit', event => {
   event.preventDefault(); const form = event.currentTarget as HTMLFormElement; const data = new FormData(form);
   void vaultAction(async () => {
-    await command('bazaar.listing.create', { listingId: ids.next(), title: String(data.get('title')), description: String(data.get('description')),
+    // ID-8: the id is published, so its timestamp is floored to the hour.
+    await command('bazaar.listing.create', { listingId: createHourlyPublicUuidV7(), title: String(data.get('title')), description: String(data.get('description')),
       kind: data.get('kind'), condition: data.get('condition'), categoryId: CATEGORY, regionCell: data.get('region'),
       value: { amount: String(data.get('amount')), currency: listingCurrency.code }, barterOptIn: data.get('barter') === 'on' });
     resetListingPage(); form.reset(); message(t('shell.draft_saved')); await refresh();
@@ -563,12 +588,33 @@ element('inspect-backup').addEventListener('click', () => { void vaultAction(asy
   // Neither report proves complete attachment recovery or qualifies export.
   element('backup-coverage').textContent = `${describeBackupCoverage(records)} ${describeAttachmentCoverage(attachments)}`;
 }, { retry: true }); });
+/** IOX-6: the age of the last backup made on this device, with a warning after 30 days. */
+async function showBackupAge(): Promise<void> {
+  const session = unlocked;
+  if (!session) return;
+  const age = await runForSession(session, () => unlocked, () => readBackupAge(session.storage, session.principal));
+  const line = element('backup-age');
+  const text = age.at === undefined ? t('shell.backup_never')
+    : t('shell.backup_age', { age: formatDaysAgo(age.days!), date: formatWhen(age.at) });
+  line.textContent = age.overdue && age.at !== undefined ? `${text} ${t('shell.backup_overdue')}` : text;
+  line.classList.toggle('warning', age.overdue);
+}
 element('backup').addEventListener('click', () => { void vaultAction(async () => {
   const password = element<HTMLInputElement>('backup-password');
   const session = current().vault;
   try { download(session, 'classrup-encrypted-backup.json', await session.exportBackup(password.value)); message(t('shell.backup_downloaded')); }
   finally { password.value = ''; passphrases.hideAll(); }
+  await runForSession(session, () => unlocked, () => recordBackup(session.storage, session.principal));
+  await showBackupAge();
 }); });
+element('export-data').addEventListener('click', () => { void vaultAction(async () => {
+  const session = current().vault;
+  let exporter: typeof import('./data-export.ts');
+  try { exporter = await import('./data-export.ts'); } catch { throw new UiError('error.app_part_unavailable'); }
+  const text = await runForSession(session, () => unlocked, () => exporter.buildUserExport(session));
+  downloadBlob(session, `classrup-export-${new Date().toISOString().slice(0, 10)}.jsonl`, new Blob([text], { type: 'application/x-ndjson' }));
+  message(t('shell.data_exported'));
+}, { retry: true }); });
 element<HTMLFormElement>('restore-form').addEventListener('submit', event => {
   event.preventDefault(); const form = event.currentTarget as HTMLFormElement;
   const data = new FormData(form); const name = String(data.get('restore-name')); const passphrase = String(data.get('restore-password'));

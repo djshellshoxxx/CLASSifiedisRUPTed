@@ -134,6 +134,11 @@ test('offer, counter-offer, acceptance, payment record and acknowledgement trave
   await expect(offerCard(seller, 'Trading bicycle')).toContainText('the payee says it was received.');
   await expect(offerCard(seller, 'Trading camera')).toContainText('Address: bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq');
   await expect(seller.locator('#error')).toBeHidden();
+
+  // CTR-IOX-001 IOX-1: the full export of a vault that holds offers, deals and sent statements.
+  const exported = await downloaded(seller, () => seller.getByRole('button', { name: 'Export all my data', exact: true }).click());
+  const { counts } = JSON.parse(exported.toString().split('\n')[0]!) as { counts: Record<string, number> };
+  for (const section of ['bazaar.offers', 'commerce.deals', 'pwa.statements']) expect(counts[section], section).toBeGreaterThan(0);
 });
 
 async function agree(seller: Page, buyer: Page, title: string, currency: string) {

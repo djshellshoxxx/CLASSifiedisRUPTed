@@ -155,7 +155,7 @@ describe('CTR-UX-001:UX-2 async view states and live announcements', () => {
       expect(shellEnglish[key], key).toBeTruthy();
     }
     expect(main).toContain("element('shell-loading').remove();");
-    expect(main).toContain("setAttribute('aria-busy', 'true')");
+    expect(read('apps/pwa/src/loading.ts')).toContain("setAttribute('aria-busy', 'true')");
     expect(main).toContain("t(navigator.onLine ? 'shell.network_local' : 'shell.network_offline')");
     for (const key of ['loading', 'emptyIntents', 'emptyResults', 'invalid', 'unknown', 'conflict', 'saved', 'complete'] as const) {
       expect(blindMatchEnglish[`blindmatch.${key}`], key).toBeTruthy();
@@ -255,7 +255,7 @@ describe('CTR-UX-001:UX-4 money shows a currency code or symbol plus its precisi
     expect(shown('fr-CA', 'code')).toBe('125,00 CAD');
     expect(shown('en-CA', 'symbol')).toBe('$125.00');
     // The PWA card renders the exact declared value with the code, and falls back to the raw code for other currencies.
-    expect(main).toContain("formatMoney(value, listingCurrency, navigator.language, { display: 'code' })");
+    expect(main).toContain("formatMoney(value, spec, navigator.language, { display: 'code' })");
     expect(main).toContain("t('money.minor_units', { amount: value.amount, currency: value.currency })");
   });
 

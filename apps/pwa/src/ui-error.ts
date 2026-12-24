@@ -22,6 +22,19 @@ export class UiError extends Error {
   }
 }
 
+const scalars = (params: Readonly<Record<string, unknown>> | undefined): Params => Object.fromEntries(
+  Object.entries(params ?? {}).filter((entry): entry is [string, string | number] => typeof entry[1] === 'string' || typeof entry[1] === 'number'));
+
+/**
+ * ERR-2: a refused command or query in the user's language. `code` names a more exact reason than the error's own code
+ * when there is one. A code without a message of its own falls back to `fallback`, which names the code.
+ */
+export function refusedError(error: { readonly code: string; readonly retryable: boolean; readonly params?: Readonly<Record<string, unknown>> },
+  fallback: ShellKey, code: string = error.code): UiError {
+  const key = [code, error.code].map((name) => `error.${name.toLowerCase()}`).find(hasShellKey);
+  return new UiError((key as ShellKey | undefined) ?? fallback, { params: { ...scalars(error.params), code }, retryable: error.retryable });
+}
+
 interface Classified { readonly messageKey: ShellKey; readonly params?: Params | undefined; readonly retryable: boolean }
 
 // The vault, identity and federation libraries throw plain Errors. Their fixed messages are only
@@ -57,7 +70,7 @@ function classify(error: unknown): Classified {
   if (error !== null && typeof error === 'object') {
     const problem = 'error' in error ? error.error : error;
     if (isAppError(problem)) {
-      return { messageKey: hasShellKey(problem.messageKey) ? problem.messageKey : 'error.operation_failed', retryable: problem.retryable };
+      return { messageKey: hasShellKey(problem.messageKey) ? problem.messageKey : 'error.operation_failed', params: scalars(problem.params), retryable: problem.retryable };
     }
     const { name, message, stage, code } = error as { name?: unknown; message?: unknown; stage?: unknown; code?: unknown };
     if (name === 'IdentityCryptoError') return { messageKey: 'error.browser_crypto', params: { stage: String(stage) }, retryable: false };

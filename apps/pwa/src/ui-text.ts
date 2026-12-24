@@ -13,6 +13,14 @@ export const tp = (key: ShellKey, count: number, params?: Params): string => act
 /** English rendering for Error.message, which is for diagnostics and is never shown to the user. */
 export const englishText = (key: ShellKey, params?: Params): string => english.t(key, params);
 export const hasShellKey = (key: string): key is ShellKey => Object.hasOwn(shellEnglish, key);
+/** CTR-UX-001 UX-3: dates and times through Intl in the interface language. Unreadable input is shown as stored. */
+export const formatWhen = (value: string | number): string => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat(active.locale, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+};
+/** "today", "3 days ago". */
+export const formatDaysAgo = (days: number): string => new Intl.RelativeTimeFormat(active.locale, { numeric: 'auto' }).format(-days, 'day');
 /** A record value such as a status: translated when known, otherwise shown as stored. */
 export const label = (prefix: 'status' | 'field' | 'barter.status', value: string): string => {
   const key = prefix === 'barter.status' ? `barter.status_${value}` : `${prefix}.${value}`;

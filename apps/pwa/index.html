@@ -32,7 +32,7 @@
 <section id="access" aria-labelledby="access-title" inert hidden>
 <h2 id="access-title" tabindex="-1" data-i18n="shell.open_vault_title">Open your local vault</h2>
 <form id="unlock-form">
-<label><span data-i18n="shell.vault_name">Vault name</span><input name="vault" value="personal" required maxlength="64" pattern="[A-Za-z0-9_-]+" autocomplete="off">
+<label><span data-i18n="shell.vault_name">Vault name</span><input name="vault" value="personal" required maxlength="64" pattern="[A-Za-z0-9_\-]+" autocomplete="off">
 </label>
 <label><span data-i18n="shell.passphrase">Passphrase</span><input id="unlock-passphrase" name="passphrase" type="password" required minlength="12" maxlength="256" autocomplete="current-password" autocapitalize="none" spellcheck="false">
 </label>
@@ -45,7 +45,7 @@
 <details>
 <summary data-i18n="shell.restore_summary">Restore an encrypted backup into a new vault</summary>
 <form id="restore-form">
-<label><span data-i18n="shell.new_vault_name">New vault name</span><input name="restore-name" required pattern="[A-Za-z0-9_-]+" maxlength="64">
+<label><span data-i18n="shell.new_vault_name">New vault name</span><input name="restore-name" required pattern="[A-Za-z0-9_\-]+" maxlength="64">
 </label>
 <label><span data-i18n="shell.original_passphrase">Original vault passphrase</span><input id="restore-passphrase" name="restore-password" type="password" required minlength="12" autocomplete="current-password" autocapitalize="none" spellcheck="false">
 </label>

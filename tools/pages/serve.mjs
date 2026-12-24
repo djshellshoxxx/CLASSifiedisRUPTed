@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PAGES_ASSETS } from './package.mjs';
+import { PAGES_ASSETS, chunkNames } from './package.mjs';
 
 // Preview the actual project subpath, without adding headers unavailable on GitHub Pages.
 const base = '/CLASSifiedisRUPTed/';
@@ -17,7 +17,6 @@ async function realDirectory(directory) {
   const stat = await fs.lstat(directory);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Not a public directory');
 }
-const allowed = new Set(PAGES_ASSETS);
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
 try {
   await realDirectory(root);
@@ -36,11 +35,15 @@ const server = createServer(async (req, res) => {
     const pathname = decodeURIComponent(new URL(req.url, 'http://127.0.0.1:4187').pathname);
     const relative = pathname.startsWith(base) ? pathname.slice(base.length) : null;
     const asset = relative === '' ? 'index.html' : relative === 'app/' ? 'app/index.html' : relative;
-    if (!allowed.has(asset)) { res.writeHead(404); res.end(); return; }
+    // Chunk names change with every build, so they are read from the packaged worker on each request.
+    const chunks = asset?.startsWith('app/chunks/')
+      ? chunkNames(await fs.readFile(path.join(root, 'app/sw.js'), 'utf8')).map(name => `app/${name}`) : [];
+    if (!PAGES_ASSETS.includes(asset) && !chunks.includes(asset)) { res.writeHead(404); res.end(); return; }
     // Like packaging, require real directories as well as a regular leaf.
     // Recheck on every request: a preview can outlive a rebuilt artifact.
     await realDirectory(root);
     if (asset.startsWith('app/')) await realDirectory(path.join(root, 'app'));
+    if (asset.startsWith('app/chunks/')) await realDirectory(path.join(root, 'app/chunks'));
     const file = path.join(root, asset);
     const stat = await fs.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Not a public file');

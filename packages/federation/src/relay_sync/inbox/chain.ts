@@ -6,6 +6,10 @@ import {
   FRESH_AUTHOR_MIN_ACCEPTED,
   GAP_BUFFER_WINDOW_MS,
   MAX_BUFFERED_PER_HISTORY_AUTHOR,
+  MAX_BUFFERED_PER_FRESH_AUTHOR,
+  MAX_BUFFERED_PER_SOURCE,
+  MAX_BUFFERED_PER_TENANT,
+  MAX_FRESH_SHARE_PER_TENANT,
   dedupErr,
   decide,
   drain,
@@ -14,7 +18,7 @@ import {
   type ContinuityStub,
   type DedupVerifiedEnvelope,
 } from '../dedup/index.ts';
-import type { InboxChainState, InboxRecord, RelayInboxTx } from './ports.ts';
+import type { InboxBlockSubject, InboxChainState, InboxRecord, RelayInboxTx } from './ports.ts';
 import { SUSPENSION_EXEMPT_TYPES } from './revocation.ts';
 
 export type Placement =
@@ -29,12 +33,19 @@ export interface PlacementContext {
   readonly tenantId: string;
   /** Whether this relay has suspended the chain's author, read before the transaction. */
   readonly authorSuspended: boolean;
+  /** The blocklist in force now: a waiting statement is checked again before it is released. */
+  readonly isBlocked: IsBlocked;
 }
+
+/** True when the blocklist refuses the subject. */
+export type IsBlocked = (subject: InboxBlockSubject) => Promise<boolean>;
 
 const EMPTY_CHAIN: InboxChainState = { head: null, forkCids: [], conflictSeqs: [] };
 
 const sameChain = (a: ChainKey, b: ChainKey): boolean =>
   a.author === b.author && a.signerKey === b.signerKey && a.stream === b.stream;
+
+export const unique = <T>(have: readonly T[], add: readonly T[]): T[] => [...new Set([...have, ...add])];
 
 export function chainKeyOf(envelope: DedupVerifiedEnvelope): ChainKey | undefined {
   const signerKey = envelope.ext?.['signerKey'];
@@ -60,7 +71,7 @@ export async function quarantineBuffered(tx: RelayInboxTx, cid: string, nowMs: n
 }
 
 /**
- * CAP-5/CAP-8: a waiting statement is judged again before it leaves the buffer, not only when it arrived.
+ * CAP-5/CAP-8/FED-5: a waiting statement is judged again before it leaves the buffer, not only when it arrived.
  * True when it was refused and dropped; a revoked signer also leaves a quarantine row.
  */
 export async function refuseBuffered(
@@ -68,10 +79,15 @@ export async function refuseBuffered(
   cid: string,
   authorSuspended: boolean,
   nowMs: number,
+  isBlocked: IsBlocked,
 ): Promise<boolean> {
   const record = await tx.getRecord(cid);
   if (record?.status !== 'buffered') return false;
   const { author, signerKey, type, provenance } = record;
+  if (await isBlocked({ relayId: provenance.receivedFromRelay, author, signerKey, cid, type })) {
+    await dropBuffered(tx, cid);
+    return true;
+  }
   const revocation = await tx.findKeyRevocation(author, signerKey);
   const revoked =
     revocation !== undefined &&
@@ -93,10 +109,11 @@ export async function drainChain(
   head: ChainHead,
   nowMs: number,
   authorSuspended: boolean,
+  isBlocked: IsBlocked,
 ): Promise<void> {
   const mine = [];
   for (const entry of (await tx.listBuffered()).filter((e) => sameChain(e, key) && !e.heldOnFork)) {
-    if (!(await refuseBuffered(tx, entry.cid, authorSuspended, nowMs))) mine.push(entry);
+    if (!(await refuseBuffered(tx, entry.cid, authorSuspended, nowMs, isBlocked))) mine.push(entry);
   }
   const result = drain(mine, head);
   for (const entry of result.accepted) {
@@ -109,8 +126,8 @@ export async function drainChain(
   const state = (await tx.getChain(key)) ?? EMPTY_CHAIN;
   await tx.putChain(key, {
     head: result.head,
-    forkCids: [...state.forkCids, ...result.forks.flatMap((f) => [f.cid, ...(f.existingCid ? [f.existingCid] : [])])],
-    conflictSeqs: [...state.conflictSeqs, ...result.forks.map((f) => f.seq)],
+    forkCids: unique(state.forkCids, result.forks.flatMap((f) => [f.cid, ...(f.existingCid ? [f.existingCid] : [])])),
+    conflictSeqs: unique(state.conflictSeqs, result.forks.map((f) => f.seq)),
   });
 }
 
@@ -146,6 +163,11 @@ export async function placeOnChain(
   if (!decided.ok) return decided;
   const decision = decided.value;
 
+  // Same definition as `decide`, so the tenant-wide fresh-author share cap counts correctly.
+  const isFreshAuthor =
+    stats.anchoredAtMs === undefined ||
+    (context.nowMs - stats.anchoredAtMs < FRESH_AUTHOR_AGE_MS && stats.acceptedCount < FRESH_AUTHOR_MIN_ACCEPTED);
+
   const buffer = async (heldOnFork: boolean): Promise<void> => {
     await tx.putRecord({ ...record, status: 'buffered' });
     await tx.putBuffered({
@@ -157,10 +179,7 @@ export async function placeOnChain(
       seq: record.seq,
       prev: record.prev,
       source: context.source,
-      // Same definition as `decide`, so the tenant-wide fresh-author share cap counts correctly.
-      isFreshAuthor:
-        stats.anchoredAtMs === undefined ||
-        (context.nowMs - stats.anchoredAtMs < FRESH_AUTHOR_AGE_MS && stats.acceptedCount < FRESH_AUTHOR_MIN_ACCEPTED),
+      isFreshAuthor,
       receivedAtMs: context.nowMs,
       bufferedUntilMs: context.nowMs + GAP_BUFFER_WINDOW_MS,
       ...(heldOnFork ? { heldOnFork: true } : {}),
@@ -175,7 +194,7 @@ export async function placeOnChain(
     case 'reanchor': {
       const chainGap = decision.kind === 'reanchor' ? ({ chainGap: true } as const) : {};
       await tx.putRecord({ ...record, status: 'accepted', ...chainGap });
-      await drainChain(tx, key, { seq: record.seq, cid: record.cid }, context.nowMs, context.authorSuspended);
+      await drainChain(tx, key, { seq: record.seq, cid: record.cid }, context.nowMs, context.authorSuspended, context.isBlocked);
       return ok({ kind: 'accepted', ...chainGap });
     }
     case 'backfill':
@@ -185,19 +204,31 @@ export async function placeOnChain(
       for (const id of decision.evictIds) await dropBuffered(tx, id);
       await buffer(false);
       return ok({ kind: 'buffered' });
-    case 'held_on_fork':
-      // `decide` applies no cap on this path, so an equivocating author must not grow the buffer without bound.
-      if (buffered.filter((e) => e.author === record.author).length >= MAX_BUFFERED_PER_HISTORY_AUTHOR) {
-        return dedupErr('FEDERATION_BUFFER_FULL', { reason: 'author_cap', cap: MAX_BUFFERED_PER_HISTORY_AUTHOR });
+    case 'held_on_fork': {
+      // `decide` applies no cap on this path, so the same buffer limits are applied here: an equivocating author
+      // or peer must not grow the buffer without bound. Held rows never expire, so nothing is evicted for them.
+      const authorCap = isFreshAuthor ? MAX_BUFFERED_PER_FRESH_AUTHOR : MAX_BUFFERED_PER_HISTORY_AUTHOR;
+      const caps = [
+        ['author_cap', authorCap, buffered.filter((e) => e.author === record.author).length],
+        ['source_cap', MAX_BUFFERED_PER_SOURCE, buffered.filter((e) => e.source === context.source).length],
+        ['tenant_cap', MAX_BUFFERED_PER_TENANT, buffered.length],
+        ['fresh_share_cap', MAX_FRESH_SHARE_PER_TENANT, isFreshAuthor ? buffered.filter((e) => e.isFreshAuthor).length : 0],
+      ] as const;
+      for (const [reason, cap, held] of caps) {
+        if (held >= cap) return dedupErr('FEDERATION_BUFFER_FULL', { reason, cap });
       }
       await buffer(true);
       return ok({ kind: 'buffered' });
+    }
     case 'fork':
-      await tx.putChain(key, {
-        head: state.head,
-        forkCids: [...state.forkCids, decision.existingCid, decision.incomingCid],
-        conflictSeqs: [...state.conflictSeqs, decision.conflictSeq],
-      });
+      // A redelivered fork adds nothing: the chain row must not grow with every copy.
+      if (!state.forkCids.includes(decision.incomingCid)) {
+        await tx.putChain(key, {
+          head: state.head,
+          forkCids: unique(state.forkCids, [decision.existingCid, decision.incomingCid]),
+          conflictSeqs: unique(state.conflictSeqs, [decision.conflictSeq]),
+        });
+      }
       return ok({ kind: 'fork' });
     default:
       return err(appError('VALIDATION_FAILED', { fields: [{ path: 'envelope', code: 'unknown_decision' }] }));

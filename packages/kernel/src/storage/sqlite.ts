@@ -248,7 +248,8 @@ export function checksum(sql: string): string {
   return createHash('sha256').update(sql).digest('hex');
 }
 
-function applyKernelMigrations(db: DatabaseSync, list: readonly SqlMigration[]): void {
+/** Applies and records forward-only SQL migrations on an open connection; a changed, already applied one is drift. */
+export function applyKernelMigrations(db: DatabaseSync, list: readonly SqlMigration[]): void {
   db.exec(SCHEMA_MIGRATIONS_DDL);
   const applied = new Map((db.prepare('SELECT id, checksum FROM schema_migrations').all() as SqlRow[]).map((r) => [s(r['id']), s(r['checksum'])]));
   for (const m of list) {
@@ -275,6 +276,8 @@ export interface SqliteOptions {
   readonly busyTimeoutMs?: number;
   /** Extra forward-only SQL migrations (relay-only tables); kernel migrations always run first. */
   readonly migrations?: readonly SqlMigration[];
+  /** Pages before SQLite checkpoints on its own; 0 leaves checkpoints to a WAL archiver. */
+  readonly walAutocheckpoint?: number;
 }
 
 export interface SqliteStorage extends Storage {
@@ -324,6 +327,7 @@ export function openSqliteStorage(opts: SqliteOptions): SqliteStorage {
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA synchronous = NORMAL');
     db.exec('PRAGMA foreign_keys = ON');
+    if (opts.walAutocheckpoint !== undefined) db.exec(`PRAGMA wal_autocheckpoint = ${Math.trunc(opts.walAutocheckpoint)}`);
     applyKernelMigrations(db, [...KERNEL_SQL_MIGRATIONS, ...(opts.migrations ?? [])]);
     const storage = createStorage(createSqliteDriver(db));
     return {

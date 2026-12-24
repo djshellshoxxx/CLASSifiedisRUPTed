@@ -1,5 +1,5 @@
 // Entry point: node apps/relay/src/main.ts <config.json>   (or CLASSRUP_RELAY_CONFIG=<config.json>)
-// Operator actions: node apps/relay/src/main.ts <config.json> suspend|unsuspend|role <did> [role]
+// Operator actions: node apps/relay/src/main.ts <config.json> <action> [arguments] (see ADMIN_USAGE)
 import { consoleSink, createLogger, createSystemClock } from '@classrup/kernel';
 import { ADMIN_USAGE, runAdminCommand } from './admin.ts';
 import { loadRelayConfig } from './config.ts';
@@ -12,7 +12,7 @@ async function main(): Promise<void> {
   process.umask(0o077);
   const config = loadRelayConfig(path);
   const clock = createSystemClock();
-  const log = createLogger({ sink: consoleSink, clock });
+  const log = createLogger({ sink: consoleSink, clock, bindings: { module: 'relay' } });
   const command = process.argv.slice(3);
   if (command.length > 0) return runAdminCommand(config, command, clock, log);
   const relay = await startRelay({ config, clock, logger: log });

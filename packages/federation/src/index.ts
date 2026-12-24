@@ -1,4 +1,4 @@
-export { MAX_ENVELOPE_BYTES, strictCanonicalJson, signEnvelope, verifyEnvelope, type Envelope, type EnvelopeInput, type VerifiedEnvelope, type VerificationOptions } from './envelope.ts';
+export { ENVELOPE_ERROR_CODES, MAX_ENVELOPE_BYTES, strictCanonicalJson, signEnvelope, verifyEnvelope, type Envelope, type EnvelopeInput, type VerifiedEnvelope, type VerificationOptions } from './envelope.ts';
 
 export {
   MAX_CRIT_ITEMS,

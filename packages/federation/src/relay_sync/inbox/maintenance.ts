@@ -1,7 +1,7 @@
 // Time-driven half of the inbox, for a relay scheduler: release expired gaps (FED-3/FED-8), finish deletions that
 // failed at receipt (FED-4, 24 h), and drop tombstone stubs and quarantine rows past retention.
 import { expired, planMissingRanges, type ChainKey, type ExpiredChainFetch } from '../dedup/index.ts';
-import { drainChain, dropBuffered, quarantineBuffered, refuseBuffered } from './chain.ts';
+import { drainChain, quarantineBuffered, refuseBuffered, unique, type IsBlocked } from './chain.ts';
 import type { RelayInboxDeps } from './ports.ts';
 
 const QUARANTINE_TTL_MS = 30 * 86_400_000;
@@ -22,6 +22,7 @@ export async function runRelayInboxMaintenance(
   deps: Pick<RelayInboxDeps, 'store' | 'clock' | 'blocklist' | 'suspensions' | 'tenantScope'>,
 ): Promise<RelayInboxMaintenanceResult> {
   const nowMs = deps.clock.now();
+  const isBlocked: IsBlocked = async (subject) => (await deps.blocklist.isBlocked(subject)) !== false;
 
   // Read before the release transaction: a host may serve this port from the same database connection.
   const suspended = new Set<string>();
@@ -47,22 +48,16 @@ export async function runRelayInboxMaintenance(
       const chain = chains.get(id) ?? { key, headSeq: state?.head?.seq ?? 0, seqs: [] };
       chains.set(id, chain);
       chain.seqs.push(entry.seq);
-      // The blocklist may have changed while the statement waited.
-      const subject = { relayId: record.provenance.receivedFromRelay, author: record.author, signerKey: record.signerKey, cid: record.cid, type: record.type };
-      if ((await deps.blocklist.isBlocked(subject)) !== false) {
-        await dropBuffered(tx, entry.cid);
-        continue;
-      }
-      // So may the author's suspension or the signer's revocation (CAP-5, CAP-8).
-      if (await refuseBuffered(tx, entry.cid, suspended.has(entry.author), nowMs)) continue;
+      // The blocklist, the author's suspension or the signer's revocation may have changed while it waited.
+      if (await refuseBuffered(tx, entry.cid, suspended.has(entry.author), nowMs, isBlocked)) continue;
       // Two statements that waited at the same seq are a fork (FED-8): the first released one stays.
       const rivals = await tx.findChainRecords(key, [entry.seq]);
       if (record.status === 'buffered' && rivals.some((r) => r.cid !== record.cid && r.status !== 'buffered')) {
         await quarantineBuffered(tx, record.cid, nowMs);
         await tx.putChain(key, {
           head: state?.head ?? null,
-          forkCids: [...(state?.forkCids ?? []), record.cid, ...rivals.map((r) => r.cid).filter((c) => c !== record.cid)],
-          conflictSeqs: [...(state?.conflictSeqs ?? []), entry.seq],
+          forkCids: unique(state?.forkCids ?? [], [record.cid, ...rivals.map((r) => r.cid)]),
+          conflictSeqs: unique(state?.conflictSeqs ?? [], [entry.seq]),
         });
         continue;
       }
@@ -70,7 +65,7 @@ export async function runRelayInboxMaintenance(
         await tx.putRecord({ ...record, status: 'accepted', chainGap: true });
         released.push(record.cid);
       }
-      if (entry.seq > (state?.head?.seq ?? 0)) await drainChain(tx, key, { seq: entry.seq, cid: entry.cid }, nowMs, suspended.has(entry.author));
+      if (entry.seq > (state?.head?.seq ?? 0)) await drainChain(tx, key, { seq: entry.seq, cid: entry.cid }, nowMs, suspended.has(entry.author), isBlocked);
     }
     const fetch = [...chains.values()].map((c) => ({ chain: c.key, headSeq: c.headSeq, missing: planMissingRanges(c.headSeq, c.seqs) }));
     return { released, fetch };

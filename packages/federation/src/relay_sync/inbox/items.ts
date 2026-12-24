@@ -88,8 +88,12 @@ export async function ingestItem(
 
   const shaped = validateInbound(envelope);
   if (!shaped.ok) {
-    const tooFine = finerThanL2(envelope.payload, shaped.error.params?.['field']);
-    return { ...rejected(cid, shaped.error), ...(tooFine ? { reason: 'location_finer_than_l2' as const } : {}) };
+    const reason = finerThanL2(envelope.payload, shaped.error.params?.['field'])
+      ? ('location_finer_than_l2' as const)
+      : shaped.error.params?.['reason'] === 'fine_grained_timestamp'
+        ? ('time_not_on_hour' as const)
+        : undefined;
+    return { ...rejected(cid, shaped.error), ...(reason ? { reason } : {}) };
   }
   const payload = envelope.payload as Record<string, unknown>;
   // FED-1: only the listing schema carries the owner's opt-in, and a peer must not send one without it.
@@ -106,7 +110,7 @@ export async function ingestItem(
   }
 
   const verdict = await authorizeIngest(envelope, {
-    ...deps.authzOptions?.(envelope),
+    ...deps.authzOptions?.(envelope, peer),
     authz: deps.authz,
     tenantScope: deps.tenantScope,
   });
@@ -156,7 +160,13 @@ export async function ingestItem(
     provenance: { receivedFromRelay: peer.relayId, via: [peer.relayId], receivedAtMs: nowMs },
     envelope: envelope as ProtocolEnvelope,
   };
-  const context: PlacementContext = { source: peer.relayId, nowMs, tenantId: deps.tenantScope, authorSuspended };
+  const context: PlacementContext = {
+    source: peer.relayId,
+    nowMs,
+    tenantId: deps.tenantScope,
+    authorSuspended,
+    isBlocked: async (subject) => (await deps.blocklist.isBlocked(subject)) !== false,
+  };
 
   if (type === TOMBSTONE_TYPE) return applyTombstone(envelope, record, context, deps);
   if (KEY_REVOCATION_TYPES.has(type)) return applyKeyRevocation(envelope, record, context, peer, deps);

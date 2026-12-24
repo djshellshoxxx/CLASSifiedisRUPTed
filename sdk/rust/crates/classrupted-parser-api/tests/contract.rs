@@ -120,6 +120,16 @@ fn every_error_maps_to_a_common_catalogue_code() {
             "time_budget_exceeded",
         ),
         (
+            ParseError::MemoryBudgetExceeded,
+            "PAYLOAD_TOO_LARGE",
+            "memory_budget_exceeded",
+        ),
+        (
+            ParseError::StageLimitExceeded,
+            "PAYLOAD_TOO_LARGE",
+            "stage_limit_exceeded",
+        ),
+        (
             ParseError::UnsupportedMediaType,
             "VALIDATION_FAILED",
             "unsupported_media_type",
@@ -128,6 +138,16 @@ fn every_error_maps_to_a_common_catalogue_code() {
             ParseError::InvalidInput,
             "VALIDATION_FAILED",
             "invalid_input",
+        ),
+        (
+            ParseError::IncompleteInput,
+            "VALIDATION_FAILED",
+            "incomplete_input",
+        ),
+        (
+            ParseError::AmbiguousInput,
+            "VALIDATION_FAILED",
+            "ambiguous_input",
         ),
         (
             ParseError::InvalidConfig,
@@ -184,14 +204,27 @@ fn provenance_is_created_by_the_host_from_the_exact_input() {
     .unwrap();
     assert_eq!(
         &*calls.borrow(),
-        &[input.to_vec()],
-        "digest called once, on the whole input"
+        &[
+            input.to_vec(),
+            Vec::new(),
+            br#"{"bytes":18,"lines":2}"#.to_vec(),
+        ],
+        "digest called for input, config, and validated output"
     );
     let provenance = outcome.provenance();
     assert_eq!(provenance.parser_id(), "synthetic");
     assert_eq!(provenance.parser_version(), "1.0.0");
     assert_eq!(provenance.input_len(), input.len());
     assert_eq!(provenance.input_sha256(), &toy_digest(input));
+    assert_eq!(provenance.config_len(), 0);
+    assert_eq!(provenance.config_sha256(), &toy_digest(b""));
+    assert_eq!(provenance.output_len(), br#"{"bytes":18,"lines":2}"#.len());
+    assert_eq!(
+        provenance.output_sha256(),
+        &toy_digest(br#"{"bytes":18,"lines":2}"#)
+    );
+    assert_eq!(provenance.steps_charged(), input.len() as u64);
+    assert_eq!(provenance.media_type(), Some(SYNTHETIC_MEDIA_TYPE));
     assert_eq!(outcome.document().kind(), "synthetic/v1");
     assert_eq!(outcome.document().json(), br#"{"bytes":18,"lines":2}"#);
     let (document, provenance) = outcome.clone().into_parts();
@@ -235,7 +268,7 @@ fn the_digest_is_computed_even_if_the_parser_fails_only_after_the_input_checks()
         ParseError::InputTooLarge
     );
     assert_eq!(called.get(), 0);
-    // A parse failure happens after the digest.
+    // A parse failure happens after input and config digests (no output digest).
     let _ = run_parser(
         &SyntheticParser::new(),
         &ParseRequest::new(b"!bad"),
@@ -243,7 +276,7 @@ fn the_digest_is_computed_even_if_the_parser_fails_only_after_the_input_checks()
         &mut StoppedClock,
         &digest,
     );
-    assert_eq!(called.get(), 1);
+    assert_eq!(called.get(), 2);
 }
 
 #[test]
@@ -1269,4 +1302,532 @@ proptest! {
             prop_assert_eq!(bounds(&json, depth, nodes - 1), Err(ParseError::NodeLimitExceeded));
         }
     }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Bug fixes: single-pass registry dispatch, synthetic node count, alphanumeric kind labels
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn bug1_registry_single_pass_dispatch_and_non_tail_flipping_parser() {
+    use classrupted_parser_api::StaticRegistry;
+
+    struct CountingParser<'a> {
+        id: &'static str,
+        reads: &'a Cell<u32>,
+    }
+    impl Parser for CountingParser<'_> {
+        fn id(&self) -> &str {
+            self.reads.set(self.reads.get() + 1);
+            self.id
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                media_types: &["application/x-count"],
+                max_input_bytes: None,
+            }
+        }
+        fn parse(
+            &self,
+            _: &ParseRequest<'_>,
+            _: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ok_doc()
+        }
+    }
+
+    // Non-matching parsers in a 4-deep chain MUST have id() read exactly ONCE (O(N), not O(N^2)).
+    let c1 = Cell::new(0);
+    let c2 = Cell::new(0);
+    let c3 = Cell::new(0);
+    let c4 = Cell::new(0);
+    let r = registry()
+        .with(CountingParser {
+            id: "one",
+            reads: &c1,
+        })
+        .with(CountingParser {
+            id: "two",
+            reads: &c2,
+        })
+        .with(CountingParser {
+            id: "three",
+            reads: &c3,
+        })
+        .with(CountingParser {
+            id: "four",
+            reads: &c4,
+        });
+    assert_eq!(r.len(), 4);
+    assert!(!r.is_empty());
+    assert!(registry().is_empty());
+    assert_eq!(registry().len(), 0);
+    assert_eq!(
+        r.parse(
+            "missing",
+            &ParseRequest::new(b"x"),
+            &LIMITS,
+            &mut StoppedClock,
+            &toy_digest
+        )
+        .unwrap_err(),
+        ParseError::UnknownParser
+    );
+    assert_eq!(c1.get(), 1);
+    assert_eq!(c2.get(), 1);
+    assert_eq!(c3.get(), 1);
+    assert_eq!(c4.get(), 1);
+
+    // Non-tail stateful parser flipping id() yields InvalidParserIdentity, never UnknownParser.
+    struct NonTailFlip(Cell<u32>);
+    impl Parser for NonTailFlip {
+        fn id(&self) -> &str {
+            let n = self.0.get();
+            self.0.set(n + 1);
+            if n == 0 {
+                "flip.head"
+            } else {
+                "tail.id"
+            }
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                media_types: &[],
+                max_input_bytes: None,
+            }
+        }
+        fn parse(
+            &self,
+            _: &ParseRequest<'_>,
+            _: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ok_doc()
+        }
+    }
+    let mut tail = Scripted::new(|_: &ParseRequest<'_>, _: &mut ParseContext<'_>| ok_doc());
+    tail.id = "tail.id";
+    let reg_flip = registry().with(NonTailFlip(Cell::new(0))).with(tail);
+    assert_eq!(
+        reg_flip
+            .parse(
+                "flip.head",
+                &ParseRequest::new(b"x"),
+                &LIMITS,
+                &mut StoppedClock,
+                &toy_digest
+            )
+            .unwrap_err(),
+        ParseError::InvalidParserIdentity
+    );
+
+    // get() and find_by_media_type()
+    let info = r.get("two").unwrap();
+    assert_eq!(info.id, "two");
+    assert_eq!(info.version, "1.0.0");
+    assert!(r.get("missing").is_none());
+    assert_eq!(
+        r.find_by_media_type("Application/X-Count; charset=utf-8")
+            .unwrap()
+            .id,
+        "one"
+    );
+    assert!(r.find_by_media_type("invalid").is_none());
+    assert!(r.find_by_media_type("text/plain").is_none());
+
+    // StaticRegistry slice-backed dispatch.
+    let syn = SyntheticParser::new();
+    let slice: &[&dyn Parser] = &[&syn];
+    let static_reg = StaticRegistry::new(slice);
+    assert_eq!(static_reg.len(), 1);
+    assert!(!static_reg.is_empty());
+    assert!(static_reg.contains("synthetic"));
+    assert_eq!(static_reg.get("synthetic").unwrap().version, "1.0.0");
+    assert_eq!(
+        static_reg
+            .find_by_media_type("APPLICATION/X-CLASSRUPTED-SYNTHETIC; v=1")
+            .unwrap()
+            .id,
+        "synthetic"
+    );
+    let out = static_reg
+        .parse(
+            "synthetic",
+            &ParseRequest::new(b"hi").with_media_type("Application/X-Classrupted-Synthetic"),
+            &LIMITS,
+            &mut StoppedClock,
+            &toy_digest,
+        )
+        .unwrap();
+    assert_eq!(out.provenance().parser_id(), "synthetic");
+}
+
+#[test]
+fn bug2_synthetic_parser_node_self_check_accounts_for_padding() {
+    let limits_3 = LIMITS.with_max_nodes(3);
+    let limits_4 = LIMITS.with_max_nodes(4);
+    let req = ParseRequest::new(b"hi");
+    let mut clock = StoppedClock;
+
+    let mut ctx_unpadded = ParseContext::new(&limits_3, &mut clock);
+    assert!(SyntheticParser::new()
+        .parse(&req, &mut ctx_unpadded)
+        .is_ok());
+
+    let mut ctx_padded_3 = ParseContext::new(&limits_3, &mut clock);
+    assert_eq!(
+        SyntheticParser::with_padding(5)
+            .parse(&req, &mut ctx_padded_3)
+            .unwrap_err(),
+        ParseError::NodeLimitExceeded
+    );
+
+    let mut ctx_padded_4 = ParseContext::new(&limits_4, &mut clock);
+    assert!(SyntheticParser::with_padding(5)
+        .parse(&req, &mut ctx_padded_4)
+        .is_ok());
+}
+
+#[test]
+fn bug3_kind_label_requires_ascii_alphanumeric() {
+    for bad in ["---", "///", "...", "___", "./-_"] {
+        let parser = Scripted::new(move |_: &ParseRequest<'_>, _: &mut ParseContext<'_>| {
+            Ok(UntrustedDocument::new(bad, b"{}".to_vec()))
+        });
+        assert_eq!(
+            run_parser(
+                &parser,
+                &ParseRequest::new(b"x"),
+                &LIMITS,
+                &mut StoppedClock,
+                &toy_digest
+            )
+            .unwrap_err(),
+            ParseError::InvalidOutput,
+            "should reject {bad:?}"
+        );
+    }
+    for good in ["synthetic/v1", "a.b_c/1-2", "0", "---a---"] {
+        let parser = Scripted::new(move |_: &ParseRequest<'_>, _: &mut ParseContext<'_>| {
+            Ok(UntrustedDocument::new(good, b"{}".to_vec()))
+        });
+        assert!(
+            run_parser(
+                &parser,
+                &ParseRequest::new(b"x"),
+                &LIMITS,
+                &mut StoppedClock,
+                &toy_digest
+            )
+            .is_ok(),
+            "should accept {good:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_context_memory_and_remaining_budgets_and_media_type_essence() {
+    use classrupted_parser_api::{
+        normalize_media_type_essence, MediaType, MemoryBudget, DEFAULT_MAX_MEMORY_BYTES,
+    };
+
+    assert_eq!(
+        MemoryBudget::PROTOCOL_DEFAULT.max_bytes(),
+        DEFAULT_MAX_MEMORY_BYTES
+    );
+    let custom_budget = MemoryBudget::new(1024).with_max_bytes(512);
+    assert_eq!(custom_budget.max_bytes(), 512);
+
+    let limits = LIMITS
+        .with_max_steps(10)
+        .with_max_output_bytes(64)
+        .with_time_budget_ms(100);
+    let mut clock = Ticking { now: 0, step: 5 };
+    let mut ctx = ParseContext::with_memory_limit(&limits, &mut clock, 128);
+    assert_eq!(ctx.remaining_steps(), 10);
+    assert_eq!(ctx.memory_bytes(), 0);
+    assert_eq!(ctx.remaining_memory_bytes(), 128);
+    assert!(ctx.check_output_bytes(64).is_ok());
+    assert_eq!(
+        ctx.check_output_bytes(65).unwrap_err(),
+        ParseError::OutputTooLarge
+    );
+    ctx.charge(4).unwrap();
+    assert_eq!(ctx.remaining_steps(), 6);
+    assert!(ctx.remaining_time_ms() < 100);
+    ctx.charge_memory(100).unwrap();
+    assert_eq!(ctx.memory_bytes(), 100);
+    assert_eq!(ctx.remaining_memory_bytes(), 28);
+    assert_eq!(
+        ctx.charge_memory(29).unwrap_err(),
+        ParseError::MemoryBudgetExceeded
+    );
+
+    assert_eq!(
+        normalize_media_type_essence("Text/CSV; charset=utf-8").as_deref(),
+        Some("text/csv")
+    );
+    assert_eq!(
+        normalize_media_type_essence("  Application/JSON \t; boundary=x").as_deref(),
+        Some("application/json")
+    );
+    for bad in [
+        "",
+        "text",
+        "text/a/b",
+        "text/",
+        "/csv",
+        "text/csv\r\n",
+        "text /csv",
+    ] {
+        assert_eq!(normalize_media_type_essence(bad), None, "{bad:?}");
+    }
+    let mt = MediaType::parse("TEXT/CSV; charset=UTF-8").unwrap();
+    assert_eq!(mt.essence(), "text/csv");
+    assert!(mt.matches("text/csv; header=present"));
+    assert!(!mt.matches("text/plain"));
+}
+
+#[test]
+fn contracts_primitives_are_deterministic_and_exact() {
+    use classrupted_parser_api::{
+        deduplicate_canonical_order, deduplicate_indices, select_top_k, sort_candidates,
+        AmbiguityDisposition, AmbiguityPolicy, AttributeValue, ClassificationCandidate,
+        DuplicateDetector, DuplicateKey, FieldSpan, NormalizedQuantity, NormalizedRecordContract,
+        StructuredAttribute,
+    };
+    use core::cmp::Ordering;
+
+    // FieldSpan
+    let span = FieldSpan::new(10, 5);
+    assert_eq!(span.end(), Some(15));
+    assert!(!span.is_empty());
+    assert!(span.check_bounds(15).is_ok());
+    assert_eq!(span.check_bounds(14), Err(ParseError::InvalidOutput));
+    assert_eq!(
+        FieldSpan::new(usize::MAX, 1).check_bounds(usize::MAX),
+        Err(ParseError::InvalidOutput)
+    );
+
+    // NormalizedQuantity (no f64!)
+    let q1 = NormalizedQuantity::new(12500, 3, "kg").unwrap();
+    let q2 = NormalizedQuantity::new(125, 1, "kg").unwrap();
+    assert_eq!(q1, q2);
+    assert_eq!(q1.mantissa(), 125);
+    assert_eq!(q1.scale(), 1);
+    assert_eq!(q1.to_decimal_string(), "12.5");
+    assert_eq!(
+        NormalizedQuantity::new(0, 5, "kg")
+            .unwrap()
+            .to_decimal_string(),
+        "0"
+    );
+    assert_eq!(
+        NormalizedQuantity::new(-5, 3, "m")
+            .unwrap()
+            .to_decimal_string(),
+        "-0.005"
+    );
+    assert_eq!(
+        NormalizedQuantity::new(1, 0, "kg")
+            .unwrap()
+            .compare_same_unit(&NormalizedQuantity::new(1, 0, "g").unwrap()),
+        Err(ParseError::InvalidInput)
+    );
+    assert_eq!(
+        q1.compare_same_unit(&NormalizedQuantity::new(13, 0, "kg").unwrap()),
+        Ok(Ordering::Less)
+    );
+    let grams = q1.rescale_by_power10(3, "g").unwrap();
+    assert_eq!(grams.to_decimal_string(), "12500");
+    assert_eq!(grams.unit(), "g");
+    let km = NormalizedQuantity::new(500, 0, "m")
+        .unwrap()
+        .rescale_by_power10(-3, "km")
+        .unwrap();
+    assert_eq!(km.to_decimal_string(), "0.5");
+    assert_eq!(
+        NormalizedQuantity::new(1, 0, "KG"),
+        Err(ParseError::InvalidInput)
+    );
+    assert_eq!(
+        NormalizedQuantity::new(i128::MAX, 0, "g")
+            .unwrap()
+            .rescale_by_power10(1, "mg"),
+        Err(ParseError::InvalidInput)
+    );
+
+    // ClassificationCandidate + AmbiguityPolicy
+    let mut cands = vec![
+        ClassificationCandidate::new("beta", 7500).unwrap(),
+        ClassificationCandidate::new("alpha", 7500).unwrap(),
+        ClassificationCandidate::new("gamma", 2000).unwrap(),
+    ];
+    sort_candidates(&mut cands);
+    assert_eq!(cands[0].label(), "alpha");
+    assert_eq!(cands[1].label(), "beta");
+    assert!(ClassificationCandidate::new("bad", 10_001).is_err());
+
+    let strict_policy = AmbiguityPolicy::new(5000, 100);
+    assert_eq!(
+        select_top_k(&cands, 2, &strict_policy),
+        Err(ParseError::AmbiguousInput)
+    );
+    let tie_break_policy = AmbiguityPolicy::new(5000, 0);
+    let top2 = select_top_k(&cands, 2, &tie_break_policy).unwrap();
+    assert_eq!(top2.len(), 2);
+    assert_eq!(top2[0].label(), "alpha");
+    assert_eq!(
+        select_top_k(&[], 1, &tie_break_policy),
+        Err(ParseError::IncompleteInput)
+    );
+    assert_eq!(
+        AmbiguityDisposition::Ambiguous { candidate_count: 2 }.to_parse_error(),
+        Some(ParseError::AmbiguousInput)
+    );
+    assert_eq!(
+        AmbiguityDisposition::Incomplete {
+            missing_field_count: 1
+        }
+        .to_parse_error(),
+        Some(ParseError::IncompleteInput)
+    );
+
+    // Deduplication
+    let k1 = DuplicateKey::from_canonical_bytes(b"a", &toy_digest);
+    let k2 = DuplicateKey::from_canonical_bytes(b"b", &toy_digest);
+    let keys = [k2, k1, k2, k2, k1];
+    let report = deduplicate_indices(&keys);
+    assert_eq!(report.unique_indices(), &[0, 1]);
+    assert_eq!(report.suppressed_count(), 3);
+    assert_eq!(report.duplicate_groups(), &[vec![0, 2, 3], vec![1, 4]]);
+    let canon_order = deduplicate_canonical_order(&keys);
+    assert_eq!(canon_order.len(), 2);
+    let mut det = DuplicateDetector::new();
+    assert!(det.insert(k1));
+    assert!(!det.insert(k1));
+    assert_eq!(det.unique_count(), 1);
+    assert_eq!(det.suppressed_count(), 1);
+
+    // NormalizedRecordContract
+    let a1 = StructuredAttribute::new("weight", AttributeValue::Quantity(q1))
+        .unwrap()
+        .with_span(FieldSpan::new(0, 4));
+    let a2 = StructuredAttribute::new("active", AttributeValue::Flag(true)).unwrap();
+    let rec = NormalizedRecordContract::new("record/v1", vec![a1, a2]).unwrap();
+    assert_eq!(rec.attributes()[0].key(), "active");
+    assert_eq!(rec.attributes()[1].key(), "weight");
+    assert!(rec.validate_spans(4).is_ok());
+    assert_eq!(rec.validate_spans(3), Err(ParseError::InvalidOutput));
+    assert!(rec.check_required(&["active", "weight"]).is_ok());
+    assert_eq!(
+        rec.check_required(&["active", "missing"]),
+        Err(ParseError::IncompleteInput)
+    );
+    assert_eq!(
+        rec.check_complete(&["missing1", "missing2"]),
+        AmbiguityDisposition::Incomplete {
+            missing_field_count: 2
+        }
+    );
+}
+
+#[test]
+fn multi_stage_pipeline_enforces_cumulative_budgets_and_chains_digests() {
+    use classrupted_parser_api::{
+        run_pipeline, ParseStage, PipelineLimits, StageInput, StageRole, SyntheticNormalizeStage,
+    };
+
+    struct SummaryStage;
+    impl ParseStage for SummaryStage {
+        fn id(&self) -> &str {
+            "synthetic.summary"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn role(&self) -> StageRole {
+            StageRole::Extract
+        }
+        fn process(
+            &self,
+            input: &StageInput<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ctx.charge(2)?;
+            ctx.charge_memory(input.bytes.len())?;
+            let json = format!(
+                r#"{{"prevKind":"{}","stageBytes":{}}}"#,
+                input.previous_kind.unwrap_or("none"),
+                input.bytes.len()
+            );
+            Ok(UntrustedDocument::new(
+                "synthetic.summary/v1",
+                json.into_bytes(),
+            ))
+        }
+    }
+
+    let s1 = SyntheticNormalizeStage::new();
+    let s2 = SummaryStage;
+    let stages: &[&dyn ParseStage] = &[&s1, &s2];
+    let req = ParseRequest::new(b"  line1\r\nline2  \n")
+        .with_media_type("Text/Plain; charset=utf-8")
+        .with_config(b"cfg");
+    let outcome = run_pipeline(
+        stages,
+        &req,
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &toy_digest,
+    )
+    .unwrap();
+    assert_eq!(outcome.stages().len(), 2);
+    assert_eq!(outcome.stages()[0].input_sha256(), &toy_digest(req.bytes));
+    assert_eq!(
+        outcome.stages()[1].input_sha256(),
+        outcome.stages()[0].output_sha256()
+    );
+    assert_eq!(
+        outcome.provenance().output_sha256(),
+        outcome.stages()[1].output_sha256()
+    );
+    assert_eq!(outcome.provenance().config_sha256(), &toy_digest(b"cfg"));
+    assert_eq!(outcome.provenance().media_type(), Some("text/plain"));
+    assert_eq!(
+        outcome.provenance().steps_charged(),
+        outcome.stages()[0].steps_charged() + outcome.stages()[1].steps_charged()
+    );
+
+    // Stage limit exceeded
+    let one_stage = PipelineLimits::PROTOCOL_DEFAULT.with_max_stages(1);
+    assert_eq!(
+        run_pipeline(stages, &req, &one_stage, &mut StoppedClock, &toy_digest).unwrap_err(),
+        ParseError::StageLimitExceeded
+    );
+
+    // Empty stages
+    assert_eq!(
+        run_pipeline(
+            &[],
+            &req,
+            &PipelineLimits::PROTOCOL_DEFAULT,
+            &mut StoppedClock,
+            &toy_digest
+        )
+        .unwrap_err(),
+        ParseError::InvalidConfig
+    );
+
+    // Cumulative memory budget enforced across stages
+    let tight_mem = PipelineLimits::PROTOCOL_DEFAULT.with_max_memory_bytes(req.bytes.len() + 1);
+    assert_eq!(
+        run_pipeline(stages, &req, &tight_mem, &mut StoppedClock, &toy_digest).unwrap_err(),
+        ParseError::MemoryBudgetExceeded
+    );
 }

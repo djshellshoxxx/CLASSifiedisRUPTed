@@ -493,4 +493,169 @@ proptest! {
         );
         prop_assert_eq!(res, Err(ParseError::InvalidParserIdentity));
     }
+
+    /// 9. `NormalizedQuantity` canonicalization is idempotent, `rescale_by_power10` round-trips,
+    /// and `compare_same_unit` matches exact decimal ordering across scales.
+    #[test]
+    fn normalized_quantity_canonical_and_rescale_roundtrip(
+        mantissa in -1_000_000_000_000i128..=1_000_000_000_000i128,
+        scale in -6i8..=12i8,
+        extra_zeros in 0i8..=4i8,
+    ) {
+        let q = classrupted_parser_api::NormalizedQuantity::new(mantissa, scale, "kg")?;
+        let re_canon = q.clone().canonicalize()?;
+        prop_assert_eq!(&q, &re_canon);
+        prop_assert_eq!(
+            q.compare_same_unit(&re_canon),
+            Ok(core::cmp::Ordering::Equal)
+        );
+        // Zero at any scale canonicalizes to (0, 0) with decimal string "0".
+        if mantissa == 0 {
+            prop_assert_eq!(q.mantissa(), 0);
+            prop_assert_eq!(q.scale(), 0);
+            prop_assert_eq!(q.to_decimal_string(), "0");
+        }
+        // Multiplying mantissa by 10^extra_zeros and raising scale preserves canonical value.
+        let mut scaled_m = mantissa;
+        let mut scaled_s = scale;
+        let mut ok_mul = true;
+        for _ in 0..extra_zeros {
+            if let (Some(nm), Some(ns)) = (scaled_m.checked_mul(10), scaled_s.checked_add(1)) {
+                scaled_m = nm;
+                scaled_s = ns;
+            } else {
+                ok_mul = false;
+                break;
+            }
+        }
+        if ok_mul {
+            let q2 = classrupted_parser_api::NormalizedQuantity::new(scaled_m, scaled_s, "kg")?;
+            prop_assert_eq!(&q, &q2);
+            prop_assert_eq!(q.to_decimal_string(), q2.to_decimal_string());
+        }
+        // Rescaling by +p then -p round-trips when within i128 bounds.
+        if let Ok(up) = q.rescale_by_power10(3, "g") {
+            let back = up.rescale_by_power10(-3, "kg")?;
+            prop_assert_eq!(q, back);
+        }
+    }
+
+    /// 10. `ParseContext::charge_memory` is monotonic and saturates safely without overflow.
+    #[test]
+    fn parse_context_memory_budget_monotonic_and_saturates_safely(
+        max_mem in prop_oneof![
+            2 => 0usize..=64,
+            2 => (usize::MAX - 10)..=usize::MAX,
+            1 => any::<usize>(),
+        ],
+        charges in vec(
+            prop_oneof![
+                2 => 0usize..=16,
+                2 => (usize::MAX / 2 - 2)..=(usize::MAX / 2 + 2),
+                1 => any::<usize>(),
+            ],
+            1..20,
+        ),
+    ) {
+        let mut clock = StoppedClock;
+        let mut ctx = ParseContext::with_memory_limit(&LIMITS, &mut clock, max_mem);
+        let mut expected_used = 0usize;
+        let mut exceeded = false;
+        for c in charges {
+            let prev = ctx.memory_bytes();
+            expected_used = expected_used.saturating_add(c);
+            let res = ctx.charge_memory(c);
+            prop_assert!(ctx.memory_bytes() >= prev);
+            prop_assert_eq!(ctx.memory_bytes(), expected_used);
+            prop_assert_eq!(ctx.remaining_memory_bytes(), max_mem.saturating_sub(expected_used));
+            if expected_used > max_mem {
+                exceeded = true;
+                prop_assert_eq!(res, Err(ParseError::MemoryBudgetExceeded));
+            } else {
+                prop_assert!(!exceeded);
+                prop_assert_eq!(res, Ok(()));
+            }
+        }
+    }
+
+    /// 11. `deduplicate_indices` and `DuplicateDetector` agree on unique/suppressed counts and
+    /// partition every index cleanly.
+    #[test]
+    fn deduplicate_indices_and_detector_invariants(raw_ids in vec(0u8..8, 0..64)) {
+        use classrupted_parser_api::{
+            deduplicate_canonical_order, deduplicate_indices, DuplicateDetector, DuplicateKey,
+        };
+        let keys: Vec<DuplicateKey> = raw_ids
+            .iter()
+            .map(|&b| DuplicateKey::from_canonical_bytes(&[b], &toy_digest))
+            .collect();
+        let report = deduplicate_indices(&keys);
+        let mut det = DuplicateDetector::new();
+        for &k in &keys {
+            let _ = det.insert(k);
+        }
+        prop_assert_eq!(report.unique_indices().len(), det.unique_count());
+        prop_assert_eq!(report.suppressed_count(), det.suppressed_count());
+        prop_assert_eq!(
+            report.unique_indices().len() + report.suppressed_count(),
+            keys.len()
+        );
+        // unique_indices strictly ascending
+        for w in report.unique_indices().windows(2) {
+            prop_assert!(w[0] < w[1]);
+        }
+        let canon = deduplicate_canonical_order(&keys);
+        prop_assert_eq!(canon.len(), report.unique_indices().len());
+    }
+
+    /// 12. `normalize_media_type_essence` is idempotent and ignores parameter suffix and casing.
+    #[test]
+    fn media_type_essence_is_idempotent_and_ignores_params(
+        ty in "[A-Za-z0-9][A-Za-z0-9.+-]{0,12}",
+        sub in "[A-Za-z0-9][A-Za-z0-9.+-]{0,12}",
+        param in "[a-z]{1,6}=[a-z0-9-]{1,6}",
+    ) {
+        use classrupted_parser_api::normalize_media_type_essence;
+        let plain = format!("{ty}/{sub}");
+        let with_param = format!("  {ty}/{sub}\t; {param}  ");
+        let norm1 = normalize_media_type_essence(&plain).unwrap();
+        let norm2 = normalize_media_type_essence(&with_param).unwrap();
+        prop_assert_eq!(&norm1, &norm2);
+        let norm1_again = normalize_media_type_essence(&norm1);
+        prop_assert_eq!(norm1_again.as_deref(), Some(norm1.as_str()));
+        let lower = norm1.to_ascii_lowercase();
+        prop_assert_eq!(norm1, lower);
+    }
+
+    /// 13. `select_top_k` enforces descending score, ascending label tie-breaks, and margin policy.
+    #[test]
+    fn select_top_k_ordering_and_margin_policy(
+        entries in vec(("[a-z]{1,6}", 0u16..=10_000u16), 1..12),
+        k in 0usize..15,
+        min_top in 0u16..=10_000u16,
+        min_margin in 0u16..=10_000u16,
+    ) {
+        use classrupted_parser_api::{
+            select_top_k, AmbiguityPolicy, ClassificationCandidate,
+        };
+        let cands: Vec<ClassificationCandidate> = entries
+            .into_iter()
+            .map(|(l, s)| ClassificationCandidate::new(l, s).unwrap())
+            .collect();
+        let policy = AmbiguityPolicy::new(min_top, min_margin);
+        let res = select_top_k(&cands, k, &policy);
+        if k == 0 {
+            prop_assert_eq!(res, Ok(Vec::new()));
+        } else if let Ok(selected) = res {
+            prop_assert!(selected.len() <= k.min(cands.len()));
+            prop_assert!(selected[0].confidence_bps() >= min_top);
+            for w in selected.windows(2) {
+                prop_assert!(
+                    w[0].confidence_bps() > w[1].confidence_bps()
+                        || (w[0].confidence_bps() == w[1].confidence_bps()
+                            && w[0].label() <= w[1].label())
+                );
+            }
+        }
+    }
 }

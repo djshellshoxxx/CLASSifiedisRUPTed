@@ -159,20 +159,33 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod contracts;
 mod error;
 mod limits;
 mod parser;
+mod pipeline;
 mod registry;
 mod synthetic;
 
+pub use contracts::{
+    deduplicate_canonical_order, deduplicate_indices, select_top_k, sort_candidates,
+    AmbiguityDisposition, AmbiguityPolicy, AttributeValue, ClassificationCandidate,
+    DuplicateDetector, DuplicateKey, DuplicateReport, FieldSpan, NormalizedQuantity,
+    NormalizedRecordContract, StructuredAttribute, MAX_CONFIDENCE_BPS,
+};
 pub use error::ParseError;
 pub use limits::{
-    ParseClock, ParseContext, ParseLimits, StoppedClock, DEFAULT_MAX_DEPTH,
-    DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_NODES, DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_STEPS,
-    DEFAULT_TIME_BUDGET_MS,
+    MemoryBudget, ParseClock, ParseContext, ParseLimits, StoppedClock, DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_INPUT_BYTES, DEFAULT_MAX_MEMORY_BYTES, DEFAULT_MAX_NODES, DEFAULT_MAX_OUTPUT_BYTES,
+    DEFAULT_MAX_STAGES, DEFAULT_MAX_STEPS, DEFAULT_TIME_BUDGET_MS,
 };
 pub use parser::{
-    run_parser, Capabilities, ParseOutcome, ParseRequest, Parser, Provenance, UntrustedDocument,
+    normalize_media_type_essence, run_parser, Capabilities, MediaType, ParseOutcome, ParseRequest,
+    Parser, Provenance, UntrustedDocument,
 };
-pub use registry::{registry, Cons, Empty, ParserInfo, Registry};
+pub use pipeline::{
+    run_pipeline, ParseStage, PipelineLimits, PipelineOutcome, StageInput, StageProvenance,
+    StageRole, SyntheticNormalizeStage,
+};
+pub use registry::{registry, Cons, Empty, ParserInfo, Registry, StaticRegistry};
 pub use synthetic::{SyntheticParser, SYNTHETIC_MEDIA_TYPE};

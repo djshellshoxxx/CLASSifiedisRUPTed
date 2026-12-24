@@ -202,6 +202,18 @@ fn a_failure_is_final() {
 }
 
 #[test]
+fn a_verifier_can_be_printed_without_its_content() {
+    let bytes = standard().1.bytes();
+    let mut v = EvidenceVerifier::new();
+    v.push(&bytes[..bytes.len() - 1]).unwrap();
+    let shown = format!("{v:?}");
+    let as_numbers = format!("{:?}", SECRET_CONTENT.as_bytes());
+    assert!(!shown.contains(SECRET_CONTENT), "{shown}");
+    assert!(!shown.contains(as_numbers.trim_matches(['[', ']'])));
+    assert!(shown.len() < 200, "{shown}");
+}
+
+#[test]
 fn strict_json() {
     for bad in [
         "{",
@@ -608,4 +620,33 @@ fn exporter_rules() {
     assert!(r.is_verified());
     assert!(r.limitations.contains(&L::ManifestUnsigned));
     assert!(!r.limitations.contains(&L::ExporterUnpinned));
+}
+
+/// The specification does not make a pinned exporter mandatory, so whoever holds the file can take
+/// the signature off, cut the records after the last checkpoint and restate the length of the log.
+/// The verdict stays the same; only the limitation tells.
+#[test]
+fn a_cut_tail_in_a_file_without_a_pinned_signature_shows_only_as_a_limitation() {
+    let log = log(10);
+    let cps = [checkpoint(&log, 1, 6, RELAY)];
+    let honest = Evidence::new(disclosed(&log), &cps, Some(EXPORTER));
+    let r = verify(&honest.bytes());
+    assert_eq!(
+        r.limitations,
+        [L::HistoryRewriteUndetectable, L::ResidualWindow]
+    );
+
+    let cut = Evidence::new(disclosed(&log[..6]), &cps, None);
+    let r = verify(&cut.bytes());
+    assert!(r.is_verified());
+    assert_eq!(
+        r.limitations,
+        [L::HistoryRewriteUndetectable, L::ManifestUnsigned]
+    );
+    let resigned = Evidence::new(disclosed(&log[..6]), &cps, Some(STRANGER));
+    assert_fails(&resigned.bytes(), F::ExporterUntrusted, Some(1));
+    let no_exporter = trust(&policy(&[pinned(RELAY)], &[], &[]));
+    let r = verify_evidence(&resigned.bytes(), &no_exporter);
+    assert!(r.is_verified());
+    assert!(r.limitations.contains(&L::ExporterUnpinned));
 }

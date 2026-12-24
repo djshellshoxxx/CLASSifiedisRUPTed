@@ -8,7 +8,6 @@ use classrupted_codec::{Object, Value};
 use classrupted_crypto::sha256_base64url;
 use classrupted_types::limits::{CID_PREFIX, SHA256_B64URL_LEN};
 
-#[derive(Clone, Debug)]
 pub(crate) struct Manifest {
     pub(crate) seq_from: u64,
     pub(crate) seq_to: u64,
@@ -22,7 +21,6 @@ pub(crate) struct Manifest {
 }
 
 /// The exporter's signature and what it covers.
-#[derive(Clone, Debug)]
 pub(crate) struct Seal {
     pub(crate) exporter: String,
     signature: String,

@@ -7,6 +7,7 @@ use crate::manifest::Manifest;
 use crate::policy::TrustPolicy;
 use crate::report::{Failure, Report};
 use alloc::vec::Vec;
+use core::fmt;
 
 /// Verifies one evidence file held in memory. Never fails: a bad file is a [`Report`] with
 /// [`crate::Verdict::Failed`].
@@ -70,7 +71,6 @@ fn check_exporter(manifest: &Manifest, policy: &TrustPolicy) -> Result<Origin, F
 /// let report = verifier.finish(&TrustPolicy::empty());
 /// assert_eq!(report.failure.map(|f| f.code), Some(FailureCode::LineJsonInvalid));
 /// ```
-#[derive(Debug)]
 pub struct EvidenceVerifier {
     container: Container,
     failure: Option<Failure>,
@@ -82,6 +82,16 @@ pub struct EvidenceVerifier {
     line_has_cr: bool,
     /// Where line 2 starts in `received`.
     body_start: usize,
+}
+
+/// Shows progress only: the bytes received are record content.
+impl fmt::Debug for EvidenceVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EvidenceVerifier")
+            .field("bytes_kept", &self.received.len())
+            .field("failure", &self.failure)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for EvidenceVerifier {

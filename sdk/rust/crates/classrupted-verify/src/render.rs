@@ -125,7 +125,9 @@ fn limitation(l: Limitation, c: &Counts) -> String {
             "Who signed the checkpoints: the policy pins no checkpoint signer.".into()
         }
         Limitation::ExporterUnpinned => {
-            "Who made this file: it is signed, but the policy pins no exporter.".into()
+            "Who made this file, and how long the source log is: the manifest is signed, but the \
+             policy pins no exporter."
+                .into()
         }
         Limitation::HeldCheckpointOutOfRange => {
             "Agreement with every checkpoint you hold: at least one lies outside these records."

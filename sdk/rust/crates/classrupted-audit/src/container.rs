@@ -61,7 +61,6 @@ enum Line {
 }
 
 /// The lines of an evidence file read so far, each checked on its own and for its place.
-#[derive(Debug)]
 pub(crate) struct Container {
     limits: EvidenceLimits,
     lines: u64,

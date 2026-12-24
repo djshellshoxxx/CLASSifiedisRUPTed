@@ -228,6 +228,20 @@ fn held_checkpoints() {
 }
 
 #[test]
+fn a_file_no_pinned_exporter_signed_does_not_prove_its_length() {
+    let d = Dir::new();
+    let (log, mut e) = standard();
+    let relay_only = d.file("t", policy(&[pinned(RELAY)], &[], &[]).to_string());
+    let run = |e: &Evidence| cr(&["evidence", &d.file("e", e.bytes()), "--trust", &relay_only]);
+    let signed = run(&e);
+    e = Evidence::new(disclosed(&log), &[checkpoint(&log, 1, 10, RELAY)], None);
+    for r in [signed, run(&e)] {
+        assert_eq!(r.code, Some(0));
+        assert!(r.out.contains("how long the source log is"), "{}", r.out);
+    }
+}
+
+#[test]
 fn inspect_says_that_nothing_was_verified() {
     let d = Dir::new();
     let (log, mut e) = standard();

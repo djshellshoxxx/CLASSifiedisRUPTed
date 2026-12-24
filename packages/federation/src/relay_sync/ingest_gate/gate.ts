@@ -57,9 +57,17 @@ export type AuthorizedDedupResult =
   | { readonly kind: 'decided'; readonly decision: DedupDecision }
   | Extract<IngestGateDecision, { readonly kind: 'quarantine' }>;
 
-/** Wraps the real `authorizeStatement` policy (role, key status, key owner, statement role) as a gate port. */
+/**
+ * Wraps the real `authorizeStatement` policy (role, key status, key owner, statement role) as a gate port. A signing
+ * key other than the author is refused when no key-owner lookup exists: nothing else ties it to the claimed author.
+ */
 export function createStatementAuthzPort(deps: StatementAuthzDeps): StatementAuthzPort {
-  return { authorize: (statement, untrustedContext) => authorizeStatement(statement, untrustedContext, deps) };
+  return {
+    authorize: (statement, untrustedContext) =>
+      statement.keyId !== statement.issuerDid && !deps.keyStatusPort.ownerDidForKey
+        ? { outcome: 'Quarantine', statusReason: 'signer_role_invalid' }
+        : authorizeStatement(statement, untrustedContext, deps),
+  };
 }
 
 function nonEmpty(value: unknown): value is string {

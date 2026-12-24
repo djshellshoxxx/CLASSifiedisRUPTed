@@ -9,9 +9,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeStub } from '../support/node-stub.ts';
 import { publishRecallWarning, PUBLISH_RECALL_KEYS } from '../../apps/pwa/src/publish-warning.ts';
 import {
-  checkLogicalCss, createI18n, dirOf, enCatalog, formatDate, formatNumber, shippedCatalogs, validateCatalog,
+  checkLogicalCss, createI18n, dirOf, enCatalog, formatDate, formatNumber, shippedCatalogs, validateCatalog, validateCatalogSize,
 } from '../../packages/i18n/src/internationalization/languages/index.ts';
-import { blindMatchEnglish, formatApprox, formatMoney } from '../../packages/i18n/src/index.ts';
+import {
+  blindMatchEnglish, formatApprox, formatMoney, loadShellCatalog, shellEnglish,
+} from '../../packages/i18n/src/index.ts';
+import { describeError, LIBRARY_ERRORS, UiError } from '../../apps/pwa/src/ui-error.ts';
+import { parseImportJson } from '../../apps/pwa/src/import-json.ts';
+import { setShellLocale } from '../../apps/pwa/src/ui-text.ts';
 import { lintCssSource, lintTemplateSource } from '../../apps/pwa/src/a11y/keyboard/lint.ts';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -76,7 +81,9 @@ describe('CTR-PRV-001:PRV-6 pre-publish recall warning (UI half)', () => {
     const main = read('apps/pwa/src/main.ts');
     expect(main).toMatch(/import \{[^}]*publishRecallWarning[^}]*\} from '\.\/publish-warning\.ts'/);
     for (const label of ['Publish signed file', 'Publish changes']) {
-      expect(main, label).toMatch(new RegExp(`recall\\.describe\\(button\\('${label}'`));
+      const key = label === 'Publish changes' ? 'listings.publish_changes' : 'listings.publish';
+      expect(shellEnglish[key], key).toBe(label);
+      expect(main, label).toContain(`recall.describe(button(t('${key}')`);
     }
     expect(main).toMatch(/const ENABLE_LOCAL_BLINDMATCH_PREVIEW = false;/);
   });
@@ -134,7 +141,7 @@ describe('CTR-UX-001:UX-2 async view states and live announcements', () => {
   it('UX-2 every status region in the shell template is a polite live region and errors use an alert', () => {
     const statusTags = tagsOf('p').filter(tag => attr(tag, 'role') === 'status');
     expect(statusTags.map(tag => attr(tag, 'id')).sort()).toEqual(
-      ['backup-coverage', 'listing-maintenance-status', 'notification-delivery-status', 'peer-search-status', 'status']);
+      ['access-progress', 'backup-coverage', 'listing-maintenance-status', 'notification-delivery-status', 'peer-search-status', 'shell-loading', 'status']);
     for (const tag of statusTags) expect(attr(tag, 'aria-live'), tag).toBe('polite');
     const error = tagsOf('p').find(tag => attr(tag, 'id') === 'error')!;
     expect(attr(error, 'role')).toBe('alert');
@@ -142,29 +149,45 @@ describe('CTR-UX-001:UX-2 async view states and live announcements', () => {
     expect(main).toMatch(/function message\(text: string\): void \{ element\('status'\)\.textContent = text; \}/);
   });
 
-  it('UX-2 the shell has empty, success, error and offline states and BlindMatch carries loading, empty, error, conflict and success text', () => {
-    expect(main).toContain('No listings yet. Save your first local draft above.');
-    expect(main).toContain("message('Published locally.");
-    expect(main).toMatch(/function report\(error: unknown\)/);
-    expect(main).toContain("navigator.onLine ? 'Local mode");
-    expect(main).toContain("'Offline · local records remain available.");
+  it('CTR-UX-001:UX-2 the shell has loading, empty, success, error and offline states from catalog keys', () => {
+    for (const key of ['shell.loading', 'shell.loading_records', 'shell.opening_vault', 'listings.empty', 'peers.empty', 'inbox.empty',
+      'listings.published', 'error.operation_failed', 'shell.network_local', 'shell.network_offline'] as const) {
+      expect(shellEnglish[key], key).toBeTruthy();
+    }
+    expect(main).toContain("element('shell-loading').remove();");
+    expect(main).toContain("setAttribute('aria-busy', 'true')");
+    expect(main).toContain("t(navigator.onLine ? 'shell.network_local' : 'shell.network_offline')");
     for (const key of ['loading', 'emptyIntents', 'emptyResults', 'invalid', 'unknown', 'conflict', 'saved', 'complete'] as const) {
       expect(blindMatchEnglish[`blindmatch.${key}`], key).toBeTruthy();
     }
   });
 
-  it('UX-2 error text localization and retry gap: shell errors print the raw English message and no messageKey or retry control exists', () => {
-    expect(main).toMatch(/output\.textContent = error instanceof Error \? error\.message : /);
-    absent(shellSources.map(read).join('\n'), /messageKey/);
-    absent(html, />\s*Retry\s*</i);
-    expect(shellSources.filter(path => /node\('button', ['"`]Retry/.test(read(path)))).toEqual([]);
+  it('CTR-UX-001:UX-2 errors are shown from a messageKey in the user locale, never as raw exception text', async () => {
+    expect(describeError(new Error('secret internal detail'))).toEqual({ text: shellEnglish['error.operation_failed'], retryable: true });
+    expect(describeError(new Error('Incorrect passphrase or damaged encrypted data'))).toEqual({ text: shellEnglish['error.passphrase'], retryable: false });
+    expect(describeError(new UiError('error.choose_file')).text).toBe(shellEnglish['error.choose_file']);
+    await setShellLocale(['de-DE']);
+    try {
+      const german = await loadShellCatalog('de');
+      for (const [, key] of LIBRARY_ERRORS) expect(german[key], key).toBeTruthy();
+      expect(describeError(new UiError('error.choose_file')).text).toBe(german['error.choose_file']);
+      expect(german['error.choose_file']).not.toBe(shellEnglish['error.choose_file']);
+    } finally { await setShellLocale(['en']); }
+    expect(tagsOf('button').find(tag => attr(tag, 'id') === 'retry')).toMatch(/\shidden\b/);
   });
 
-  it('UX-2 destructive confirmation dialog gap: Archive, notification reset and BlindMatch erase use window.confirm, not the accessible dialog primitive', () => {
-    const confirms = shellSources.filter(path => /\bconfirm\(/.test(read(path))).sort();
-    expect(confirms).toEqual(['apps/pwa/src/blindmatch.ts', 'apps/pwa/src/main.ts', 'apps/pwa/src/notifications.ts']);
-    expect(shellSources.filter(path => /\bopenDialog\b/.test(read(path)))).toEqual([]);
-    absent(main, /\bloading\b/i);
+  it('CTR-UX-001:UX-2 destructive actions use the accessible in-page dialog, never window.confirm', () => {
+    absent(shellSources.map(read).join('\n'), /(?<![\w.])confirm\(\s*['"`]|\b(?:window|ownerWindow\??)\.confirm\b/);
+    expect(read('apps/pwa/src/confirm-dialog.ts')).toMatch(/openDialog\(\{[^}]*destructive: true/);
+    for (const path of ['apps/pwa/src/blindmatch.ts', 'apps/pwa/src/main.ts', 'apps/pwa/src/notifications.ts']) {
+      expect(read(path), path).toContain('confirmDestructive');
+    }
+  });
+
+  it('CTR-UX-001:UX-2 DIV-12 imported files with a repeated field name are rejected before verification', () => {
+    expect(parseImportJson('{"a":1}', 1024)).toEqual({ a: 1 });
+    expect(() => parseImportJson('{"a":1,"a":2}', 1024)).toThrow(shellEnglish['error.file_invalid_json']);
+    absent(shellSources.filter(path => /main\.ts$|barter\.ts$/.test(path)).map(read).join('\n'), /JSON\.parse\(await/);
   });
 });
 
@@ -198,11 +221,17 @@ describe('CTR-UX-001:UX-3 message catalogs, plurals, Intl formatting and logical
     expect(checkLogicalCss('a{margin-left:4px}', 'fixture').length).toBe(1);
   });
 
-  it('UX-3 shell string catalog coverage gap: only the BlindMatch panel and the publish warning read catalogs; the shell keeps inline English', () => {
-    const catalogReaders = shellSources.filter(path => /createI18n/.test(read(path))).sort();
-    expect(catalogReaders).toEqual(['apps/pwa/src/blindmatch-language.ts', 'apps/pwa/src/publish-warning.ts']);
-    expect([...main.matchAll(/\bmessage\((['`"])/g)].length).toBeGreaterThanOrEqual(10);
-    expect(html).toContain('<h1>Your neighbourhood.');
+  it('CTR-UX-001:UX-3 the shell reads catalogs that are complete, placeholder-safe and within budget in every locale', async () => {
+    for (const locale of ['de', 'fr', 'es', 'en-XA', 'ar-XB']) {
+      const translated = await loadShellCatalog(locale);
+      expect(Object.keys(translated).sort(), locale).toEqual(Object.keys(shellEnglish).sort());
+      expect(validateCatalog(locale, translated, shellEnglish), locale).toEqual([]);
+      expect(await validateCatalogSize(locale, translated), locale).toEqual([]);
+    }
+    const keys = [...html.matchAll(/data-i18n(?:-label|-placeholder)?="([^"]+)"/g)].map(match => match[1]!);
+    expect(keys.length).toBeGreaterThan(40);
+    expect(keys.filter(key => !Object.hasOwn(shellEnglish, key))).toEqual([]);
+    expect([...main.matchAll(/\bmessage\((['`"])/g)]).toEqual([]);
   });
 
   it('UX-3 JSON catalog layout gap: packages/i18n/messages/<locale>.json does not exist; catalogs are TypeScript seed objects (documented deviation)', () => {
@@ -228,7 +257,7 @@ describe('CTR-UX-001:UX-4 money shows a currency code or symbol plus its precisi
     expect(shown('en-CA', 'symbol')).toBe('$125.00');
     // The PWA card renders the exact declared value with the code, and falls back to the raw code for other currencies.
     expect(main).toContain("formatMoney(value, listingCurrency, navigator.language, { display: 'code' })");
-    expect(main).toContain('`${value.amount} minor units (${value.currency})`');
+    expect(main).toContain("t('money.minor_units', { amount: value.amount, currency: value.currency })");
   });
 
   it('UX-4 approximate money is rendered as the contract example: amount, code, quote source and time', () => {
@@ -243,9 +272,10 @@ describe('CTR-UX-001:UX-4 money shows a currency code or symbol plus its precisi
     expect(noSource.ok && noSource.value).toBe('≈ 42.10 EUR, quote details unavailable');
   });
 
-  it('UX-4 precision source in the UI gap: no PWA surface renders approximate money, and declared values carry no exact-or-approximate label', () => {
+  it('CTR-UX-001:UX-4 declared values show the currency code and their precision source; no surface shows approximate money', () => {
     expect(shellSources.filter(path => /formatApprox|money\.approx/.test(read(path)))).toEqual([]);
-    expect(main).toContain('`Declared value: ${amount}`');
+    expect(main).toContain("t('money.declared_exact', { amount })");
+    expect(shellEnglish['money.declared_exact']).toMatch(/exact, declared by the listing owner/);
     expect(html).toContain('Declared value (CAD minor units)');
   });
 });
@@ -274,13 +304,18 @@ describe('CTR-UX-001:UX-5 no accounts or logins; unlock relies on the 3.3.8 assi
     expect(attr(named('restore-file'), 'accept')).toBe('application/json,.json');
   });
 
-  it('UX-5 show/hide and QR import gap: passphrase fields have no reveal toggle and backup restore has no QR or camera import', () => {
-    const shell = [html, ...shellSources.map(read)].join('\n');
-    const access = /<section id="access"[\s\S]*?<\/section>/.exec(html)![0];
-    expect(access).toContain('name="passphrase"');
-    absent(access, /type="checkbox"|aria-pressed|aria-controls/i);
-    absent(shell, /show (?:the )?(?:passphrase|password)|hide (?:the )?(?:passphrase|password)/i);
-    absent(main, /\.type\s*=\s*['"](?:text|password)['"]/);
-    absent(shell, /\bqr\b|getUserMedia|BarcodeDetector|capture=/i);
+  it('CTR-UX-001:UX-5 every passphrase field has a show/hide toggle that keeps autocomplete', () => {
+    const toggles = tagsOf('button').filter(tag => attr(tag, 'data-reveal'));
+    expect(toggles.map(tag => attr(tag, 'data-reveal')).sort()).toEqual(['backup-password', 'restore-passphrase', 'unlock-passphrase']);
+    for (const tag of toggles) {
+      expect(attr(tag, 'type'), tag).toBe('button');
+      expect(attr(tag, 'aria-controls'), tag).toBe(attr(tag, 'data-reveal'));
+      expect(attr(named(attr(tag, 'data-reveal')!), 'type'), tag).toBe('password');
+    }
+    expect(read('apps/pwa/src/passphrase-reveal.ts')).toContain("input.type = visible ? 'text' : 'password';");
+  });
+
+  it('UX-5 QR import gap: backup restore has no QR or camera import', () => {
+    absent([html, ...shellSources.map(read)].join('\n'), /\bqr\b|getUserMedia|BarcodeDetector|capture=/i);
   });
 });

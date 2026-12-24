@@ -1,4 +1,5 @@
 import { createVaultAutoLock, type AutoLockReason } from '../../../packages/vault/src/index.ts';
+import { UiError } from './ui-error.ts';
 
 interface SessionDocument extends EventTarget { readonly hidden: boolean }
 interface SessionProtectionPorts {
@@ -10,7 +11,7 @@ interface SessionProtectionPorts {
 /** A lock can happen during either domain work or post-commit notification delivery. */
 export async function runForSession<Session, Value>(session: Session, current: () => Session | undefined,
   work: () => Promise<Value>, after?: () => Promise<void>): Promise<Value> {
-  const active = () => { if (current() !== session) throw new Error('Vault session ended. Unlock to review saved records.'); };
+  const active = () => { if (current() !== session) throw new UiError('error.session_ended'); };
   active();
   const value = await work();
   active();

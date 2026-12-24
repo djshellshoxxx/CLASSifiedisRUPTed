@@ -6,6 +6,7 @@ export const DIALOG_CONTRACT: KeyboardContract = /* @__PURE__ */ kc('openDialog'
 export interface DialogOptions {
   readonly id?: string; readonly title: string; readonly body?: string; readonly confirmLabel?: string; readonly cancelLabel?: string;
   readonly destructive?: boolean; readonly trigger?: HTMLElement | null; readonly doc?: Document;
+  readonly lang?: string; readonly dir?: string;
   readonly renderContent?: (dialog: HTMLDialogElement, close: (result: DialogResult) => void) => void;
 }
 export interface DialogResult { readonly confirmed: boolean; readonly reason: 'confirm' | 'cancel' | 'escape' | 'programmatic' | 'error' }
@@ -39,7 +40,7 @@ export const closeTopDialog = (reason: DialogResult['reason'] = 'programmatic'):
 export function resetDialogStack(): void { while (stack.length) closeTopDialog('programmatic'); }
 
 export function openDialog(options: DialogOptions): Promise<DialogResult> {
-  const { id, title, body, confirmLabel = 'Confirm', cancelLabel = 'Cancel', destructive, trigger: optTrig, doc = globalThis.document, renderContent } = options;
+  const { id, title, body, confirmLabel = 'Confirm', cancelLabel = 'Cancel', destructive, trigger: optTrig, doc = globalThis.document, renderContent, lang, dir } = options;
   const dup = id && stack.find((e) => e.id === id);
   if (dup) return dup.promise;
   const trigger = optTrig !== undefined ? optTrig : (isHtmlEl(doc.activeElement) ? doc.activeElement : null);
@@ -48,6 +49,8 @@ export function openDialog(options: DialogOptions): Promise<DialogResult> {
 
   const heading = mkEl(doc, 'h2', 'a11y-dialog-title', title, { tabindex: '-1', id: `a11y-d-${++seq}` });
   const dialog = mkEl(doc, 'dialog', 'a11y-dialog', undefined, { 'aria-modal': 'true', role: 'dialog', 'aria-labelledby': heading.id }) as HTMLDialogElement;
+  if (lang) sa(dialog, 'lang', lang);
+  if (dir) sa(dialog, 'dir', dir);
   dialog.append(heading);
   if (body) dialog.append(mkEl(doc, 'p', '', body));
 

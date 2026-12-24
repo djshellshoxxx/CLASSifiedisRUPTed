@@ -61,6 +61,8 @@ export const es = {
   'blindmatch.pauseDone': "Búsqueda privada en pausa.",
   'blindmatch.erase': "Borrar búsqueda privada",
   'blindmatch.confirmErase': "¿Borrar esta búsqueda privada de la bóveda? Se conservarán las copias de seguridad independientes y las demás copias.",
+  'blindmatch.confirmEraseAction': "Borrar búsqueda",
+  'blindmatch.keepIntent': "Conservar búsqueda",
   'blindmatch.eraseDone': "Se ha borrado la búsqueda privada de esta bóveda. Las copias de seguridad independientes y las demás copias se conservan por separado.",
   'blindmatch.loading': "Cargando búsquedas privadas guardadas…",
   'blindmatch.enabled': "La búsqueda local está activa para esta sesión. Elija una búsqueda e iníciela expresamente.",

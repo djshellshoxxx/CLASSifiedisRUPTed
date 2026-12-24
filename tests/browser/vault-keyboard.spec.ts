@@ -12,6 +12,8 @@ async function createWithKeyboard(page: Page, name: string) {
   await expect(password).toBeFocused();
   await password.fill(passphrase);
   await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Show passphrase', exact: true }).first()).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Create a new vault', exact: true })).toBeFocused();
@@ -48,6 +50,7 @@ test('vault keyboard creation, manual lock, failed unlock and successful reopen 
   await expect(password).toBeFocused();
   await password.fill('incorrect synthetic vault passphrase');
   await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
   await expect(unlock).toBeFocused();
   await page.keyboard.press('Enter');
   const error = page.getByRole('alert');
@@ -64,6 +67,7 @@ test('vault keyboard creation, manual lock, failed unlock and successful reopen 
   await page.keyboard.press('Tab');
   await expect(password).toBeFocused();
   await password.fill(passphrase);
+  await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');
   await expect(unlock).toBeFocused();
   await page.keyboard.press('Enter');

@@ -296,11 +296,11 @@ test('local notification preferences survive reload, backup and lock without ext
   await expect(page.locator('#status')).toHaveText('Local notification preferences saved.');
   await expect(page.getByLabel('Barter updates', { exact: true })).not.toBeChecked();
   const reset = page.getByRole('button', { name: 'Reset notification preferences to defaults', exact: true });
-  page.once('dialog', dialog => dialog.dismiss());
   await reset.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByLabel('Barter updates', { exact: true })).not.toBeChecked();
-  page.once('dialog', dialog => dialog.accept());
   await reset.click();
+  await page.getByRole('button', { name: 'Reset preferences', exact: true }).click();
   await expect(page.locator('#status')).toHaveText('Local notification preferences reset.');
   await expect(page.getByLabel('Barter updates', { exact: true })).toBeChecked();
   await expect(page.getByLabel('Security notifications (always enabled)')).toBeChecked();
@@ -423,8 +423,10 @@ test('archive signs a withdrawal, survives encrypted backup and restores unpubli
   await create(page, 'archive-source');
   await listing(page, 'Restorable canoe');
   await downloadedAction(page, 'Publish signed file');
-  page.once('dialog', dialog => dialog.accept());
-  const withdrawal = JSON.parse((await downloadedAction(page, 'Archive')).toString());
+  const archiving = page.waitForEvent('download', { timeout: 20000 });
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
+  await page.getByRole('button', { name: 'Archive listing', exact: true }).click();
+  const withdrawal = JSON.parse((await readFile((await (await archiving).path())!)).toString());
   expect(withdrawal.type).toBe('classrup.alpha.tombstone/v1');
   await expect(page.locator('#listings')).toContainText('archived');
   await expect(page.getByRole('button', { name: 'Publish signed file', exact: true })).toHaveCount(0);
@@ -453,11 +455,11 @@ test('archive signs a withdrawal, survives encrypted backup and restores unpubli
 
 test('owner listing pages expose records beyond 50 and reset after locking', async ({ page }) => {
   await create(page, 'listing-pages');
-  page.on('dialog', dialog => dialog.accept());
   for (let index = 0; index < 51; index++) {
     await listing(page, `Archived page item ${index}`);
     const newest = page.locator('#listings > article').first();
     await newest.getByRole('button', { name: 'Archive', exact: true }).click();
+    await page.getByRole('button', { name: 'Archive listing', exact: true }).click();
     await expect(page.locator('#status')).toContainText('Archived locally');
   }
   await expect(page.locator('#listings > article')).toHaveCount(50);
@@ -536,6 +538,7 @@ test(`layout at ${viewport.width}px stays within viewport and exposes visible ke
   await backupPassword.fill('wrong passphrase for backup');
   await expect(backupPassword).toBeFocused();
   // Enter the button through keyboard navigation so the browser establishes keyboard focus modality.
+  await page.keyboard.press('Tab'); // show/hide toggle of the passphrase field
   await page.keyboard.press('Tab');
   const backupButton = page.getByRole('button', { name: 'Download encrypted backup' });
   await expect(backupButton).toBeFocused();

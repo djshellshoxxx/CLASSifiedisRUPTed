@@ -61,6 +61,8 @@ export const en = {
   'blindmatch.pauseDone': "Private intent paused.",
   'blindmatch.erase': "Erase private intent",
   'blindmatch.confirmErase': "Erase this private intent from this vault? Independent backups and other copies are not erased.",
+  'blindmatch.confirmEraseAction': "Erase intent",
+  'blindmatch.keepIntent': "Keep intent",
   'blindmatch.eraseDone': "Private intent erased from this vault. Independent backups and other copies remain separate.",
   'blindmatch.loading': "Loading saved private intents…",
   'blindmatch.enabled': "Local matching enabled for this session. Choose an intent and run it explicitly.",

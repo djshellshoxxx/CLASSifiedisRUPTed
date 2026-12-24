@@ -1,11 +1,17 @@
 import { inApp, preferences } from '../../../packages/notify/src/index.ts';
 import { z } from '../../../packages/kernel/src/index.ts';
+import type { ActionOptions } from './action-queue.ts';
+import { confirmDestructive, type ConfirmRequest } from './confirm-dialog.ts';
+import { t, tp } from './ui-text.ts';
+import { UiError } from './ui-error.ts';
 
 interface InboxPorts {
   readonly container: HTMLElement;
   command(name: string, input: unknown): Promise<unknown>;
   query(name: string, input: unknown): Promise<unknown>;
-  action(fn: () => Promise<void>): Promise<void>;
+  action(fn: () => Promise<void>, options?: ActionOptions): Promise<void>;
+  /** Defaults to the accessible in-page dialog; tests supply their own answer. */
+  confirm?(request: ConfirmRequest): Promise<boolean>;
   message(text: string): void;
   synchronize(): Promise<void>;
 }
@@ -29,70 +35,75 @@ export function mountNotifications(ports: InboxPorts) {
   let nextCursor: string | undefined;
   let observedAt = new Date().toISOString();
   const history: (string | undefined)[] = [];
-  const title = node('h2', 'Notifications');
+  const title = node('h2', t('inbox.title'));
   title.id = 'notifications-title';
   ports.container.setAttribute('aria-labelledby', title.id);
   const count = node('p'); count.id = 'notification-count'; count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
-  const filterLabel = node('label', 'Show notifications');
+  const filterLabel = node('label', t('inbox.show'));
   const filter = node('select'); filter.id = 'notification-filter';
   filterLabel.htmlFor = filter.id;
-  for (const [value, text] of [['unread', 'Unread'], ['all', 'All notifications']]) {
+  for (const [value, text] of [['unread', t('inbox.unread')], ['all', t('inbox.all')]]) {
     const option = node('option', text); option.value = value!; filter.append(option);
   }
   const filterField = node('div'); filterField.append(filterLabel, filter);
   const list = node('div'); list.className = 'cards'; list.id = 'notification-list';
+  const loading = node('p', t('shell.loading_records')); list.append(loading);
   const actions = node('div'); actions.className = 'actions';
-  function run(fn: () => Promise<void>): void {
+  function run(fn: () => Promise<void>, options?: ActionOptions): void {
     if (!active) return;
     void ports.action(async () => {
       // The vault may lock while this action waits behind another operation.
       if (!active) return;
       await fn();
-    });
+    }, options);
   }
-  function button(text: string, fn: () => Promise<void>) {
+  function button(text: string, fn: () => Promise<void>, options?: ActionOptions) {
     const output = node('button', text); output.type = 'button';
-    output.addEventListener('click', () => run(fn));
+    output.addEventListener('click', () => run(fn, options));
     return output;
   }
-  const markAll = button('Mark all as read', async () => {
+  const markAll = button(t('inbox.mark_all'), async () => {
     await ports.command('notify.notification.mark_all_read', { beforeTimestamp: observedAt });
-    resetPage(); await refresh(); ports.message('Notifications marked as read.');
+    resetPage(); await refresh(); ports.message(t('inbox.marked_all'));
   });
-  const previous = button('Previous notifications', async () => {
+  const previous = button(t('inbox.previous'), async () => {
     if (!history.length) return;
     const priorCursor = cursor;
     const nextPage = history.pop();
     cursor = nextPage;
     try { await refresh(); } catch (error) { history.push(nextPage); cursor = priorCursor; throw error; }
-  });
-  const next = button('Next notifications', async () => {
+  }, { retry: true });
+  const next = button(t('inbox.next'), async () => {
     if (!nextCursor) return;
     const priorCursor = cursor;
     history.push(priorCursor); cursor = nextCursor;
     try { await refresh(); } catch (error) { history.pop(); cursor = priorCursor; throw error; }
-  });
-  const reload = button('Refresh notifications', async () => { resetPage(); await ports.synchronize(); });
+  }, { retry: true });
+  const reload = button(t('inbox.refresh'), async () => { resetPage(); await ports.synchronize(); }, { retry: true });
   actions.append(markAll, previous, next, reload);
-  const settings = node('form'); settings.setAttribute('aria-label', 'Notification preferences');
-  const settingsTitle = node('h3', 'Local preferences');
-  const cycleLabel = node('label', 'Barter updates'); cycleLabel.className = 'check';
+  const settings = node('form'); settings.setAttribute('aria-label', t('inbox.preferences_form'));
+  const settingsTitle = node('h3', t('inbox.preferences'));
+  const cycleLabel = node('label', t('inbox.barter_updates')); cycleLabel.className = 'check';
   const cycles = node('input'); cycles.type = 'checkbox'; cycles.id = 'notify-cycles'; cycleLabel.prepend(cycles);
   let preferenceDraft = 0;
   let preferenceDirty = false;
   cycles.addEventListener('change', () => { preferenceDraft++; preferenceDirty = true; });
-  const securityLabel = node('label', 'Security notifications (always enabled)'); securityLabel.className = 'check';
+  const securityLabel = node('label', t('inbox.security')); securityLabel.className = 'check';
   const security = node('input'); security.type = 'checkbox'; security.checked = true; security.disabled = true; securityLabel.prepend(security);
-  const save = node('button', 'Save notification preferences'); save.type = 'submit';
-  const reset = node('button', 'Reset notification preferences to defaults'); reset.type = 'button';
+  const save = node('button', t('inbox.save')); save.type = 'submit';
+  const reset = node('button', t('inbox.reset')); reset.type = 'button';
   reset.addEventListener('click', () => {
-    if (!active || !confirm('Reset local notification preferences to defaults? No external delivery will be enabled.')) return;
+    if (!active) return;
     const draft = preferenceDraft;
-    run(async () => {
-      const result = await ports.command('notify.preference.reset', { confirm: true });
-      if (!active) return;
-      acceptPreferenceReceipt(result, draft, true);
-      resetPage(); await refresh(); preferenceMessage('reset');
+    void (ports.confirm ?? confirmDestructive)({ id: 'reset-notification-preferences', title: t('inbox.reset_title'),
+      body: t('inbox.reset_body'), confirmLabel: t('inbox.reset_confirm') }).then(confirmed => {
+      if (!confirmed) return;
+      run(async () => {
+        const result = await ports.command('notify.preference.reset', { confirm: true });
+        if (!active) return;
+        acceptPreferenceReceipt(result, draft, true);
+        resetPage(); await refresh(); preferenceMessage('reset');
+      });
     });
   });
   settings.append(settingsTitle, cycleLabel, securityLabel, save, reset);
@@ -109,28 +120,31 @@ export function mountNotifications(ports: InboxPorts) {
       resetPage(); await refresh(); preferenceMessage('saved');
     });
   });
-  filter.addEventListener('change', () => run(async () => { resetPage(); await refresh(); }));
+  filter.addEventListener('change', () => run(async () => { resetPage(); await refresh(); }, { retry: true }));
   ports.container.replaceChildren(title, count,
-    node('p', 'Updates come from signed barter evidence accepted by this vault. Review the current exchange before acting. No push or email is sent.'),
-    filterField, list, actions, settings, node('p', 'Notifications expire after 30 days. Turning off barter updates removes unread barter notifications.'));
+    node('p', t('inbox.note')),
+    filterField, list, actions, settings, node('p', t('inbox.expiry_note')));
   function resetPage() { cursor = undefined; history.length = 0; }
   function readCycle(input: unknown) {
     const cycle = matrixSchema.parse(input).cells.find(cell => cell.category === 'cycles');
-    if (!cycle) throw new Error('Notification preferences could not be read. Refresh notifications and try again.');
+    if (!cycle) throw new UiError('inbox.read_failed');
     return cycle;
   }
   function acceptPreferenceReceipt(input: unknown, draft: number, enabled: boolean) {
     // The command committed even if the following list refresh fails.
     const cycle = readCycle(input);
     if (cycle.id !== 'cycles' || (cycleOwner !== undefined && cycle.userDid !== cycleOwner)
-      || cycle.revision < cycleRevision || cycle.inApp !== enabled) throw new Error('Saved notification preferences do not match the changes you submitted. Refresh notifications and check your preferences before trying again.');
+      || cycle.revision < cycleRevision || cycle.inApp !== enabled) throw new UiError('inbox.mismatch');
     cycleRevision = cycle.revision; cycleOwner = cycle.userDid;
     if (draft === preferenceDraft) { preferenceDirty = false; cycles.checked = cycle.inApp; }
   }
   function preferenceMessage(action: 'saved' | 'reset') {
-    if (active) ports.message(`Local notification preferences ${action}.${preferenceDirty ? ' Newer preference changes are still unsaved.' : ''}`);
+    if (active) ports.message(t(action === 'saved' ? (preferenceDirty ? 'inbox.saved_newer' : 'inbox.saved') : (preferenceDirty ? 'inbox.reset_newer' : 'inbox.reset_done')));
   }
   async function refresh() {
+    try { await load(); } finally { loading.remove(); }
+  }
+  async function load() {
     const request = ++generation;
     const [pageInput, unreadInput, matrixInput] = await Promise.all([
       ports.query('notify.notification.list_mine', { status: filter.value, limit: 20, ...(cursor ? { cursor } : {}) }),
@@ -146,23 +160,23 @@ export function mountNotifications(ports: InboxPorts) {
     // its own save/reset succeeds without a newer change to the checkbox.
     if (!preferenceDirty) cycles.checked = cycle.inApp;
     observedAt = new Date().toISOString();
-    count.textContent = `${unread.total} unread notification${unread.total === 1 ? '' : 's'}.`;
+    count.textContent = tp('inbox.count', unread.total);
     nextCursor = page.nextCursor;
     previous.hidden = history.length === 0; next.hidden = !nextCursor; markAll.hidden = unread.total === 0;
     list.replaceChildren();
-    if (!page.items.length) list.append(node('p', 'No notifications in this view.'));
+    if (!page.items.length) list.append(node('p', t('inbox.empty')));
     for (const row of page.items) {
       const card = node('article'); card.className = 'card';
       const text = inApp.renderNotification(row, template => template === 'notify.tpl.cycles.coordination_updated'
-        ? { title: 'Barter coordination updated', line: 'A peer’s signed proposal, reservation, consent or withdrawal was accepted locally. Review barter coordination for its current state.' }
+        ? { title: t('inbox.cycle_title'), line: t('inbox.cycle_line') }
         : undefined);
-      card.append(node('h3', text.title), node('p', text.line), node('p', `${row.status === 'unread' ? 'Unread' : 'Read'} · ${row.count} update${row.count === 1 ? '' : 's'}`));
+      card.append(node('h3', text.title), node('p', text.line), node('p', tp('inbox.updates', row.count, { state: t(row.status === 'unread' ? 'inbox.unread' : 'inbox.read') })));
       const time = node('time', new Date(row.updatedAt).toLocaleString()); time.dateTime = row.updatedAt; card.append(time);
       if (row.ref?.type === 'cycle') {
-        card.append(node('p', `Exchange: ${row.ref.id}`));
-        const link = node('a', 'Review barter coordination'); link.href = '#barter'; card.append(link);
+        card.append(node('p', t('inbox.exchange', { id: row.ref.id })));
+        const link = node('a', t('inbox.review')); link.href = '#barter'; card.append(link);
       }
-      if (row.status === 'unread') card.append(button('Mark as read', async () => {
+      if (row.status === 'unread') card.append(button(t('inbox.mark_read'), async () => {
         await ports.command('notify.notification.mark_read', { notificationId: row.id, expectedRevision: row.revision });
         await refresh();
       }));

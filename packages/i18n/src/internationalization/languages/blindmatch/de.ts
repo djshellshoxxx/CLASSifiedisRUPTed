@@ -61,6 +61,8 @@ export const de = {
   'blindmatch.pauseDone': "Private Suche pausiert.",
   'blindmatch.erase': "Private Suche löschen",
   'blindmatch.confirmErase': "Diese private Suche aus dem Tresor löschen? Unabhängige Sicherungen und andere Kopien bleiben erhalten.",
+  'blindmatch.confirmEraseAction': "Suche löschen",
+  'blindmatch.keepIntent': "Suche behalten",
   'blindmatch.eraseDone': "Die private Suche wurde aus diesem Tresor gelöscht. Unabhängige Sicherungen und andere Kopien bleiben erhalten.",
   'blindmatch.loading': "Gespeicherte private Suchen werden geladen…",
   'blindmatch.enabled': "Der lokale Abgleich ist für diese Sitzung aktiviert. Wählen Sie eine gespeicherte Suche und starten Sie sie selbst.",

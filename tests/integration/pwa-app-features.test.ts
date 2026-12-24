@@ -222,6 +222,11 @@ describe('PWA composition', () => {
     await expect(exportWith([...types, 'pwa.undecided'])).rejects.toThrow();
   }, 60_000);
 
+  it('CTR-CAP-001:CAP-8 every intake quarantine record has a backup codec', () => {
+    expect(productionBackupCodecs.map(codec => codec.type)).toEqual(
+      expect.arrayContaining(['bazaar.intake_quarantine', 'discovery.intake_quarantine', 'mutiny.intake_quarantine']));
+  });
+
   it('CTR-PRV-001:PRV-2 proximity search is rate limited, and IOX-6 the backup age warns after 30 days', async () => {
     const h = await app('limits');
     const search = () => h.query('discovery.listing.search', {});

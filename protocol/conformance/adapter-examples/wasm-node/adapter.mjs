@@ -12,10 +12,10 @@
  *   WASM_PKG_DIR — directory containing `wasm-bindgen --target nodejs` output (`classrupted_wasm.js`
  *                  and `classrupted_wasm_bg.wasm`). Required.
  */
-import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import { loadNodeWasm } from '../../../../sdk/rust/wasm/js/index.mjs';
 import { createLineHandler } from '../wasm-common/handle.mjs';
+import { jsonLines } from '../wasm-common/lines.mjs';
 
 const rawPkgDir = process.env.WASM_PKG_DIR;
 if (!rawPkgDir) {
@@ -29,7 +29,6 @@ const sdk = await loadNodeWasm(pkgDir);
 
 const handleLine = createLineHandler(sdk, 'classrupted-rust-wasm-node');
 
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', (line) => {
+for await (const line of jsonLines(process.stdin)) {
   if (line.trim()) process.stdout.write(handleLine(line) + '\n');
-});
+}

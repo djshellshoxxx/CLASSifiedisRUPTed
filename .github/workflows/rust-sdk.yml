@@ -155,6 +155,7 @@ jobs:
         env:
           WASM_PKG_DIR: ${{ runner.temp }}/wasm-pkg
         run: |
+          node --test protocol/conformance/adapter-examples/wasm-common/lines.test.mjs
           cargo build --locked --jobs 4 --manifest-path sdk/rust/Cargo.toml -p classrupted-conformance
           "$CARGO_TARGET_DIR/debug/cr-conformance" run --strict-annotations --adapter \
             --class CC-2 --suite envelope-golden --suite envelope-differential --class CC-6b \

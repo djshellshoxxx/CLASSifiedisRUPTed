@@ -5,16 +5,15 @@
  *
  * Environment: see `host.mjs`.
  */
-import { createInterface } from 'node:readline';
+import { jsonLines } from '../wasm-common/lines.mjs';
 import { appCsp, openBrowserSdk } from './host.mjs';
 
 const host = await openBrowserSdk({ csp: appCsp({ wasm: true }) });
 process.stderr.write(`browser: ${host.name} ${host.version}\n`);
 
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 try {
   // One request at a time, so responses keep request order.
-  for await (const line of rl) {
+  for await (const line of jsonLines(process.stdin)) {
     if (!line.trim()) continue;
     process.stdout.write((await host.page.evaluate((text) => globalThis.crHandleLine(text), line)) + '\n');
   }

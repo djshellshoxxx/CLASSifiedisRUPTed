@@ -15,6 +15,7 @@
 - `signStatement(type, payload, seq, previousCid): Promise<SignedEnvelope>`; `verifyStatement(envelope): Promise<{author,type,payload,cid,seq}>` (throws when invalid); `isRelaySigner(relayId, author)`.
 - Relay process only: `relay: { relayId, offers, signReceipt(payload), randomBytes(n), returnDestination?(userDid) }`.
 - Scheduling: the relay calls `sweepExpiredConsents` every 5 minutes inside a transaction.
+- Channel identifiers (CTR-PRV-001 PRV-10): vault command `notify.channel.share_identifiers` (needs `isVerifiedEmail` for email), relay command `notify.channel.set_identifiers` (needs `relay.identifierCipher`, sealed at rest), send path `identifiersForSend`. The relay also calls `purgeChannelIdentifiers` inside a transaction with the sweep, at least every `CHANNEL_PURGE_MAX_INTERVAL_MS` (24 h); withdrawal, unsubscribe and expiry delete in their own transaction.
 
 ## Deviations
 - Unsubscribe errors: unknown, malformed, expired or otherwise-withdrawn tokens all return `NOTIFY_UNSUBSCRIBE_TOKEN_INVALID` (404, detail-free); `NOT_FOUND` is never returned (the spec lists both for the same situation).

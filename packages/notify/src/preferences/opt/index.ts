@@ -4,6 +4,10 @@
 import { appError, canonicalJson, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, defineSubscriber, err, ok, sha256Hex, timestamp, z,
   type AppError, type CommandContext, type ConsumerContext, type QueryContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
 import { encodeBase64url } from '@classrup/security';
+import { CHANNEL_IDENTIFIERS_STATEMENT, channelIdentifiersSchema, channelIdentifiersStatementSchema, dropChannelIdentifiers, identifierRepo,
+  type ChannelIdentifiers, type ChannelIdentifiersStatement } from './identifiers.ts';
+
+export { CHANNEL_IDENTIFIERS_STATEMENT, CHANNEL_PURGE_MAX_INTERVAL_MS, channelIdentifiersSchema, channelIdentifiersStatementSchema, identifierRepo, type ChannelIdentifiers, type ChannelIdentifiersStatement } from './identifiers.ts';
 
 export const MODULE = 'F13.S02.M03';
 export const CHANNEL_CONSENT_STATEMENT = 'classrup.notify.channel_consent/v1';
@@ -71,6 +75,11 @@ export interface ChannelRelayOptions {
   randomBytes(length: number): Uint8Array;
   /** Mailbox destination for relay-signed statements addressed to the user's vault. */
   returnDestination?(userDid: string): string;
+  /** Relay storage-key encryption for PRV-10 identifiers, bound to `consentId`. Without it none are accepted. */
+  readonly identifierCipher?: {
+    seal(plaintext: string, consentId: string): Promise<string>;
+    open(sealed: string, consentId: string): Promise<string>;
+  };
 }
 export interface ChannelOptions {
   /** The unlocked local principal of this vault (or the relay's own identity on the relay). */
@@ -78,6 +87,8 @@ export interface ChannelOptions {
   /** Channels a relay advertises in its capability list (V01). */
   relayChannels(relayId: string): readonly string[];
   readonly privacy: PrivacyConsentPort;
+  /** Whether this vault has verified the address. Without it no email identifier leaves the vault. */
+  isVerifiedEmail?(address: string): boolean;
   /** Signs a statement with the local identity (or the relay identity), like BazaarOptions.signProjection. */
   signStatement(type: string, payload: unknown, seq: number, previousCid: string | null): Promise<SignedEnvelope>;
   /** Verifies signature, envelope and signer key; throws when invalid. */
@@ -150,6 +161,7 @@ export function optDefinitions(options: ChannelOptions) {
     const { unsubscribeTokenHash: _hash, ...rest } = rec.data;
     const saved = ctx.tx.repo(consentRepo).put(rec.id, { ...rest, status: 'expired' }, { expectedRevision: rec.revision });
     if (!saved.ok) return saved;
+    dropChannelIdentifiers(ctx.tx, rec.id);
     ctx.emit(optedOut, { aggregate: { type: 'channel_consent', id: rec.id }, revision: saved.value.revision, payload: optedOutPayload(rec.id, rec.data, 'expired') });
     return ok(saved.value);
   }
@@ -239,7 +251,9 @@ export function optDefinitions(options: ChannelOptions) {
         consumeChange(ctx, p.userDid, p.relayId); // Revocation is never blocked by the change budget.
         const { unsubscribeTokenHash: _hash, ...rest } = d;
         const saved = repo.put(existing.id, { ...rest, status: 'withdrawn', withdrawnAtClaim: p.withdrawnAtClaim ?? iso(now), withdrawnVia: p.withdrawnVia ?? 'settings', withdrawalCid: verified.cid, relayRegisteredAt: iso(now) }, { expectedRevision: existing.revision });
-        return saved.ok ? receipt(saved.value) : saved;
+        if (!saved.ok) return saved;
+        dropChannelIdentifiers(ctx.tx, existing.id);
+        return receipt(saved.value);
       }
       if (p.status === 'granted' && activeConsent(ctx.tx, p.userDid, p.relayId, channel, now)) return err(appError('CONFLICT_STATE'));
       const withinBudget = consumeChange(ctx, p.userDid, p.relayId);
@@ -268,6 +282,7 @@ export function optDefinitions(options: ChannelOptions) {
       // The hash stays on a record withdrawn by its own link so a second click is an idempotent success.
       const saved = ctx.tx.repo(consentRepo).put(rec.id, { ...d, status: 'withdrawn', withdrawnAtClaim: at, withdrawnVia: 'unsubscribe_link' }, { expectedRevision: rec.revision });
       if (!saved.ok) return saved;
+      dropChannelIdentifiers(ctx.tx, rec.id);
       const destination = options.relay?.returnDestination?.(d.userDid);
       if (destination) {
         const signed = await sign(statementOf(rec.id, d, 'withdrawn', 'unsubscribe_link', at), 2, d.statementCid, options.localPrincipal());
@@ -277,6 +292,94 @@ export function optDefinitions(options: ChannelOptions) {
       return ok({ channel: d.channel, status: 'withdrawn' as const });
     },
   });
+
+  /** Vault side (PRV-10): disclose this channel's identifiers, or their removal, to the one relay named in the consent. */
+  const shareIdentifiers = defineCommand({ name: 'notify.channel.share_identifiers', module: MODULE, capability: 'notify.channel.share_identifiers', idempotent: true, deliveryEligible: true,
+    input: z.strictObject({ consentId: z.string().min(1).max(64), identifiers: channelIdentifiersSchema.nullable() }),
+    async handler(ctx, input) {
+      const principal = localActor(ctx);
+      const rec = ctx.tx.repo(consentRepo).get(input.consentId);
+      if (!principal || !rec || rec.data.userDid !== principal) return err(appError('NOT_FOUND'));
+      const ids = input.identifiers;
+      if (ids) {
+        if (effective(rec.data, ctx.clock.now()) !== 'granted') return err(appError('PRECONDITION_FAILED'));
+        if (ids.channel !== rec.data.channel) return err(appError('VALIDATION_FAILED'));
+        if (ids.channel === 'email' && options.isVerifiedEmail?.(ids.address) !== true) return err(appError('PRECONDITION_FAILED'));
+      }
+      const payload: ChannelIdentifiersStatement = { consentId: rec.id, userDid: principal, relayId: rec.data.relayId, issuedAt: iso(ctx.clock.now()), identifiers: ids };
+      let envelope: SignedEnvelope;
+      try {
+        envelope = structuredClone(await options.signStatement(CHANNEL_IDENTIFIERS_STATEMENT, payload, 1, null));
+        const verified = await options.verifyStatement(envelope);
+        if (verified.author !== principal || verified.type !== CHANNEL_IDENTIFIERS_STATEMENT || canonicalJson(verified.payload) !== canonicalJson(payload) || verified.cid !== envelope.cid) return err(appError('VALIDATION_FAILED'));
+      } catch { return err(appError('VALIDATION_FAILED')); }
+      ctx.tx.sync.enqueue(rec.data.relayId, envelope);
+      return ok({ consentId: rec.id, syncState: 'local_committed' as const });
+    },
+  });
+
+  /** Relay side (PRV-10): accept identifiers only from the consenting user, for an active consent naming this relay. */
+  const setIdentifiers = defineCommand({ name: 'notify.channel.set_identifiers', module: MODULE, capability: 'notify.channel.set_identifiers', surface: 'relay', idempotent: true,
+    input: z.strictObject({ statement: z.unknown() }),
+    async handler(ctx, input) {
+      if (ctx.actor.kind === 'anonymous') return err(appError('UNAUTHENTICATED'));
+      const relay = options.relay;
+      const cipher = relay?.identifierCipher;
+      if (!relay || !cipher) return err(appError('FEATURE_DISABLED'));
+      let verified: VerifiedStatement;
+      try { verified = await options.verifyStatement(structuredClone(input.statement)); } catch { return err(appError('VALIDATION_FAILED')); }
+      const parsed = verified.type === CHANNEL_IDENTIFIERS_STATEMENT ? channelIdentifiersStatementSchema.safeParse(verified.payload) : undefined;
+      if (!parsed?.success) return err(appError('VALIDATION_FAILED'));
+      const p = parsed.data;
+      const now = ctx.clock.now();
+      if (p.relayId !== relay.relayId || verified.author !== p.userDid || Date.parse(p.issuedAt) > now) return err(appError('VALIDATION_FAILED'));
+      const consent = ctx.tx.repo(consentRepo).get(p.consentId);
+      // A missing and a foreign consent answer alike, so consent ids cannot be probed (ERR-4).
+      if (!consent || consent.data.userDid !== p.userDid || consent.data.relayId !== p.relayId) return err(appError('NOT_FOUND'));
+      if (effective(consent.data, now) !== 'granted') {
+        // An error rolls the transaction back, so only a removal (which succeeds) deletes here; the purge job covers the rest.
+        if (p.identifiers !== null) return err(appError('PRECONDITION_FAILED'));
+        dropChannelIdentifiers(ctx.tx, p.consentId);
+        return ok({ consentId: p.consentId, stored: false });
+      }
+      const repo = ctx.tx.repo(identifierRepo);
+      const current = repo.get(p.consentId);
+      if (current && Date.parse(current.data.issuedAt) >= Date.parse(p.issuedAt)) return ok({ consentId: p.consentId, stored: current.data.sealed !== undefined });
+      if (p.identifiers && p.identifiers.channel !== consent.data.channel) return err(appError('VALIDATION_FAILED'));
+      const sealed = p.identifiers ? await cipher.seal(canonicalJson(p.identifiers), p.consentId) : undefined;
+      const saved = repo.put(p.consentId, { userDid: p.userDid, issuedAt: p.issuedAt, ...(sealed !== undefined ? { sealed } : {}) }, { expectedRevision: current?.revision ?? 0 });
+      return saved.ok ? ok({ consentId: p.consentId, stored: sealed !== undefined }) : saved;
+    },
+  });
+
+  /** Relay send path, for content-free notifications only: identifiers of a consent that is active right now. */
+  async function identifiersForSend(tx: ReadScope, consentId: string, nowMs: number): Promise<ChannelIdentifiers | undefined> {
+    const cipher = options.relay?.identifierCipher;
+    const consent = tx.repo(consentRepo).get(consentId);
+    const sealed = tx.repo(identifierRepo).get(consentId)?.data.sealed;
+    if (!cipher || !consent || sealed === undefined || effective(consent.data, nowMs) !== 'granted') return undefined;
+    return channelIdentifiersSchema.parse(JSON.parse(await cipher.open(sealed, consentId)));
+  }
+
+  /**
+   * PRV-10 purge job: removes every identifier whose consent is no longer active. The composition root runs it in a
+   * transaction with the expiry sweep; it must run at least once every CHANNEL_PURGE_MAX_INTERVAL_MS (24 h).
+   */
+  function purgeChannelIdentifiers(ctx: Pick<WriteCtx, 'tx' | 'clock'>): number {
+    let purged = 0;
+    let cursor: string | undefined;
+    do {
+      const page = ctx.tx.repo(identifierRepo).query({ limit: 500, ...(cursor ? { cursor } : {}) });
+      if (!page.ok) throw new Error(`channel identifier purge failed: ${page.error.code}`);
+      for (const rec of page.value.items) {
+        const consent = ctx.tx.repo(consentRepo).get(rec.id);
+        if (consent && consent.data.userDid === rec.data.userDid && effective(consent.data, ctx.clock.now()) === 'granted') continue;
+        if (dropChannelIdentifiers(ctx.tx, rec.id)) purged++;
+      }
+      cursor = page.value.nextCursor;
+    } while (cursor);
+    return purged;
+  }
 
   const getMine = defineQuery({ name: 'notify.channel.get_mine', module: MODULE, capability: 'notify.channel.read_own',
     input: z.strictObject({ channel: z.enum(CHANNELS).optional() }),
@@ -356,6 +459,7 @@ export function optDefinitions(options: ChannelOptions) {
   const onDeletionRequested = defineSubscriber({ name: 'notify.channel_deletion_requested', module: MODULE, events: [deletionRequested], deliveryEligible: true,
     handler: ctx => withdrawMatching(ctx, 'account_deletion', () => true) });
 
-  return { optIn, optOut, register, unsubscribe, getMine, onPrivacyWithdrawn, onDeletionRequested, statementHandlers, sweepExpiredConsents, mintUnsubscribeToken,
-    all: [optIn, optOut, register, unsubscribe, getMine, onPrivacyWithdrawn, onDeletionRequested] as const };
+  return { optIn, optOut, register, unsubscribe, shareIdentifiers, setIdentifiers, getMine, onPrivacyWithdrawn, onDeletionRequested, statementHandlers,
+    sweepExpiredConsents, mintUnsubscribeToken, identifiersForSend, purgeChannelIdentifiers,
+    all: [optIn, optOut, register, unsubscribe, shareIdentifiers, setIdentifiers, getMine, onPrivacyWithdrawn, onDeletionRequested] as const };
 }

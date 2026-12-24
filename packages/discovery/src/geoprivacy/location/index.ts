@@ -70,7 +70,8 @@ export function locationDefinitions(options: { localPrincipal(): string }) {
       if (!selectedLevel.success || (input.cell5 !== undefined && !cell5.safeParse(input.cell5).success)
         || (input.cell5 === undefined && selectedLevel.data !== 'L0')) return err(discoveryGeoErrors.make('DISCOVERY_PRECISION_FORBIDDEN'));
       const previous = ctx.tx.repo(locationSettingRepo).get(principal);
-      if (previous && previous.data.ownerDid !== principal) return err(appError('FORBIDDEN'));
+      // ERR-4: a row owned by someone else is not this principal's to learn about.
+      if (previous && previous.data.ownerDid !== principal) return err(appError('NOT_FOUND'));
       // Creation may omit the revision. Updating an existing preference must always bind its revision.
       if ((input.expectedRevision ?? 0) !== (previous?.revision ?? 0)) return err(appError('CONFLICT_REVISION'));
       const before = previous?.data;
@@ -96,7 +97,7 @@ export function locationDefinitions(options: { localPrincipal(): string }) {
       const principal = owner(ctx); if (!principal) return err(appError('FORBIDDEN'));
       const previous = ctx.tx.repo(locationSettingRepo).get(principal);
       if (!previous) return err(appError('NOT_FOUND'));
-      if (previous.data.ownerDid !== principal) return err(appError('FORBIDDEN'));
+      if (previous.data.ownerDid !== principal) return err(appError('NOT_FOUND'));
       if (input.expectedRevision !== previous.revision) return err(appError('CONFLICT_REVISION'));
       if (previous.data.homeCell5 === undefined && previous.data.publicLevel === 'L0') return ok(view(previous));
       const { homeCell5: _removed, ...rest } = previous.data;
@@ -108,7 +109,7 @@ export function locationDefinitions(options: { localPrincipal(): string }) {
     handler(ctx, input) {
       const principal = owner(ctx); if (!principal) return err(appError('FORBIDDEN'));
       const row = ctx.tx.repo(locationSettingRepo).get(principal);
-      if (row && row.data.ownerDid !== principal) return err(appError('FORBIDDEN'));
+      if (row && row.data.ownerDid !== principal) return err(appError('NOT_FOUND'));
       return ok(view(row, input.includeHomeCell));
     },
   });

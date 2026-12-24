@@ -234,7 +234,7 @@ export function createSecurityAuthzBundle(options: SecurityAuthzBundleOptions): 
     isKnownTenant: options.isKnownTenant,
     statementSigner: options.statementSigner,
     onInvalidateSubject: (subjectDid, tenantScope) => {
-      relayAuthzRef?.invalidate(subjectDid, tenantScope);
+      relayAuthzRef?.invalidate(subjectDid, tenantScope, { beforeCommit: true });
     },
   });
 

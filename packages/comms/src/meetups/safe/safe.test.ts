@@ -471,7 +471,7 @@ describe('F08.S03.M01 safe meetup guidance', () => {
     }, e.actors.member))).toBe('VALIDATION_FAILED');
   });
 
-  it('enforces curator ownership on draft/publish, rejects street addresses in name, and returns signed retirement proof', async () => {
+  it('CTR-ERR-001:ERR-4 enforces curator ownership on draft/publish, rejects street addresses in name, and returns signed retirement proof', async () => {
     const e = setupSafe();
     val(await e.cmd('comms.curator_list.update', {
       add: [
@@ -507,7 +507,7 @@ describe('F08.S03.M01 safe meetup guidance', () => {
       l2Cell: 'u33db',
       hours: [{ dayOfWeek: 6, open: '08:00', close: '20:00' }],
       venueTz: 'UTC',
-    }, { kind: 'user', id: e.curator2.principal, roles: ['member'] }))).toBe('FORBIDDEN');
+    }, { kind: 'user', id: e.curator2.principal, roles: ['member'] }))).toBe('NOT_FOUND');
 
     const s = val<{ statement: unknown }>(await e.cmd('comms.safe_spot.sign', { spotId: d.spotId, expectedRevision: d.revision }, e.actors.curator1));
     val(await e.cmd('comms.safe_spot.publish', { statement: s.statement }, e.actors.curator1));

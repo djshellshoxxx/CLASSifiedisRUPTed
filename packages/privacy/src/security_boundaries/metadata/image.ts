@@ -89,3 +89,13 @@ export function verifyImageClean(bytes: Uint8Array): VerifyResult {
   if (!a.ok) return { clean: false, findings: [{ kind: 'unknown_segment', where: a.reason }] };
   return { clean: a.findings.length === 0, findings: a.findings };
 }
+
+/**
+ * CTR-PRV-001:PRV-7 relay intake: verification only. Returns the very bytes it was given; a relay never strips or
+ * re-encodes, so an image that still carries metadata is refused for the vault to clean and resend.
+ */
+export function acceptRelayImage(bytes: Uint8Array): Result<Uint8Array, AppError> {
+  const analyzed = analyzeImage(bytes);
+  if (!analyzed.ok) return err(reasonError(analyzed.reason));
+  return analyzed.findings.length === 0 ? ok(bytes) : err(metadataErrors.make('PRIVACY_METADATA_GPS_PRESENT'));
+}

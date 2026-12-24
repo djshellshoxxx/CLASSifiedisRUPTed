@@ -179,7 +179,7 @@ export function mountNotifications(ports: InboxPorts) {
         card.append(node('p', t('inbox.exchange', { id: row.ref.id })));
         const link = node('a', t('inbox.review')); link.href = '#barter'; card.append(link);
       }
-      if (row.ref?.type === 'offer') { const link = node('a', t('market.title')); link.href = '#market'; card.append(link); }
+      if (row.ref?.type === 'offer' || row.ref?.type === 'deal') { const link = node('a', t('market.title')); link.href = '#market'; card.append(link); }
       if (row.status === 'unread') card.append(button(t('inbox.mark_read'), async () => {
         await ports.command('notify.notification.mark_read', { notificationId: row.id, expectedRevision: row.revision });
         await refresh();

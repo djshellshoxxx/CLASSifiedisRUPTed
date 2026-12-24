@@ -551,5 +551,13 @@ export const fr: Record<ShellKey, CatalogEntry> = {
   'inbox.offer_expired_line': 'Une offre a expiré sans accord.',
   'inbox.offer_countered_title': 'Contre-offre',
   'inbox.offer_countered_line': 'Vous avez reçu une contre-offre.',
+  'inbox.offer_deal_opened_title': 'Nouvel accord',
+  'inbox.offer_deal_opened_line': 'Un accord a été ouvert avec vous. Consultez-le dans Offres et paiements.',
+  'inbox.offer_payment_claimed_title': 'Paiement signalé, non vérifié',
+  'inbox.offer_payment_claimed_line': 'L’autre partie dit avoir envoyé un paiement. Il n’est pas vérifié. Vérifiez qu’il est arrivé avant de confirmer.',
+  'inbox.offer_payment_acknowledged_title': 'Réception confirmée',
+  'inbox.offer_payment_acknowledged_line': 'L’autre partie a confirmé avoir reçu votre paiement.',
+  'inbox.offer_payment_disputed_title': 'Paiement contesté',
+  'inbox.offer_payment_disputed_line': 'Un enregistrement de paiement dans l’un de vos accords a été contesté.',
   'market.no_request': 'Il n’y a pas encore de demande de paiement. Demandez-en une à l’autre personne avant d’envoyer quoi que ce soit.',
 };

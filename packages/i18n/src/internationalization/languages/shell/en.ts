@@ -548,6 +548,14 @@ export const en = {
   'inbox.offer_expired_line': 'An offer ran out without an agreement.',
   'inbox.offer_countered_title': 'Counter-offer',
   'inbox.offer_countered_line': 'You received a counter-offer.',
+  'inbox.offer_deal_opened_title': 'New deal',
+  'inbox.offer_deal_opened_line': 'A deal was opened with you. Review it under offers and payments.',
+  'inbox.offer_payment_claimed_title': 'Payment reported, not verified',
+  'inbox.offer_payment_claimed_line': 'The other party says they sent a payment. It is not verified. Check that it arrived before you confirm.',
+  'inbox.offer_payment_acknowledged_title': 'Receipt acknowledged',
+  'inbox.offer_payment_acknowledged_line': 'The other party acknowledged receiving your payment.',
+  'inbox.offer_payment_disputed_title': 'Payment disputed',
+  'inbox.offer_payment_disputed_line': 'A payment record in one of your deals was disputed.',
   'market.no_request': 'There is no payment request yet. Ask the other person for one before you send anything.',
 } as const;
 

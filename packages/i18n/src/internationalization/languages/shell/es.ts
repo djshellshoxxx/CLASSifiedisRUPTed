@@ -551,5 +551,13 @@ export const es: Record<ShellKey, CatalogEntry> = {
   'inbox.offer_expired_line': 'Una oferta caducó sin acuerdo.',
   'inbox.offer_countered_title': 'Contraoferta',
   'inbox.offer_countered_line': 'Recibió una contraoferta.',
+  'inbox.offer_deal_opened_title': 'Nuevo acuerdo',
+  'inbox.offer_deal_opened_line': 'Se abrió un acuerdo con usted. Revíselo en Ofertas y pagos.',
+  'inbox.offer_payment_claimed_title': 'Pago comunicado, sin verificar',
+  'inbox.offer_payment_claimed_line': 'La otra parte dice que envió un pago. No está verificado. Compruebe que llegó antes de confirmar.',
+  'inbox.offer_payment_acknowledged_title': 'Recepción confirmada',
+  'inbox.offer_payment_acknowledged_line': 'La otra parte confirmó que recibió su pago.',
+  'inbox.offer_payment_disputed_title': 'Pago en disputa',
+  'inbox.offer_payment_disputed_line': 'Se disputó un registro de pago en uno de sus acuerdos.',
   'market.no_request': 'Todavía no hay solicitud de pago. Pídala a la otra persona antes de enviar nada.',
 };

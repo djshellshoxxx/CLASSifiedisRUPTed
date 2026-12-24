@@ -4,7 +4,7 @@ import { protectVaultSession, runForSession } from './vault-session.ts';
 import { defaultPeerSearch, parsePeerSearch } from './peer-search.ts';
 import { createBarterRuntime } from './barter-runtime.ts';
 import { mountBarter } from './barter.ts';
-import { adaptOfferNotices, createMarketRuntime } from './market-runtime.ts';
+import { createMarketRuntime } from './market-runtime.ts';
 import { mountMarket } from './market.ts';
 import { mountNotifications } from './notifications.ts';
 import { drainNotificationDelivery } from './notification-delivery.ts';
@@ -346,7 +346,7 @@ async function connect(session: UnlockedVault): Promise<void> {
   const notifyDefinitions = localNotificationDefinitions({ localPrincipal: () => session.principal, isBlocked: barterRuntime.isBlocked, isThreadMuted: () => false });
   const marketRuntime = await runForSession(session, () => unlocked, () => createMarketRuntime(session, barterRuntime.isBlocked));
   const registry = createRegistry().add(...definitions.all, ...discoveryDefinitions({ verifyEnvelope }).all,
-    ...locationDefinitions({ localPrincipal: () => session.principal }).all, ...barterRuntime.definitions, ...adaptOfferNotices<(typeof notifyDefinitions.all)[number]>(notifyDefinitions.all),
+    ...locationDefinitions({ localPrincipal: () => session.principal }).all, ...barterRuntime.definitions, ...notifyDefinitions.all,
     ...marketRuntime.definitions);
   bus = createBus({ registry, storage: session.storage,
     clock: createSystemClock(), ids,

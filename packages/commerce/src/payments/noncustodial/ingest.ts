@@ -225,7 +225,7 @@ export interface IngestHooks {
     ctx: Pick<CommandContext, 'tx' | 'clock' | 'ids' | 'emit' | 'log'>,
     deal: Deal,
   ) => Result<Deal, AppError>;
-  readonly emitDealOpened: (ctx: Pick<CommandContext, 'emit'>, deal: Deal) => void;
+  readonly emitDealOpened: (ctx: Pick<CommandContext, 'emit'>, deal: Deal, openedById: string) => void;
   readonly emitDealCancelled: (ctx: Pick<CommandContext, 'emit'>, deal: Deal) => void;
   readonly emitClaimed: (ctx: Pick<CommandContext, 'emit'>, claim: PaymentClaim, deal: Deal) => void;
   readonly emitAcknowledged: (ctx: Pick<CommandContext, 'emit'>, claim: PaymentClaim, deal: Deal, acknowledgedBy: string, source: 'counterparty' | 'chain') => void;
@@ -536,7 +536,7 @@ export function ingestStatement(
     const saved = hooks.putDeal(ctx.tx, deal, 0);
     if (!saved.ok) return saved;
     recordChainPosition(hooks.qState, env, deriveDealStream(deal.id));
-    hooks.emitDealOpened(ctx, deal);
+    hooks.emitDealOpened(ctx, deal, env.author);
     hooks.metrics.dealsCounter?.inc({ module: NONCUSTODIAL_MODULE, outcome: 'opened' });
     hooks.metrics.statementsCounter?.inc({ module: NONCUSTODIAL_MODULE, outcome: 'applied' });
     drainBufferedForDeal(ctx, hooks, deal.id);

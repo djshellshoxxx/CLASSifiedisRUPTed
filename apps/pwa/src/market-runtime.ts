@@ -58,27 +58,6 @@ function rowsOf<T, K extends string>(tx: ReadScope, repo: RepoDef<T, K>): Stored
   return allRows((cursor) => tx.repo(repo).query({ limit: 500, ...(cursor ? { cursor } : {}) }));
 }
 
-/**
- * The in-app router and these events disagree: two events name fields differently, and its Deal reference accepts
- * only UUIDv7 while Deal ids are UUIDv8. Unadapted, the router retries forever. Deal and payment notices are skipped.
- */
-export function adaptOfferNotices<D extends { readonly name: string }>(definitions: readonly D[]): D[] {
-  return definitions.map((definition) => {
-    if (definition.name !== 'notify.inapp_router') return definition;
-    type Route = (ctx: unknown, env: { readonly type: string; readonly payload: Readonly<Record<string, unknown>> }) => unknown;
-    const route = (definition as unknown as { handler: Route }).handler;
-    const handler: Route = (ctx, env) => {
-      if (env.type.startsWith('commerce.')) return ok(undefined);
-      const payload = env.payload;
-      return route(ctx, { ...env, payload: env.type === 'bazaar.offer.made' ? { ...payload, offerListingId: payload['listingId'] }
-        : env.type === 'bazaar.negotiation.countered'
-          ? { ...payload, partyIds: [payload['recipientId']], actorId: payload['proposerId'], offerId: payload['rootOfferId'] }
-          : payload });
-    };
-    return Object.freeze({ ...definition, handler });
-  });
-}
-
 export async function createMarketRuntime(session: Pick<UnlockedVault, 'principal' | 'identity'>, isBlocked: (did: string) => boolean) {
   const me = session.principal;
   const localPrincipal = () => me;

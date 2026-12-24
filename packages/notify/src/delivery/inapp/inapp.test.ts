@@ -52,7 +52,7 @@ describe('F13.S01.M03 in-app notifications', () => {
     const e = setup();
     const offerId = idOf(e.k);
     const listing = idOf(e.k);
-    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), offerListingId: listing, offerId, note: 'I will pay 50 dollars at 12 Main Street' }));
+    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), listingId: listing, offerId, note: 'I will pay 50 dollars at 12 Main Street' }));
     await e.k.drainOutbox();
     const rows = await rowsOf(e);
     expect(rows).toHaveLength(1);
@@ -88,8 +88,8 @@ describe('F13.S01.M03 in-app notifications', () => {
     expect(code(await create(e, {}, e.other))).toBe('FORBIDDEN');
     // V01: an event of a routed type that lacks the payload fields its row needs creates nothing.
     val(await emitEvent(e, 'bazaar.offer.made', { buyerId: didOf(e.other) }));
-    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), offerListingId: 'not valid!' }));
-    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), offerListingId: idOf(e.k), offerId: 'not-a-uuid' }));
+    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), listingId: 'not valid!' }));
+    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), listingId: idOf(e.k), offerId: 'not-a-uuid' }));
     await e.k.drainOutbox();
     expect(await allRows(e)).toEqual([]);
     expect(e.k.events.filter(x => x.type === 'notify.notification.created')).toEqual([]);
@@ -191,7 +191,9 @@ describe('F13.S01.M03 in-app notifications', () => {
       const effect = consumed[i]?.effect ?? '';
       expect(effect, row.type).toContain(`category ${row.category};`);
       expect(effect, row.type).toContain(`template ${row.template};`);
-      expect(effect, row.type).toMatch(new RegExp(`collapse key ${row.collapse}(;|$)`));
+      // The routing table's "offerListingId" means the offer's listing, which F01.S04.M01 emits as listingId.
+      const collapse = row.type === 'bazaar.offer.made' ? 'offerListingId' : row.collapse;
+      expect(effect, row.type).toMatch(new RegExp(`collapse key ${collapse}(;|$)`));
       expect(row.template, row.type).toMatch(new RegExp(`^notify\\.tpl\\.${row.category}\\.[a-z_]+$`));
       expect(row.template.length).toBeLessThanOrEqual(80);
       expect(row.to.length > 0 || row.category === 'security' || row.type === 'comms.message.received', `${row.type} recipient rule`).toBe(true);
@@ -257,7 +259,7 @@ describe('F13.S01.M03 in-app notifications', () => {
     const e = setup();
     const listing = idOf(e.k);
     const row = route('bazaar.offer.made');
-    await Promise.all(Array.from({ length: 100 }, () => emitEvent(e, row.type, { sellerId: didOf(e.me), buyerId: `did:key:z6Mk${idOf(e.k).replace(/-/g, '')}`, offerListingId: listing, offerId: idOf(e.k) })));
+    await Promise.all(Array.from({ length: 100 }, () => emitEvent(e, row.type, { sellerId: didOf(e.me), buyerId: `did:key:z6Mk${idOf(e.k).replace(/-/g, '')}`, listingId: listing, offerId: idOf(e.k) })));
     await e.k.drainOutbox();
     const rows = await rowsOf(e);
     expect(rows).toHaveLength(1);

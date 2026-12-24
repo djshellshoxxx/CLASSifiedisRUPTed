@@ -19,7 +19,7 @@ describe('exported local privacy and notification composition', () => {
     const emit = defineCommand({ name: 'test.offer.emit', module: 'F99.S01.M01', capability: 'test.offer.emit', idempotent: false,
       input: z.strictObject({}), handler(ctx) {
         ctx.emit(defineEvent('bazaar.offer.made', 1, 'P2', z.looseObject({})), { aggregate: { type: 'offer', id: ctx.ids.next() }, revision: 1,
-          payload: { sellerId: principal, buyerId: 'did:key:other', offerId: ctx.ids.next(), offerListingId: ctx.ids.next(), note: 'private free text' } });
+          payload: { sellerId: principal, buyerId: 'did:key:other', offerId: ctx.ids.next(), listingId: ctx.ids.next(), note: 'private free text' } });
         return ok(null);
       } });
     k.registry.add(...defs.all, emit);

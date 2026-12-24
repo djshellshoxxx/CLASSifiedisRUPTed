@@ -13,6 +13,9 @@ export const RETENTION_MS = 30 * 86_400_000;
 export const PER_SOURCE_DAILY_CAP = 50;
 const DAY_MS = 86_400_000;
 const MAX_COUNT = 9999;
+const UUID_V8_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+/** Ids are UUIDv7, except Deal ids, which are deterministic UUIDv8 (CTR-ID-001 ID-10). */
+const isRefId = (type: (typeof REF_TYPES)[number], id: string): boolean => isUuidV7(id) || (type === 'deal' && UUID_V8_RE.test(id));
 
 const notificationSchema = z.strictObject({
   userDid: z.string().startsWith('did:key:').max(128), category: z.enum(CATEGORIES), templateKey: z.string().min(1).max(80),
@@ -167,7 +170,7 @@ export function inAppDefinitions(options: InAppOptions) {
 
   const create = defineCommand({ name: 'notify.notification.create', module: MODULE, capability: 'notify.notification.create', idempotent: true,
     input: z.strictObject({
-      sourceEventId: uuidv7(), category: z.enum(CATEGORIES), templateKey: z.string().min(1).max(80), ref: z.strictObject({ type: z.enum(REF_TYPES), id: uuidv7() }).optional(),
+      sourceEventId: uuidv7(), category: z.enum(CATEGORIES), templateKey: z.string().min(1).max(80), ref: z.strictObject({ type: z.enum(REF_TYPES), id: z.string() }).refine(ref => isRefId(ref.type, ref.id)).optional(),
       collapseKey: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/).optional(), urgency: z.enum(['normal', 'urgent']).optional(), muted: z.boolean().optional(),
       actorDid: z.string().startsWith('did:key:').max(128).optional(), eventAt: timestamp().optional(),
     }),
@@ -266,7 +269,7 @@ export function inAppDefinitions(options: InAppOptions) {
     if (row.ref) {
       const id = payload[row.ref.idField];
       if (id !== undefined) {
-        if (typeof id !== 'string' || !isUuidV7(id)) return err(appError('VALIDATION_FAILED', { fields: [{ path: row.ref.idField, code: 'INVALID_UUIDV7' }] }));
+        if (typeof id !== 'string' || !isRefId(row.ref.type, id)) return err(appError('VALIDATION_FAILED', { fields: [{ path: row.ref.idField, code: 'INVALID_UUIDV7' }] }));
         ref = { type: row.ref.type, id };
       }
     }

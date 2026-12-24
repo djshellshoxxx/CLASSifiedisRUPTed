@@ -64,6 +64,7 @@ test('offer, counter-offer, acceptance, payment record and acknowledgement trave
   await give(buyer, accepted);
   await expect(bought).toContainText('Status: accepted');
   await expect(bought).toContainText('Agreement for');
+  await expect(buyer.locator('#notifications')).toContainText('A deal was opened with you.');
   const sent = await downloaded(buyer, () => bought.getByRole('button', { name: 'Record that I sent payment' }).click());
   await expect(bought).toContainText('the payer says it was sent. Not verified.');
 
@@ -72,6 +73,7 @@ test('offer, counter-offer, acceptance, payment record and acknowledgement trave
   await open(buyer, 'buyer', 'Unlock');
 
   await give(seller, sent);
+  await expect(seller.locator('#notifications')).toContainText('Payment reported, not verified');
   await expect(sold).toContainText('the payer says it was sent. Not verified.');
   await sold.getByRole('button', { name: 'Confirm I received it', exact: true }).click();
   const acknowledged = await confirm(seller, 'Confirm I received it');
@@ -79,6 +81,7 @@ test('offer, counter-offer, acceptance, payment record and acknowledgement trave
   const completed = await downloaded(buyer, () => give(buyer, acknowledged));
   await expect(bought).toContainText('the payee says it was received.');
   await expect(bought).toContainText('closed after the payee acknowledged receipt');
+  await expect(buyer.locator('#notifications')).toContainText('The other party acknowledged receiving your payment.');
   // Files are cumulative: statements already held must not be reported as failures.
   await expect(buyer.locator('#status')).toHaveText('File processed. A reply file was downloaded; send it back.');
   await give(seller, completed);
@@ -92,6 +95,7 @@ test('offer, counter-offer, acceptance, payment record and acknowledgement trave
   const countered = await downloaded(seller, () => camera.getByRole('button', { name: 'Send counter-offer' }).click());
   const wanted = offerCard(buyer, 'Trading camera');
   await give(buyer, countered);
+  await expect(buyer.locator('#notifications')).toContainText('You received a counter-offer.');
   await wanted.getByRole('button', { name: 'Accept latest amount', exact: true }).click();
   const agreed = await confirm(buyer, 'Accept latest amount');
   const reply = await downloaded(seller, () => give(seller, agreed));

@@ -551,5 +551,13 @@ export const de: Record<ShellKey, CatalogEntry> = {
   'inbox.offer_expired_line': 'Ein Angebot ist ohne Einigung abgelaufen.',
   'inbox.offer_countered_title': 'Gegenangebot',
   'inbox.offer_countered_line': 'Sie haben ein Gegenangebot erhalten.',
+  'inbox.offer_deal_opened_title': 'Neue Vereinbarung',
+  'inbox.offer_deal_opened_line': 'Mit Ihnen wurde eine Vereinbarung geschlossen. Prüfen Sie sie unter Angebote und Zahlungen.',
+  'inbox.offer_payment_claimed_title': 'Zahlung gemeldet, nicht geprüft',
+  'inbox.offer_payment_claimed_line': 'Die Gegenseite gibt an, eine Zahlung gesendet zu haben. Das ist nicht geprüft. Prüfen Sie den Eingang, bevor Sie bestätigen.',
+  'inbox.offer_payment_acknowledged_title': 'Empfang bestätigt',
+  'inbox.offer_payment_acknowledged_line': 'Die Gegenseite hat den Empfang Ihrer Zahlung bestätigt.',
+  'inbox.offer_payment_disputed_title': 'Zahlung bestritten',
+  'inbox.offer_payment_disputed_line': 'Ein Zahlungsvermerk in einer Ihrer Vereinbarungen wurde bestritten.',
   'market.no_request': 'Es gibt noch keine Zahlungsanforderung. Bitten Sie das Gegenüber darum, bevor Sie etwas senden.',
 };

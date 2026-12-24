@@ -434,9 +434,9 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     });
   }
 
-  function emitDealOpened(ctx: Pick<CommandContext, 'emit'>, deal: Deal): void {
-    const localDid = options.localPrincipal();
-    const others = deal.parties.filter((p) => p.did !== localDid);
+  /** openedById is the signer of the Deal statement: the local principal here, the sending peer on ingest. */
+  function emitDealOpened(ctx: Pick<CommandContext, 'emit'>, deal: Deal, openedById = options.localPrincipal()): void {
+    const others = deal.parties.filter((p) => p.did !== openedById);
     ctx.emit(dealOpenedEvent, {
       aggregate: { type: 'commerce.deal', id: deal.id },
       revision: deal.revision,
@@ -448,7 +448,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
         parties: deal.parties,
         obligationCount: deal.obligations.length,
         expiresAt: deal.expiresAt,
-        openedById: localDid,
+        openedById,
         ...(others.length === 1 ? { counterpartyId: others[0]!.did } : {}),
       },
     });

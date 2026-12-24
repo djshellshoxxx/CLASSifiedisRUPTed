@@ -4,6 +4,7 @@
     "packages/*/src/**/*.ts",
     "tests/**/*.ts",
     "tools/**/*.ts",
-    "apps/pwa/src/**/*.ts"
+    "apps/pwa/src/**/*.ts",
+    "apps/relay/src/**/*.ts"
   ]
 }

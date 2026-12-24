@@ -60,3 +60,8 @@ pub const CHECKPOINT_SCHEMA: &str = "classrup.security.audit_anchor/v1";
 pub const TRUST_SCHEMA: &str = "classrup.security.audit_trust/v1";
 /// `schema` of a report.
 pub const REPORT_SCHEMA: &str = "classrup.security.audit_report/v1";
+
+/// Compiles and runs the example in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

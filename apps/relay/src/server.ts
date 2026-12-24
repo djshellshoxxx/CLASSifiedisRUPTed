@@ -4,11 +4,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   createInMemoryBlocklist,
   createInMemoryPeerRegistry,
+  didKeyEncode,
   federationSignatureErrors,
   ingestRelayBatch,
   runRelayInboxMaintenance,
   type RelayInboxDeps,
   type RelayInboxMaintenanceResult,
+  type RelayPeer,
 } from '@classrup/federation';
 import {
   PROBLEM_CONTENT_TYPE,
@@ -23,7 +25,7 @@ import {
 import { startHttpServer, type HttpHandler } from '@classrup/kernel/node';
 import { createRelayAuthz } from './authz.ts';
 import type { RelayConfig } from './config.ts';
-import { createSignalSweeper } from './signals.ts';
+import { createRelaySignals } from './signals.ts';
 import { openRelayDatabase } from './store.ts';
 
 const INBOX_PATH = '/fed/v1/inbox';
@@ -34,6 +36,8 @@ const MAX_CONNECTIONS = 64;
 export interface MaintenanceSummary {
   readonly inbox: RelayInboxMaintenanceResult;
   readonly signalsPurged: number;
+  /** Records whose content reached the configured retention limit. */
+  readonly contentExpired: number;
 }
 
 export interface RunningRelay {
@@ -89,12 +93,22 @@ export async function startRelay(options: {
   const clock = options.clock ?? createSystemClock();
   const log = options.logger ?? noopLogger;
   const db = openRelayDatabase(config.databasePath);
-  const sweeper = createSignalSweeper({
+  const signals = createRelaySignals({
     databasePath: config.databasePath,
     tenantId: config.tenantScope,
     clock,
     logger: log,
   });
+
+  const allowlist = createInMemoryPeerRegistry(config.peers);
+  /** A peer whose request key it has since revoked no longer authenticates. */
+  const findPeer = async (keyid: string): Promise<RelayPeer | null> => {
+    const peer = await allowlist.findByKeyId(keyid);
+    if (!peer) return null;
+    const key = didKeyEncode(peer.requestPublicKey);
+    if (!key.ok || (await db.directory.isKeyRevoked(key.value, key.value, '', clock.now()))) return null;
+    return peer;
+  };
 
   const deps: RelayInboxDeps = {
     inboxUri: config.inboxUri,
@@ -102,10 +116,11 @@ export async function startRelay(options: {
     store: db.store,
     clock,
     nonces: db.nonces,
-    peers: createInMemoryPeerRegistry(config.peers),
+    peers: { findByKeyId: findPeer },
     quotas: db.quotas,
     blocklist: createInMemoryBlocklist(config.blocklist),
-    authz: createRelayAuthz(),
+    authz: createRelayAuthz(db.directory, clock),
+    suspensions: db.directory,
     federationKilled: () => config.federationOff,
   };
 
@@ -199,7 +214,9 @@ export async function startRelay(options: {
   async function maintain(): Promise<MaintenanceSummary> {
     const inboxResult = await runRelayInboxMaintenance(deps);
     // Kernel storage is a second connection to the same file: keep it outside inbox transactions.
-    const signalsPurged = (await db.exclusive(() => sweeper.tick()))?.signalsPurged ?? 0;
+    const signalsPurged = (await db.exclusive(() => signals.tick()))?.signalsPurged ?? 0;
+    const contentExpired =
+      config.recordRetentionMs === undefined ? 0 : await db.expireContent(clock.now() - config.recordRetentionMs);
     await db.housekeeping(clock.now());
     degraded = inboxResult.purgeOverdue > 0;
     const summary = {
@@ -211,10 +228,11 @@ export async function startRelay(options: {
       prunedTombstones: inboxResult.prunedTombstones,
       prunedQuarantine: inboxResult.prunedQuarantine,
       signalsPurged,
+      contentExpired,
     };
     if (Object.values(summary).some((count) => count > 0)) log.info('maintenance.completed', summary);
     if (inboxResult.purgeOverdue > 0) log.error('maintenance.purge_overdue', { count: inboxResult.purgeOverdue });
-    return { inbox: inboxResult, signalsPurged };
+    return { inbox: inboxResult, signalsPurged, contentExpired };
   }
 
   let queue: Promise<unknown> = Promise.resolve();
@@ -236,7 +254,7 @@ export async function startRelay(options: {
 
   const release = async (): Promise<void> => {
     await queue;
-    await sweeper.close();
+    await signals.close();
     await db.close();
   };
 

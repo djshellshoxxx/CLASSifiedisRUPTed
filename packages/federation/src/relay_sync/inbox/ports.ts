@@ -43,6 +43,25 @@ export interface InboxBlocklistPort {
   isBlocked(subject: InboxBlockSubject): Promise<boolean> | boolean;
 }
 
+/** CAP-5/CAP-9: suspension is per relay. Anything other than an exact `false` counts as suspended. */
+export interface InboxSuspensionPort {
+  isSuspended(subjectDid: string, tenantScope: string): Promise<boolean> | boolean;
+}
+
+/** A key whose statements by `author` are no longer accepted from `effectiveFromMs` on. */
+export interface InboxKeyRevocation {
+  /** The revocation statement. */
+  readonly cid: string;
+  readonly author: string;
+  /** did:key of the revoked key. */
+  readonly revokedKey: string;
+  readonly reason: string;
+  readonly effectiveFromMs: number;
+  readonly receivedAtMs: number;
+  /** Statements that stay acceptable after an `account_deleted` revocation. */
+  readonly finalCids: readonly string[];
+}
+
 export interface InboxClock {
   now(): number;
 }
@@ -146,6 +165,8 @@ export interface RelayInboxTx {
   listDeletions(): Promise<readonly InboxDeletionJob[]>;
   /** Removes the content and every derived copy for this cid, keeps the stub, and clears its deletion job. */
   purgeContent(cid: string): Promise<void>;
+  /** Keeps one revocation per (author, revokedKey): the one that takes effect first. */
+  putKeyRevocation(revocation: InboxKeyRevocation): Promise<void>;
   /** Returns false when an advisory with this cid already exists. */
   putAdvisory(advisory: InboxRemovalAdvisory): Promise<boolean>;
   /** Drops tombstones past `retainUntilMs` and quarantine rows received before `quarantineBeforeMs`. */
@@ -184,6 +205,8 @@ export interface RelayInboxDeps {
   };
   /** Containment sentinel `federation_off`; true (or a throw) refuses every peer batch. */
   readonly federationKilled?: () => Promise<boolean> | boolean;
+  /** Suspended authors may still delete their content and revoke their keys; everything else is refused. */
+  readonly suspensions?: InboxSuspensionPort;
 }
 
 export interface InboxItemOutcome {
@@ -193,6 +216,8 @@ export interface InboxItemOutcome {
   readonly cid: string;
   readonly status: 'accepted' | 'buffered' | 'duplicate' | 'advisory_recorded' | 'quarantined' | 'rejected';
   readonly code?: string;
+  /** Set with code `FORBIDDEN` (CAP-5). */
+  readonly reason?: 'suspended';
   readonly retryable?: true;
   readonly chainGap?: true;
   /** Set for an applied author tombstone. `cids` are already hidden; `dueAtMs` is the purge deadline. */

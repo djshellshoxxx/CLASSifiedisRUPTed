@@ -37,6 +37,8 @@ const schema = z.strictObject({
   federationOff: z.boolean().default(false),
   maxBodyBytes: positiveInt.max(MAX_INBOX_BODY_BYTES).default(MAX_INBOX_BODY_BYTES),
   maxConcurrentBatches: positiveInt.max(256).default(8),
+  /** Off when absent: relay retention of public records is the operator's published policy (PRV-6). */
+  recordRetentionDays: positiveInt.max(36_500).optional(),
   peers: z.array(peer),
   blocklist: z
     .strictObject({
@@ -58,6 +60,8 @@ export interface RelayConfig {
   readonly federationOff: boolean;
   readonly maxBodyBytes: number;
   readonly maxConcurrentBatches: number;
+  /** How long record content is kept after receipt; absent means no limit. */
+  readonly recordRetentionMs?: number;
   /** Allowlisted peers by request key id. */
   readonly peers: Readonly<Record<string, RelayPeer>>;
   readonly blocklist: {
@@ -97,6 +101,7 @@ export function parseRelayConfig(input: unknown, baseDir: string): RelayConfig {
     federationOff: value.federationOff,
     maxBodyBytes: value.maxBodyBytes,
     maxConcurrentBatches: value.maxConcurrentBatches,
+    ...(value.recordRetentionDays === undefined ? {} : { recordRetentionMs: value.recordRetentionDays * 86_400_000 }),
     peers,
     blocklist: value.blocklist,
   };

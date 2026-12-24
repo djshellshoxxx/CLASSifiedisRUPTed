@@ -6,6 +6,7 @@ import type {
   InboxChainState,
   InboxDeletionJob,
   InboxItemOutcome,
+  InboxKeyRevocation,
   InboxQuarantineRow,
   InboxRecord,
   InboxRemovalAdvisory,
@@ -24,6 +25,7 @@ export interface InMemoryInboxStore extends RelayInboxStorePort<InboxItemOutcome
   readonly quarantine: ReadonlyMap<string, InboxQuarantineRow>;
   readonly advisories: ReadonlyMap<string, InboxRemovalAdvisory>;
   readonly deletions: ReadonlyMap<string, InboxDeletionJob>;
+  readonly revocations: ReadonlyMap<string, InboxKeyRevocation>;
 }
 
 const chainId = (key: ChainKey): string => JSON.stringify([key.author, key.signerKey, key.stream]);
@@ -36,6 +38,7 @@ export function createInMemoryInboxStore(): InMemoryInboxStore {
   const quarantine = new Map<string, InboxQuarantineRow>();
   const advisories = new Map<string, InboxRemovalAdvisory>();
   const deletions = new Map<string, InboxDeletionJob>();
+  const revocations = new Map<string, InboxKeyRevocation>();
   const batches = new Map<string, { entry: InboxBatchLedgerEntry<InboxItemOutcome>; expiresAtMs: number }>();
   let tail: Promise<unknown> = Promise.resolve();
 
@@ -97,6 +100,11 @@ export function createInMemoryInboxStore(): InMemoryInboxStore {
         }
         remove(deletions, cid);
       },
+      putKeyRevocation: async (revocation) => {
+        const id = JSON.stringify([revocation.author, revocation.revokedKey]);
+        const held = revocations.get(id);
+        if (!held || revocation.effectiveFromMs < held.effectiveFromMs) set(revocations, id, revocation);
+      },
       putAdvisory: async (advisory) => {
         if (advisories.has(advisory.cid)) return false;
         set(advisories, advisory.cid, advisory);
@@ -119,6 +127,7 @@ export function createInMemoryInboxStore(): InMemoryInboxStore {
     quarantine,
     advisories,
     deletions,
+    revocations,
     transaction<R>(run: (tx: RelayInboxTx) => Promise<R>): Promise<R> {
       const result = tail.then(async () => {
         const undo: (() => void)[] = [];

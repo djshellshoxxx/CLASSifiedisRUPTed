@@ -38,8 +38,27 @@ Unknown keys are rejected. The file holds public keys only, no secrets.
 | `federationOff` | `true` refuses every peer batch. |
 | `maintenanceIntervalSeconds` | Default 60. |
 | `maxBodyBytes`, `maxConcurrentBatches` | Body limit and parallel uploads (default 8). |
+| `recordRetentionDays` | Optional, off by default: record content is removed this long after receipt (CTR-PRV-001 PRV-6). |
 
 Changes take effect on restart. `SIGINT` or `SIGTERM` finishes in-flight requests and closes the database.
+
+## Operator actions
+
+```sh
+node apps/relay/src/main.ts relay.json suspend <did>      # also records a moderation signal
+node apps/relay/src/main.ts relay.json unsuspend <did>
+node apps/relay/src/main.ts relay.json role <did> <member|moderator|operator|admin>
+```
+
+They write to the relay database, may run beside a live relay and apply to the next request. A suspended
+member's statements are refused with `FORBIDDEN` / `reason: "suspended"`, except tombstones and key
+revocations (CTR-CAP-001 CAP-5).
+
+## Key revocation
+
+An accepted `classrup.security.keyrevocation/v1` or `classrup.platform.relay_key_revocation/v1` refuses later
+statements of that owner signed with that key. A principal revokes only its own keys, a peer relay only its
+pinned keys; a peer that revoked its request key no longer authenticates. Statements already accepted stay.
 
 ## HTTP
 
@@ -51,8 +70,9 @@ Changes take effect on restart. `SIGINT` or `SIGTERM` finishes in-flight request
 ## Maintenance
 
 Runs at start and on the timer: releases expired gaps, finishes pending deletions, prunes tombstones,
-quarantine rows, batch results and nonces, truncates the SQLite WAL so purged content does not stay in it,
-and runs the daily signal retention sweep (CTR-PRV-001 PRV-8).
+quarantine rows, batch results and nonces, removes content past `recordRetentionDays`, truncates the SQLite WAL
+so purged content does not stay in it, delivers pending moderation events, drops events past the kernel's
+retention and runs the daily signal retention sweep (CTR-PRV-001 PRV-8).
 
 ## Not implemented yet
 
@@ -61,9 +81,9 @@ and runs the daily signal retention sweep (CTR-PRV-001 PRV-8).
   encryption with an operator-supplied key, a backup catalog, retention deletion and the restore drill.
   Until then, do not copy the database file of a running relay; use SQLite's own backup tooling and
   encrypt the result.
-- **Gap fetch.** Missing predecessors are counted in the maintenance log but not requested from peers.
+- **Gap fetch (CTR-FED-001 FED-3).** Missing predecessors are counted in the maintenance log but not requested.
+  The specs name one catch-up pull from the relays in the author's portable document (`GET /fed/v1/outbox`,
+  cursor based) but define no request encoding or signing for it, and no relay serves it yet.
 - **Outbound federation and read APIs.** The relay only receives.
-- **Key revocation statements** are stored like other statements and do not yet revoke a signer; block the
-  did in `blocklist` instead.
 - **Delegated device keys** and roles that need authority or curator lists are quarantined.
-- **Signal recording.** The sweeper runs, but no relay module records signals yet.
+- **Other signal sources.** Only suspension records a signal; no other signal source runs on the relay.

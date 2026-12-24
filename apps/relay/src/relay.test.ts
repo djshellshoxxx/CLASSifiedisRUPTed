@@ -11,7 +11,9 @@ import {
   type InboxRecord,
 } from '@classrup/federation';
 import { createFakeClock, unwrap } from '@classrup/kernel';
+import { openSqliteStorage } from '@classrup/kernel/node';
 import { afterAll, describe, expect, it } from 'vitest';
+import { runAdminCommand } from './admin.ts';
 import { parseRelayConfig } from './config.ts';
 import { startRelay, type RunningRelay } from './server.ts';
 import { openRelayDatabase } from './store.ts';
@@ -24,25 +26,26 @@ const keys = (fill: number) => {
   return { sk, did: unwrap(didKeyEncode(ed25519GetPublicKey(sk))) };
 };
 const alice = keys(0x11);
+const bob = keys(0x22);
 const peer = keys(0x33);
 
 const dir = mkdtempSync(join(tmpdir(), 'relay-e2e-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-function sign(type: string, payload: unknown, seq: number, prev: string | null) {
+function sign(type: string, payload: unknown, seq: number, prev: string | null, by = alice) {
   return unwrap(
     signProtocolEnvelope(
       {
         v: 1,
         type,
-        author: alice.did,
+        author: by.did,
         createdAt: new Date(NOW).toISOString(),
         seq,
         prev,
         payload,
-        ext: { stream: 'pub', signerKey: alice.did },
+        ext: { stream: 'pub', signerKey: by.did },
       },
-      alice.sk,
+      by.sk,
     ),
   );
 }
@@ -89,12 +92,12 @@ function signed(envelopes: unknown[], batchId: string, nowMs = NOW) {
   return { method: 'POST', body, headers: { ...headers, 'content-type': 'application/json' } };
 }
 
-const config = parseRelayConfig(
+const configFor = (databasePath: string, extra: Record<string, unknown> = {}) => parseRelayConfig(
   {
     listen: { port: 0 },
     inboxUri: URI,
     tenantScope: 'tenant:relay.example',
-    databasePath: 'relay.sqlite',
+    databasePath,
     maintenanceIntervalSeconds: 3600,
     maxBodyBytes: 65_536,
     peers: [
@@ -106,12 +109,14 @@ const config = parseRelayConfig(
         quota: { windowSeconds: 3600, maxBatches: 100, maxEnvelopes: 1000 },
       },
     ],
+    ...extra,
   },
   dir,
 );
+const config = configFor('relay.sqlite');
 
-function storedRecord(cid: string): InboxRecord | undefined {
-  const db = new DatabaseSync(config.databasePath, { readOnly: true });
+function storedRecord(cid: string, path = config.databasePath): InboxRecord | undefined {
+  const db = new DatabaseSync(path, { readOnly: true });
   try {
     const row = db.prepare('SELECT data FROM inbox_record WHERE cid = ?').get(cid);
     return row ? (JSON.parse(String(row['data'])) as InboxRecord) : undefined;
@@ -125,9 +130,42 @@ async function post(relay: RunningRelay, request: RequestInit) {
   const response = await fetch(url(relay), request);
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
+/** Posts one batch and returns its per-envelope outcomes. */
+async function outcomes(relay: RunningRelay, envelopes: unknown[], batchId: string, nowMs = NOW) {
+  const reply = await post(relay, signed(envelopes, batchId, nowMs));
+  expect(reply.status).toBe(200);
+  return reply.body['results'] as Record<string, unknown>[];
+}
+
+const revocation = (of: typeof alice, extra: Record<string, unknown> = {}) => ({
+  keyId: 'key-1',
+  publicKey: Buffer.from(ed25519GetPublicKey(of.sk)).toString('base64url'),
+  ownerPrincipal: of.did,
+  reason: 'compromised',
+  revokedByKey: of.did,
+  ...extra,
+});
+
+async function signalRows(path: string) {
+  const storage = openSqliteStorage({ path });
+  try {
+    return await storage.read((tx) =>
+      tx.records.query<{ subjectKey: string; kind: string; weight: number }>({
+        tenant: 'tenant:relay.example',
+        type: 'moderation.signal',
+        filters: [],
+        orderSlot: 0,
+        dir: 'asc',
+        limit: 10,
+      }),
+    );
+  } finally {
+    await storage.close();
+  }
+}
 
 describe('relay server', () => {
-  it('CTR-FED-001:FED-5 CTR-FED-001:FED-10 stores signed batches, survives a restart and runs maintenance', async () => {
+  it('CTR-FED-001:FED-3 CTR-FED-001:FED-4 CTR-FED-001:FED-5 CTR-FED-001:FED-8 CTR-FED-001:FED-10 stores signed batches, survives a restart and runs maintenance', async () => {
     const clock = createFakeClock(NOW);
     let relay = await startRelay({ config, clock });
     const r1 = listing(1, null);
@@ -173,6 +211,129 @@ describe('relay server', () => {
       expect(await post(relay, { method: 'POST', body: '{}' })).toMatchObject({ status: 401 });
       expect(await post(relay, { ...first, body: 'x'.repeat(70_000) })).toMatchObject({ status: 413 });
       expect(await (await fetch(url(relay, '/healthz'))).json()).toEqual({ status: 'ok' });
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('CTR-FED-001:FED-9 CTR-FED-001:FED-10 CTR-FED-001:FED-11 refuses participant and over-age statements and treats a removal as advisory', async () => {
+    const own = configFor('policy.sqlite');
+    const clock = createFakeClock(NOW);
+    const relay = await startRelay({ config: own, clock });
+    try {
+      const item = listing(1, null);
+      const private_ = sign('classrup.discovery.location_share/v1', {}, 2, item.cid);
+      expect(await outcomes(relay, [item, private_], 'p-1')).toMatchObject([
+        { status: 'accepted' },
+        { status: 'rejected', code: 'FEDERATION_NOT_ACCEPTED' },
+      ]);
+      const removal = sign('classrup.federation.relay_removal/v1', { relayId: 'peer', target: item.cid, reasonCode: 'spam' }, 1, null, peer);
+      expect(await outcomes(relay, [removal], 'p-2')).toMatchObject([{ status: 'advisory_recorded' }]);
+      expect(storedRecord(item.cid, own.databasePath)).toMatchObject({
+        status: 'accepted',
+        envelope: { cid: item.cid },
+        provenance: { receivedFromRelay: 'peer', via: ['peer'] },
+      });
+      clock.advance(400 * 24 * HOUR);
+      expect(await outcomes(relay, [listing(9, null)], 'p-3', clock.now())).toMatchObject([
+        { status: 'rejected', code: 'FEDERATION_RECORD_TIME_INVALID' },
+      ]);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('CTR-CAP-001:CAP-8 a key revocation statement revokes only its owner key, across a restart, and a peer key too', async () => {
+    const own = configFor('revocation.sqlite');
+    const clock = createFakeClock(NOW);
+    let relay = await startRelay({ config: own, clock });
+    const type = 'classrup.security.keyrevocation/v1';
+    try {
+      const r1 = listing(1, null);
+      // Bob may neither claim Alice as owner nor, under his own name, affect what she signs.
+      const forged = sign(type, revocation(alice), 1, null, bob);
+      const unrelated = sign(type, revocation(alice, { ownerPrincipal: bob.did }), 1, null, bob);
+      expect(await outcomes(relay, [r1, forged, unrelated], 'k-1')).toMatchObject([
+        { status: 'accepted' },
+        { status: 'rejected', code: 'FEDERATION_SIGNER_ROLE_INVALID' },
+        { status: 'accepted' },
+      ]);
+      const own2 = sign(type, revocation(alice), 2, r1.cid);
+      expect(await outcomes(relay, [own2], 'k-2')).toMatchObject([{ status: 'accepted' }]);
+
+      await relay.close();
+      relay = await startRelay({ config: own, clock });
+      const after = listing(3, own2.cid);
+      expect(await outcomes(relay, [after, own2], 'k-3')).toMatchObject([
+        { status: 'quarantined' },
+        { status: 'duplicate' },
+      ]);
+      expect(storedRecord(after.cid, own.databasePath)).toBeUndefined();
+      const db = new DatabaseSync(own.databasePath, { readOnly: true });
+      expect(db.prepare('SELECT data FROM inbox_quarantine WHERE cid = ?').get(after.cid)?.['data']).toContain('signer_key_revoked');
+      db.close();
+
+      const relayRevocation = sign(
+        'classrup.platform.relay_key_revocation/v1',
+        { relayId: 'peer', keyId: 'peer#k1', revokedAt: new Date(NOW).toISOString(), reason: 'compromised' },
+        1,
+        null,
+        peer,
+      );
+      expect(await outcomes(relay, [relayRevocation], 'k-4')).toMatchObject([{ status: 'accepted' }]);
+      expect(await post(relay, signed([r1], 'k-5'))).toMatchObject({ status: 401 });
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('CTR-CAP-001:CAP-5 CTR-PRV-001:PRV-8 suspension refuses a new listing but not deletion, records a signal and the timer sweeps it', async () => {
+    const own = configFor('suspension.sqlite');
+    const clock = createFakeClock(NOW);
+    const relay = await startRelay({ config: own, clock });
+    try {
+      const r1 = listing(1, null);
+      await outcomes(relay, [r1], 's-1');
+      await runAdminCommand(own, ['suspend', alice.did], clock);
+      await runAdminCommand(own, ['suspend', alice.did], clock);
+      expect(await outcomes(relay, [listing(2, r1.cid)], 's-2')).toMatchObject([
+        { status: 'rejected', code: 'FORBIDDEN', reason: 'suspended' },
+      ]);
+      const tombstone = sign('classrup.federation.tombstone/v1', { target: r1.cid, reason: 'owner' }, 2, r1.cid);
+      expect(await outcomes(relay, [tombstone], 's-3')).toMatchObject([{ status: 'accepted' }]);
+      expect(storedRecord(r1.cid, own.databasePath)?.envelope).toBeUndefined();
+      expect(await signalRows(own.databasePath)).toMatchObject([
+        { data: { subjectKey: alice.did, kind: 'report_actioned', weight: 40 } },
+      ]);
+
+      await runAdminCommand(own, ['unsuspend', alice.did], clock);
+      await runAdminCommand(own, ['role', alice.did, 'moderator'], clock);
+      expect(await outcomes(relay, [listing(3, tombstone.cid)], 's-4')).toMatchObject([{ status: 'accepted' }]);
+
+      clock.advance(366 * 24 * HOUR);
+      expect((await relay.runMaintenance()).signalsPurged).toBe(1);
+      expect(await signalRows(own.databasePath)).toEqual([]);
+      const db = new DatabaseSync(own.databasePath, { readOnly: true });
+      expect(db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE envelope LIKE '%moderation.action.applied%'").get()?.['n']).toBe(0);
+      db.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('CTR-PRV-001:PRV-6 record retention is off by default and removes content when configured', async () => {
+    expect(config.recordRetentionMs).toBeUndefined();
+    const own = configFor('retention.sqlite', { recordRetentionDays: 30 });
+    const clock = createFakeClock(NOW);
+    const relay = await startRelay({ config: own, clock });
+    try {
+      const r1 = listing(1, null);
+      await outcomes(relay, [r1], 'r-1');
+      expect((await relay.runMaintenance()).contentExpired).toBe(0);
+      clock.advance(31 * 24 * HOUR);
+      expect((await relay.runMaintenance()).contentExpired).toBe(1);
+      expect(storedRecord(r1.cid, own.databasePath)).toMatchObject({ status: 'accepted' });
+      expect(storedRecord(r1.cid, own.databasePath)?.envelope).toBeUndefined();
     } finally {
       await relay.close();
     }

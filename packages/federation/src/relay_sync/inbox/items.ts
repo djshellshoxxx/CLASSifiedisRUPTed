@@ -5,9 +5,10 @@ import type { ProtocolEnvelope } from '../../protocol/signatures/index.ts';
 import { verifyChainEnvelope, type VerifiedChainEnvelope } from '../dedup/index.ts';
 import { authorizeIngest } from '../ingest_gate/index.ts';
 import { RELAY_TOMBSTONE_RETENTION_MS } from '../tombstone/index.ts';
-import { chainKeyOf, placeOnChain } from './chain.ts';
+import { chainKeyOf, dropBuffered, placeOnChain } from './chain.ts';
 import { FEDERATION_INBOX_ERRORS, type FederationInboxErrorCode } from './errors.ts';
 import type { InboxItemOutcome, InboxRecord, InboxTombstone, RelayInboxDeps, RelayInboxTx, RelayPeer } from './ports.ts';
+import { KEY_REVOCATION_TYPES, parseKeyRevocation } from './revocation.ts';
 
 const TOMBSTONE_TYPE = 'classrup.federation.tombstone/v1';
 const REMOVAL_TYPE = 'classrup.federation.relay_removal/v1';
@@ -101,6 +102,16 @@ export async function ingestItem(
     return { cid, status: 'quarantined', code: 'FEDERATION_SIGNER_ROLE_INVALID' };
   }
 
+  // CAP-5: deleting own content and revoking own keys stay available to a suspended member.
+  if (
+    deps.suspensions &&
+    type !== TOMBSTONE_TYPE &&
+    !KEY_REVOCATION_TYPES.has(type) &&
+    (await deps.suspensions.isSuspended(author, deps.tenantScope)) !== false
+  ) {
+    return { cid, status: 'rejected', code: 'FORBIDDEN', reason: 'suspended' };
+  }
+
   if (type === REMOVAL_TYPE) {
     // FED-9: advisory only. Nothing is hidden or deleted here; this relay's own operator decides.
     const reasons = payload['statementOfReasons'];
@@ -135,6 +146,7 @@ export async function ingestItem(
   const context = { source: peer.relayId, nowMs, tenantId: deps.tenantScope };
 
   if (type === TOMBSTONE_TYPE) return applyTombstone(envelope, record, context, deps);
+  if (KEY_REVOCATION_TYPES.has(type)) return applyKeyRevocation(envelope, record, context, peer, deps);
 
   return deps.store.transaction(async (tx): Promise<Reply> => {
     const blocking = (await tx.findTombstones(author)).some(
@@ -217,6 +229,37 @@ async function applyTombstone(
     }
   }
   return reply;
+}
+
+/** A revocation applies at once, wherever the chain stands, in the same transaction that records the statement. */
+async function applyKeyRevocation(
+  envelope: VerifiedChainEnvelope,
+  record: Omit<InboxRecord, 'status' | 'chainGap'>,
+  context: { readonly source: string; readonly nowMs: number; readonly tenantId: string },
+  peer: RelayPeer,
+  deps: RelayInboxDeps,
+): Promise<Reply> {
+  const { cid } = record;
+  const parsed = parseKeyRevocation(envelope, record.signerKey, peer, context.nowMs);
+  if (!parsed.ok) return rejected(cid, parsed.error);
+  const revocation = parsed.value;
+  return deps.store.transaction(async (tx): Promise<Reply> => {
+    if (await tx.getRecord(cid)) return { cid, status: 'duplicate' };
+    await tx.putKeyRevocation(revocation);
+    // Statements still waiting that arrived after the key stopped being valid are forgotten.
+    for (const waiting of await tx.listBuffered()) {
+      if (
+        waiting.author === revocation.author &&
+        waiting.signerKey === revocation.revokedKey &&
+        waiting.receivedAtMs >= revocation.effectiveFromMs &&
+        !revocation.finalCids.includes(waiting.cid)
+      ) {
+        await dropBuffered(tx, waiting.cid);
+      }
+    }
+    if (chainKeyOf(envelope)) await placeOnChain(tx, envelope, record, context);
+    return { cid, status: 'accepted' };
+  });
 }
 
 /** Keeps the author's chain contiguous. A full buffer or missing chain metadata never undoes the deletion. */

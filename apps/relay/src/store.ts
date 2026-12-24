@@ -9,6 +9,7 @@ import type {
   InboxChainState,
   InboxDeletionJob,
   InboxItemOutcome,
+  InboxKeyRevocation,
   InboxRecord,
   InboxTombstone,
   NonceStore,
@@ -45,12 +46,43 @@ CREATE TABLE IF NOT EXISTS inbox_nonce (
   key_id TEXT NOT NULL, nonce TEXT NOT NULL, expires_at_ms INTEGER NOT NULL, PRIMARY KEY (key_id, nonce));
 CREATE TABLE IF NOT EXISTS inbox_quota (
   relay_id TEXT PRIMARY KEY, start_ms INTEGER NOT NULL, batches INTEGER NOT NULL, envelopes INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS inbox_record_content ON inbox_record (received_at_ms)
+  WHERE status = 'accepted' AND json_type(data, '$.envelope') IS NOT NULL;
+CREATE TABLE IF NOT EXISTS relay_key_revocation (
+  author TEXT NOT NULL, revoked_key TEXT NOT NULL, effective_from_ms INTEGER NOT NULL, data TEXT NOT NULL,
+  PRIMARY KEY (author, revoked_key));
+CREATE TABLE IF NOT EXISTS relay_suspension (
+  tenant_scope TEXT NOT NULL, subject_did TEXT NOT NULL, action_id TEXT NOT NULL, PRIMARY KEY (tenant_scope, subject_did));
+CREATE TABLE IF NOT EXISTS relay_role (
+  tenant_scope TEXT NOT NULL, subject_did TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (tenant_scope, subject_did));
 `;
+
+/** Expired record contents removed per maintenance pass; the rest follows on the next one. */
+const CONTENT_EXPIRY_BATCH = 1000;
+
+/** CAP-9: roles are per relay. `member` is the default and is not stored. */
+export const RELAY_ROLES = ['member', 'moderator', 'operator', 'admin'] as const;
+export type RelayRole = (typeof RELAY_ROLES)[number];
+
+/** Persistent state behind the authorization ports. Every read goes to the database: no cached grants. */
+export interface RelayDirectory {
+  isSuspended(subjectDid: string, tenantScope: string): Promise<boolean>;
+  /** Returns the action id in force: the earlier one when the subject is already suspended. */
+  suspend(subjectDid: string, tenantScope: string, actionId: string): Promise<string>;
+  unsuspend(subjectDid: string, tenantScope: string): Promise<void>;
+  roleOf(subjectDid: string, tenantScope: string): Promise<RelayRole | undefined>;
+  setRole(subjectDid: string, tenantScope: string, role: RelayRole): Promise<void>;
+  /** True when `author` can no longer sign with `key`. The revocation itself and its `finalCids` stay acceptable. */
+  isKeyRevoked(author: string, key: string, cid: string, nowMs: number): Promise<boolean>;
+}
 
 export interface RelayDatabase {
   readonly store: RelayInboxStorePort<InboxItemOutcome>;
   readonly nonces: NonceStore;
   readonly quotas: PeerQuotaPort;
+  readonly directory: RelayDirectory;
+  /** Removes the content of records received before the cutoff and keeps their stubs. Returns how many. */
+  expireContent(receivedBeforeMs: number): Promise<number>;
   /** Runs `fn` while no inbox transaction is open; needed by any other writer of the same database file. */
   exclusive<R>(fn: () => R | Promise<R>): Promise<R>;
   /** Throws when the database cannot be read. */
@@ -142,6 +174,12 @@ export function openRelayDatabase(path: string): RelayDatabase {
   };
   const getRecord = (cid: string): InboxRecord | undefined => one('SELECT data FROM inbox_record WHERE cid = ?', cid);
   const chainParams = (key: ChainKey): [string, string, string] => [key.author, key.signerKey, key.stream];
+  const stripContent = (cid: string): void => {
+    const record = getRecord(cid);
+    if (!record) return;
+    const { envelope: _purged, ...stub } = record;
+    putRecord(stub);
+  };
 
   const tx: RelayInboxTx = {
     getRecord: async (cid) => getRecord(cid),
@@ -220,12 +258,19 @@ export function openRelayDatabase(path: string): RelayDatabase {
     },
     listDeletions: async () => many<InboxDeletionJob>('SELECT data FROM inbox_deletion ORDER BY rowid'),
     purgeContent: async (cid) => {
-      const record = getRecord(cid);
-      if (record) {
-        const { envelope: _purged, ...stub } = record;
-        putRecord(stub);
-      }
+      stripContent(cid);
       run('DELETE FROM inbox_deletion WHERE cid = ?', cid);
+    },
+    putKeyRevocation: async (revocation) => {
+      run(
+        `INSERT INTO relay_key_revocation (author, revoked_key, effective_from_ms, data) VALUES (?, ?, ?, ?)
+         ON CONFLICT (author, revoked_key) DO UPDATE SET effective_from_ms = excluded.effective_from_ms,
+           data = excluded.data WHERE excluded.effective_from_ms < relay_key_revocation.effective_from_ms`,
+        revocation.author,
+        revocation.revokedKey,
+        revocation.effectiveFromMs,
+        JSON.stringify(revocation),
+      );
     },
     putAdvisory: async (advisory) =>
       run(
@@ -319,10 +364,65 @@ export function openRelayDatabase(path: string): RelayDatabase {
       }),
   };
 
+  const directory: RelayDirectory = {
+    isSuspended: (subjectDid, tenantScope) =>
+      exclusive(
+        () => get('SELECT 1 AS hit FROM relay_suspension WHERE tenant_scope = ? AND subject_did = ?', tenantScope, subjectDid) !== undefined,
+      ),
+    suspend: (subjectDid, tenantScope, actionId) =>
+      atomically(() => {
+        run('INSERT INTO relay_suspension (tenant_scope, subject_did, action_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', tenantScope, subjectDid, actionId);
+        const row = get('SELECT action_id FROM relay_suspension WHERE tenant_scope = ? AND subject_did = ?', tenantScope, subjectDid);
+        return row?.['action_id'] as string;
+      }),
+    unsuspend: (subjectDid, tenantScope) =>
+      exclusive(() => {
+        run('DELETE FROM relay_suspension WHERE tenant_scope = ? AND subject_did = ?', tenantScope, subjectDid);
+      }),
+    roleOf: (subjectDid, tenantScope) =>
+      exclusive(() => {
+        const row = get('SELECT role FROM relay_role WHERE tenant_scope = ? AND subject_did = ?', tenantScope, subjectDid);
+        return row?.['role'] as RelayRole | undefined;
+      }),
+    setRole: (subjectDid, tenantScope, role) =>
+      exclusive(() => {
+        if (role === 'member') run('DELETE FROM relay_role WHERE tenant_scope = ? AND subject_did = ?', tenantScope, subjectDid);
+        else {
+          run(
+            `INSERT INTO relay_role (tenant_scope, subject_did, role) VALUES (?, ?, ?)
+             ON CONFLICT (tenant_scope, subject_did) DO UPDATE SET role = excluded.role`,
+            tenantScope,
+            subjectDid,
+            role,
+          );
+        }
+      }),
+    isKeyRevoked: (author, key, cid, nowMs) =>
+      exclusive(() => {
+        const revocation = one<InboxKeyRevocation>(
+          'SELECT data FROM relay_key_revocation WHERE author = ? AND revoked_key = ? AND effective_from_ms <= ?',
+          author,
+          key,
+          nowMs,
+        );
+        return revocation !== undefined && revocation.cid !== cid && !revocation.finalCids.includes(cid);
+      }),
+  };
+
   return {
     store,
     nonces,
     quotas,
+    directory,
+    expireContent: (receivedBeforeMs) =>
+      atomically(() => {
+        const due = prepare(
+          `SELECT cid FROM inbox_record WHERE status = 'accepted' AND json_type(data, '$.envelope') IS NOT NULL
+           AND received_at_ms < ? ORDER BY received_at_ms LIMIT ?`,
+        ).all(receivedBeforeMs, CONTENT_EXPIRY_BATCH) as Row[];
+        for (const row of due) stripContent(row['cid'] as string);
+        return due.length;
+      }),
     exclusive,
     ping: () =>
       exclusive(() => {

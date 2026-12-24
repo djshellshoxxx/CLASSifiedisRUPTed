@@ -324,10 +324,16 @@ function resolvePurgeBoundary(
     options.expectedSignerDid !== undefined || options.trustedSigners !== undefined || options.signerHistory !== undefined;
   const mayVouch = (anchor: AuditAnchor): boolean =>
     (signerPinned || options.allowUnsignedLocalAnchors === true) && isAuthenticAnchor(anchor, options);
-  // Boundaries never move backwards, so the newest trusted statement is the highest one.
+  // Boundaries never move backwards, so the newest trusted statement is the highest one. A retired key gets no say once
+  // its successor has signed, also when the checkpoint list itself is not verified.
+  const keyRank = (anchor: AuditAnchor): number => options.signerHistory?.indexOf(anchor.signerDid) ?? 0;
   const newestFirst = [...anchors].sort((a, b) => b.seqTo - a.seqTo);
   const stated = newestFirst.find(
-    (a) => a.purgeBoundary !== undefined && a.purgeBoundary.seq < a.seqTo && mayVouch(a),
+    (a, i) =>
+      a.purgeBoundary !== undefined &&
+      a.purgeBoundary.seq < a.seqTo &&
+      mayVouch(a) &&
+      !newestFirst.some((earlier, j) => j > i && keyRank(earlier) > keyRank(a) && mayVouch(earlier)),
   )?.purgeBoundary;
 
   if (claimed === undefined || (stated !== undefined && stated.seq > claimed.seq)) return { ok: true, boundary: stated };
@@ -529,6 +535,8 @@ function verifyChainRows(
       reason,
     };
   };
+  // A survivor shows a rewrite, but a match proves nothing about the verified range.
+  const survivorContradicts = (seq: number, hash: string): boolean => (purged?.survivorHashes.get(seq) ?? hash) !== hash;
   /** Hash of a row in the verified range, or of the one right below it as its first row links to it. */
   const knownHashAt = (seq: number): string | undefined =>
     hashBySeq.get(seq) ?? (seq === reqFirstSeq - 1 ? hashBeforeRange : undefined);
@@ -570,6 +578,7 @@ function verifyChainRows(
       }
     }
     if (anchor.seqTo > logEndSeq) return broken(anchor.seqTo, 'tail_truncated_before_anchor');
+    if (survivorContradicts(anchor.seqTo, anchor.rootHash)) return broken(anchor.seqTo, 'anchor_root_mismatch');
     const rowHash = knownHashAt(anchor.seqTo);
     if (rowHash !== undefined) {
       if (rowHash !== anchor.rootHash) return broken(anchor.seqTo, 'anchor_root_mismatch');
@@ -582,7 +591,9 @@ function verifyChainRows(
       const movesBack =
         prevBoundary !== undefined &&
         (stated.seq < prevBoundary.seq || (stated.seq === prevBoundary.seq && stated.entryHash !== prevBoundary.entryHash));
-      if (stated.seq >= anchor.seqTo || movesBack || (boundaryHash !== undefined && boundaryHash !== stated.entryHash)) {
+      const contradicted =
+        (boundaryHash !== undefined && boundaryHash !== stated.entryHash) || survivorContradicts(stated.seq, stated.entryHash);
+      if (stated.seq >= anchor.seqTo || movesBack || contradicted) {
         return broken(anchor.seqTo, 'purge_boundary_invalid');
       }
       prevBoundary = stated;
@@ -599,9 +610,7 @@ function verifyChainRows(
     }
     const { seqTo, rootHash } = statement;
     if (seqTo > logEndSeq) return broken(seqTo, 'rollback_detected');
-    // A survivor shows a rewrite, but a match proves nothing about the verified range.
-    const survivorHash = purged?.survivorHashes.get(seqTo);
-    if (survivorHash !== undefined && survivorHash !== rootHash) return broken(seqTo, 'history_rewritten');
+    if (survivorContradicts(seqTo, rootHash)) return broken(seqTo, 'history_rewritten');
     const rowHash = knownHashAt(seqTo);
     if (rowHash === undefined) continue;
     if (rowHash !== rootHash) return broken(seqTo, 'history_rewritten');
@@ -667,7 +676,10 @@ export interface AuditServiceOptions {
   readonly logger?: Logger;
   readonly metrics?: MetricsRegistry;
   readonly anchorSigner?: AuditSigner;
-  /** Keys that signed checkpoints of this store before `anchorSigner`, oldest first, pinned by the operator. */
+  /**
+   * Keys that signed checkpoints of this store before `anchorSigner`, oldest first, pinned by the operator. They are
+   * pinned also when there is no `anchorSigner`, as in a service that only verifies; unsigned checkpoints then fail.
+   */
   readonly previousAnchorSigners?: readonly string[];
   readonly nextId?: () => string;
   readonly coalesceWindowMs?: number;
@@ -747,7 +759,8 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
   const nextId = options.nextId ?? defaultIdGen;
   const coalesceWindowMs = options.coalesceWindowMs ?? AUDIT_COALESCE_WINDOW_MS;
   const maxCoalesceKeys = options.maxCoalesceKeys ?? AUDIT_MAX_COALESCE_KEYS;
-  const ownSignerHistory = options.anchorSigner && [...(options.previousAnchorSigners ?? []), options.anchorSigner.signerDid];
+  const previousAnchorSigners = options.previousAnchorSigners ?? [];
+  const pinnedSigners = [...previousAnchorSigners, ...(options.anchorSigner ? [options.anchorSigner.signerDid] : [])];
 
   const entryCounter = options.metrics?.counter({
     name: 'classrup_security_audit_entry_total',
@@ -957,12 +970,14 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
     const recorded = tx.repo(auditPurgeBoundaryRepo).get('boundary')?.data;
     const stated =
       lastAnchor?.purgeBoundary !== undefined &&
-      isAuthenticAnchor(lastAnchor, { signerHistory: ownSignerHistory ?? [signerDid], allowUnsignedLocalAnchors: options.anchorSigner === undefined })
+      isAuthenticAnchor(lastAnchor, { signerHistory: [...previousAnchorSigners, signerDid], allowUnsignedLocalAnchors: options.anchorSigner === undefined })
         ? lastAnchor.purgeBoundary
         : undefined;
-    const purged = stated !== undefined && (recorded === undefined || recorded.seq <= stated.seq) ? stated : recorded;
-    // purgeBoundary must lie below seqTo. After a purge of every entry, the next append makes room for the statement.
-    const purgeBoundary = purged && purged.seq < tail.seq ? { seq: purged.seq, entryHash: purged.entryHash } : undefined;
+    // purgeBoundary must lie below seqTo. After a purge of every entry the last statement is repeated, so that the newest
+    // checkpoint always carries it, and the next append makes room for the new one.
+    const newlyPurged = recorded !== undefined && recorded.seq < tail.seq && recorded.seq > (stated?.seq ?? 0) ? recorded : undefined;
+    const purged = newlyPurged ?? stated;
+    const purgeBoundary = purged && { seq: purged.seq, entryHash: purged.entryHash };
     let signature = UNSIGNED_LOCAL_ANCHOR_SIGNATURE;
     if (options.anchorSigner) {
       const signed = signAuditAnchorStatement(
@@ -1136,7 +1151,7 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
           ...(verifyOpts.allowUnsignedLocalAnchors === true ? { allowUnsignedLocalAnchors: true } : {}),
           ...(verifyOpts.expectedSignerDid !== undefined ? { expectedSignerDid: verifyOpts.expectedSignerDid } : {}),
           ...(verifyOpts.trustedSigners !== undefined ? { trustedSigners: verifyOpts.trustedSigners } : {}),
-          ...(!callerPins && ownSignerHistory !== undefined ? { signerHistory: ownSignerHistory } : {}),
+          ...(!callerPins && pinnedSigners.length > 0 ? { signerHistory: pinnedSigners } : {}),
           ...(verifyOpts.heldAnchors !== undefined ? { heldAnchors: verifyOpts.heldAnchors } : {}),
           logger: options.logger,
         },

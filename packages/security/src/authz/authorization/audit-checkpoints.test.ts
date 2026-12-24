@@ -524,6 +524,48 @@ describe('purge boundary', () => {
     expect(verifyAuditChain(rows, { ...PIN, anchors, heldAnchors: [heldAt3(fakeHash('e'))] })).toMatchObject({ status: 'broken', reason: 'history_rewritten', breakAtSeq: 3 });
   });
 
+  it('compares held rows with the signed checkpoint that ends at one of them', () => {
+    const entries = makeEntries(10);
+    const cp1 = checkpoint(entries, 1, 3);
+    const cp2 = checkpoint(entries, 4, 10, { purgeBoundary: boundaryAt(entries, 5) });
+    const run = (kept: readonly AuditEntry[]) => verifyAuditChain([...kept, ...entries.slice(5)], { ...PIN, anchors: [cp1, cp2] });
+    expect(run(entries.slice(0, 3))).toMatchObject({ status: 'ok', survivorsBelowBoundary: 3, anchorsVerified: 1 });
+    let prevHash = AUDIT_GENESIS_PREV_HASH;
+    const rewritten = entries.slice(0, 3).map((entry) => {
+      const base = { ...entry, outcome: 'deny' as const, prevHash };
+      prevHash = computeAuditEntryHash(base);
+      return { ...base, entryHash: prevHash };
+    });
+    expect(run(rewritten)).toMatchObject({ status: 'broken', reason: 'anchor_root_mismatch', breakAtSeq: 3 });
+  });
+
+  it('compares held rows with an earlier signed purge boundary', () => {
+    const entries = makeEntries(10);
+    const cp1 = checkpoint(entries, 1, 4, { purgeBoundary: { seq: 2, entryHash: fakeHash('e') } });
+    const cp2 = checkpoint(entries, 5, 10, { purgeBoundary: boundaryAt(entries, 6) });
+    expect(verifyAuditChain([entries[1]!, ...entries.slice(6)], { ...PIN, anchors: [cp1, cp2] })).toMatchObject({ status: 'broken', reason: 'purge_boundary_invalid', breakAtSeq: 4 });
+  });
+
+  it('repeats the last signed boundary in a checkpoint over rows that are all purged', async () => {
+    const s = await createPurgedStore();
+    await s.publish();
+    await s.append(1, { ageDays: 0 });
+    s.clock.advance(366 * DAY_MS);
+    await s.purge();
+    expect(await s.boundary()).toMatchObject({ seq: 11 });
+    expect(await s.publish()).toMatchObject({ seqTo: 11, purgeBoundary: boundaryAt(s.entries, 5) });
+    await s.setBoundary({ seq: 2, entryHash: s.entries[1]!.entryHash });
+    await s.append(1);
+    // The lost record costs rows 6..11 their excuse, but the signed list stays sound and the next purge repairs it.
+    expect(await s.publish()).toMatchObject({ seqTo: 12, purgeBoundary: boundaryAt(s.entries, 5) });
+    expect(await s.verify()).toMatchObject({ status: 'broken' });
+    s.clock.advance(366 * DAY_MS);
+    await s.append(1);
+    await s.purge();
+    await s.publish();
+    expect(await s.verify()).toMatchObject({ status: 'ok', seqFrom: 13 });
+  });
+
   it('keeps the signed boundary in later checkpoints when the local record was lost or set back', async () => {
     for (const local of [undefined, 2, 5]) {
       const s = await createPurgedStore();
@@ -681,6 +723,33 @@ describe('checkpoint key rotation', () => {
     expect(verifyAuditChain(entries, { signerHistory, anchors: [old, next] })).toMatchObject({ status: 'ok' });
     expect(verifyAuditChain(entries, { signerHistory, anchors: [old, next, back] })).toMatchObject({ status: 'broken', reason: 'anchor_signer_regressed', breakAtSeq: 9 });
     expect(verifyAuditChain(entries, { signerHistory: [SUCCESSOR.signerDid], anchors: [old, next] })).toMatchObject({ status: 'broken', reason: 'anchor_signature_invalid', breakAtSeq: 3 });
+  });
+
+  it('pins the previous keys also in a service that has no signer of its own', async () => {
+    const s = await createPurgedStore();
+    await s.publish();
+    const reader = createAuditService({ pepper: PEPPER, clock: s.clock, previousAnchorSigners: [RELAY.signerDid] });
+    const stranger = createAuditService({ pepper: PEPPER, clock: s.clock, previousAnchorSigners: [SUCCESSOR.signerDid] });
+    expect(await s.run((tx) => reader.verifyStoredChain(tx))).toMatchObject({ status: 'ok', seqFrom: 6 });
+    expect(await s.run((tx) => stranger.verifyStoredChain(tx))).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned' });
+    const { cp1, before } = await createRotatedStore();
+    expect(cp1.signerDid).toBe(RELAY.signerDid);
+    const onlyNew = createAuditService({ pepper: PEPPER, clock: before.clock, previousAnchorSigners: [SUCCESSOR.signerDid] });
+    expect(await before.run((tx) => onlyNew.verifyStoredChain(tx))).toMatchObject({ status: 'broken', reason: 'anchor_signature_invalid', breakAtSeq: 3 });
+  });
+
+  it('takes no purge boundary from a retired key after its successor has signed', () => {
+    const entries = makeEntries(10);
+    const signerHistory = [RELAY.signerDid, SUCCESSOR.signerDid];
+    const anchors = [
+      checkpoint(entries, 1, 3),
+      checkpoint(entries, 4, 8, {}, SUCCESSOR),
+      checkpoint(entries, 9, 10, { purgeBoundary: boundaryAt(entries, 9) }),
+    ];
+    const claim = { purgeBoundary: boundaryAt(entries, 9), signerHistory, anchors };
+    for (const verifyAnchorSignatures of [true, false]) {
+      expect(verifyAuditChain(entries.slice(9), { ...claim, verifyAnchorSignatures })).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned' });
+    }
   });
 
   it('carries the purge boundary across a rotation when the local record is lost', async () => {

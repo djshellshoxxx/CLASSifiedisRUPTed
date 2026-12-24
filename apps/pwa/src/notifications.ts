@@ -2,7 +2,7 @@ import { inApp, preferences } from '../../../packages/notify/src/index.ts';
 import { z } from '../../../packages/kernel/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
 import { confirmDestructive, type ConfirmRequest } from './confirm-dialog.ts';
-import { t, tp, hasShellKey } from './ui-text.ts';
+import { t, tp, hasShellKey, formatWhen } from './ui-text.ts';
 import { UiError } from './ui-error.ts';
 
 interface InboxPorts {
@@ -174,7 +174,7 @@ export function mountNotifications(ports: InboxPorts) {
         return hasShellKey(title) && hasShellKey(line) ? { title: t(title), line: t(line) } : undefined;
       });
       card.append(node('h3', text.title), node('p', text.line), node('p', tp('inbox.updates', row.count, { state: t(row.status === 'unread' ? 'inbox.unread' : 'inbox.read') })));
-      const time = node('time', new Date(row.updatedAt).toLocaleString()); time.dateTime = row.updatedAt; card.append(time);
+      const time = node('time', formatWhen(row.updatedAt)); time.dateTime = row.updatedAt; card.append(time);
       if (row.ref?.type === 'cycle') {
         card.append(node('p', t('inbox.exchange', { id: row.ref.id })));
         const link = node('a', t('inbox.review')); link.href = '#barter'; card.append(link);

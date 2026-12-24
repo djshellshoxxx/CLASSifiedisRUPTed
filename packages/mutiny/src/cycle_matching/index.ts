@@ -1,4 +1,4 @@
-import { bytesToBase64url, canonicalJson, digestBytes, minorAmountPattern } from '@classrup/kernel';
+import { bytesToBase64url, canonicalJson, digestBytes, minorAmountPattern, z } from '@classrup/kernel';
 
 /** Inputs must already have passed signed projection admission. This pure engine does not verify signatures. */
 export interface MatchEdge {
@@ -50,6 +50,13 @@ const compare = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 /** Edge values are non-negative and at most 30 digits, narrower than the kernel bound. */
 export const VALUE_MINOR = minorAmountPattern({ sign: 'nonNegative', maxDigits: 30 });
 const id = (s: string): boolean => typeof s === 'string' && s.length > 0 && s.length <= 512;
+const edgeId = z.string().min(1).max(512);
+/** DIV-11: the wire shape of a MatchEdge, for callers that receive edges as untrusted data. */
+export const matchEdgeSchema = z.strictObject({
+  giverId: edgeId, receiverId: edgeId, inventoryItemId: edgeId, listingCid: edgeId, wantCid: edgeId,
+  receiverOfferingListingCid: edgeId.optional(), valueMinor: z.string().regex(VALUE_MINOR),
+  currency: z.string().regex(/^[A-Z]{3}$/), distanceBucket: z.int().min(0).max(4), wantCreatedAt: z.int().min(0),
+});
 function integer(value: number, minimum: number, maximum: number, name: string): void {
   if (!Number.isSafeInteger(value) || value < minimum || value > maximum) throw new TypeError(`Invalid ${name}`);
 }

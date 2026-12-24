@@ -161,7 +161,10 @@
 </label>
 <button type="button" class="secondary reveal" data-reveal="backup-password" aria-controls="backup-password">Show passphrase</button>
 <button id="backup" data-i18n="shell.download_backup">Download encrypted backup</button>
+<p id="backup-age" class="note" aria-live="polite"></p>
 <p class="note" data-i18n="shell.restore_note">Restore is allowed only into an empty vault. Imports fail without partially replacing existing data.</p>
+<button id="export-data" type="button" class="secondary" data-i18n="shell.export_data">Export all my data</button>
+<p class="note" data-i18n="shell.export_note">The export is a signed, readable file of your records. It is not encrypted and cannot restore a vault, so keep it somewhere safe.</p>
 </section>
 <section id="market" aria-label="Offers and payments" data-i18n-label="shell.market_section"></section>
 <section id="barter" aria-label="Barter coordination" data-i18n-label="shell.barter_section">

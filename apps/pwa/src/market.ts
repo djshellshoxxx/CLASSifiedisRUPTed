@@ -1,5 +1,5 @@
 // Offers, counter-offers and payment records between two people. Everything leaves as a signed file the user sends.
-import { uuidv7, createUuidV7Generator, z } from '../../../packages/kernel/src/index.ts';
+import { minorAmountPattern, uuidv7, createUuidV7Generator, z } from '../../../packages/kernel/src/index.ts';
 import type { Negotiation, NegotiationRound, Offer } from '../../../packages/bazaar/src/index.ts';
 import {
   deriveDealStream, storedStatementEnvelopeSchema, verifyStatementSignature,
@@ -9,13 +9,17 @@ import { formatMoney } from '../../../packages/i18n/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
 import { confirmDestructive } from './confirm-dialog.ts';
 import { parseImportJson } from './import-json.ts';
-import { CURRENCY_CODES, decimalsOf } from './market-currency.ts';
+import { whileLoading } from './loading.ts';
+import type { MaintenanceDue } from './maintenance.ts';
+import { CURRENCY_CODES, isoSpecOf } from './market-currency.ts';
 import { consentWording } from './market-runtime.ts';
 import { UiError } from './ui-error.ts';
 import { hasShellKey, t, type ShellKey } from './ui-text.ts';
 
 export const EXCHANGE_FORMAT = 'classrup.pwa.exchange/v1';
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+/** DIV-07: the shared grammar, positive and at most 30 digits. */
+const OFFER_AMOUNT = minorAmountPattern({ sign: 'positive', maxDigits: 30 });
 const exchangeSchema = z.strictObject({ format: z.literal(EXCHANGE_FORMAT), statements: z.array(z.unknown()).min(1).max(500) });
 const REJECTIONS: Readonly<Record<string, ShellKey>> = {
   BAZAAR_OFFER_DUPLICATE: 'error.market_duplicate', BAZAAR_LISTING_NOT_OFFERABLE: 'error.market_not_offerable',
@@ -54,8 +58,8 @@ function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTM
 }
 const short = (did: string) => `…${did.slice(-8)}`;
 const money = (value: { readonly amount: string; readonly currency: string }): string => {
-  const exponent = decimalsOf(value.currency);
-  const formatted = exponent === 2 ? formatMoney(value, { code: value.currency, exponent, kind: 'iso' }, navigator.language, { display: 'code' }) : undefined;
+  const spec = isoSpecOf(value.currency);
+  const formatted = spec ? formatMoney(value, spec, navigator.language, { display: 'code' }) : undefined;
   const amount = formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
   // UX-4: these are the exact figures both people sign, never a quote or a conversion.
   return t('money.signed_exact', { amount });
@@ -64,6 +68,20 @@ const state = (prefix: 'state' | 'claim' | 'deal' | 'request', value: string): s
   const key = `market.${prefix}_${value}`;
   return hasShellKey(key) ? t(key) : value;
 };
+
+/**
+ * COM-4 and COM-8: chain states are named by whose verifier saw them. A claim the payee acknowledged (ackCid) with a
+ * chain result that reached the payer is the payee's observation; everything else is this vault's own check.
+ */
+export function claimState(claim: PaymentClaim, me: string): string {
+  const { status, verification } = claim;
+  if (status !== 'pending_confirmation' && status !== 'confirmed' && status !== 'final') return state('claim', status);
+  const whose = claim.ackCid && verification.source === 'chain' && claim.payeeId !== me ? 'payee' : 'own';
+  const count = verification.confirmations !== undefined && verification.requiredConfirmations !== undefined;
+  if (status === 'final') return t(`market.claim_final_${whose}`);
+  return count ? t(`market.claim_confirmed_${whose}`, { count: verification.confirmations!, required: verification.requiredConfirmations! })
+    : t(`market.claim_waiting_${whose}`);
+}
 
 const methodName = (method: string): string => {
   const key = `market.method_${method}`;
@@ -84,11 +102,9 @@ export function mountMarket(options: MarketMountOptions) {
   const ids = createUuidV7Generator();
   let destroyed = false;
   let rendered = '';
-  let lastSweep = 0;
-  let lastExpiry = 0;
 
   const rejected = (error: unknown): unknown => {
-    const key = error instanceof UiError && error.messageKey === 'error.command_rejected' ? REJECTIONS[String(error.params?.['code'])] : undefined;
+    const key = error instanceof UiError ? REJECTIONS[String(error.params?.['code'])] : undefined;
     return key ? new UiError(key) : error;
   };
   const command = async (name: string, input: unknown): Promise<unknown> => {
@@ -104,7 +120,7 @@ export function mountMarket(options: MarketMountOptions) {
   const amountInput = () => { const input = node('input'); input.inputMode = 'numeric'; input.pattern = '[0-9]+'; return input; };
   const amountOf = (input: HTMLInputElement, currency: string) => {
     const amount = input.value.trim();
-    if (!/^[1-9]\d{0,29}$/.test(amount)) throw new UiError('error.market_amount');
+    if (!OFFER_AMOUNT.test(amount)) throw new UiError('error.market_amount');
     return { amount, currency };
   };
 
@@ -253,7 +269,7 @@ export function mountMarket(options: MarketMountOptions) {
       }
     }
     for (const claim of claims) {
-      card.append(node('p', t('market.claim_line', { method: methodName(claim.data.method), amount: money(claim.data.amount), state: state('claim', claim.data.status) })));
+      card.append(node('p', t('market.claim_line', { method: methodName(claim.data.method), amount: money(claim.data.amount), state: claimState(claim.data, me) })));
       if (claim.data.txRef) card.append(node('p', t('market.claim_ref', { ref: claim.data.txRef })));
       if (claim.data.forkDetected) notice(card, 'market.conflict');
       else if (claim.data.status === 'claimed' && claim.data.payerId === me && open) notice(card, 'market.pending');
@@ -358,27 +374,24 @@ export function mountMarket(options: MarketMountOptions) {
     offers.replaceChildren(...(cards.length ? cards : [node('p', t('market.none'))]));
   }
 
-  /** Expiry runs while the vault is open: offers and negotiations each minute, payment records every five. */
+  /** Expiry runs while the vault is open, and only when a record is due: every dispatched sweep is audited. */
   async function sweep(): Promise<void> {
-    const now = Date.now();
-    if (now - lastSweep >= 60_000) {
-      lastSweep = now;
-      await command('bazaar.offer.sweep', {});
-      await command('bazaar.negotiation.sweep', {});
-    }
-    if (now - lastExpiry >= 300_000) {
-      lastExpiry = now;
-      await command('market.pwa.sweep_payments', {});
-    }
+    const due = await options.query('pwa.maintenance.due', {}) as MaintenanceDue;
+    if (destroyed) return;
+    if (due.offers) await command('bazaar.offer.sweep', {});
+    if (due.negotiations) await command('bazaar.negotiation.sweep', {});
+    if (due.payments) await command('market.pwa.sweep_payments', {});
   }
 
   async function refresh(): Promise<void> {
     if (destroyed) return;
-    await sweep();
-    const data = await load();
-    const next = JSON.stringify(data);
-    if (destroyed || next === rendered) return;
-    render(data); rendered = next;
+    await whileLoading(offers, async () => {
+      await sweep();
+      const data = await load();
+      const next = JSON.stringify(data);
+      if (destroyed || next === rendered) return;
+      render(data); rendered = next;
+    });
   }
   return { refresh, destroy() { destroyed = true; container.replaceChildren(); } };
 }

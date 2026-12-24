@@ -98,10 +98,10 @@ registerNoncustodialClassifications();
 
 const MODULE = 'F09.S01.M01' as const;
 const DAY_MS = 86_400_000;
-const CLAIM_EXPIRY_MS = 14 * DAY_MS;
-const DISPUTED_DEAL_GRACE_MS = 30 * DAY_MS;
+export const CLAIM_EXPIRY_MS = 14 * DAY_MS;
+export const DISPUTED_DEAL_GRACE_MS = 30 * DAY_MS;
 const RET_EVIDENCE_MS = 730 * DAY_MS;
-const HOLD_TTL_MS = DAY_MS;
+export const HOLD_TTL_MS = DAY_MS;
 const BUFFER_TTL_MS = DAY_MS;
 
 const EXPIRE_ELIGIBLE_CLAIM_STATUSES = new Set<ClaimStatus>([

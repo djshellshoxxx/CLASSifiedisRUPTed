@@ -1,8 +1,10 @@
 import { listingSchema, type Listing } from '../../../packages/bazaar/src/index.ts';
-import { z } from '../../../packages/kernel/src/index.ts';
+import { minorAmountPattern, z } from '../../../packages/kernel/src/index.ts';
 import { t } from './ui-text.ts';
 import { UiError } from './ui-error.ts';
 
+/** DIV-07: the listing schema's own amount grammar, not a local copy. */
+const AMOUNT = minorAmountPattern({ sign: 'nonNegative' });
 export interface EditableListing { readonly id: string; readonly revision: number; readonly data: Listing }
 const savedListingSchema = z.object({ id: z.string(), revision: z.int().positive(), data: listingSchema });
 
@@ -11,7 +13,7 @@ export function listingEditInput(row: EditableListing, data: FormData) {
   const amount = String(data.get('amount') ?? '');
   const removeValue = data.get('remove-value') === 'on';
   if (!removeValue && row.data.value && !amount) throw new UiError('editor.value_missing');
-  if (!removeValue && amount && !/^(0|[1-9][0-9]*)$/.test(amount)) throw new UiError('editor.value_format');
+  if (!removeValue && amount && !AMOUNT.test(amount)) throw new UiError('editor.value_format');
   const condition = String(data.get('condition') ?? '');
   if (!condition && (row.data.condition || row.data.kind !== 'wanted')) throw new UiError('editor.condition_missing');
   const region = String(data.get('region') ?? '');

@@ -86,8 +86,8 @@ const ROWS: readonly Row[] = [
   { amount: nines(77), label: '77 nines', kernelAny: true, kernelNonNeg: true, kernelPositive: true, commerce: OVF, editor: 'ok', discovery: 'reject' },
   { amount: nines(78), label: '78 nines: kernel MAX (AMOUNT_RE {0,77} after the first digit)', kernelAny: true, kernelNonNeg: true, kernelPositive: true, commerce: OVF, editor: 'ok', discovery: 'reject' },
   { amount: oneThenZeros(77), label: '10^77 (78 digits)', kernelAny: true, kernelNonNeg: true, kernelPositive: true, commerce: OVF, editor: 'ok', discovery: 'reject' },
-  { amount: nines(79), label: '79 nines: kernel rejects, editor accepts', kernelAny: false, kernelNonNeg: false, kernelPositive: false, commerce: OVF, editor: 'ok', discovery: 'reject' },
-  { amount: nines(100), label: '100 nines: editor has no upper bound', kernelAny: false, kernelNonNeg: false, kernelPositive: false, commerce: OVF, editor: 'ok', discovery: 'reject' },
+  { amount: nines(79), label: '79 nines: kernel and editor reject', kernelAny: false, kernelNonNeg: false, kernelPositive: false, commerce: OVF, editor: 'reject', discovery: 'reject' },
+  { amount: nines(100), label: '100 nines: over the shared bound', kernelAny: false, kernelNonNeg: false, kernelPositive: false, commerce: OVF, editor: 'reject', discovery: 'reject' },
   { amount: `-${nines(38)}`, label: 'minus 38 nines: commerce symmetric MAX', kernelAny: true, kernelNonNeg: false, kernelPositive: false, commerce: 'ok', editor: 'reject', discovery: 'reject' },
   { amount: `-${nines(39)}`, label: 'minus 39 nines: commerce overflow', kernelAny: true, kernelNonNeg: false, kernelPositive: false, commerce: OVF, editor: 'reject', discovery: 'reject' },
   { amount: `-${nines(78)}`, label: 'minus 78 nines: kernel signed MAX', kernelAny: true, kernelNonNeg: false, kernelPositive: false, commerce: OVF, editor: 'reject', discovery: 'reject' },
@@ -124,13 +124,13 @@ describe('DIV-07-money-grammar boundary table: one amount string through kernel,
     const shape = (amount: string): string => (amount.startsWith('-') ? `-${amount.length - 1}d` : `${amount.length}d`);
     // kernel accepts (<= 78 digits) but commerce overflows (> 38 digits): 10^38, 39x9, 77x9, 78x9, 10^77, then the negatives.
     expect(live.filter((r) => r.kernelAny && r.commerce === OVF).map((r) => shape(r.amount))).toEqual(['39d', '39d', '77d', '78d', '78d', '-39d', '-78d']);
-    // editor accepts (non-negative, unbounded) but kernel nonNegative rejects (> 78 digits).
-    expect(live.filter((r) => r.editor === 'ok' && !r.kernelNonNeg).map((r) => shape(r.amount))).toEqual(['79d', '100d']);
+    // The editor uses the kernel grammar, so it accepts nothing kernel nonNegative rejects.
+    expect(live.filter((r) => r.editor === 'ok' && !r.kernelNonNeg).map((r) => shape(r.amount))).toEqual([]);
     // discovery is the narrowest grammar: nothing it accepts is rejected by commerce.
     expect(live.filter((r) => r.discovery === 'ok' && r.commerce !== 'ok')).toEqual([]);
   });
 
-  it('DIV-07-money-grammar maximum all-nines digit length accepted per grammar: discovery 12, commerce 38, kernel 78, editor unbounded (>= 100)', () => {
+  it('DIV-07-money-grammar maximum all-nines digit length accepted per grammar: discovery 12, commerce 38, kernel 78, editor 78 (the kernel grammar)', () => {
     const maxLen = (accepts: (s: string) => boolean): number => {
       let best = 0;
       for (let n = 1; n <= 120; n++) if (accepts(nines(n))) best = n;
@@ -139,16 +139,13 @@ describe('DIV-07-money-grammar boundary table: one amount string through kernel,
     expect(maxLen((s) => discoveryMax(s) === 'ok')).toBe(12);
     expect(maxLen((s) => commerceCode(s) === 'ok')).toBe(38);
     expect(maxLen((s) => kernelAccepts(s, 'nonNegative'))).toBe(78);
-    expect(maxLen((s) => editor(s) === 'ok')).toBe(120);
+    expect(maxLen((s) => editor(s) === 'ok')).toBe(78);
   });
 
-  it('DIV-07-money-grammar the editor accepts input the downstream bazaar listingSchema (kernel money nonNegative) rejects: 79 digits pass the form, fail the command schema', () => {
-    const form = new FormData();
-    form.set('amount', nines(79));
-    form.set('title', 'abc');
-    const out = listingEditInput(row, form) as { value: { amount: string; currency: string } };
-    expect(out.value.amount).toBe(nines(79));
-    expect(listingSchema.shape.value.safeParse(out.value).success).toBe(false);
+  it('DIV-07-money-grammar the editor and the bazaar listingSchema share one bound: 78 digits pass both, 79 pass neither', () => {
+    expect(editor(nines(78))).toBe('ok');
+    expect(editor(nines(79))).toBe('reject');
+    expect(listingSchema.shape.value.safeParse({ amount: nines(79), currency: 'CAD' }).success).toBe(false);
     expect(listingSchema.shape.value.safeParse({ amount: nines(78), currency: 'CAD' }).success).toBe(true);
   });
 
@@ -260,11 +257,10 @@ describe('DIV-07-money-grammar properties (seed 20261216): the four grammars for
         const e = editor(s) === 'ok';
         if (d) expect(c).toBe(true);
         if (c) expect(k).toBe(true);
-        if (k) expect(e).toBe(true);
+        expect(e).toBe(k);
         // exact thresholds
         expect(c).toBe(s.length <= 38);
         expect(k).toBe(s.length <= 78);
-        expect(e).toBe(true);
         expect(d).toBe(s.length <= 13 && BigInt(s) <= BigInt(MAX_PRICE_MINOR));
       }),
       fuzz(600),

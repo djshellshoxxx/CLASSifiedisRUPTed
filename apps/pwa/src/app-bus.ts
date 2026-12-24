@@ -1,12 +1,13 @@
 // The app's command bus. Capabilities and decisions come from packages/security (CTR-CAP-001 CAP-1), and the allow
 // or deny of every command is appended to the audit log (CAP-7).
 import {
-  appError, bytesToBase64url, createBus, createRegistry, err, ok,
-  type Actor, type AnyDefinition, type Bus, type Clock, type CommandContext, type IdGen, type Storage,
+  appError, bytesToBase64url, createBus, createRegistry, defineCommand, err, ok, z,
+  type Actor, type AnyDefinition, type Bus, type Clock, type CommandContext, type IdGen, type RateLimitPort, type Storage,
 } from '../../../packages/kernel/src/index.ts';
 import {
-  BUS_AUDIT_OPERATION, createAuditService, createBusAudit, createVaultAuthzPort, loadCapabilitiesFromDefinitions,
+  auditEntryRepo, BUS_AUDIT_OPERATION, createAuditService, createBusAudit, createVaultAuthzPort, loadCapabilitiesFromDefinitions,
 } from '../../../packages/security/src/index.ts';
+import { createSearchRateLimit } from './search-rate-limit.ts';
 
 /** Operations the registry grants to no user role: the app dispatches them for the unlocked vault as the system. */
 const SYSTEM_OPERATIONS: ReadonlySet<string> = new Set([
@@ -17,6 +18,10 @@ const SYSTEM_ID = 'pwa.vault';
 const SYSTEM_ACTOR: Actor = Object.freeze({ kind: 'system', id: SYSTEM_ID, roles: [] });
 /** The actor createBusAudit appends with. */
 const AUDIT_ACTOR_ID = 'security.audit';
+const AUDIT_ACTOR: Actor = Object.freeze({ kind: 'system', id: AUDIT_ACTOR_ID, roles: [] });
+export const AUDIT_RETENTION_OPERATION = 'pwa.audit.enforce_retention';
+/** RET-AUDIT: one year (CTR-PRV-001 retention classes). */
+export const AUDIT_RETENTION_DAYS = 365;
 
 export function actorFor(operation: string, user: Actor): Actor {
   return SYSTEM_OPERATIONS.has(operation) ? SYSTEM_ACTOR : user;
@@ -50,6 +55,7 @@ export async function createAppBus(options: {
   readonly definitions: readonly AnyDefinition[];
   readonly clock: Clock;
   readonly ids: IdGen;
+  readonly rateLimit?: RateLimitPort;
   /** False once this vault is no longer the open one. */
   isActive(): boolean;
 }) {
@@ -59,22 +65,34 @@ export async function createAppBus(options: {
   const auditTenant = `audit:${principal}`;
   const service = createAuditService({ pepper: await auditPepper(storage, auditTenant, clock), clock });
   let bus: Bus;
+  const retention = defineCommand({ name: AUDIT_RETENTION_OPERATION, module: 'F16.S01.M01', capability: BUS_AUDIT_OPERATION, idempotent: false,
+    input: z.strictObject({}),
+    handler(ctx) { return ctx.actor.kind === 'system' ? service.enforceRetention(ctx.tx, { retentionDays: AUDIT_RETENTION_DAYS }) : err(appError('FORBIDDEN')); } });
   const audit = createBusAudit(service, () => ({ ...bus,
     dispatch: (ctx, name, input, dispatchOptions) => bus.dispatch({ ...ctx, tenantId: auditTenant }, name, input, dispatchOptions) }));
-  const registry = createRegistry().add(...options.definitions.map((definition) => onOwnersBehalf(definition, owner)), audit.command);
+  const registry = createRegistry().add(...options.definitions.map((definition) => onOwnersBehalf(definition, owner)), audit.command, retention);
   const capabilities = loadCapabilitiesFromDefinitions([...registry.commands(), ...registry.queries()]);
   if (!capabilities.ok) throw new Error('An operation has no registered capability');
   const decisions = createVaultAuthzPort({ registry: capabilities.value });
   bus = createBus({ registry, storage, clock, ids, origin: `vault:${principal}`, audit: audit.port,
+    rateLimit: options.rateLimit ?? createSearchRateLimit(clock),
     authz: {
       authorize(actor, capability, resource, context) {
         // This bus serves one open vault: its owner and its own system actors, each in their own tenant.
-        const appending = context.operation === BUS_AUDIT_OPERATION;
+        const appending = context.operation === BUS_AUDIT_OPERATION || context.operation === AUDIT_RETENTION_OPERATION;
         const known = appending ? actor.kind === 'system' && actor.id === AUDIT_ACTOR_ID
           : actor.kind === 'user' ? actor.id === principal : actor.kind === 'system' && actor.id === SYSTEM_ID;
         if (!known || !options.isActive() || context.tenantId !== (appending ? auditTenant : principal)) return { allow: false, code: 'FORBIDDEN' };
         return decisions.authorize(actor, capability, resource, context);
       },
     } });
-  return { bus, registry };
+  /** Removes audit entries past their retention. Dispatches only when the oldest entry is due. */
+  async function pruneAuditLog(): Promise<void> {
+    const oldest = await storage.read((tx) => tx.records.query<{ occurredAt: string }>(
+      { tenant: auditTenant, type: auditEntryRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 1 })[0]);
+    if (!oldest || Date.parse(oldest.data.occurredAt) >= clock.now() - AUDIT_RETENTION_DAYS * 86_400_000) return;
+    const result = await bus.dispatch({ actor: AUDIT_ACTOR, tenantId: auditTenant }, AUDIT_RETENTION_OPERATION, {});
+    if (!result.ok) throw new Error(`Audit retention failed: ${result.error.code}`);
+  }
+  return { bus, registry, pruneAuditLog };
 }

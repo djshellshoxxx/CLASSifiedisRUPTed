@@ -2,7 +2,7 @@ import { createUuidV7Generator, z, type StoredRecord } from '../../../packages/k
 import { formatMoney } from '../../../packages/i18n/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
 import { parseImportJson } from './import-json.ts';
-import { label as stored, t } from './ui-text.ts';
+import { label as stored, t, formatWhen } from './ui-text.ts';
 import { describeError, UiError } from './ui-error.ts';
 import { signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES } from '../../../packages/federation/src/index.ts';
 import { publicKeyFromDid } from '../../../packages/identity/src/index.ts';
@@ -11,6 +11,7 @@ import { prepareProposal, parseWant, WANT_TYPE, PROPOSAL_TYPE, CONSENT_TYPE, RES
 import type { BarterInputs, MatchingPolicy } from './barter-runtime.ts';
 import { createMatchingWorkerClient, MatchingWorkerError } from './matching-worker-client.ts';
 import type { MatchingInput, MatchingOutcome } from './matching-worker-protocol.ts';
+import { isoSpecOf } from './market-currency.ts';
 
 export interface BarterMountOptions {
   readonly container: HTMLElement;
@@ -40,7 +41,8 @@ const frozenExplanation = (reason: string | null): string =>
   t(reason !== null && Object.hasOwn(FROZEN_REASONS, reason) ? FROZEN_REASONS[reason as keyof typeof FROZEN_REASONS] : 'barter.frozen');
 // CTR-UX-001 UX-4: amounts carry the currency code; unregistered currencies keep exact minor units.
 const money = (amount: string, currency: string): string => {
-  const formatted = currency === 'CAD' ? formatMoney({ amount, currency }, { code: 'CAD', exponent: 2, kind: 'iso' }, navigator.language, { display: 'code' }) : undefined;
+  const spec = isoSpecOf(currency);
+  const formatted = spec ? formatMoney({ amount, currency }, spec, navigator.language, { display: 'code' }) : undefined;
   return formatted?.ok ? formatted.value : t('money.minor_units', { amount, currency });
 };
 
@@ -333,7 +335,7 @@ export function mountBarter(options: BarterMountOptions) {
     holds.replaceChildren(node('h3', t('barter.holds_title')));
     for (const hold of localHolds.filter(r => r.data.ownerId === session.principal && r.data.state === 'active' && Date.parse(r.data.expiresAt) > Date.now())) {
       const article = node('article');
-      article.append(node('p', t('barter.hold', { item: hold.data.listingId, subject: hold.data.subjectId, until: hold.data.expiresAt })));
+      article.append(node('p', t('barter.hold', { item: hold.data.listingId, subject: hold.data.subjectId, until: formatWhen(hold.data.expiresAt) })));
       const related = rows.find(row => row.id === hold.data.subjectId && ['proposed', 'committed'].includes(row.data.state.status));
       article.append(button(t(related ? 'barter.withdraw_hold' : 'barter.release_hold'), async () => {
         const freshHold = (await recoveryHolds()).find(r => r.id === hold.id);
@@ -361,7 +363,7 @@ export function mountBarter(options: BarterMountOptions) {
     const state = row.data.state; const proposal = state.proposal; const snapshot = proposal.snapshot;
     const article = node('article'); article.className = 'card';
     article.append(node('h4', t('barter.proposal', { id: short(row.id), status: stored('barter.status', state.status) })),
-      node('p', t('barter.proposal_meta', { revision: snapshot.revisionNo, digest: proposal.revisionHash, deadline: new Date(snapshot.consentDeadline).toISOString(), reason: state.reason ?? '' })));
+      node('p', t('barter.proposal_meta', { revision: snapshot.revisionNo, digest: proposal.revisionHash, deadline: formatWhen(snapshot.consentDeadline), reason: state.reason ?? '' })));
     const legs = node('ol');
     for (const leg of snapshot.legs) legs.append(node('li', t('barter.proposal_leg', { giver: short(leg.giverId), item: leg.inventoryItemId, receiver: short(leg.receiverId),
       consent: t(state.consentCids[leg.giverId] ? 'barter.signed' : 'barter.missing'), reservation: t(state.reservationCids[leg.giverId] ? 'barter.signed_claim' : 'barter.missing') })));

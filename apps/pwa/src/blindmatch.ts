@@ -3,7 +3,7 @@ import { mountBlindMatchLanguage, type BlindMatchMessage } from './blindmatch-la
 import { createLocalIntentStore, createLocalMatchSession, privateIntentCriteriaSchema, MAX_LOCAL_INTENTS,
   type LocalIntentStore, type LocalMatchSession, type LocalMatchSessionOptions,
   type LocalMatchSuggestion, type PrivateIntent } from '../../../packages/blindmatch/src/index.ts';
-import { createSystemClock, type Clock, type StoredRecord } from '../../../packages/kernel/src/index.ts';
+import { minorAmountPattern, createSystemClock, type Clock, type StoredRecord } from '../../../packages/kernel/src/index.ts';
 import type { UnlockedVault } from '../../../packages/vault/src/index.ts';
 import { confirmDestructive, dismissConfirmations } from './confirm-dialog.ts';
 
@@ -114,7 +114,9 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   const currency = input('currency', 'currency'); currency.maxLength = 10;
   const min = input('min', 'min');
   const max = input('max', 'max');
-  for (const amount of [min, max]) { amount.dir = 'ltr'; amount.inputMode = 'numeric'; amount.maxLength = 78; amount.pattern = '(0|[1-9][0-9]{0,77})'; }
+  // DIV-07: the field's pattern is the kernel grammar without its anchors.
+  const grammar = minorAmountPattern({ sign: 'nonNegative' }).source.slice(1, -1);
+  for (const amount of [min, max]) { amount.dir = 'ltr'; amount.inputMode = 'numeric'; amount.maxLength = 78; amount.pattern = grammar; }
   const expires = input('expires', 'expires'); expires.type = 'datetime-local'; expires.step = '1'; expires.required = true;
   fields.append(node('p', 'formHelp'));
   const formActions = node('div'); formActions.className = 'actions';

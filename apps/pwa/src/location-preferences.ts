@@ -54,6 +54,7 @@ export function mountLocationPreferences(ports: LocationPorts) {
   let inputGeneration = 0;
   let dirty = false;
   let entryMode: 'map_tile' | 'device_gps_once' = 'map_tile';
+  let everLoaded = false;
   let saved: LocationView = { publicLevel: 'L0' };
   let positionRequest: AbortController | undefined;
   const heading = node('h2', t('location.title')); heading.id = 'location-preferences-title';
@@ -183,9 +184,16 @@ export function mountLocationPreferences(ports: LocationPorts) {
     if (!active) return;
     const request = ++generation;
     const inputs = inputGeneration;
-    const result = await ports.query('discovery.location.get_own', { includeHomeCell: true });
+    // UX-2: say that the first read is in progress; later reads keep what is already shown.
+    if (!everLoaded) status.textContent = t('shell.loading_records');
+    ports.container.setAttribute('aria-busy', 'true');
+    let result: unknown;
+    try { result = await ports.query('discovery.location.get_own', { includeHomeCell: true }); }
+    catch (error) { if (!everLoaded) status.textContent = ''; throw error; }
+    finally { ports.container.setAttribute('aria-busy', 'false'); }
     if (!active || request !== generation) return;
     saved = viewSchema.parse(result);
+    everLoaded = true;
     displaySaved(preserveDraft || inputs !== inputGeneration);
   }
   return { refresh, destroy() { active = false; generation++; positionRequest?.abort(); positionRequest = undefined;

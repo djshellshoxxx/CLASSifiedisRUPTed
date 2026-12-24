@@ -1,0 +1,223 @@
+// The PWA composition end to end on a real vault: due-only sweeps, audit retention, full data export, the currency
+// registry and its upgrade, the search rate limit, backup age and hourly public ids.
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { IDBFactory } from 'fake-indexeddb';
+import { describe, expect, it } from 'vitest';
+import { createFakeClock, createUuidV7Generator, defineCommand, ok, z, type CommandContext } from '../../packages/kernel/src/index.ts';
+import { didFromPublicKey } from '../../packages/identity/src/index.ts';
+import { createHourlyPublicUuidV7, isHourlyPublicUuidV7 } from '../../packages/identity/src/accounts/recovery/index.ts';
+import { signEnvelope, verifyEnvelope } from '../../packages/federation/src/index.ts';
+import { bazaarDefinitions } from '../../packages/bazaar/src/index.ts';
+import { currencyDefinitions, currencySnapshotSigningBytes, releaseCurrencySnapshotPayload, verifyCurrencySnapshot, type PaymentClaim } from '../../packages/commerce/src/index.ts';
+import { matchEdgeSchema } from '../../packages/mutiny/src/index.ts';
+import { discoveryDefinitions, locationDefinitions } from '../../packages/discovery/src/index.ts';
+import { localNotificationDefinitions } from '../../packages/notify/src/index.ts';
+import { auditEntryRepo } from '../../packages/security/src/index.ts';
+import { openVault } from '../../packages/vault/src/index.ts';
+import { actorFor, AUDIT_RETENTION_DAYS, createAppBus } from '../../apps/pwa/src/app-bus.ts';
+import { readBackupAge, recordBackup } from '../../apps/pwa/src/backup-age.ts';
+import { productionBackupCodecs } from '../../apps/pwa/src/backup-codecs.ts';
+import { createBarterRuntime } from '../../apps/pwa/src/barter-runtime.ts';
+import { buildUserExport } from '../../apps/pwa/src/data-export.ts';
+import { maintenanceDefinitions, type MaintenanceDue } from '../../apps/pwa/src/maintenance.ts';
+import { CURRENCY_CODES, CURRENCY_SNAPSHOT, decimalsOf } from '../../apps/pwa/src/market-currency.ts';
+import { createMarketRuntime } from '../../apps/pwa/src/market-runtime.ts';
+import { createStatementSigning } from '../../apps/pwa/src/market-statements.ts';
+import { claimState } from '../../apps/pwa/src/market.ts';
+import { listingListDefinitions } from '../../apps/pwa/src/listing-list.ts';
+import { refusedError } from '../../apps/pwa/src/ui-error.ts';
+
+const CATEGORY = '0195aaaa-0000-7000-8000-000000000001';
+const DAY = 86_400_000;
+const VAULT_ID = '0195bbbb-0000-7000-8000-000000000002';
+
+/** An earlier release's five-currency snapshot, signed with a throwaway key. */
+async function earlierSnapshot() {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const signerDid = didFromPublicKey(new Uint8Array(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)));
+  const full = releaseCurrencySnapshotPayload('2026-12-01');
+  const payload = { ...full, assets: full.assets.filter(a => ['CAD', 'CHF', 'EUR', 'GBP', 'USD', 'BTC'].includes(a.code)) };
+  const signature = sign(null, currencySnapshotSigningBytes(payload), privateKey).toString('base64url');
+  const verified = await verifyCurrencySnapshot({ payload, signerDid, signature }, signerDid);
+  if (!verified.ok) throw new Error('test snapshot');
+  return verified.value;
+}
+
+async function app(name: string) {
+  const vault = await openVault({ name, indexedDB: new IDBFactory(), codecs: productionBackupCodecs });
+  const session = await vault.create('app features acceptance passphrase');
+  const clock = createFakeClock(new Date().toISOString());
+  const ids = createUuidV7Generator({ now: () => clock.now() });
+  const barter = createBarterRuntime(session);
+  const old = currencyDefinitions({ localPrincipal: () => session.principal, vaultId: VAULT_ID, snapshot: await earlierSnapshot(),
+    configuredChains: ['bitcoin-mainnet'], allowedCurrencies: ['CAD'], cryptoEnabled: () => false });
+  const seedOld = defineCommand({ name: 'test.currency.seed_old', module: 'F09.S03.M01', capability: 'market.pwa.prepare', idempotent: false,
+    input: z.strictObject({}), handler: (ctx: CommandContext) => old.seed({ ...ctx, tenantId: VAULT_ID }) });
+  const market = await createMarketRuntime(session, barter.isBlocked);
+  const signing = createStatementSigning(session.identity, scope => scope);
+  const stated = defineCommand({ name: 'test.statement.publish', module: 'F09.S03.M01', capability: 'market.pwa.prepare', idempotent: false,
+    input: z.strictObject({}), handler: (ctx: CommandContext) => signing.signed(ctx.tx, async tx => signing.publisher.publish(tx,
+      { stream: 'test-stream', type: 'classrup.test.statement', body: { amount: '1000', parties: { [session.principal]: true } } } as never)) });
+  const { bus, pruneAuditLog } = await createAppBus({ principal: session.principal, storage: session.storage, clock, ids, isActive: () => true,
+    definitions: [
+      ...bazaarDefinitions({ categoryAllowed: id => id === CATEGORY,
+        signProjection: async (type, payload, seq, prev) => ({ ...await signEnvelope(session.identity, { type, payload, seq, prev, createdAt: clock.iso() }) }),
+        verifyProjection: input => verifyEnvelope(input, { now: clock.now() }) }).all,
+      ...discoveryDefinitions({ verifyEnvelope: input => verifyEnvelope(input, { now: clock.now() }) }).all,
+      ...locationDefinitions({ localPrincipal: () => session.principal }).all,
+      ...barter.definitions,
+      ...localNotificationDefinitions({ localPrincipal: () => session.principal, isBlocked: barter.isBlocked, isThreadMuted: () => false }).all,
+      ...market.definitions, ...maintenanceDefinitions(), ...listingListDefinitions(), seedOld, stated,
+    ] });
+  const user = { kind: 'user' as const, id: session.principal, roles: ['member'] };
+  const context = { actor: user, tenantId: session.principal };
+  const command = async (operation: string, input: unknown) => {
+    const result = await bus.dispatch({ ...context, actor: actorFor(operation, user) }, operation, input, { idempotencyKey: ids.next() });
+    if (!result.ok) throw new Error(`${operation}: ${result.error.code}`);
+    return result.value.value;
+  };
+  const query = (operation: string, input: unknown) => bus.query(context, operation, input);
+  const due = async (): Promise<MaintenanceDue> => {
+    const result = await query('pwa.maintenance.due', {});
+    if (!result.ok) throw new Error(result.error.code);
+    return result.value.value as MaintenanceDue;
+  };
+  const auditCount = () => session.storage.read(tx => tx.records.listTypes(`audit:${session.principal}`, 100)
+    .find(entry => entry.type === auditEntryRepo.type)?.count ?? 0);
+  return { session, clock, command, query, due, auditCount, pruneAuditLog };
+}
+
+const listing = (id: string) => ({ listingId: id, title: 'Bicycle', description: 'A working bicycle for local pickup.', kind: 'sell',
+  condition: 'good', categoryId: CATEGORY, regionCell: 'c2b2', value: { amount: '1000', currency: 'CAD' }, barterOptIn: false });
+
+describe('PWA composition', () => {
+  it('CTR-CAP-001:CAP-7 CTR-PRV-001 RET-AUDIT: sweeps are due only when a record is, queries are not audited, and old audit entries are removed', async () => {
+    const h = await app('due');
+    await h.command('market.pwa.prepare', {});
+    const before = await h.auditCount();
+    expect(await h.due()).toEqual({ listings: false, offers: false, negotiations: false, payments: false, coordinations: false, notifications: false });
+    expect(await h.auditCount()).toBe(before);
+
+    const id = createHourlyPublicUuidV7(h.clock.now());
+    await h.command('bazaar.listing.create', listing(id));
+    await h.command('bazaar.listing.publish', { listingId: id, expectedRevision: 1 });
+    expect((await h.due()).listings).toBe(false);
+    const published = await h.query('bazaar.listing.list', {});
+    const expiresAt = published.ok ? (published.value.value as { items: { data: { expiresAt: string } }[] }).items[0]!.data.expiresAt : '';
+    h.clock.advance(Date.parse(expiresAt) - h.clock.now() + DAY);
+    expect((await h.due()).listings).toBe(true);
+    await h.command('bazaar.listing.sweep', { limit: 100 });
+    expect((await h.due()).listings).toBe(false);
+    h.clock.advance(31 * DAY);
+    expect((await h.due()).listings).toBe(true);
+    await h.command('bazaar.listing.sweep', { limit: 100 });
+    expect((await h.due()).listings).toBe(false);
+
+    const kept = await h.auditCount();
+    await h.pruneAuditLog();
+    expect(await h.auditCount()).toBe(kept);
+    h.clock.advance((AUDIT_RETENTION_DAYS + 1) * DAY);
+    await h.pruneAuditLog();
+    // Only the retention run's own entry remains.
+    expect(await h.auditCount()).toBe(1);
+  }, 60_000);
+
+  it('CTR-MNY-001:MNY-2 the full ISO 4217 registry is signed, and a vault seeded by an earlier release gains it', async () => {
+    const verified = await verifyCurrencySnapshot(CURRENCY_SNAPSHOT, CURRENCY_SNAPSHOT.signerDid);
+    expect(verified.ok).toBe(true);
+    expect([decimalsOf('JPY'), decimalsOf('SEK'), decimalsOf('KWD'), decimalsOf('BTC'), decimalsOf('ETH'), decimalsOf('USDC')]).toEqual([0, 2, 3, 8, 18, 6]);
+    expect(CURRENCY_CODES[0]).toBe('CAD');
+    expect(new Set(CURRENCY_CODES).size).toBe(CURRENCY_CODES.length);
+
+    const h = await app('upgrade');
+    await h.command('test.currency.seed_old', {});
+    await h.command('market.pwa.prepare', {});
+    for (const code of ['CAD', 'JPY', 'SEK']) {
+      const found = await h.query('commerce.currency.get', { code });
+      expect(found.ok && (found.value.value as { snapshotVersion: string }).snapshotVersion).toBe(CURRENCY_SNAPSHOT.payload.version);
+    }
+  }, 60_000);
+
+  it('CTR-IOX-001:IOX-1 the full export is one signed bundle covering every record type of the vault', async () => {
+    const h = await app('export');
+    await h.command('market.pwa.prepare', {});
+    const id = createHourlyPublicUuidV7(h.clock.now());
+    expect(isHourlyPublicUuidV7(id)).toBe(true);
+    await h.command('bazaar.listing.create', listing(id));
+    await h.command('test.statement.publish', {});
+    await recordBackup(h.session.storage, h.session.principal);
+    const [manifest, ...lines] = (await buildUserExport(h.session)).trimEnd().split('\n').map(line => JSON.parse(line) as Record<string, any>);
+    expect(manifest!['format']).toBe('classrup-export/v1');
+    expect(manifest!['did']).toBe(h.session.principal);
+    expect(Object.keys(manifest!['counts'])).toContain('pwa.statements');
+    expect(manifest!['counts']['bazaar.listings']).toBe(1);
+    // The sent statement and its chain head are the app's own records.
+    expect(manifest!['counts']['pwa.statements']).toBe(2);
+    expect(lines.some(line => line['schema'] === 'classrup.identity.device_key/v1')).toBe(true);
+  }, 60_000);
+
+  it('CTR-IOX-001:IOX-1 every record type defined by a module the app composes has an export decision', async () => {
+    const roots = ['bazaar', 'blindmatch', 'commerce', 'comms', 'discovery', 'identity', 'moderation', 'mutiny', 'notify', 'security'].map(name => `packages/${name}/src`).concat('apps/pwa/src');
+    const types = roots.flatMap(root => readdirSync(root, { recursive: true, encoding: 'utf8' })
+      .filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts') && !file.includes('testkit'))
+      .flatMap(file => [...readFileSync(`${root}/${file}`, 'utf8').matchAll(/defineRepo\(\{\s*type:\s*'([a-z_]+\.[a-z_]+)'/g)].map(match => match[1]!)));
+    expect(types).toEqual(expect.arrayContaining(['commerce.payment_claim', 'pwa.outbound_statement']));
+    const h = await app('coverage');
+    // The export's coverage check is its first storage read: answer that one with every type, then use the real vault.
+    const exportWith = (present: readonly string[]) => {
+      let first = true;
+      const read = (async (work: never) => first ? (first = false, present.map(type => ({ type, count: 1 }))) : h.session.storage.read(work)) as typeof h.session.storage.read;
+      return buildUserExport({ principal: h.session.principal, identity: h.session.identity, storage: { ...h.session.storage, read } });
+    };
+    await expect(exportWith(types)).resolves.toContain('classrup-export/v1');
+    await expect(exportWith([...types, 'pwa.undecided'])).rejects.toThrow();
+  }, 60_000);
+
+  it('CTR-PRV-001:PRV-2 proximity search is rate limited, and IOX-6 the backup age warns after 30 days', async () => {
+    const h = await app('limits');
+    const search = () => h.query('discovery.listing.search', {});
+    for (let n = 0; n < 60; n++) expect((await search()).ok).toBe(true);
+    const refused = await search();
+    expect(!refused.ok && refused.error.code).toBe('RATE_LIMITED');
+
+    const now = Date.parse('2026-06-01T00:00:00.000Z');
+    expect(await readBackupAge(h.session.storage, h.session.principal, now)).toEqual({ overdue: true });
+    await recordBackup(h.session.storage, h.session.principal, now);
+    expect(await readBackupAge(h.session.storage, h.session.principal, now + 29 * DAY)).toMatchObject({ days: 29, overdue: false });
+    expect(await readBackupAge(h.session.storage, h.session.principal, now + 30 * DAY)).toMatchObject({ days: 30, overdue: true });
+  }, 60_000);
+});
+
+describe('PWA labels and local schemas', () => {
+  it('CTR-ID-001:ID-8 ids published within one hour still list newest first', async () => {
+    const h = await app('listing-order');
+    for (const title of ['first', 'second', 'third']) {
+      h.clock.advance(1);
+      await h.command('bazaar.listing.create', { ...listing(createHourlyPublicUuidV7(h.clock.now())), title });
+    }
+    const listed = await h.query('pwa.listing.list', {});
+    expect(listed.ok && (listed.value.value as { items: { data: { title: string } }[] }).items.map(item => item.data.title))
+      .toEqual(['third', 'second', 'first']);
+  }, 60_000);
+
+  it('CTR-COM-001:COM-4 COM-8 chain states name whose verifier saw them', () => {
+    const claim = (status: string, extra: object = {}) => ({ status, payeeId: 'payee', verification: { source: 'chain', confirmations: 2, requiredConfirmations: 6 }, ...extra }) as unknown as PaymentClaim;
+    expect(claimState(claim('confirmed'), 'payer')).toBe('confirmed 2 of 6 per your verifier, not final');
+    expect(claimState(claim('confirmed', { ackCid: 'ack' }), 'payer')).toBe("confirmed 2 of 6 per the payee's verifier, not final");
+    expect(claimState(claim('final', { ackCid: 'ack' }), 'payee')).toBe('final per your verifier');
+    expect(claimState(claim('final', { ackCid: 'ack' }), 'payer')).toBe("confirmed as final by the payee's verifier");
+  });
+
+  it('CTR-ERR-001:ERR-2 a domain code has its own translated message, and an unknown one names the code', () => {
+    expect(refusedError({ code: 'BAZAAR_OFFER_SELF', retryable: false }, 'error.command_rejected').messageKey).toBe('error.bazaar_offer_self');
+    const unknown = refusedError({ code: 'BAZAAR_UNHEARD_OF', retryable: false }, 'error.command_rejected');
+    expect([unknown.messageKey, unknown.params?.['code']]).toEqual(['error.command_rejected', 'BAZAAR_UNHEARD_OF']);
+  });
+
+  it('DIV-11 the matching edge has one schema, owned by mutiny', () => {
+    const edge = { giverId: 'a', receiverId: 'b', inventoryItemId: 'i', listingCid: 'l', wantCid: 'w', valueMinor: '10', currency: 'CAD', distanceBucket: 0, wantCreatedAt: 0 };
+    expect(matchEdgeSchema.safeParse(edge).success).toBe(true);
+    expect(matchEdgeSchema.safeParse({ ...edge, valueMinor: '1'.repeat(31) }).success).toBe(false);
+  });
+});

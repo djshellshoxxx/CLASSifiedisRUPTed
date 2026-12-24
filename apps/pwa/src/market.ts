@@ -21,6 +21,9 @@ const REJECTIONS: Readonly<Record<string, ShellKey>> = {
   BAZAAR_OFFER_DUPLICATE: 'error.market_duplicate', BAZAAR_LISTING_NOT_OFFERABLE: 'error.market_not_offerable',
   BAZAAR_NEGOTIATION_NOT_CONVERGING: 'error.market_not_converging', COMMERCE_CRYPTO_ADDRESS_INVALID: 'error.market_address',
   COMMERCE_CRYPTO_SECRET_REJECTED: 'error.market_secret', COMMERCE_CRYPTO_ADDRESS_REUSED: 'error.market_reused',
+  // The crypto payment method rule's refusals.
+  COMMERCE_CRYPTO_REQUEST_NOT_OPEN: 'error.market_request_closed', COMMERCE_CRYPTO_TXID_INVALID: 'error.market_txid_invalid',
+  COMMERCE_CRYPTO_TX_REUSED: 'error.market_txid_reused', COMMERCE_CLAIM_METHOD_RULE: 'error.market_txid_unconfirmed',
 };
 
 interface Row<T> { readonly id: string; readonly revision: number; readonly data: T }
@@ -292,10 +295,13 @@ export function mountMarket(options: MarketMountOptions) {
         const option = node('option', methodName(value)); option.value = value; method.control.append(option);
       }
       const reference = labelled(t('market.reference'), node('input')); reference.control.maxLength = 140;
-      card.append(method.label, reference.label, node('p', t('market.record_note')), button(t('market.record_sent'), () => {
-        const chosen = method.control.value; const txRef = reference.control.value.trim();
+      card.append(method.label, reference.label);
+      const attested = node('input'); attested.type = 'checkbox';
+      if (crypto) { const label = node('label'); label.append(attested, ` ${t('market.txid_attest')}`); card.append(label); }
+      card.append(node('p', t('market.record_note')), button(t('market.record_sent'), () => {
+        const chosen = method.control.value; const txRef = reference.control.value.trim(); const txidAttested = attested.checked;
         change(offer.id, () => command('commerce.payment.claim', { dealId: deal.id, obligationId: obligation.obligationId,
-          method: chosen, amount: obligation.amount, ...(txRef ? { txRef } : {}) }));
+          method: chosen, amount: obligation.amount, ...(txRef ? { txRef } : {}), ...(crypto ? { txidAttested } : {}) }));
       }));
     }
     const asset = obligation.asset;

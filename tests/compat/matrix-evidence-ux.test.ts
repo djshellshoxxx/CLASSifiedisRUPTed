@@ -234,11 +234,10 @@ describe('CTR-UX-001:UX-3 message catalogs, plurals, Intl formatting and logical
     expect([...main.matchAll(/\bmessage\((['`"])/g)]).toEqual([]);
   });
 
-  it('UX-3 JSON catalog layout gap: packages/i18n/messages/<locale>.json does not exist; catalogs are TypeScript seed objects (documented deviation)', () => {
-    expect(existsSync(join(ROOT, 'packages/i18n/messages'))).toBe(false);
+  it('UX-3 the PWA shell strings live in packages/i18n/messages/<locale>.json; seed catalogs are still TypeScript', () => {
+    for (const locale of ['en', 'de', 'fr', 'es']) expect(existsSync(join(ROOT, `packages/i18n/messages/${locale}.json`)), locale).toBe(true);
     expect(read('packages/i18n/src/internationalization/languages/NOTES.md')).toMatch(/seed catalogs are TypeScript objects/);
     expect(read('packages/i18n/src/internationalization/languages/catalogs.ts')).toMatch(/export const en: Catalog = \{/);
-    expect(read('planning/contracts/CTR-UX-001.md')).toContain('packages/i18n/messages/<locale>.json');
   });
 });
 

@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { gzipSync } from 'node:zlib';
 const password = 'correct horse local alpha 2026';
 async function create(page: Page, name: string) {
   await page.goto('/');
@@ -28,6 +29,30 @@ async function listing(page: Page, title: string, amount = '12500') {
   await form.getByRole('button', { name: 'Save local draft' }).click();
   await expect(page.locator('#listings').getByRole('heading', { name: title, exact: true })).toBeVisible();
 }
+
+test('CTR-OBS-001:OBS-5 initial JavaScript is within 150 KiB gzip and the first unlock works offline after one visit', async ({ page, context }) => {
+  const scripts: Promise<Buffer>[] = [];
+  page.on('response', response => { if (new URL(response.url()).pathname.endsWith('.js')) scripts.push(response.body()); });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Create a new vault' })).toBeVisible();
+  await page.waitForLoadState('load');
+  const initial = (await Promise.all(scripts)).reduce((total, body) => total + gzipSync(body, { level: 9 }).length, 0);
+  expect(initial).toBeGreaterThan(0);
+  expect(initial).toBeLessThanOrEqual(150 * 1024);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+  });
+  await context.setOffline(true);
+  await page.reload();
+  // The vault, domain modules and views were never requested by the page; they now come from the precache.
+  await page.locator('[name="vault"]').fill('offline-first');
+  await page.locator('[name="passphrase"]').fill(password);
+  await page.getByRole('button', { name: 'Create a new vault' }).click();
+  await expect(page.locator('#status')).toHaveText(/Vault unlocked/);
+  await listing(page, 'Listed while offline');
+  await expect(page.locator('#error')).toBeHidden();
+});
 
 test('backup coverage explains excluded data and clears private counts on lock', async ({ page }) => {
   await create(page, 'coverage');

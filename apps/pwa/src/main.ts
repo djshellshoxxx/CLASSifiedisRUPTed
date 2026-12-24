@@ -1,35 +1,39 @@
-import { productionBackupCodecs } from './backup-codecs.ts';
-import { describeBackupCoverage, describeAttachmentCoverage, readBackupInspection } from './backup-coverage.ts';
-import { protectVaultSession, runForSession } from './vault-session.ts';
-import { defaultPeerSearch, parsePeerSearch } from './peer-search.ts';
-import { createBarterRuntime } from './barter-runtime.ts';
-import { mountBarter } from './barter.ts';
-import { createMarketRuntime } from './market-runtime.ts';
-import { mountMarket } from './market.ts';
-import { mountNotifications } from './notifications.ts';
-import { drainNotificationDelivery } from './notification-delivery.ts';
+import type * as Domain from './domain.ts';
 import { bindActionsToSession, createActionQueue, type ActionOptions } from './action-queue.ts';
 import { applyShellStrings, label, setShellLocale, t, tp } from './ui-text.ts';
 import { describeError, UiError } from './ui-error.ts';
 import { confirmDestructive, dismissConfirmations } from './confirm-dialog.ts';
 import { mountPassphraseToggles } from './passphrase-reveal.ts';
-import { parseImportJson } from './import-json.ts';
-import { listingHistory } from './listing-history.ts';
-import { listingClosure } from './listing-closure.ts';
-import { createListingMaintenance } from './listing-maintenance.ts';
-import { mountListingEditor } from './listing-editor.ts';
-import { mountLocationPreferences } from './location-preferences.ts';
-import { mountBlindMatch } from './blindmatch.ts';
 import { publishRecallWarning } from './publish-warning.ts';
-import { createLocalCandidateLoader } from './blindmatch-candidates.ts';
-import { localNotificationDefinitions } from '../../../packages/notify/src/index.ts';
-import { formatMoney, type MoneyValue } from '../../../packages/i18n/src/index.ts';
-import { createBus, createOutboxDispatcher, createRegistry, createSystemClock, createUuidV7Generator, z, type Bus, type OutboxDispatcher } from '../../../packages/kernel/src/index.ts';
-import { openVault, type UnlockedVault } from '../../../packages/vault/src/index.ts';
-import { signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES } from '../../../packages/federation/src/index.ts';
-import { bazaarDefinitions, listingSchema, archiveRecordRepo } from '../../../packages/bazaar/src/index.ts';
-import { discoveryDefinitions, locationDefinitions, type RetainedListing } from '../../../packages/discovery/src/index.ts';
+import type { MoneyValue } from '../../../packages/i18n/src/index.ts';
+import type { Bus, OutboxDispatcher } from '../../../packages/kernel/src/index.ts';
+import type { UnlockedVault } from '../../../packages/vault/src/index.ts';
+import type { RetainedListing } from '../../../packages/discovery/src/index.ts';
 import { applyA11yTokens, bindSkipLink, observeVisualViewport, setMotionPreference, useRouteFocus } from './a11y/keyboard/index.ts';
+
+// OBS-5: these arrive with the first unlock or restore (see domain.ts). Nothing may use them before loadDomain().
+let {
+  productionBackupCodecs, describeBackupCoverage, describeAttachmentCoverage, readBackupInspection, protectVaultSession, runForSession,
+  defaultPeerSearch, parsePeerSearch, createBarterRuntime, mountBarter, createMarketRuntime, mountMarket, mountNotifications,
+  drainNotificationDelivery, parseImportJson, listingHistory, listingClosure, createListingMaintenance, mountListingEditor, mountLocationPreferences,
+  mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, formatMoney, createBus, createOutboxDispatcher,
+  createRegistry, createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES, bazaarDefinitions,
+  listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions
+} = {} as typeof Domain;
+async function loadDomain(): Promise<void> {
+  let domain: typeof Domain;
+  try { domain = await import('./domain.ts'); }
+  catch { throw new UiError('error.app_part_unavailable'); }
+  ({
+    productionBackupCodecs, describeBackupCoverage, describeAttachmentCoverage, readBackupInspection, protectVaultSession, runForSession,
+    defaultPeerSearch, parsePeerSearch, createBarterRuntime, mountBarter, createMarketRuntime, mountMarket, mountNotifications,
+    drainNotificationDelivery, parseImportJson, listingHistory, listingClosure, createListingMaintenance, mountListingEditor,
+    mountLocationPreferences, mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, formatMoney,
+    createBus, createOutboxDispatcher, createRegistry, createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope,
+    MAX_ENVELOPE_BYTES, bazaarDefinitions, listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions
+  } = domain);
+  ids ??= domain.createUuidV7Generator();
+}
 
 await setShellLocale(navigator.languages);
 applyShellStrings(document);
@@ -45,27 +49,27 @@ const routeFocus = useRouteFocus({ doc: document, appTitle: 'ClassRup' });
 const CATEGORY = '0195aaaa-0000-7000-8000-000000000001';
 // The composition is qualified separately; retain FUTURE/off until the documented activation gates pass.
 const ENABLE_LOCAL_BLINDMATCH_PREVIEW = false;
-const ids = createUuidV7Generator();
+let ids: ReturnType<typeof Domain.createUuidV7Generator>;
 let unlocked: UnlockedVault | undefined;
 let bus: Bus | undefined;
 const queueAction = createActionQueue();
-let appliedPeerSearch = defaultPeerSearch();
+let appliedPeerSearch: ReturnType<typeof Domain.defaultPeerSearch>;
 let listingCursor: string | undefined;
 const listingPages: (string | undefined)[] = [];
 function resetListingPage() { listingCursor = undefined; listingPages.length = 0; }
-let barter: ReturnType<typeof mountBarter> | undefined;
-let market: ReturnType<typeof mountMarket> | undefined;
-let notifications: ReturnType<typeof mountNotifications> | undefined;
+let barter: ReturnType<typeof Domain.mountBarter> | undefined;
+let market: ReturnType<typeof Domain.mountMarket> | undefined;
+let notifications: ReturnType<typeof Domain.mountNotifications> | undefined;
 let notificationOutbox: OutboxDispatcher | undefined;
 let lastNotificationSweep = 0;
-let listingEditor: ReturnType<typeof mountListingEditor> | undefined;
-let locationPreferences: ReturnType<typeof mountLocationPreferences> | undefined;
-let blindMatch: ReturnType<typeof mountBlindMatch> | undefined;
-let sessionProtection: ReturnType<typeof protectVaultSession> | undefined;
+let listingEditor: ReturnType<typeof Domain.mountListingEditor> | undefined;
+let locationPreferences: ReturnType<typeof Domain.mountLocationPreferences> | undefined;
+let blindMatch: ReturnType<typeof Domain.mountBlindMatch> | undefined;
+let sessionProtection: ReturnType<typeof Domain.protectVaultSession> | undefined;
 let removeStorageInvalidation: (() => void) | undefined;
 let closingSession: Promise<void> | undefined;
 let storageCloseFailed = false;
-let listingMaintenance: ReturnType<typeof createListingMaintenance> | undefined;
+let listingMaintenance: ReturnType<typeof Domain.createListingMaintenance> | undefined;
 let maintenanceTimer: ReturnType<typeof setInterval> | undefined;
 function element<T extends HTMLElement>(id: string): T {
   const value = document.getElementById(id);
@@ -92,6 +96,7 @@ function action(fn: () => Promise<void>, options?: ActionOptions): Promise<void>
       .filter(button => !button.closest('#blindmatch, .a11y-dialog')).map(button => ({ button, disabled: button.disabled }));
     buttons.forEach(({ button }) => { button.disabled = true; });
     try { await fn(); } catch (error) {
+      if (error instanceof UiError && error.messageKey === 'error.conflict' && unlocked === startedSession) await refresh().catch(() => {});
       // An automatic lock may revoke an in-flight action. Keep its private result
       // and any obsolete error out of the newly locked (or replaced) session.
       if (!startedSession || unlocked === startedSession) {
@@ -112,6 +117,8 @@ async function command(name: string, input: unknown): Promise<unknown> {
     const result = await bus.dispatch(context, name, input, { idempotencyKey: ids.next() });
     if (!result.ok) throw result.error.code === 'BAZAAR_ARCHIVE_HOLD_ACTIVE'
       ? new UiError('error.archive_hold')
+      // UX-2: the record moved on under this view; action() reloads it before reporting.
+      : result.error.code === 'CONFLICT_REVISION' || result.error.code === 'CONFLICT_STATE' ? new UiError('error.conflict')
       : new UiError('error.command_rejected', { params: { code: result.error.code }, retryable: result.error.retryable });
     return result.value.value;
   }, syncNotifications);
@@ -488,6 +495,7 @@ element<HTMLFormElement>('unlock-form').addEventListener('submit', event => {
       element('access-progress').textContent = t('shell.opening_vault');
       await waitForStorageClose();
       if (!globalThis.isSecureContext || !crypto.subtle) throw new UiError('error.insecure_context');
+      await loadDomain();
       vault = await openVault({ name, codecs: productionBackupCodecs });
       await connect(submitter?.value === 'create' ? await vault.create(passphrase) : await vault.unlock(passphrase));
     }
@@ -527,7 +535,8 @@ element<HTMLInputElement>('peer-file').addEventListener('change', event => { con
   });
 });
 function resetPeerSearch(): void {
-  appliedPeerSearch = defaultPeerSearch();
+  // A failed first load leaves nothing to reset; connect() always calls this again once loaded.
+  if (defaultPeerSearch) appliedPeerSearch = defaultPeerSearch();
   element<HTMLFormElement>('peer-search-form').reset();
   element('peer-search-status').textContent = '';
 }
@@ -573,6 +582,7 @@ element<HTMLFormElement>('restore-form').addEventListener('submit', event => {
     try {
       element('access-progress').textContent = t('shell.restoring');
       await waitForStorageClose();
+      await loadDomain();
       vault = await openVault({ name, codecs: productionBackupCodecs });
       const backup = await readFile(file, 24 * 1024 * 1024);
       await connect(await vault.restoreBackup(backup, passphrase));

@@ -1,5 +1,5 @@
 // CTR-UX-001 UX-2 / CTR-ERR-001 ERR-2: errors reach the screen only through a messageKey in the user's locale.
-import { isAppError } from '../../../packages/kernel/src/index.ts';
+import type { AppError } from '../../../packages/kernel/src/index.ts';
 import type { Params } from '../../../packages/i18n/src/index.ts';
 import { englishText, hasShellKey, t, type ShellKey } from './ui-text.ts';
 
@@ -44,6 +44,13 @@ export const LIBRARY_ERRORS: readonly (readonly [RegExp, ShellKey])[] = [
   [/^Statement outside validity window$/, 'error.signed_file_time'],
   [/^(Invalid|Missing) encrypted storage|^Encrypted storage/, 'error.storage_damaged'],
 ];
+
+// The check kernel's isAppError makes. Importing it would pull the whole kernel into the initial JavaScript (OBS-5).
+function isAppError(value: unknown): value is AppError {
+  if (typeof value !== 'object' || value === null) return false;
+  const found = value as Record<string, unknown>;
+  return typeof found['code'] === 'string' && typeof found['status'] === 'number' && typeof found['retryable'] === 'boolean' && typeof found['messageKey'] === 'string';
+}
 
 function classify(error: unknown): Classified {
   if (error instanceof UiError) return error;

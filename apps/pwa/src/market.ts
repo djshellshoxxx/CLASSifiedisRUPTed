@@ -53,7 +53,9 @@ const short = (did: string) => `…${did.slice(-8)}`;
 const money = (value: { readonly amount: string; readonly currency: string }): string => {
   const exponent = decimalsOf(value.currency);
   const formatted = exponent === 2 ? formatMoney(value, { code: value.currency, exponent, kind: 'iso' }, navigator.language, { display: 'code' }) : undefined;
-  return formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
+  const amount = formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
+  // UX-4: these are the exact figures both people sign, never a quote or a conversion.
+  return t('money.signed_exact', { amount });
 };
 const state = (prefix: 'state' | 'claim' | 'deal' | 'request', value: string): string => {
   const key = `market.${prefix}_${value}`;
@@ -135,8 +137,12 @@ export function mountMarket(options: MarketMountOptions) {
   const change = (offerId: string, fn: () => Promise<unknown>) => run(async () => {
     await fn(); await refresh(); await exportFile(offerId); options.message(t('market.send_file'));
   });
-  const confirmed = (id: string, title: string, body: string, confirmLabel: string, fn: () => void) => {
-    void confirmDestructive({ id, title, body, confirmLabel }).then((yes) => { if (yes && !destroyed) fn(); });
+  const confirmed = (id: string, title: string, body: string, confirmLabel: string, fn: () => void, cancelLabel?: string) => {
+    void confirmDestructive({ id, title, body, confirmLabel, ...(cancelLabel ? { cancelLabel } : {}) }).then((yes) => { if (yes && !destroyed) fn(); });
+  };
+  /** UX-2: offline-pending and conflict states are spelled out on the record they belong to. */
+  const notice = (card: HTMLElement, key: ShellKey) => {
+    const line = node('p', t(key)); line.className = 'note'; line.setAttribute('role', 'status'); card.append(line);
   };
 
   form.addEventListener('submit', (event) => {
@@ -203,6 +209,7 @@ export function mountMarket(options: MarketMountOptions) {
     card.append(rounds);
     if (current.status === 'accept_sent') card.append(node('p', t('market.waiting_confirm')));
     if (current.status !== 'open') return;
+    if (current.awaiting !== me) notice(card, 'market.pending');
     const actions = node('div'); actions.className = 'actions';
     const base = { negotiationId: chain.id, expectedRevision: chain.revision };
     if (current.awaiting === me) {
@@ -235,17 +242,48 @@ export function mountMarket(options: MarketMountOptions) {
       card.append(node('p', t('market.request_line', { chain: request.data.chainId, amount: money(request.data.amount), state: state('request', request.data.status) })));
       const address = node('p', t('market.request_address', { address: request.data.address })); address.className = 'mono';
       card.append(address, node('p', t('market.unverified')));
+      if (open && request.data.status === 'open' && request.data.payeeId === me && request.data.origin === 'local') {
+        card.append(button(t('market.cancel_request'), () => confirmed(`market-request-${request.id}`, t('market.cancel_request_title'),
+          t('market.cancel_request_body'), t('market.cancel_request'),
+          () => change(offer.id, () => command('commerce.crypto_request.cancel', { requestId: request.id, expectedRevision: request.revision })),
+          t('market.keep'))));
+      }
     }
     for (const claim of claims) {
       card.append(node('p', t('market.claim_line', { method: methodName(claim.data.method), amount: money(claim.data.amount), state: state('claim', claim.data.status) })));
       if (claim.data.txRef) card.append(node('p', t('market.claim_ref', { ref: claim.data.txRef })));
+      if (claim.data.forkDetected) notice(card, 'market.conflict');
+      else if (claim.data.status === 'claimed' && claim.data.payerId === me && open) notice(card, 'market.pending');
       if (claim.data.payeeId === me && open && claim.data.method !== 'crypto' && claim.data.status === 'claimed') {
         card.append(button(t('market.acknowledge'), () => confirmed(`market-ack-${claim.id}`, t('market.acknowledge_title'),
           t('market.acknowledge_body', { amount: money(claim.data.amount) }), t('market.acknowledge'),
           () => change(offer.id, () => command('commerce.payment.acknowledge', { claimId: claim.id, expectedRevision: claim.revision })))));
       }
+      if (claim.data.payeeId === me && open && claim.data.status === 'claimed' && !claim.data.forkDetected && !claim.data.sendHold) {
+        const reason = labelled(t('market.dispute_reason'), node('select'));
+        for (const value of ['not_received', 'amount_wrong', 'other'] as const) {
+          const option = node('option', t(`market.dispute_${value}`)); option.value = value; reason.control.append(option);
+        }
+        card.append(reason.label, button(t('market.dispute'), () => {
+          const chosen = reason.control.value;
+          confirmed(`market-dispute-${claim.id}`, t('market.dispute_title'), t('market.dispute_body', { amount: money(claim.data.amount) }), t('market.dispute'),
+            () => change(offer.id, () => command('commerce.payment.dispute', { claimId: claim.id, expectedRevision: claim.revision, reason: chosen })));
+        }));
+      }
     }
     if (!open) return;
+    // A mutual cancellation needs both signatures, and no payment record may still be live.
+    const asked = deal.data.cancelSigners.includes(me);
+    if (asked) { notice(card, 'market.cancel_waiting'); notice(card, 'market.pending'); }
+    else {
+      const theyAsked = deal.data.cancelSigners.length > 0;
+      if (theyAsked) notice(card, 'market.cancel_asked');
+      if (claims.every((claim) => claim.data.status === 'failed' || claim.data.status === 'expired')) {
+        const text = t(theyAsked ? 'market.agree_cancel' : 'market.cancel_deal');
+        card.append(button(text, () => confirmed(`market-deal-${deal.id}`, t('market.cancel_deal_title'), t('market.cancel_deal_body'), text,
+          () => change(offer.id, () => command('commerce.deal.cancel', { dealId: deal.id, expectedRevision: deal.revision })), t('market.keep'))));
+      }
+    }
     const active = claims.some((claim) => !['failed', 'expired', 'disputed'].includes(claim.data.status));
     if (payer && !active) {
       if (crypto && !requests.some((request) => request.data.status === 'open')) card.append(node('p', t('market.no_request')));
@@ -300,6 +338,7 @@ export function mountMarket(options: MarketMountOptions) {
           actions.append(button(t('market.counter'), () => change(offer.id, () => command('bazaar.negotiation.counter',
             { offerId: offer.id, expectedRevision: offer.revision, amount: amountOf(counter.control, current.amount.currency) }))));
         } else {
+          notice(card, 'market.pending');
           actions.append(button(t('market.withdraw'), () => change(offer.id, () => command('bazaar.offer.withdraw', base))));
         }
         card.append(actions);

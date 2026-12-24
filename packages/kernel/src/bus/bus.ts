@@ -142,7 +142,9 @@ export function createBus(o: BusOptions): Bus {
   async function authorize(def: Def, call: Call, kind: 'command' | 'query', resource: ResourceRef | undefined): Promise<Result<void, AppError>> {
     const d = await o.authz.authorize(call.ctx.actor, def.capability, resource, { tenantId: call.ctx.tenantId, operation: def.name, kind, origin: call.origin, now: o.clock.now() });
     if (d.allow) return ok(undefined);
-    const code = d.code === 'FORBIDDEN' && def.hideForbidden ? 'NOT_FOUND' : d.code;
+    // ERR-4: a definition that names a resource is existence-sensitive, so it hides FORBIDDEN unless it opts out.
+    const hide = def.hideForbidden ?? def.resource !== undefined;
+    const code = d.code === 'FORBIDDEN' && hide ? 'NOT_FOUND' : d.code;
     return err(code === 'NOT_FOUND' ? appError('NOT_FOUND') : errorFromCode(code, d.params));
   }
 
@@ -180,7 +182,7 @@ export function createBus(o: BusOptions): Bus {
         const prior = tx.idempotency.lookup(ref, o.clock.now());
         if (prior) return prior.requestHash === hash ? ok({ value: prior.response, status: prior.status, replayed: true }) : err(appError('IDEMPOTENCY_KEY_REUSED'));
       }
-      const scope = writeScope({ tx, tenantId, clock: o.clock, ids: o.ids, deliveryEligible: def.deliveryEligible === true });
+      const scope = writeScope({ tx, tenantId, clock: o.clock, ids: o.ids, deliveryEligible: def.deliveryEligible === true, ...(actor.kind === 'user' ? { principal: actor.id } : {}) });
       const emit = makeEmitter({ tx, tenantId, actor, ids: o.ids, clock: o.clock, correlationId: call.correlationId, causationId: commandId, origin, collected: events });
       const hctx = { actor, tenantId, correlationId: call.correlationId, clock: o.clock, ids: o.ids, ports, log: log.child({ module: def.module, correlationId: call.correlationId }), commandId, expectedRevision: opts.expectedRevision, tx: scope, emit };
       const out = await def.handler(hctx, input);

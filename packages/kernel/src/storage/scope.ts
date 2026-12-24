@@ -1,10 +1,10 @@
 // Tenant-scoped views of a transaction handed to command, query and consumer handlers.
 import type { Clock } from '../clock/clock.ts';
-import type { AppError } from '../errors/app-error.ts';
-import type { Result } from '../errors/result.ts';
+import { appError, type AppError } from '../errors/app-error.ts';
+import { err, type Result } from '../errors/result.ts';
 import type { IdGen } from '../ids/uuidv7.ts';
 import { readRepo, writeRepo, type ReadRepo, type Repo, type RepoDef } from './repo.ts';
-import type { BlobInfo, Lease, MediaBlob, SignedEnvelope, SyncEntry, Tx } from './tx.ts';
+import { leaseHolderRefused, type BlobInfo, type Lease, type MediaBlob, type SignedEnvelope, type SyncEntry, type Tx } from './tx.ts';
 import type { BlobPrivacy } from './driver.ts';
 
 export interface ScopedLeases {
@@ -12,6 +12,11 @@ export interface ScopedLeases {
   renew(resourceId: string, holder: string, ttlMs?: number): Result<Lease, AppError>;
   release(resourceId: string, holder: string): Result<void, AppError>;
   get(resourceId: string): Lease | undefined;
+}
+
+export interface ScopedDeadLetters {
+  /** Replays one of this tenant's dead letters (EVT-6): due for retry now, attempts reset; NOT_FOUND otherwise. */
+  requeue(consumer: string, eventId: string): Result<void, AppError>;
 }
 
 export interface ScopedSync {
@@ -52,6 +57,7 @@ export interface WriteScope {
   readonly leases: ScopedLeases;
   readonly sync: ScopedSync;
   readonly blobs: ScopedBlobs;
+  readonly deadLetters: ScopedDeadLetters;
 }
 
 export interface ScopeOptions {
@@ -61,6 +67,8 @@ export interface ScopeOptions {
   readonly ids: IdGen;
   /** False unless the running definition is deliveryEligible; enqueue then throws (programmer error). */
   readonly deliveryEligible: boolean;
+  /** Id of the acting user, which may never hold a lease (IDM-3). Unset for non-user actors. */
+  readonly principal?: string;
 }
 
 function readBlobs(tx: Tx, tenantId: string): ReadBlobs {
@@ -88,8 +96,10 @@ function scopedBlobs(o: ScopeOptions): ScopedBlobs {
 function scopedLeases(o: ScopeOptions): ScopedLeases {
   const base = (resourceId: string, holder: string) => ({ tenant: o.tenantId, resourceId, holder, now: o.clock.now() });
   return {
-    acquire: (resourceId, holder, ttlMs) => o.tx.leases.acquire({ ...base(resourceId, holder), ...(ttlMs === undefined ? {} : { ttlMs }) }),
-    renew: (resourceId, holder, ttlMs) => o.tx.leases.renew({ ...base(resourceId, holder), ...(ttlMs === undefined ? {} : { ttlMs }) }),
+    acquire: (resourceId, holder, ttlMs) => holder === o.principal ? err(leaseHolderRefused())
+      : o.tx.leases.acquire({ ...base(resourceId, holder), ...(ttlMs === undefined ? {} : { ttlMs }) }),
+    renew: (resourceId, holder, ttlMs) => holder === o.principal ? err(leaseHolderRefused())
+      : o.tx.leases.renew({ ...base(resourceId, holder), ...(ttlMs === undefined ? {} : { ttlMs }) }),
     release: (resourceId, holder) => o.tx.leases.release(base(resourceId, holder)),
     get: (resourceId) => o.tx.leases.get(o.tenantId, resourceId, o.clock.now()),
   };
@@ -120,7 +130,17 @@ function scopedSync(o: ScopeOptions): ScopedSync {
   };
 }
 
+function scopedDeadLetters(o: ScopeOptions): ScopedDeadLetters {
+  return {
+    requeue(consumer, eventId) {
+      // Another tenant's letter must be indistinguishable from an absent one.
+      if (o.tx.deadLetters.get(consumer, eventId)?.tenantId !== o.tenantId) return err(appError('NOT_FOUND'));
+      return o.tx.deadLetters.requeue(consumer, eventId, o.clock.now());
+    },
+  };
+}
+
 export function writeScope(o: ScopeOptions): WriteScope {
   const s = { tx: o.tx, tenantId: o.tenantId, now: () => o.clock.now() };
-  return { repo: (def) => writeRepo(s, def), leases: scopedLeases(o), sync: scopedSync(o), blobs: scopedBlobs(o) };
+  return { repo: (def) => writeRepo(s, def), leases: scopedLeases(o), sync: scopedSync(o), blobs: scopedBlobs(o), deadLetters: scopedDeadLetters(o) };
 }

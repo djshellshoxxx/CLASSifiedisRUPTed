@@ -55,7 +55,10 @@ export interface CommandSpec<I extends z.ZodType, O> {
   readonly auth?: 'required' | 'public';
   /** Only deliveryEligible definitions may queue signed statements into the sync outbox. */
   readonly deliveryEligible?: boolean;
-  /** Map FORBIDDEN to NOT_FOUND for resources the actor may not know exist (ERR-4). */
+  /**
+   * Map FORBIDDEN to NOT_FOUND for resources the actor may not know exist (ERR-4). Defaults to true when `resource` is
+   * declared; set false only when the resource's existence is already public to every caller.
+   */
   readonly hideForbidden?: boolean;
   resource?(input: z.output<I>): ResourceRef | undefined;
   readonly successStatus?: 200 | 201 | 202;

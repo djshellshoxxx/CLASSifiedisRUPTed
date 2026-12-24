@@ -1,4 +1,4 @@
-import { appError, defineErrors, err, ok, timestamp, z, type AppError, type Result } from '@classrup/kernel';
+import { appError, defineErrors, err, isDecodableDid, ok, timestamp, z, type AppError, type Result } from '@classrup/kernel';
 import {
   decodeBase64url,
   ed25519VerifyStrict,
@@ -64,12 +64,15 @@ export const wrappedKeySchema = z.strictObject({
 });
 export type WrappedKey = z.output<typeof wrappedKeySchema>;
 
+/** DIV-06: statement DIDs are checked by the authoritative decoder, not only by prefix. */
+const verifiedDid = z.string().max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } });
+
 export const messageEnvelopeUnsignedSchema = z.strictObject({
   v: z.literal(1),
   type: z.literal(MESSAGE_TYPE),
   id: z.string().min(1).max(128),
   threadId: z.string().min(1).max(128),
-  senderDid: z.string().startsWith('did:key:').max(128),
+  senderDid: verifiedDid,
   senderDeviceId: z.string().min(1).max(128),
   seq: z.int().min(1),
   prev: z.string().regex(CID_RE).nullable(),
@@ -104,7 +107,7 @@ export type SealedWrapper = z.output<typeof sealedWrapperSchema>;
 export const messageReceiptPayloadSchema = z.strictObject({
   messageId: z.string().min(1).max(128),
   messageCid: z.string().regex(CID_RE),
-  recipientDid: z.string().startsWith('did:key:').max(128),
+  recipientDid: verifiedDid,
   recipientDeviceId: z.string().min(1).max(128),
   kind: z.enum(['delivered', 'read']),
   signedAt: timestamp(),
@@ -114,7 +117,7 @@ export type MessageReceiptPayload = z.output<typeof messageReceiptPayloadSchema>
 export const messageReceiptSchema = z.strictObject({
   v: z.literal(1),
   type: z.literal(MESSAGE_RECEIPT_TYPE),
-  author: z.string().startsWith('did:key:').max(128),
+  author: verifiedDid,
   payload: messageReceiptPayloadSchema,
   cid: z.string().regex(CID_RE),
   sig: z.string().regex(B64URL_64_RE),

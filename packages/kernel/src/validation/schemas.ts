@@ -7,11 +7,13 @@ export { z };
 /** Strict object: unknown keys are rejected (SCH-2). */
 export const strictObject = z.strictObject;
 
+/** The one UUIDv7 rule (DIV-10) with a plain `string` output; uuidv7() is the branded form. */
+export function uuidv7String() {
+  return z.string().refine((v): boolean => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } });
+}
+
 export function uuidv7<T extends string = string>() {
-  return z
-    .string()
-    .refine((v) => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } })
-    .transform((v) => v as Id<T>);
+  return uuidv7String().transform((v) => v as Id<T>);
 }
 
 const TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;

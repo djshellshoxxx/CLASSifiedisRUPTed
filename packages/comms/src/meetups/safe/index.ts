@@ -11,6 +11,7 @@ import {
   z,
   type AppError,
   type Result,
+  isDecodableDid,
 } from '@classrup/kernel';
 import { type StatementSigner } from '@classrup/security';
 import {
@@ -231,7 +232,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
     capability: 'comms.curator_list.update',
     idempotent: true,
     input: z.strictObject({
-      add: z.array(z.strictObject({ curatorDid: z.string().startsWith('did:key:').max(128), label: z.string().min(1).max(80) })).max(50),
+      add: z.array(z.strictObject({ curatorDid: z.string().max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } }), label: z.string().min(1).max(80) })).max(50),
       remove: z.array(z.string().startsWith('did:key:').max(128)).max(50),
       expectedVersion: z.int().min(0),
     }),
@@ -527,7 +528,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       let acknowledged = existing?.data.acknowledgedListVersion ?? listVersion;
 
       if (input.action === 'pin_curator') {
-        if (!input.curatorDid) return err(appError('VALIDATION_FAILED'));
+        if (!input.curatorDid || !isDecodableDid(input.curatorDid)) return err(appError('VALIDATION_FAILED'));
         pinned.add(input.curatorDid);
         acknowledged = listVersion;
       } else if (input.action === 'unpin_curator') {

@@ -1,6 +1,6 @@
 // base64url strictness conformance + differential tests (DIV-08, T-07 in docs/protocol/TEMP_ADAPTERS.md).
-// kernel packages/kernel/src/storage/base64url.ts (atob, no round-trip check) vs security decodeBase64url (round-trip check, maxBytes)
-// vs the protocol-port verify path (sig field). Pins CURRENT behaviour; a row goes red when someone fixes one side.
+// kernel packages/kernel/src/storage/base64url.ts (the one codec: canonical only) and security decodeBase64url, which
+// delegates to it, plus the protocol-port verify path (sig field). A row goes red if either side loosens.
 // Evidence only; synthetic data.
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,17 +11,11 @@ import { unwrap } from '../../packages/kernel/src/index.ts';
 import { B64URL_ALPHABET, bytesToHex, describeThrown, fuzz, port } from './support/protocol-impls.ts';
 
 const hex = (b: Uint8Array | undefined): string => (b === undefined ? 'undefined' : bytesToHex(b));
-// The raw atob failure is a DOMException whose MESSAGE is engine wording ("The string to be decoded is not correctly encoded." on
-// V8/Node). Only its class and `name` are pinned: the outcome string below is `DOMException:InvalidCharacterError`, so a change of class
-// (e.g. a plain Error carrying the old text) or of name still turns a row red, while a reworded engine message does not.
-function describeOutcome(e: unknown): string {
-  return e instanceof DOMException ? `DOMException:${e.name}` : describeThrown(e);
-}
 function securityDecode(text: string, maxBytes?: number): string {
   try {
     return `bytes:${bytesToHex(maxBytes === undefined ? decodeBase64url(text) : decodeBase64url(text, maxBytes))}`;
   } catch (e) {
-    return `throw:${describeOutcome(e)}`;
+    return `throw:${describeThrown(e)}`;
   }
 }
 function kernelDecode(text: string): string {
@@ -36,21 +30,20 @@ interface Row {
   readonly note: string;
 }
 const BAD = 'throw:Error:Invalid base64url';
-const DOM = 'throw:DOMException:InvalidCharacterError';
 const ROWS: readonly Row[] = [
   { input: '', kernel: 'bytes:', security: 'bytes:', note: 'empty' },
   { input: 'AA', kernel: 'bytes:00', security: 'bytes:00', note: 'canonical 1 byte' },
   { input: 'AAA', kernel: 'bytes:0000', security: 'bytes:0000', note: 'canonical 2 bytes' },
   { input: 'QUJD', kernel: 'bytes:414243', security: 'bytes:414243', note: 'canonical 3 bytes' },
   { input: '_w', kernel: 'bytes:ff', security: 'bytes:ff', note: 'canonical, url alphabet' },
-  { input: 'AB', kernel: 'bytes:00', security: BAD, note: 'NON-CANONICAL 1 byte: trailing bits nonzero (AA is canonical)' },
-  { input: 'QR', kernel: 'bytes:41', security: BAD, note: 'NON-CANONICAL 1 byte: second alias of 0x41 (QQ is canonical)' },
-  { input: '_x', kernel: 'bytes:ff', security: BAD, note: 'NON-CANONICAL 1 byte: alias of 0xff' },
-  { input: 'AAB', kernel: 'bytes:0000', security: BAD, note: 'NON-CANONICAL 2 bytes: trailing bits nonzero' },
-  { input: '-_', kernel: 'bytes:fb', security: BAD, note: 'NON-CANONICAL: alias of 0xfb' },
-  { input: 'A-', kernel: 'bytes:03', security: BAD, note: 'NON-CANONICAL: alias of 0x03' },
-  { input: 'A', kernel: 'undefined', security: DOM, note: 'length = 1 mod 4: security leaks a DOMException (not Error)' },
-  { input: 'QUJDR', kernel: 'undefined', security: DOM, note: 'length = 1 mod 4 with valid prefix: DOMException' },
+  { input: 'AB', kernel: 'undefined', security: BAD, note: 'NON-CANONICAL 1 byte: trailing bits nonzero (AA is canonical)' },
+  { input: 'QR', kernel: 'undefined', security: BAD, note: 'NON-CANONICAL 1 byte: second alias of 0x41 (QQ is canonical)' },
+  { input: '_x', kernel: 'undefined', security: BAD, note: 'NON-CANONICAL 1 byte: alias of 0xff' },
+  { input: 'AAB', kernel: 'undefined', security: BAD, note: 'NON-CANONICAL 2 bytes: trailing bits nonzero' },
+  { input: '-_', kernel: 'undefined', security: BAD, note: 'NON-CANONICAL: alias of 0xfb' },
+  { input: 'A-', kernel: 'undefined', security: BAD, note: 'NON-CANONICAL: alias of 0x03' },
+  { input: 'A', kernel: 'undefined', security: BAD, note: 'length = 1 mod 4: both reject' },
+  { input: 'QUJDR', kernel: 'undefined', security: BAD, note: 'length = 1 mod 4 with valid prefix: both reject' },
   { input: 'QQ==', kernel: 'undefined', security: BAD, note: 'padded: both reject' },
   { input: 'QQ=', kernel: 'undefined', security: BAD, note: 'partial padding: both reject' },
   { input: '+/', kernel: 'undefined', security: BAD, note: 'standard alphabet: both reject' },
@@ -69,15 +62,12 @@ describe('DIV-08-base64url-strictness: kernel base64urlToBytes vs security decod
     });
   }
 
-  it('DIV-08-base64url-strictness divergence index (live): inputs where kernel accepts and security rejects with the wrapper error (non-canonical aliases) are exactly the NON-CANONICAL rows', () => {
-    // Recomputed by running both decoders on every row input NOW, not filtered from the table cells: a silent fix on either side changes this list.
-    const names = ROWS.filter((r) => kernelDecode(r.input).startsWith('bytes:') && securityDecode(r.input) === BAD).map((r) => r.input);
-    expect(names).toEqual(['AB', 'QR', '_x', 'AAB', '-_', 'A-']);
-    // ...and each of them is a table row that says so by name.
-    for (const r of ROWS.filter((x) => names.includes(x.input))) expect(r.note, r.input).toMatch(/^NON-CANONICAL/);
+  it('DIV-08-base64url-strictness divergence index (live): no input is accepted by one decoder and refused by the other', () => {
+    // Recomputed by running both decoders on every row input NOW, not filtered from the table cells.
+    expect(ROWS.filter((r) => kernelDecode(r.input).startsWith('bytes:') !== securityDecode(r.input).startsWith('bytes:')).map((r) => r.input)).toEqual([]);
   });
 
-  it('DIV-08-base64url-strictness security maxBytes is enforced, and an over-long text is refused by the length gate before atob ever runs (atob spy); kernel has no bound (unbounded decode of 1 MiB text)', () => {
+  it('DIV-08-base64url-strictness security maxBytes is enforced, and an over-long text is refused by the length gate before atob ever runs (atob spy); kernel is unbounded unless the caller passes maxBytes', () => {
     expect(securityDecode('AAAA', 2)).toBe(BAD);
     expect(securityDecode('AAAA', 3)).toBe('bytes:000000');
     expect(securityDecode('A'.repeat(1000), 10)).toBe(BAD);
@@ -97,11 +87,10 @@ describe('DIV-08-base64url-strictness: kernel base64urlToBytes vs security decod
     }
   });
 
-  it('DIV-08-base64url-strictness kernel decodeText accepts a non-canonical alias of a valid UTF-8 text token that security refuses', () => {
-    const canonical = encodeText('a');
-    expect(canonical).toBe('YQ');
+  it('DIV-08-base64url-strictness kernel decodeText refuses a non-canonical alias of a valid UTF-8 text token, as security does', () => {
+    expect(encodeText('a')).toBe('YQ');
     expect(decodeText('YQ')).toBe('a');
-    expect(decodeText('YR')).toBe('a'); // non-canonical alias, accepted
+    expect(decodeText('YR')).toBeUndefined();
     expect(securityDecode('YR')).toBe(BAD);
   });
 });
@@ -122,7 +111,7 @@ describe('DIV-08-base64url-strictness properties (seed 20261216)', () => {
     );
   });
 
-  it('DIV-08-base64url-strictness property: setting any unused trailing bit makes a distinct alias; kernel decodes it to the SAME bytes, security rejects it (kernel is non-injective)', () => {
+  it('DIV-08-base64url-strictness property: setting any unused trailing bit makes a distinct alias; kernel and security both reject it', () => {
     fc.assert(
       fc.property(fc.uint8Array({ minLength: 1, maxLength: 64 }).filter((b) => b.length % 3 !== 0), fc.integer({ min: 0, max: 3 }), (bytes, bit) => {
         const text = encodeBase64url(bytes);
@@ -130,7 +119,7 @@ describe('DIV-08-base64url-strictness properties (seed 20261216)', () => {
         const last = B64URL_ALPHABET.indexOf(text.at(-1) as string);
         const alias = text.slice(0, -1) + (B64URL_ALPHABET[last | (1 << (bit % unused))] as string);
         fc.pre(alias !== text);
-        expect(hex(base64urlToBytes(alias))).toBe(bytesToHex(bytes));
+        expect(base64urlToBytes(alias)).toBeUndefined();
         expect(securityDecode(alias)).toBe(BAD);
       }),
       fuzz(300),
@@ -186,17 +175,10 @@ describe('DIV-08-base64url-strictness the signature field: protocol and port tre
     }
   });
 
-  it('DIV-08-base64url-strictness legacy verifyEnvelope: alias sig is rejected with the wrapper message, but sig of length 85 leaks a raw DOMException (NEW divergence)', async () => {
+  it('DIV-08-base64url-strictness legacy verifyEnvelope: alias sig and sig of length 85 are rejected with the wrapper message', async () => {
     const legacy = await signEnvelope(signer, input);
     await expect(verifyEnvelope({ ...legacy, sig: aliasOf(legacy.sig) }, { now: Date.parse(input.createdAt) })).rejects.toThrowError(new Error('Invalid base64url'));
-    const thrown = await verifyEnvelope({ ...legacy, sig: legacy.sig.slice(0, 85) }, { now: Date.parse(input.createdAt) }).then(
-      () => undefined,
-      (e: unknown) => e,
-    );
-    // Class and name only: the message text is the engine's wording.
-    expect(thrown).toBeInstanceOf(DOMException);
-    expect((thrown as DOMException).name).toBe('InvalidCharacterError');
-    expect(describeOutcome(thrown)).toBe(DOM.replace('throw:', ''));
+    await expect(verifyEnvelope({ ...legacy, sig: legacy.sig.slice(0, 85) }, { now: Date.parse(input.createdAt) })).rejects.toThrowError(new Error('Invalid base64url'));
     // A 64-byte decode of a wrong-length (still canonical) sig gets the legacy wrapper message instead.
     await expect(verifyEnvelope({ ...legacy, sig: encodeBase64url(new Uint8Array(63)) }, { now: Date.parse(input.createdAt) })).rejects.toThrowError(new Error('Invalid signature encoding'));
   });

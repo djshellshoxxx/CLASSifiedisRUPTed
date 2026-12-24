@@ -1,6 +1,6 @@
 // F18.S01.M02 Prohibited items (PS-146): signed rule packs, deterministic local evaluation and the
 // publisher-side authoring commands. Rules are configuration, not a legal determination (ADR-0016).
-import { appError, canonicalJson, codePointLength, defineCommand, defineQuery, err, isUuidV7, ok, sha256Hex, timestamp, z, type AppError, type CommandContext, type ReadScope, type Result } from '@classrup/kernel';
+import { appError, canonicalJson, codePointLength, defineCommand, defineQuery, err, ok, sha256Hex, timestamp, z, type AppError, type CommandContext, type ReadScope, type Result, uuidv7String } from '@classrup/kernel';
 import { categoryRepo, collectAll, nodeOf, resolveIn, type TaxonomyView } from '../goods/index.ts';
 import {
   applyRulePlan, expireEmergencyRules, loadPublisherState, planRulePack, receiveRulePack, rulesOf,
@@ -18,7 +18,7 @@ export { evaluateRules, inScope, type Evaluation, type EvaluationInput, type Rul
 export { buildHaystack, matchesPhrase, normalizeText } from './normalize.ts';
 export { discardExpiredPendingPacks, expireEmergencyRules, receiveRulePack, type ApplyRulePackInput, type ApplyRulePackOutput, type ProhibitedOptions, type VerifiedRuleStatement } from './pack.ts';
 
-const uuid = () => z.string().refine((v): boolean => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } });
+const uuid = uuidv7String;
 const noticeSchema = z.string().regex(/^[a-z0-9_.]{3,120}$/);
 const ENVELOPE = z.looseObject({ cid: z.string().min(1).max(200), type: z.string().min(1).max(200) });
 const PROVENANCE = z.strictObject({ originRelay: z.string().max(200).optional(), receivedAt: timestamp() });

@@ -25,6 +25,7 @@ import {
   ed25519VerifyStrict,
   encodeBase64url,
   publicKeyFromDid,
+  sha256,
 } from '../../cryptography/index.ts';
 import { bytesToHex, isSecret, type Secret } from '../secrets/index.ts';
 import {
@@ -118,7 +119,7 @@ export function computeActorKey(
 }
 
 export function hashIdempotencyKey(idempotencyKey: string): string {
-  return bytesToHex(nobleSha256(TEXT_ENCODER.encode(idempotencyKey)));
+  return bytesToHex(sha256(TEXT_ENCODER.encode(idempotencyKey)));
 }
 
 export function hashScopedIdempotencyKey(
@@ -127,7 +128,7 @@ export function hashScopedIdempotencyKey(
   idempotencyKey: string,
 ): string {
   return bytesToHex(
-    nobleSha256(TEXT_ENCODER.encode(JSON.stringify([actorKey, capability, idempotencyKey]))),
+    sha256(TEXT_ENCODER.encode(JSON.stringify([actorKey, capability, idempotencyKey]))),
   );
 }
 
@@ -157,7 +158,7 @@ export function computeAuditEntryHash(entry: Omit<AuditEntry, 'entryHash'>): str
     `,"seq":${entry.seq}` +
     `,"tenantId":${jsonStrOrNull(entry.tenantId)}` +
     `,"v":1}`;
-  return bytesToHex(nobleSha256(TEXT_ENCODER.encode(canonicalJson)));
+  return bytesToHex(sha256(TEXT_ENCODER.encode(canonicalJson)));
 }
 
 export function computeAuditAnchorSigningBytes(

@@ -23,6 +23,11 @@ export interface ChainCheckRequest {
 export interface ChainCheck extends EvaluateChainFinalityResult {
   readonly request: ChainCheckRequest;
   readonly verifierVersion: string;
+  /** The chain tip this answer was read against. */
+  readonly tipHeight?: number;
+  /** Inclusion block of the transaction, when it is mined. */
+  readonly blockHeight?: number;
+  readonly blockHash?: string;
 }
 
 /**
@@ -49,7 +54,14 @@ export async function checkChainPayment(
       tx: tx.value,
       ...(finalized ? { finalizedCheckpoint: finalized.value } : {}),
     });
-    return ok({ ...result, request, verifierVersion: verifier.verifierId });
+    return ok({
+      ...result,
+      request,
+      verifierVersion: verifier.verifierId,
+      tipHeight: tip.value.height,
+      ...(tx.value.blockHeight !== undefined ? { blockHeight: tx.value.blockHeight } : {}),
+      ...(tx.value.blockHash !== undefined ? { blockHash: tx.value.blockHash } : {}),
+    });
   } catch {
     return verifierFailure('transport');
   }

@@ -144,6 +144,8 @@ export interface EvaluateChainFinalityResult {
   readonly requiredConfirmations: number;
   readonly matchResult: CryptoMatchResult;
   readonly label: string;
+  /** Sum paid to the expected address in the expected asset, when it could be read. */
+  readonly receivedAmount?: string;
 }
 
 const UNSIGNED_INT_RE = /^\d+$/;
@@ -152,7 +154,7 @@ function isValidBlockHeight(height: number): boolean {
   return Number.isSafeInteger(height) && height >= 0;
 }
 
-type TransferMatch = 'match' | 'underpaid' | 'wrong_address' | 'wrong_asset';
+type TransferMatch = { readonly result: 'match' | 'underpaid' | 'wrong_address' | 'wrong_asset'; readonly received?: string };
 
 /** Bech32 is case-insensitive; base58 is not. */
 function sameBtcAddress(a: string, b: string): boolean {
@@ -174,15 +176,15 @@ function matchTransfer(tx: ChainTxObservation, input: EvaluateChainFinalityInput
   const transfers =
     tx.outputs ?? [{ address: tx.toAddress, amount: tx.amount, asset: tx.asset, contract: tx.contract }];
   const toPayee = transfers.filter((t) => sameAddress(t.address));
-  if (toPayee.length === 0) return 'wrong_address';
+  if (toPayee.length === 0) return { result: 'wrong_address' };
   const inAsset = toPayee.filter(sameAsset);
-  if (inAsset.length === 0) return 'wrong_asset';
+  if (inAsset.length === 0) return { result: 'wrong_asset' };
   let total = 0n;
   for (const t of inAsset) {
-    if (t.amount === undefined || !UNSIGNED_INT_RE.test(t.amount)) return 'underpaid';
+    if (t.amount === undefined || !UNSIGNED_INT_RE.test(t.amount)) return { result: 'underpaid' };
     total += BigInt(t.amount);
   }
-  return total < BigInt(input.expectedAmount) ? 'underpaid' : 'match';
+  return { result: total < BigInt(input.expectedAmount) ? 'underpaid' : 'match', received: total.toString() };
 }
 
 /**
@@ -259,7 +261,8 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
     };
   }
   const isEvm = policy.finalityPolicy === 'evm-finalized-tag';
-  const match = matchTransfer(tx, input, isEvm);
+  const { result: match, received } = matchTransfer(tx, input, isEvm);
+  const paid = received !== undefined ? { receivedAmount: received } : {};
   if (match !== 'match') {
     const unverifiable =
       tx.unseenTransfers === 'all' || (tx.unseenTransfers === 'native' && input.expectedContract === undefined);
@@ -271,6 +274,7 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
       requiredConfirmations: policy.requiredConfirmations,
       matchResult: unverifiable ? 'none' : match,
       label: unverifiable ? 'claimed (unverified)' : 'transaction does not match request',
+      ...(unverifiable ? {} : paid),
     };
   }
   if (tx.blockHeight === undefined) {
@@ -281,6 +285,7 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
       confirmations: 0,
       requiredConfirmations: policy.requiredConfirmations,
       matchResult: 'match',
+      ...paid,
       label: 'pending confirmation',
     };
   }
@@ -317,6 +322,7 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
         confirmations,
         requiredConfirmations: policy.requiredConfirmations,
         matchResult: 'match',
+      ...paid,
         label: 'final per your verifier',
       };
     }
@@ -327,6 +333,7 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
       confirmations,
       requiredConfirmations: policy.requiredConfirmations,
       matchResult: 'match',
+      ...paid,
       label: `confirmed ${confirmations} of ${policy.requiredConfirmations} per your verifier`,
     };
   }
@@ -343,6 +350,7 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
       confirmations,
       requiredConfirmations: 0,
       matchResult: 'match',
+      ...paid,
       label: 'final per your verifier',
     };
   }

@@ -10,3 +10,7 @@ export {
   type ChainHttpResponse,
   type ChainTransport,
 } from './transport.ts';
+export * from './address.ts';
+export * from './request-schema.ts';
+export * from './payment-request.ts';
+export * from './check-driver.ts';

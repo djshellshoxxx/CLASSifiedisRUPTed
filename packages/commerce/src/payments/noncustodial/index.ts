@@ -1380,6 +1380,8 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     claimId: string,
     nextKind: 'confirming' | 'confirmed' | 'finalized' | 'reorged',
     fields: { chainId?: string; confirmations?: number; requiredConfirmations?: number; finalityPolicy?: string; verifierVersion?: string },
+    /** Set for delivered events: one that predates a reorg must not undo it. */
+    occurredAt?: string,
   ): Result<void, AppError> {
     const rec = findClaim(ctx.tx, claimId);
     if (!rec) return ok(undefined);
@@ -1403,6 +1405,9 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       return put.ok ? ok(undefined) : put;
     }
     if (c.forkDetected) return ok(undefined);
+    if (nextKind === 'confirming' && c.status === 'reorged' && occurredAt !== undefined && Date.parse(occurredAt) < Date.parse(c.lastProgressAt)) {
+      return ok(undefined);
+    }
 
     let nextStatus: ClaimStatus = c.status;
     if (nextKind === 'confirming') {
@@ -1423,7 +1428,8 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       ...c,
       status: nextStatus,
       verification: updatedVerif,
-      lastProgressAt: nowIso,
+      // A repeated report is not progress and must not push back the 14-day expiry (COM-3).
+      lastProgressAt: nextStatus !== c.status || (fields.confirmations ?? 0) > (c.verification.confirmations ?? 0) ? nowIso : c.lastProgressAt,
       revision: rec.revision + 1,
     };
     const saved = putClaim(ctx.tx, updatedClaim, rec.revision);
@@ -1442,28 +1448,28 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     name: 'commerce.noncustodial_confirming',
     module: MODULE,
     events: [confirmingEventView],
-    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'confirming', env.payload),
+    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'confirming', env.payload, env.occurredAt),
   });
 
   const onConfirmed = defineSubscriber({
     name: 'commerce.noncustodial_confirmed',
     module: MODULE,
     events: [confirmedEventView],
-    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'confirmed', env.payload),
+    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'confirmed', env.payload, env.occurredAt),
   });
 
   const onFinalized = defineSubscriber({
     name: 'commerce.noncustodial_finalized',
     module: MODULE,
     events: [finalizedEventView],
-    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'finalized', env.payload),
+    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'finalized', env.payload, env.occurredAt),
   });
 
   const onReorged = defineSubscriber({
     name: 'commerce.noncustodial_reorged',
     module: MODULE,
     events: [reorgedEventView],
-    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'reorged', env.payload),
+    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'reorged', env.payload, env.occurredAt),
   });
 
   const onFailed = defineSubscriber({

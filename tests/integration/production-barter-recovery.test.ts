@@ -20,6 +20,7 @@ import { openVault, type UnlockedVault, type Vault } from '../../packages/vault/
 import { createBarterRuntime, type BarterInputs } from '../../apps/pwa/src/barter-runtime.ts';
 import { mountBarter } from '../../apps/pwa/src/barter.ts';
 import { productionBackupCodecs } from '../../apps/pwa/src/backup-codecs.ts';
+import { marketBackupCodecs } from '../../apps/pwa/src/market-backup.ts';
 import { drainNotificationDelivery } from '../../apps/pwa/src/notification-delivery.ts';
 import { NodeStub } from '../support/node-stub.ts';
 
@@ -331,10 +332,12 @@ describe('production barter record recovery', () => {
         inApp.notificationRepo.type, inApp.seenRepo.type, inApp.dayRepo.type, inApp.diagRepo.type,
         preferences.preferenceRepo.type, preferences.counterRepo.type, privateIntentRepo.type].sort();
       expect(populatedTypes).toHaveLength(16);
-      expect(productionBackupCodecs.map(item => item.type).sort()).toEqual(populatedTypes);
+      // Offer and payment codecs are registered too; tests/browser/offers-payments.spec.ts covers their records.
+      const registeredTypes = [...populatedTypes, ...marketBackupCodecs.map(item => item.type)].sort();
+      expect(productionBackupCodecs.map(item => item.type).sort()).toEqual(registeredTypes);
       expect((await original.backupCoverage()).recordTypes.map(row => row.type)).toEqual(populatedTypes);
       const coverage = await original.backupCoverage();
-      expect(coverage).toMatchObject({ registeredRecordTypes: populatedTypes, unsupportedRecordTypes: [],
+      expect(coverage).toMatchObject({ registeredRecordTypes: registeredTypes, unsupportedRecordTypes: [],
         typeLimitExceeded: false, recordLimitExceeded: false });
       expect(coverage.recordTypes.every(row => row.count > 0)).toBe(true);
       const domainRecords = (session: UnlockedVault) => session.storage.read(tx => populatedTypes.flatMap(type =>

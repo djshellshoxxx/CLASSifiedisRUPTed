@@ -2,7 +2,7 @@ import { inApp, preferences } from '../../../packages/notify/src/index.ts';
 import { z } from '../../../packages/kernel/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
 import { confirmDestructive, type ConfirmRequest } from './confirm-dialog.ts';
-import { t, tp } from './ui-text.ts';
+import { t, tp, hasShellKey } from './ui-text.ts';
 import { UiError } from './ui-error.ts';
 
 interface InboxPorts {
@@ -167,15 +167,19 @@ export function mountNotifications(ports: InboxPorts) {
     if (!page.items.length) list.append(node('p', t('inbox.empty')));
     for (const row of page.items) {
       const card = node('article'); card.className = 'card';
-      const text = inApp.renderNotification(row, template => template === 'notify.tpl.cycles.coordination_updated'
-        ? { title: t('inbox.cycle_title'), line: t('inbox.cycle_line') }
-        : undefined);
+      const text = inApp.renderNotification(row, template => {
+        if (template === 'notify.tpl.cycles.coordination_updated') return { title: t('inbox.cycle_title'), line: t('inbox.cycle_line') };
+        const title = `${template.replace('notify.tpl.offers.', 'inbox.offer_')}_title`;
+        const line = `${template.replace('notify.tpl.offers.', 'inbox.offer_')}_line`;
+        return hasShellKey(title) && hasShellKey(line) ? { title: t(title), line: t(line) } : undefined;
+      });
       card.append(node('h3', text.title), node('p', text.line), node('p', tp('inbox.updates', row.count, { state: t(row.status === 'unread' ? 'inbox.unread' : 'inbox.read') })));
       const time = node('time', new Date(row.updatedAt).toLocaleString()); time.dateTime = row.updatedAt; card.append(time);
       if (row.ref?.type === 'cycle') {
         card.append(node('p', t('inbox.exchange', { id: row.ref.id })));
         const link = node('a', t('inbox.review')); link.href = '#barter'; card.append(link);
       }
+      if (row.ref?.type === 'offer' || row.ref?.type === 'deal') { const link = node('a', t('market.title')); link.href = '#market'; card.append(link); }
       if (row.status === 'unread') card.append(button(t('inbox.mark_read'), async () => {
         await ports.command('notify.notification.mark_read', { notificationId: row.id, expectedRevision: row.revision });
         await refresh();

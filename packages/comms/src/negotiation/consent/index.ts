@@ -22,7 +22,7 @@ export const consentRepo = defineRepo({ type: 'comms.consent', schema: consentRe
   subject: d => subjectKey(d.statement.payload.subjectType, d.statement.payload.subjectRef),
   signerSubject: d => `${d.statement.payload.signerDid}/${subjectKey(d.statement.payload.subjectType, d.statement.payload.subjectRef)}`,
 } });
-const counterRepo = defineRepo({ type: 'comms.consent_counter', schema: z.strictObject({ count: z.int().min(0), startedAt: timestamp() }), indexes: {} });
+export const consentCounterRepo = defineRepo({ type: 'comms.consent_counter', schema: z.strictObject({ count: z.int().min(0), startedAt: timestamp() }), indexes: {} });
 export interface ConsentSubject {
   readonly revision: number;
   readonly currentRevision: number;
@@ -97,12 +97,12 @@ export function consentDefinitions(options: ConsentOptions) {
     if (records.length >= 20 || (p.kind !== 'revocation' && records.length + reserved + (p.kind === 'consent' ? 2 : 1) > 20)) return err(appError('RATE_LIMITED'));
     if (localSign && p.kind !== 'revocation') {
       const id = p.signerDid;
-      const count = ctx.tx.repo(counterRepo).get(id);
+      const count = ctx.tx.repo(consentCounterRepo).get(id);
       const now = ctx.clock.now();
       const resets = !count || now - Date.parse(count.data.startedAt) >= HOUR;
       const used = resets ? 0 : count.data.count;
       if (used >= 60) return err(appError('RATE_LIMITED', { retryAfterMs: HOUR }));
-      const saved = ctx.tx.repo(counterRepo).put(id, { count: used + 1, startedAt: resets ? new Date(now).toISOString() : count.data.startedAt }, { expectedRevision: count?.revision ?? 0 });
+      const saved = ctx.tx.repo(consentCounterRepo).put(id, { count: used + 1, startedAt: resets ? new Date(now).toISOString() : count.data.startedAt }, { expectedRevision: count?.revision ?? 0 });
       if (!saved.ok) return saved;
     }
     if (p.kind === 'revocation') {

@@ -4,6 +4,8 @@ import { protectVaultSession, runForSession } from './vault-session.ts';
 import { defaultPeerSearch, parsePeerSearch } from './peer-search.ts';
 import { createBarterRuntime } from './barter-runtime.ts';
 import { mountBarter } from './barter.ts';
+import { adaptOfferNotices, createMarketRuntime } from './market-runtime.ts';
+import { mountMarket } from './market.ts';
 import { mountNotifications } from './notifications.ts';
 import { drainNotificationDelivery } from './notification-delivery.ts';
 import { bindActionsToSession, createActionQueue, type ActionOptions } from './action-queue.ts';
@@ -52,6 +54,7 @@ let listingCursor: string | undefined;
 const listingPages: (string | undefined)[] = [];
 function resetListingPage() { listingCursor = undefined; listingPages.length = 0; }
 let barter: ReturnType<typeof mountBarter> | undefined;
+let market: ReturnType<typeof mountMarket> | undefined;
 let notifications: ReturnType<typeof mountNotifications> | undefined;
 let notificationOutbox: OutboxDispatcher | undefined;
 let lastNotificationSweep = 0;
@@ -293,6 +296,7 @@ async function refresh(): Promise<void> {
   await refreshListings();
   await refreshPeers();
   await barter?.refresh();
+  await market?.refresh();
 }
 function refreshPeers(): Promise<void> { return whileLoading(element('peers'), loadPeers); }
 async function loadPeers(): Promise<void> {
@@ -340,8 +344,10 @@ async function connect(session: UnlockedVault): Promise<void> {
   });
   const barterRuntime = createBarterRuntime(session);
   const notifyDefinitions = localNotificationDefinitions({ localPrincipal: () => session.principal, isBlocked: barterRuntime.isBlocked, isThreadMuted: () => false });
+  const marketRuntime = await runForSession(session, () => unlocked, () => createMarketRuntime(session, barterRuntime.isBlocked));
   const registry = createRegistry().add(...definitions.all, ...discoveryDefinitions({ verifyEnvelope }).all,
-    ...locationDefinitions({ localPrincipal: () => session.principal }).all, ...barterRuntime.definitions, ...notifyDefinitions.all);
+    ...locationDefinitions({ localPrincipal: () => session.principal }).all, ...barterRuntime.definitions, ...adaptOfferNotices<(typeof notifyDefinitions.all)[number]>(notifyDefinitions.all),
+    ...marketRuntime.definitions);
   bus = createBus({ registry, storage: session.storage,
     clock: createSystemClock(), ids,
     authz: { authorize: (actor, _capability, _resource, context) => context.tenantId === session.principal && actor.kind === 'user' && actor.id === session.principal && unlocked === session ? { allow: true } : { allow: false, code: 'FORBIDDEN' } },
@@ -369,6 +375,9 @@ async function connect(session: UnlockedVault): Promise<void> {
   lastNotificationSweep = 0;
   notifications?.destroy();
   notifications = mountNotifications({ container: element('notifications'), command, query, action: vaultAction, message: sessionMessage, synchronize: syncNotifications });
+  market?.destroy();
+  market = mountMarket({ container: element('market'), me: session.principal, command, query, action: vaultAction, message: sessionMessage,
+    download: (name, content) => download(session, name, content) });
   listingEditor?.destroy();
   listingEditor = mountListingEditor({ container: element('listing-editor'), command, action: vaultAction, message: sessionMessage, saved: refresh });
   locationPreferences?.destroy();
@@ -405,6 +414,7 @@ async function connect(session: UnlockedVault): Promise<void> {
     maintenanceQueued = true;
     void vaultAction(refresh, { retry: true }).finally(() => { maintenanceQueued = false; });
   }, 60_000);
+  await command('market.pwa.prepare', {});
   await runForSession(session, () => unlocked, syncNotifications);
   await runForSession(session, () => unlocked, () => locationView.refresh());
   await runForSession(session, () => unlocked, refresh);
@@ -430,6 +440,7 @@ function clearVaultViews(): void {
   dismissConfirmations();
   passphrases.hideAll();
   barter?.destroy(); barter = undefined;
+  market?.destroy(); market = undefined;
   clearLocalViews();
   element('workspace').hidden = true; element('access').hidden = false;
   element('listings').replaceChildren(); element('peers').replaceChildren(); element('principal').textContent = '';
@@ -511,7 +522,7 @@ element<HTMLInputElement>('peer-file').addEventListener('change', event => { con
       const envelope = await readFile(file, MAX_ENVELOPE_BYTES);
       if (unlocked !== session) throw new UiError('error.reselect_file');
       await command('discovery.listing.retain', { envelope });
-      message(t('shell.peer_retained')); await refreshPeers(); await barter?.refresh();
+      message(t('shell.peer_retained')); await refreshPeers(); await barter?.refresh(); await market?.refresh();
     } finally { if (input.files?.[0] === file) input.value = ''; }
   });
 });

@@ -2137,6 +2137,8 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     deletionPort,
     retentionPort,
     statementIngestTypes,
+    /** Chain positions live in memory, so a host replays its stored Deal statements after a restart. */
+    restoreChainPosition: (envelope: StoredStatementEnvelope, dealId: string) => recordChainPosition(qState, envelope, deriveDealStream(dealId)),
     quarantineStats: () => ({ entries: qState.entries.length, bytes: qState.totalBytes, buffered: qState.buffered.length }),
   };
 }

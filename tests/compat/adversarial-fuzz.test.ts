@@ -276,16 +276,11 @@ describe('DIV-08-base64url-strictness fuzz: decoders never crash and never accep
     );
   });
 
-  it('DIV-08-base64url-strictness property: kernel base64urlToBytes never throws; its aliases differ from the canonical text only in the LAST character', () => {
+  it('DIV-08-base64url-strictness property: kernel base64urlToBytes never throws and accepts only canonical text', () => {
     fc.assert(
       fc.property(textArb, (text) => {
         const bytes = base64urlToBytes(text);
-        if (bytes === undefined) return;
-        const canonical = bytesToBase64url(bytes);
-        if (canonical !== text) {
-          expect(canonical.length).toBe(text.length);
-          expect(canonical.slice(0, -1)).toBe(text.slice(0, -1));
-        }
+        if (bytes !== undefined) expect(bytesToBase64url(bytes)).toBe(text);
       }),
       fuzz(3000),
     );

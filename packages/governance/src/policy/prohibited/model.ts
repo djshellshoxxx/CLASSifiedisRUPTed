@@ -1,5 +1,5 @@
 // Prohibited-item rules (F18.S01.M02): schemas, repos, errors, events, state machine and pure helpers.
-import { canonicalJson, codePointLength, defineErrors, defineEvent, defineMachine, defineRepo, isUuidV7, timestamp, z, type AppError } from '@classrup/kernel';
+import { canonicalJson, codePointLength, defineErrors, defineEvent, defineMachine, defineRepo, timestamp, z, type AppError, uuidv7String } from '@classrup/kernel';
 import { normalizeText } from './normalize.ts';
 
 export const RULES_MODULE = 'F18.S01.M02';
@@ -29,7 +29,7 @@ export const ruleErrors = defineErrors({
 export type RuleErrorCode = keyof typeof ruleErrors.codes;
 export const ruleError = (code: RuleErrorCode): AppError => ruleErrors.make(code);
 
-const uuid = () => z.string().refine((v): boolean => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } });
+const uuid = uuidv7String;
 const didKey = z.string().startsWith('did:key:').max(128);
 export const ruleKeySchema = z.string().regex(/^[a-z0-9_]{3,40}$/);
 export const reasonKeySchema = z.string().regex(/^[a-z0-9_.]{3,120}$/);

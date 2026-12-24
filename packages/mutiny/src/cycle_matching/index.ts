@@ -1,4 +1,4 @@
-import { canonicalJson } from '@classrup/kernel';
+import { bytesToBase64url, canonicalJson, digestBytes } from '@classrup/kernel';
 
 /** Inputs must already have passed signed projection admission. This pure engine does not verify signatures. */
 export interface MatchEdge {
@@ -75,10 +75,7 @@ export function canonicalRing(legs: readonly MatchEdge[]): readonly MatchEdge[] 
   }
   return [...legs.slice(first), ...legs.slice(0, first)].map((leg) => ({ ...leg }));
 }
-async function digest(value: string): Promise<string> {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+const digest = (value: string): Promise<string> => digestBytes(value).then(bytesToBase64url);
 /** Rotation invariant, direction sensitive; references bind exactly the item/want projections in the ring. */
 export function cycleKey(legs: readonly MatchEdge[]): Promise<string> {
   return digest(ringKeyInput(canonicalRing(legs)));

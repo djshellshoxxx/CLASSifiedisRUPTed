@@ -1,4 +1,4 @@
-import { appError, defineErrors, err, ok, timestamp, uuidv7, z, type AppError, type Result } from '@classrup/kernel';
+import { appError, defineErrors, err, ok, timestamp, uuidv7, z, type AppError, type Result, isDecodableDid } from '@classrup/kernel';
 import {
   decodeBase64url,
   ed25519VerifyStrict,
@@ -118,7 +118,7 @@ export type CuratorListPayload = z.output<typeof curatorListPayloadSchema>;
 export const curatorListStatementSchema = z.strictObject({
   v: z.literal(1),
   type: z.literal(CURATOR_LIST_TYPE),
-  author: z.string().startsWith('did:key:').max(128),
+  author: z.string().max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } }),
   payload: curatorListPayloadSchema,
   cid: z.string().regex(CID_RE),
   sig: z.string().regex(B64URL_64_RE),
@@ -144,7 +144,7 @@ export type SafeSpotPayload = z.output<typeof safeSpotPayloadSchema>;
 export const safeSpotStatementSchema = z.strictObject({
   v: z.literal(1),
   type: z.literal(SAFE_SPOT_TYPE),
-  author: z.string().startsWith('did:key:').max(128),
+  author: z.string().max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } }),
   payload: safeSpotPayloadSchema,
   cid: z.string().regex(CID_RE),
   sig: z.string().regex(B64URL_64_RE),
@@ -162,7 +162,7 @@ export type SafeSpotRetirementPayload = z.output<typeof safeSpotRetirementPayloa
 export const safeSpotRetirementStatementSchema = z.strictObject({
   v: z.literal(1),
   type: z.literal(SAFE_SPOT_RETIREMENT_TYPE),
-  author: z.string().startsWith('did:key:').max(128),
+  author: z.string().max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } }),
   payload: safeSpotRetirementPayloadSchema,
   cid: z.string().regex(CID_RE),
   sig: z.string().regex(B64URL_64_RE),

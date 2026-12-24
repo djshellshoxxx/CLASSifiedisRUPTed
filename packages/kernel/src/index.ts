@@ -18,9 +18,14 @@ export { andThen, err, mapResult, ok, unwrap, type Err, type Ok, type Result } f
 export { appError, AppErrorException, defineErrors, isAppError, messageKeyFor, type AppError, type AppErrorExtra, type ErrorRegistry, type FieldIssue } from './errors/app-error.ts';
 export { COMMON_ERRORS, PLATFORM_ERRORS, type CommonCode, type ErrorSpec, type PlatformCode } from './errors/codes.ts';
 export { PROBLEM_CONTENT_TYPE, toProblemJson, type ProblemJson } from './errors/problem.ts';
-export { canonicalJson, requestHash, sha256Hex } from './hash/canonical.ts';
+export { canonicalJson, digestBytes, requestHash, sha256Hex } from './hash/canonical.ts';
+export { base64urlToBytes, bytesToBase64url } from './storage/base64url.ts';
+export { didFromPublicKey, isDecodableDid, publicKeyFromDid } from './ids/did-key.ts';
+export { deterministicId, uuidV8FromDigest } from './ids/uuidv8.ts';
+export { createSchemaRegistry, PREVIOUS_MAJOR_WINDOW_MS, type ResolvedSchema, type SchemaRegistry } from './validation/schema-registry.ts';
+export { deadLetterDefinitions } from './bus/dead-letter.ts';
 export { issuesToFields, parseInput } from './validation/parse.ts';
-export { boundedString, codePointLength, isTimestamp, money, revision, strictObject, timestamp, uuidv7, z, type MoneySign } from './validation/schemas.ts';
+export { boundedString, codePointLength, isTimestamp, money, revision, strictObject, timestamp, uuidv7, uuidv7String, z, type MoneySign } from './validation/schemas.ts';
 export {
   buildEnvelope,
   collectingSink,
@@ -108,7 +113,7 @@ export { DEFAULT_LEASE_TTL_MS, MAX_BLOB_BYTES, blobRefOf, isBlobRef, type BlobIn
 export { copyBoundedBlobBytes, MAX_VERIFIED_BLOB_BATCH_BYTES, MAX_VERIFIED_BLOB_BATCH_ITEMS, readVerifiedBlob, readVerifiedBlobBatch, verifyStoredBlob } from './storage/verified-blob.ts';
 export { DEAD_LETTER_RETENTION_MS, OUTBOX_RETENTION_MS, runRetentionSweep, sweepRetention, type RetentionOptions, type RetentionReport } from './storage/maintenance.ts';
 export { defineRepo, type IndexFn, type Page, type Range, type ReadRepo, type Repo, type RepoDef, type RepoQuery } from './storage/repo.ts';
-export { recordPeerAck, type ReadScope, type ScopedLeases, type ScopedSync, type WriteScope } from './storage/scope.ts';
+export { recordPeerAck, type ReadScope, type ScopedDeadLetters, type ScopedLeases, type ScopedSync, type WriteScope } from './storage/scope.ts';
 export { migrationStatus, runMigrations, type Migration, type MigrationStatus } from './storage/migrations.ts';
 export { inboxMachine, syncMachine } from './storage/machines.ts';
 export type { DriverKind, DriverTx, StorageDriver, SyncState } from './storage/driver.ts';

@@ -5,10 +5,10 @@ import {
   defineEvent,
   defineMachine,
   defineRepo,
-  isUuidV7,
   timestamp,
   z,
   type AppError,
+  uuidv7String,
 } from '@classrup/kernel';
 
 export const JURISDICTION_MODULE = 'F18.S01.M01';
@@ -64,7 +64,7 @@ export type JurisdictionErrorCode = keyof typeof jurisdictionErrors.codes;
 export const profileError = (code: JurisdictionErrorCode, params?: Readonly<Record<string, unknown>>): AppError =>
   jurisdictionErrors.make(code, params ? { params } : undefined);
 
-export const uuid = () => z.string().refine((v): boolean => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } });
+export const uuid = uuidv7String;
 export const didKeySchema = z.string().startsWith('did:key:').min(10).max(128);
 export const profileCodeSchema = z.string().regex(/^[a-z0-9_-]{2,40}$/);
 export const countryCodeSchema = z.string().regex(/^[A-Z]{2}$/);

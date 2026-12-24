@@ -447,10 +447,12 @@ describe('CTR-IDM-001 idempotency, concurrency and leases', () => {
     expect(results.filter((r) => !r.ok).map((r) => (r.ok ? '' : r.error.code))).toEqual(['PRECONDITION_FAILED', 'PRECONDITION_FAILED']);
   });
 
-  it('CTR-IDM-001:IDM-3 gap: the holder is an unconstrained string, so a user session/actor id is accepted where the contract demands a proposal or cycle id', async () => {
+  it('CTR-IDM-001:IDM-3 a user principal cannot hold a lease; the holder is a proposal or cycle id', async () => {
     const { k } = kernel();
-    const asSession = await k.cmd('evid.cycle.lock', { resourceId: 'cycle:session-holder', holder: k.actor.kind === 'anonymous' ? 'anon' : k.actor.id });
-    expect(asSession.ok).toBe(true);
+    const asUser = await k.cmd('evid.cycle.lock', { resourceId: 'cycle:session-holder', holder: k.actor.kind === 'anonymous' ? 'anon' : k.actor.id });
+    expect(!asUser.ok && asUser.error).toMatchObject({ code: 'VALIDATION_FAILED', fields: [{ path: 'holder', code: 'LEASE_HOLDER_IS_PRINCIPAL' }] });
+    const asProposal = await k.cmd('evid.cycle.lock', { resourceId: 'cycle:session-holder', holder: k.ids.next() });
+    expect(asProposal.ok).toBe(true);
   });
 
   it('CTR-IDM-001:IDM-8 leases are local reservations: scoped per tenant and per storage, there is no cross-vault distributed lock', async () => {
@@ -556,14 +558,15 @@ describe('CTR-ERR-001 typed errors', () => {
     expect(k.audit.find((e) => e.operation === 'evid.note.rename' && e.decision === 'deny')).toMatchObject({ code: 'NOT_FOUND', outcome: 'denied' });
   });
 
-  it('CTR-ERR-001:ERR-4 gap: hiding is opt-in per definition (hideForbidden); a definition that omits it answers FORBIDDEN and so confirms the resource exists', async () => {
+  it('CTR-ERR-001:ERR-4 a definition that names a resource hides FORBIDDEN by default, so it does not confirm the resource exists', async () => {
     const { k } = kernel();
     const noteId = k.ids.next<'Note'>();
     unwrap(await k.cmd('evid.note.create', { noteId, title: 'secret' }));
-    const leaky = await k.cmd('evid.note.archive', { noteId });
-    expect(!leaky.ok && leaky.error).toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    // archive declares a resource and leaves hideForbidden unset.
+    const hidden = await k.cmd('evid.note.archive', { noteId });
+    expect(!hidden.ok && hidden.error).toEqual(appError('NOT_FOUND'));
     const nowhere = await k.cmd('evid.note.archive', { noteId: k.ids.next() });
-    expect(!nowhere.ok && nowhere.error.code).toBe('FORBIDDEN');
+    expect(!nowhere.ok && nowhere.error).toEqual(appError('NOT_FOUND'));
   });
 });
 

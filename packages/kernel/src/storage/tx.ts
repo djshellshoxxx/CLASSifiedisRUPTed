@@ -4,6 +4,7 @@ import { toIso } from '../clock/clock.ts';
 import { appError, type AppError } from '../errors/app-error.ts';
 import { err, ok, type Result } from '../errors/result.ts';
 import type { EventEnvelope } from '../events/envelope.ts';
+import { digestBytes } from '../hash/canonical.ts';
 import { bytesToBase64url } from './base64url.ts';
 import type { BlobPrivacy, BlobRow, DeadLetterRow, DriverKind, DriverTx, IndexValues, InboxRow, MigrationRow, RecordQuery, RecordRow, SyncListQuery, SyncRow, SyncState } from './driver.ts';
 import { syncMachine, type SyncEvent } from './machines.ts';
@@ -269,6 +270,11 @@ function checkTtl(ttlMs: number): void {
   if (!Number.isInteger(ttlMs) || ttlMs < 1 || ttlMs > MAX_LEASE_TTL_MS) throw new RangeError('lease ttlMs must be 1 ms .. 24 h');
 }
 
+/** IDM-3: a lease is held for a proposal or cycle, never for a user. User principals are DIDs. */
+export function leaseHolderRefused(): AppError {
+  return appError('VALIDATION_FAILED', { fields: [{ path: 'holder', code: 'LEASE_HOLDER_IS_PRINCIPAL' }] });
+}
+
 /** Leases per CTR-IDM-001 IDM-3/IDM-8: compare-and-set acquire, renew by holder, release, expiry at expiresAt. */
 function leaseStore(d: DriverTx) {
   const active = (req: { tenant: string; resourceId: string; now: number }) => {
@@ -283,6 +289,7 @@ function leaseStore(d: DriverTx) {
     acquire(req: LeaseRequest & { readonly ttlMs?: number }): Result<Lease, AppError> {
       const ttl = req.ttlMs ?? DEFAULT_LEASE_TTL_MS;
       checkTtl(ttl);
+      if (req.holder.startsWith('did:')) return err(leaseHolderRefused());
       const held = active(req);
       if (held && held.holder !== req.holder) return err(appError('PRECONDITION_FAILED', { params: { reason: 'lease_held', resourceId: req.resourceId } }));
       const prior = d.leases.get(req.tenant, req.resourceId);
@@ -300,6 +307,7 @@ function leaseStore(d: DriverTx) {
     renew(req: LeaseRequest & { readonly ttlMs?: number }): Result<Lease, AppError> {
       const ttl = req.ttlMs ?? DEFAULT_LEASE_TTL_MS;
       checkTtl(ttl);
+      if (req.holder.startsWith('did:')) return err(leaseHolderRefused());
       const row = d.leases.get(req.tenant, req.resourceId);
       if (!row) return err(appError('NOT_FOUND'));
       if (row.holder !== req.holder) {
@@ -626,8 +634,7 @@ export function isBlobRef(v: unknown): v is string {
 
 /** Content address `blob:sha256-<base64url>` of the bytes (WebCrypto). */
 export async function blobRefOf(bytes: Uint8Array): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes.slice());
-  return `blob:sha256-${bytesToBase64url(new Uint8Array(digest))}`;
+  return `blob:sha256-${bytesToBase64url(await digestBytes(bytes))}`;
 }
 
 function blobCheck(input: PutBlobInput, kind: DriverKind): AppError | undefined {

@@ -1,5 +1,5 @@
 // Goods taxonomy (F18.S01.M03): schemas, repos, errors, machine and pure tree validation.
-import { appError, boundedString, canonicalJson, defineErrors, defineEvent, defineMachine, defineRepo, err, ok, isUuidV7, timestamp, z, type AppError, type Result } from '@classrup/kernel';
+import { appError, boundedString, canonicalJson, defineErrors, defineEvent, defineMachine, defineRepo, err, ok, timestamp, z, type AppError, type Result, uuidv7String } from '@classrup/kernel';
 
 export const GOODS_MODULE = 'F18.S01.M03';
 export const TAXONOMY_PACK_TYPE = 'classrup.governance.taxonomy_pack/v1';
@@ -25,7 +25,7 @@ export type GoodsErrorCode = keyof typeof goodsErrors.codes;
 export const goodsError = (code: GoodsErrorCode): AppError => goodsErrors.make(code);
 export const treeInvalid = (): AppError => goodsError('GOVERNANCE_CATEGORY_TREE_INVALID');
 
-const uuidv7 = () => z.string().refine((v): boolean => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } });
+const uuidv7 = uuidv7String;
 const didKey = z.string().startsWith('did:key:').max(128);
 const categoryKey = z.string().regex(/^[a-z0-9_]{2,40}$/);
 const reasonKey = z.string().regex(/^[a-z0-9_.]{3,120}$/);

@@ -1,4 +1,7 @@
 // Portable audit evidence (docs/protocol/AUDIT_EVIDENCE.md): producer, verifier, trust policy, report and vectors.
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
@@ -37,6 +40,9 @@ import { AUDIT_GENESIS_PREV_HASH, type AuditAnchor, type AuditEntry } from './ty
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const REPO = new URL('../../../../../', import.meta.url);
+const VECTORS = new URL('sdk/rust/crates/classrupted-audit/tests/vectors/audit-evidence-v1.json', REPO);
+const GENERATOR = new URL('packages/security/scripts/gen-audit-evidence-vectors.mjs', REPO);
 
 function party(fill: number): { signerDid: string; privateKey: Uint8Array } {
   const privateKey = new Uint8Array(32).fill(fill);
@@ -553,5 +559,45 @@ describe('importAuditSegment', () => {
     const broken = JSON.stringify(entries.slice(1).concat(entries[0]!));
     const legacy = importAuditSegment({ format: 'legacy_entries', entries: broken }, POLICY);
     expect(!legacy.ok && legacy.error.fields).toEqual([{ path: 'evidence', code: 'DUPLICATE_OR_OUT_OF_ORDER_SEQ' }]);
+  });
+});
+
+describe('conformance vectors', () => {
+  interface VectorCase {
+    readonly name: string;
+    readonly kind: 'container' | 'legacy';
+    readonly evidence?: string;
+    readonly entries?: string;
+    readonly checkpoints?: string | null;
+    readonly policy: string;
+    readonly expect: AuditReport;
+  }
+  const doc = JSON.parse(readFileSync(VECTORS, 'utf8')) as { format: string; policies: Record<string, unknown>; cases: VectorCase[] };
+
+  it.each(doc.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    const policy = doc.policies[c.policy];
+    const res = c.kind === 'container'
+      ? verifyAuditEvidence(c.evidence!, policy)
+      : verifyLegacyAuditLog({ entries: c.entries!, checkpoints: c.checkpoints ?? null }, policy);
+    if (!res.ok) throw new Error(`usage error ${JSON.stringify(res.error)}`);
+    expect(decoder.decode(canonicalAuditReport(res.value))).toBe(jcs(c.expect));
+  });
+
+  it('covers every failure code that fits in a small file', () => {
+    const codes = new Set(doc.cases.map((c) => c.expect.failure?.code).filter((code) => code !== undefined));
+    expect([...codes].sort()).toEqual([
+      'anchor_chain_mismatch', 'anchor_duplicate', 'anchor_prefix_missing', 'anchor_root_mismatch', 'anchor_sequence_gap',
+      'anchor_signature_invalid', 'anchor_signer_not_active', 'anchor_signer_regressed', 'anchor_signer_retired',
+      'anchor_signer_revoked', 'anchor_signer_untrusted', 'anchor_time_invalid', 'body_digest_mismatch',
+      'duplicate_or_out_of_order_seq', 'entry_hash_mismatch', 'evidence_empty', 'evidence_version_unsupported',
+      'exporter_untrusted', 'held_checkpoint_invalid', 'history_rewritten', 'invalid_anchor_range', 'line_framing_invalid',
+      'line_json_invalid', 'line_order_invalid', 'line_shape_invalid', 'line_too_long', 'manifest_count_mismatch',
+      'manifest_signature_invalid', 'prev_hash_mismatch', 'purge_boundary_invalid', 'rollback_detected', 'sequence_gap',
+      'tail_truncated_before_anchor',
+    ]);
+  });
+
+  it('is what the generator writes', () => {
+    execFileSync(process.execPath, [fileURLToPath(GENERATOR), '--check'], { stdio: 'pipe' });
   });
 });

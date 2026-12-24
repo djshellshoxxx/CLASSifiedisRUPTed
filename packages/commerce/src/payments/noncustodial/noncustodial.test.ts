@@ -38,6 +38,9 @@ import {
   DEAL_SCHEMA,
   PAYMENT_ACK_SCHEMA,
   PAYMENT_CLAIM_CLASSIFICATION_MAP,
+  claimMayMove,
+  paymentClaimContractSchema,
+  toContractClaim,
   PAYMENT_CLAIM_SCHEMA,
   PAYMENT_DISPUTE_SCHEMA,
   computeCompletionCid,
@@ -2157,5 +2160,63 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     const failOpen = await overSeller.cmd('commerce.deal.open', overTerms);
     expect(failOpen.ok).toBe(false);
     expect(errCode(await overSeller.ask('commerce.deal.get', { dealId: deriveDealId(overTerms.contextRef, overTerms.contextCid) }))).toBe('NOT_FOUND');
+  });
+});
+
+describe('CTR-COM-001 non-custodial claims', () => {
+  async function cryptoDeal(tag: string) {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode(tag))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+    seller.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    buyer.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    await buyer.deliverNewMail(relay);
+    const claim = (txRef: string) => buyer.cmd('commerce.payment.claim', {
+      dealId: d.dealId, obligationId: 'o1', method: 'crypto', amount: { amount: '1000', currency: 'EUR' }, cryptoRequestId: buyer.k.ids.next(), txRef,
+    });
+    const claims = async () => val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d.dealId })).claims;
+    return { seller, buyer, dealId: d.dealId, claim, claims };
+  }
+
+  it('CTR-COM-001:COM-1 refuses a private key offered as a crypto txid before anything is stored or sent', async () => {
+    const t = await cryptoDeal('com1');
+    const xprv = `xprv${'9'.repeat(60)}`;
+    const refused = await t.claim(xprv);
+    expect(errCode(refused)).toBe('COMMERCE_CLAIM_METHOD_RULE');
+    expect(await t.claims()).toEqual([]);
+    expect(t.buyer.publishedEnvelopes).toHaveLength(0);
+  });
+
+  it('CTR-COM-001:COM-2 reads a stored claim in the contracted shape with tenantId, contextRef and no paid flag', async () => {
+    const t = await cryptoDeal('com2');
+    val(await t.claim('0x1'));
+    const stored = (await t.claims())[0]!;
+    const contract = toContractClaim(stored);
+    expect(Object.keys(contract).sort()).toEqual(
+      ['amount', 'claimedAt', 'contextRef', 'id', 'method', 'payeeId', 'payerId', 'status', 'tenantId', 'txRef', 'verification'],
+    );
+    expect(contract.tenantId).toBe(stored.vaultId);
+    expect(paymentClaimContractSchema.safeParse({ ...contract, paid: true }).success).toBe(false);
+  });
+
+  it('CTR-COM-001:COM-3 PS-069-03.R01 a late payee acknowledgement never re-activates a failed claim', async () => {
+    const t = await cryptoDeal('com3');
+    const c = val<{ claimId: string }>(await t.claim('0x1'));
+    await t.buyer.deliverEvent('commerce.payment.failed', { claimId: c.claimId, reason: 'underpaid' });
+    const dealCid = t.seller.publishedEnvelopes[0]!['cid'] as string;
+    const ack = makeSignedEnvelope(t.seller.id, PAYMENT_ACK_SCHEMA, deriveDealStream(t.dealId), 2, dealCid, {
+      claimId: c.claimId, dealId: t.dealId, method: 'crypto', verificationSource: 'chain',
+    });
+    expect(val<{ outcome: string }>(await t.buyer.cmd('commerce.statement.ingest', { envelope: ack })).outcome).toBe('applied');
+    const after = (await t.claims())[0]!;
+    expect(after.status).toBe('failed');
+    expect(after.ackCid).toBe(ack.cid);
+    expect(claimMayMove('failed', 'final')).toBe(false);
+    expect(claimMayMove('claimed', 'confirmed')).toBe(false);
+    expect(claimMayMove('reorged', 'pending_confirmation')).toBe(true);
   });
 });

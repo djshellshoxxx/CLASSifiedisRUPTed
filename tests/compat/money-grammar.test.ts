@@ -8,8 +8,11 @@ import { describe, expect, it } from 'vitest';
 import { listingEditInput, type EditableListing } from '../../apps/pwa/src/listing-editor.ts';
 import { parseMatchingResponse } from '../../apps/pwa/src/matching-worker-protocol.ts';
 import { listingSchema } from '../../packages/bazaar/src/index.ts';
-import { money as kernelMoney, ok } from '../../packages/kernel/src/index.ts';
-import { money as commerceMoney, parseMinor, toWire } from '../../packages/commerce/src/index.ts';
+import { minorAmountPattern, money as kernelMoney, ok } from '../../packages/kernel/src/index.ts';
+import { moneyWireSchema, money as commerceMoney, parseMinor, toWire } from '../../packages/commerce/src/index.ts';
+import { privateIntentCriteriaSchema } from '../../packages/blindmatch/src/intents/local/index.ts';
+import { localSearchOptionsSchema } from '../../packages/discovery/src/search/local-options.ts';
+import { VALUE_MINOR } from '../../packages/mutiny/src/cycle_matching/index.ts';
 import { jurisdictions } from '../../packages/governance/src/index.ts';
 import { coordinationSchema } from '../../packages/mutiny/src/index.ts';
 import { MAX_PRICE_MINOR, validateFilter, type FilterPorts } from '../../packages/discovery/src/search/filter/index.ts';
@@ -396,5 +399,30 @@ describe('DIV-07-money-grammar sibling copies of the minor-unit amount (T-06): m
     expect(governanceAccepts(Number(nines(17)))).toBe(false);
     expect(jurisdictions.cashLimitSchema.safeParse({ amountMinor: 1, currency: 'usd' }).success).toBe(false);
     expect(jurisdictions.cashLimitSchema.safeParse({ amountMinor: 1, currency: 'USD', extra: 1 }).success).toBe(false);
+  });
+});
+
+describe('DIV-07 one minor-unit grammar, narrower bounds per module', () => {
+  it('DIV-07 one vector list through every grammar records which accept it', () => {
+    const price = (value: string) => ({ price: { currency: 'USD', max: value } });
+    const grammars: Record<string, (value: string) => boolean> = {
+      kernel: (v) => kernelAccepts(v, 'any'),
+      commerce: (v) => parseMinor(v).ok,
+      dealWire: (v) => moneyWireSchema.safeParse({ amount: v, currency: 'USD' }).success,
+      localSearch: (v) => localSearchOptionsSchema.safeParse(price(v)).success,
+      blindmatch: (v) => privateIntentCriteriaSchema.safeParse(price(v)).success,
+      mutiny: (v) => VALUE_MINOR.test(v),
+    };
+    const accepted = (value: string) => Object.keys(grammars).filter((name) => grammars[name]!(value)).join(' ');
+    const wide = 'kernel localSearch blindmatch';
+    expect(accepted('0')).toBe('kernel commerce localSearch blindmatch mutiny');
+    expect(accepted('-0')).toBe('');
+    expect(accepted('01')).toBe('');
+    expect(accepted(oneThenZeros(29))).toBe('kernel commerce dealWire localSearch blindmatch mutiny');
+    expect(accepted(nines(38))).toBe('kernel commerce dealWire localSearch blindmatch');
+    expect(accepted(oneThenZeros(38))).toBe(wide);
+    expect(accepted(nines(78))).toBe(wide);
+    expect(accepted(nines(79))).toBe('');
+    expect(() => minorAmountPattern({ maxDigits: 79 })).toThrow(TypeError);
   });
 });

@@ -1,5 +1,5 @@
-// Receiving address validation (PS-068-02 V02) and secret rejection (V05). Public data only: nothing
-// here derives an address from key material.
+// Receiving address validation (PS-068-02 V02). Public data only: nothing here derives an address
+// from key material. Secret rejection (V05) is noncustodial/secret-text.ts, shared with claims.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { checksumEthereumContract } from '../../valuation/currency/index.ts';
 
@@ -72,14 +72,4 @@ export function isValidReceivingAddress(chainId: string, address: string): boole
 /** Comparison form for address-reuse checks: hex and bech32 are case-insensitive, base58 is not. */
 export function canonicalAddress(chainId: string, address: string): string {
   return chainId === 'ethereum-mainnet' || /^bc1/i.test(address) ? address.toLowerCase() : address;
-}
-
-/** Private key (raw hex or WIF), extended key or seed phrase shapes. Callers discard the input. */
-export function looksLikeSecret(text: string): boolean {
-  const value = text.trim();
-  if (/(^|[^0-9a-fA-F])(0x)?[0-9a-fA-F]{64}($|[^0-9a-fA-F])/.test(value)) return true;
-  if (/(^|\s)(5[1-9A-HJ-NP-Za-km-z]{50}|[KL][1-9A-HJ-NP-Za-km-z]{51})($|\s)/.test(value)) return true;
-  if (/[xyzt](prv|pub)[1-9A-HJ-NP-Za-km-z]{50,}/i.test(value)) return true;
-  const words = value.split(/[\s,]+/);
-  return words.length >= 12 && words.filter((w) => /^[a-z]{3,8}$/i.test(w)).length >= 12;
 }

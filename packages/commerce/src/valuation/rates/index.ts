@@ -31,8 +31,8 @@ import {
   publicKeyFromDid,
   sha256Base64url,
 } from '@classrup/security';
-import type { Rational } from '../precision/index.ts';
-import { currencySeedRepo, resolveCurrency, type CurrencyDef } from '../currency/index.ts';
+import { convert, type Money, type Rational } from '../precision/index.ts';
+import { currencySeedRepo, resolveCurrency, resolvePrecisionCurrency, type CurrencyDef } from '../currency/index.ts';
 import {
   CURRENCY_CODE_RE,
   FX_QUOTE_REVOCATION_SCHEMA,
@@ -335,6 +335,35 @@ function composeQuoteLabelString(
 }
 
 /** Pure chip formatter delegating exclusively to the injected ApproxFormatPort (F14.S02.M02). */
+export interface PinnedConversion {
+  readonly amount: Money;
+  readonly quoteId: string;
+  readonly source: string;
+  readonly asOf: string;
+  readonly expiresAt: string;
+}
+
+/**
+ * CTR-MNY-001 MNY-4: the conversion a proposal pins by quote id. Exponents come from this vault's
+ * registry (MNY-2), a lapsed quote is EXPIRED, and a value in another currency throws (MNY-6).
+ */
+export function convertPinned(tx: ReadScope, quoteId: string, value: Money, nowMs: number): Result<PinnedConversion, AppError> {
+  const quote = tx.repo(fxQuoteRepo).get(quoteId)?.data;
+  if (!quote) return err(appError('NOT_FOUND'));
+  if (quote.status === 'revoked') return err(appError('CONFLICT_STATE', { params: { quoteId, status: 'revoked' } }));
+  if (quote.status === 'expired' || !(Date.parse(quote.expiresAt) > nowMs)) {
+    return err(appError('EXPIRED', { params: { quoteId, status: 'expired', expiresAt: quote.expiresAt } }));
+  }
+  const base = resolvePrecisionCurrency(tx, quote.base);
+  if (!base.ok) return base;
+  const target = resolvePrecisionCurrency(tx, quote.quote);
+  if (!target.ok) return target;
+  const converted = convert(value, { base: quote.base, quote: quote.quote, rate: { num: quote.rateNum, den: quote.rateDen } }, base.value.decimals, target.value.decimals);
+  return converted.ok
+    ? ok(Object.freeze({ amount: converted.value, quoteId, source: quote.source, asOf: quote.asOf, expiresAt: quote.expiresAt }))
+    : converted;
+}
+
 export function renderRateChip(
   approxPort: ApproxFormatPort,
   money: { readonly amount: string; readonly currency: string },

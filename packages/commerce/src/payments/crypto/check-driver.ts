@@ -3,7 +3,7 @@
 import { appError, err, ok, type AppError, type Result } from '@classrup/kernel';
 import { cryptoVerifierErrors, type ChainVerifierPort } from './chain-verifier.ts';
 import { checkChainPayment } from './check-payment.ts';
-import type { ApplyOutcome, CryptoRequestModule, DueChainCheck } from './payment-request.ts';
+import type { ApplyOutcome, CryptoRequestModule, DueChainCheck, HeldTxid } from './payment-request.ts';
 import type { VerifierTrust } from './request-schema.ts';
 
 /** privacy.consent.check for purpose chain_lookup (F10.S01.M01), scoped to one endpoint. */
@@ -102,13 +102,46 @@ export function createCryptoCheckDriver(options: CryptoCheckDriverOptions) {
     }
   }
 
+  /** PS-068-04.R06: release a held claim once the verifier has seen its txid; the hold sweep discards the rest. */
+  async function lookHeld(item: HeldTxid): Promise<Result<ApplyOutcome, AppError>> {
+    const configured = options.verifierFor(item.chainId);
+    if (!configured || configured.verifier.verifierId === '') {
+      return err(cryptoVerifierErrors.make('COMMERCE_CRYPTO_NO_VERIFIER', { params: { chainId: item.chainId } }));
+    }
+    let tx;
+    try {
+      tx = await consentGated(configured, consent).tx(item.chainId, item.txid);
+    } catch {
+      return err(appError('DEPENDENCY_UNAVAILABLE', { params: { reason: 'transport' } }));
+    }
+    if (!tx.ok) return tx;
+    if (!tx.value.found) return err(appError('NOT_FOUND', { params: { reason: 'txid_lookup_pending' } }));
+    const token = requests.stageRelease(item.claimId);
+    try {
+      const released = await options.run('commerce.crypto_observation.apply', { token });
+      return released.ok ? ok(released.value as ApplyOutcome) : released;
+    } finally {
+      requests.unstage(token);
+    }
+  }
+
   async function runTick(): Promise<Result<TickReport, AppError>> {
-    const items = await dueChecks();
-    if (!items.ok) return items;
+    const res = await options.run('commerce.crypto_observation.due', {});
+    if (!res.ok) return res;
+    const due = res.value as { items: DueChainCheck[]; held?: HeldTxid[] };
     let checked = 0;
     let applied = 0;
     const skipped: { claimId: string; reason: string }[] = [];
-    for (const item of items.value) {
+    for (const item of due.held ?? []) {
+      const released = await lookHeld(item);
+      if (!released.ok) {
+        skipped.push({ claimId: item.claimId, reason: String(released.error.params['reason'] ?? released.error.code) });
+        continue;
+      }
+      checked++;
+      if (released.value.outcome === 'applied') applied++;
+    }
+    for (const item of due.items) {
       const res = await look(item);
       if (!res.ok) {
         skipped.push({ claimId: item.claimId, reason: String(res.error.params['reason'] ?? res.error.code) });

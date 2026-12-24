@@ -16,6 +16,7 @@ import {
 import {
   createCryptoCheckDriver,
   createEsploraChainVerifier,
+  cryptoMethodRule,
   cryptoRequestDefinitions,
   cryptoRequestRepo,
   cryptoRequestStatementHandler,
@@ -38,9 +39,10 @@ const val = <T>(r: Res): T => {
   return (r.value as { value: T }).value;
 };
 
-async function vault() {
+async function vault(opts: { readonly payer?: boolean; readonly verifier?: boolean } = {}) {
   const k = createTestKernel();
-  const me = 'did:key:z6MkPayee';
+  const payee = 'did:key:z6MkPayee';
+  const me = opts.payer ? PAYER : payee;
   const actor: Actor = { kind: 'user', id: me, roles: ['member'] };
 
   const payload: CurrencySnapshotPayload = {
@@ -66,6 +68,7 @@ async function vault() {
   const claims = noncustodialDefinitions({
     localPrincipal: () => me, vaultId: k.tenantId, statementPublisher,
     contextTerms: { resolveContext: () => ok({ openerDid: me, ownerDid: me }), verify: () => ok(undefined) },
+    ...(opts.payer ? { methodRule: cryptoMethodRule({ verifierConfigured: () => opts.verifier ?? true }) } : {}),
   });
   const requests = cryptoRequestDefinitions({ localPrincipal: () => me, vaultId: k.tenantId, statementPublisher, claims, clock: k.clock });
 
@@ -111,6 +114,18 @@ async function vault() {
         return res.ok ? ok({ ...res.value, origin: ctx.tx.repo(cryptoRequestRepo).get(id)?.data.origin }) : res;
       },
     }),
+    defineCommand({
+      name: 'test.request.put', module: 'F09.S01.M03', capability: 'test.request.put', idempotent: false,
+      input: z.strictObject({ request: z.record(z.string(), z.unknown()) }),
+      handler: (ctx, input) => ctx.tx.repo(cryptoRequestRepo).put(String(input.request['id']), input.request as unknown as CryptoPaymentRequest, { expectedRevision: 0 }),
+    }),
+    defineCommand({
+      name: 'test.deal.freeze', module: 'F09.S01.M01', capability: 'test.deal.freeze', idempotent: false, input: z.strictObject({ id: z.string() }),
+      handler: (ctx, input) => {
+        const row = ctx.tx.repo(dealRepo).get(input.id)!;
+        return ctx.tx.repo(dealRepo).put(input.id, { ...row.data, frozen: { reason: 'inventory_conflict', since: k.clock.iso(), holdIds: [] } }, { expectedRevision: row.revision });
+      },
+    }),
     defineCommand({ name: 'test.claim.read', module: 'F09.S01.M01', capability: 'test.claim.read', idempotent: false, input: z.strictObject({ id: z.string() }), handler: (ctx, input) => ok(ctx.tx.repo(paymentClaimRepo).get(input.id)!.data) }),
     defineCommand({ name: 'test.deal.read', module: 'F09.S01.M01', capability: 'test.deal.read', idempotent: false, input: z.strictObject({ id: z.string() }), handler: (ctx, input) => ok(ctx.tx.repo(dealRepo).get(input.id)!.data) }),
   );
@@ -133,6 +148,7 @@ async function vault() {
         const status = chain.mined === undefined ? { confirmed: false } : { confirmed: true, block_height: chain.mined, block_hash: chain.blockHash };
         return reply({ txid: TXID, vout: [{ scriptpubkey_address: ADDR, value: chain.paid }], status });
       }
+      if (path.startsWith('/tx/')) return { status: 404, body: 'Transaction not found' };
       return { status: 404, body: 'no route' };
     },
   });
@@ -153,9 +169,9 @@ async function vault() {
     val(await cmd('test.deal.seed', {
       deal: {
         id, vaultId: k.tenantId, contextRef: { type: 'offer', id: k.ids.next() }, contextCid: 'sha256-ctx',
-        parties: [{ did: PAYER, role: 'payer' }, { did: me, role: 'payee' }], recipients: [{ did: PAYER, mailboxId: 'mb' }],
+        parties: [{ did: PAYER, role: 'payer' }, { did: payee, role: 'payee' }], recipients: [{ did: PAYER, mailboxId: 'mb' }],
         openerRole: 'seller', status: 'open', openCaseIds: [], disputeFlag: false, expiresAt: '2026-12-04T10:00:00.000Z',
-        obligations: [{ obligationId: 'o1', payerId: PAYER, payeeId: me, amount: { amount: '125000', currency: 'BTC' }, asset: BTC, purpose: 'goods', allowedMethods: ['crypto'] }],
+        obligations: [{ obligationId: 'o1', payerId: PAYER, payeeId: payee, amount: { amount: '125000', currency: 'BTC' }, asset: BTC, purpose: 'goods', allowedMethods: ['crypto'] }],
         dealCid: 'sha256-deal', peerSync: {}, cancelSigners: [], lastActivityAt: k.clock.iso(), revision: 1, createdAt: k.clock.iso(), updatedAt: k.clock.iso(),
       },
     }));
@@ -192,7 +208,32 @@ async function vault() {
     const envelope = { ...sent.requestEnvelope, ...(author ? { author } : {}) };
     return val<{ outcome: string; reason?: string; origin?: string }>(await cmd('test.request.mirror', { dealId, envelope }));
   };
-  return { k, cmd, chain, driver, deal, request, claim, view, readClaim, readDeal, emitted, mirror };
+  /** A payer vault holds the payee's request as a mirrored (peer) record. */
+  const peerRequest = async (dealId: string) => {
+    const id = k.ids.next();
+    val(await cmd('test.request.put', {
+      request: {
+        id, vaultId: k.tenantId, dealId, obligationId: 'o1', contextRef: { type: 'offer', id: k.ids.next() }, payeeId: payee, payerId: PAYER,
+        chainId: 'bitcoin-mainnet', asset: 'BTC', assetDescriptor: BTC, address: ADDR, amount: { amount: '125000', currency: 'BTC' },
+        coveredAmount: { amount: '0', currency: 'BTC' }, claimIds: [], origin: 'peer', expiresAt: '2026-12-04T10:00:00.000Z', status: 'open',
+        requestCid: 'sha256-req', peerSync: 'peer_accepted', revision: 1, createdAt: k.clock.iso(),
+        requestEnvelope: { v: 1, type: 'classrup.commerce.crypto_request/v1', author: payee, createdAt: k.clock.iso(), seq: 1, prev: null, payload: {}, cid: 'sha256-req', sig: 'sig' },
+      },
+    }));
+    return id;
+  };
+  const pay = async (dealId: string, txRef: string, extra: { amount?: string; txidAttested?: boolean } = {}) => {
+    const res = await k.cmd('commerce.payment.claim', {
+      dealId, obligationId: 'o1', method: 'crypto', amount: { amount: extra.amount ?? '125000', currency: 'BTC' }, txRef,
+      ...(extra.txidAttested ? { txidAttested: true } : {}),
+    }, { actor, idempotencyKey: k.ids.next() });
+    await k.drainOutbox();
+    return res.ok
+      ? { ...(res.value as { value: { claimId: string; sendHold?: string } }).value, rejected: undefined }
+      : { claimId: '', sendHold: undefined, rejected: String(res.error.params['code'] ?? res.error.code) };
+  };
+  const freeze = async (dealId: string) => val(await cmd('test.deal.freeze', { id: dealId }));
+  return { k, cmd, chain, driver, deal, request, claim, view, readClaim, readDeal, emitted, mirror, peerRequest, pay, freeze };
 }
 
 const created = (r: { ok: boolean; value?: unknown; error?: { code: string } }) => {
@@ -292,5 +333,57 @@ describe('F09.S01.M03 payee payment requests and chain check driver', () => {
     expect(after.request).toMatchObject({ status: 'open', coveredAmount: { amount: '0' } });
     expect(after.observations.find((o) => o.claimId === short)).toMatchObject({ status: 'mismatched', receivedAmount: { amount: '121000' } });
     expect(v.emitted()).toEqual(['commerce.payment.failed', 'commerce.payment.failed']);
+  });
+});
+
+describe('F09.S01.M03 crypto method rule', () => {
+  it('PS-068-04.R06 rejects a secret-looking transaction id and invalid or out-of-request input before anything is stored', async () => {
+    const v = await vault({ payer: true });
+    const dealId = await v.deal();
+    expect((await v.pay(dealId, 'e'.repeat(64))).rejected).toBe('COMMERCE_CRYPTO_REQUEST_NOT_OPEN');
+    await v.peerRequest(dealId);
+    for (const secret of [`0x${'a'.repeat(64)}`, `K${'1'.repeat(51)}`, `xprv${'9'.repeat(60)}`]) {
+      expect((await v.pay(dealId, secret)).rejected).toBe('COMMERCE_CRYPTO_SECRET_REJECTED');
+    }
+    expect((await v.pay(dealId, 'not-a-txid')).rejected).toBe('COMMERCE_CRYPTO_TXID_INVALID');
+    expect((await v.pay(dealId, TXID, { amount: '125001' })).rejected).toBe('COMMERCE_CRYPTO_REQUEST_NOT_OPEN');
+  });
+
+  it('PS-068-04.R06 holds an unseen txid, releases it once the verifier finds it, and refuses its reuse', async () => {
+    const v = await vault({ payer: true });
+    const dealId = await v.deal();
+    await v.peerRequest(dealId);
+    const unseen = await v.pay(dealId, 'd'.repeat(64));
+    const real = await v.pay(dealId, TXID);
+    expect([unseen.sendHold, real.sendHold]).toEqual(['txid_lookup_pending', 'txid_lookup_pending']);
+
+    const tick = await v.driver.tick();
+    expect(tick.ok && tick.value.skipped).toEqual([{ claimId: unseen.claimId, reason: 'txid_lookup_pending' }]);
+    expect((await v.readClaim(unseen.claimId)).claimCid).toBeUndefined();
+    const released = await v.readClaim(real.claimId);
+    expect(released.sendHold).toBeUndefined();
+    expect(released.claimCid).toBeDefined();
+    expect((await v.pay(dealId, TXID)).rejected).toBe('COMMERCE_CRYPTO_TX_REUSED');
+  });
+
+  it('PS-068-04.R06 never signs a held claim once its deal is frozen', async () => {
+    const v = await vault({ payer: true });
+    const dealId = await v.deal();
+    await v.peerRequest(dealId);
+    const held = await v.pay(dealId, TXID);
+    await v.freeze(dealId);
+    const tick = await v.driver.tick();
+    expect(tick.ok && tick.value.applied).toBe(0);
+    expect(await v.readClaim(held.claimId)).toMatchObject({ sendHold: 'txid_lookup_pending' });
+  });
+
+  it('PS-068-04.R06 without a verifier refuses the claim until the payer attests the value is a transaction id', async () => {
+    const v = await vault({ payer: true, verifier: false });
+    const dealId = await v.deal();
+    await v.peerRequest(dealId);
+    expect((await v.pay(dealId, TXID)).rejected).toBe('COMMERCE_CLAIM_METHOD_RULE');
+    const sent = await v.pay(dealId, TXID, { txidAttested: true });
+    expect(sent.rejected).toBeUndefined();
+    expect((await v.readClaim(sent.claimId)).claimCid).toBeDefined();
   });
 });

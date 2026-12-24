@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ED25519_ORDER, decodeBase64url, didFromPublicKey, ed25519GetPublicKey, ed25519Sign, encodeBase64url,
 } from '@classrup/security';
-import { currencySnapshotSigningBytes, verifyCurrencySnapshot, type CurrencySnapshotPayload } from './index.ts';
+import {
+  currencySnapshotSigningBytes, normalizeCurrencyAsset, releaseCurrencySnapshotPayload, snapshotPayloadSchema, verifyCurrencySnapshot, type CurrencySnapshotPayload,
+} from './index.ts';
 
 const payload: CurrencySnapshotPayload = {
   schema: 'classrup.commerce.currency_snapshot/v1', version: '2026-01-01', sourceUrl: 'https://example.test/fixture-only',
@@ -120,5 +122,20 @@ describe('currency snapshot signature uses the strict engine independent Ed25519
   it('keeps the signature wire contract: base64url of exactly 64 bytes', () => {
     expect(decodeBase64url(encodeBase64url(honestSignature()), 64)).toEqual(honestSignature());
     expect(encodeBase64url(honestSignature())).toMatch(/^[A-Za-z0-9_-]{86}$/);
+  });
+});
+
+describe('CTR-MNY-001:MNY-2 release snapshot content', () => {
+  it('CTR-MNY-001:MNY-2 ships ISO 4217 minor units and the crypto decimals as a signable, canonical payload', () => {
+    const payload = releaseCurrencySnapshotPayload('2026-12-24');
+    expect(snapshotPayloadSchema.safeParse(payload).success).toBe(true);
+    const decimals = new Map(payload.assets.map((a) => [a.code, a.decimals]));
+    expect(decimals.size).toBe(payload.assets.length);
+    expect(['USD', 'EUR', 'JPY', 'ISK', 'KWD', 'TND', 'BTC', 'ETH', 'USDC'].map((code) => decimals.get(code)))
+      .toEqual([2, 2, 0, 0, 3, 3, 8, 18, 6]);
+    for (const asset of payload.assets) {
+      expect(normalizeCurrencyAsset(asset, ['bitcoin-mainnet', 'ethereum-mainnet']), asset.code).toEqual(asset);
+    }
+    expect(currencySnapshotSigningBytes(payload).length).toBeGreaterThan(0);
   });
 });

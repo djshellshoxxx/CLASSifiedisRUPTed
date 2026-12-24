@@ -4,6 +4,7 @@ import {
   canonicalJson,
   err,
   isUuidV7,
+  minorAmountPattern,
   ok,
   sha256Hex,
   type AppError,
@@ -225,7 +226,7 @@ function parseCashLimit(raw: unknown): Result<CashLimit, AppError> {
     if (!Number.isSafeInteger(rawAmt) || rawAmt <= 0) return err(boundsErr('cashLimit.amountMinor', 'NOT_POSITIVE_INTEGER'));
     amountMinor = rawAmt;
   } else if (typeof rawAmt === 'string') {
-    if (!/^[1-9][0-9]{0,14}$/.test(rawAmt)) return err(boundsErr('cashLimit.amountMinor', 'NOT_POSITIVE_INTEGER'));
+    if (!minorAmountPattern({ sign: 'positive', maxDigits: 15 }).test(rawAmt)) return err(boundsErr('cashLimit.amountMinor', 'NOT_POSITIVE_INTEGER'));
     const n = Number(rawAmt);
     if (!Number.isSafeInteger(n) || n <= 0) return err(boundsErr('cashLimit.amountMinor', 'NOT_POSITIVE_INTEGER'));
     amountMinor = n;

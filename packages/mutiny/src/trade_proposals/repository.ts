@@ -1,12 +1,13 @@
 import { appError, defineCommand, defineEvent, defineQuery, defineRepo, err, isUuidV7, ok, z, type CommandContext } from '@classrup/kernel';
 import { verifyEnvelope, type VerifiedEnvelope } from '@classrup/federation';
 import { WANT_TYPE, parseWant } from '../cycle_matching/admission.ts';
+import { VALUE_MINOR } from '../cycle_matching/index.ts';
 import { CONSENT_TYPE, PROPOSAL_TYPE, RESERVATION_RELEASE_TYPE, WITHDRAWAL_TYPE, conflictingSubjects, evaluateCoordination, freezeConflict, ingestCoordination, openCoordination, reviseCoordination, type CoordinationState, type Feasibility, type Proposal } from './index.ts';
 
 const safeInteger = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const identifier = z.string().min(1).max(512);
 const subjectIdentifier = z.string().min(1).max(256).refine(v => !/[\u0000-\u001f\u007f]/u.test(v), 'Invalid subject identifier');
-const edge = z.strictObject({ giverId: identifier, receiverId: identifier, inventoryItemId: identifier, listingCid: identifier, wantCid: identifier, receiverOfferingListingCid: identifier.optional(), valueMinor: z.string().regex(/^(0|[1-9][0-9]{0,29})$/), currency: z.string().regex(/^[A-Z]{3}$/), distanceBucket: z.int().min(0).max(4), wantCreatedAt: safeInteger });
+const edge = z.strictObject({ giverId: identifier, receiverId: identifier, inventoryItemId: identifier, listingCid: identifier, wantCid: identifier, receiverOfferingListingCid: identifier.optional(), valueMinor: z.string().regex(VALUE_MINOR), currency: z.string().regex(/^[A-Z]{3}$/), distanceBucket: z.int().min(0).max(4), wantCreatedAt: safeInteger });
 const MAX_ORDINARY_EVIDENCE = 200;
 // A terminal withdrawal, fork freeze, or reservation release must remain durable even when a participant fills the normal budget.
 // Only one extra slot is needed: subsequent input cannot grow a terminal state's evidence.

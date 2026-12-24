@@ -1,4 +1,4 @@
-import { bytesToBase64url, canonicalJson, digestBytes } from '@classrup/kernel';
+import { bytesToBase64url, canonicalJson, digestBytes, minorAmountPattern } from '@classrup/kernel';
 
 /** Inputs must already have passed signed projection admission. This pure engine does not verify signatures. */
 export interface MatchEdge {
@@ -47,13 +47,15 @@ export interface MatchResult {
   };
 }
 const compare = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
+/** Edge values are non-negative and at most 30 digits, narrower than the kernel bound. */
+export const VALUE_MINOR = minorAmountPattern({ sign: 'nonNegative', maxDigits: 30 });
 const id = (s: string): boolean => typeof s === 'string' && s.length > 0 && s.length <= 512;
 function integer(value: number, minimum: number, maximum: number, name: string): void {
   if (!Number.isSafeInteger(value) || value < minimum || value > maximum) throw new TypeError(`Invalid ${name}`);
 }
 function validateEdge(e: MatchEdge, now: number): void {
   if (![e.giverId, e.receiverId, e.inventoryItemId, e.listingCid, e.wantCid].every(id) || e.giverId === e.receiverId) throw new TypeError('Invalid edge identity');
-  if (typeof e.valueMinor !== 'string' || !/^(0|[1-9][0-9]{0,29})$/.test(e.valueMinor) || !/^[A-Z]{3}$/.test(e.currency)) throw new TypeError('Invalid edge money');
+  if (typeof e.valueMinor !== 'string' || !VALUE_MINOR.test(e.valueMinor) || !/^[A-Z]{3}$/.test(e.currency)) throw new TypeError('Invalid edge money');
   integer(e.distanceBucket, 0, 4, 'distance bucket');
   integer(e.wantCreatedAt, 0, now, 'want timestamp');
 }

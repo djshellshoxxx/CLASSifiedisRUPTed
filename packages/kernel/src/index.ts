@@ -25,7 +25,7 @@ export { deterministicId, uuidV8FromDigest } from './ids/uuidv8.ts';
 export { createSchemaRegistry, PREVIOUS_MAJOR_WINDOW_MS, type ResolvedSchema, type SchemaRegistry } from './validation/schema-registry.ts';
 export { deadLetterDefinitions } from './bus/dead-letter.ts';
 export { issuesToFields, parseInput } from './validation/parse.ts';
-export { boundedString, codePointLength, isTimestamp, money, revision, strictObject, timestamp, uuidv7, uuidv7String, z, type MoneySign } from './validation/schemas.ts';
+export { boundedString, codePointLength, isTimestamp, MAX_AMOUNT_DIGITS, minorAmountPattern, money, revision, strictObject, timestamp, uuidv7, uuidv7String, z, type MoneySign } from './validation/schemas.ts';
 export {
   buildEnvelope,
   collectingSink,

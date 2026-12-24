@@ -3,6 +3,7 @@ import { appError, canonicalJson, defineCommand, defineErrors, defineEvent, defi
 import { assetSchema, chainSchema, currencyCodeSchema, currencyNameSchema, currencyStatusSchema, isVerifiedCurrencySnapshot, normalizeCurrencyAsset,
   type CurrencyAsset, type CurrencyChain, type VerifiedCurrencySnapshot } from './snapshot.ts';
 export * from './snapshot.ts';
+export * from './release-payload.ts';
 
 const MODULE = 'F09.S03.M01';
 const HOUR = 3_600_000;

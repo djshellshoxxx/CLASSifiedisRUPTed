@@ -1,6 +1,6 @@
 // F06.S01.M03 Search filters (PS-044): pure, isomorphic filter value object, validator, canonical form and SQL compiler.
 // No commands, queries, events or capabilities. Callers own authorization, rate limits and query execution.
-import { appError, canonicalJson, defineErrors, err, ok, type AppError, type Result } from '@classrup/kernel';
+import { appError, canonicalJson, defineErrors, err, minorAmountPattern, ok, type AppError, type Result } from '@classrup/kernel';
 import { cellsForRadius, discoveryGeoErrors, isCell, type Cell } from '../../geoprivacy/coarse/index.ts';
 
 export const MODULE_ID = 'F06.S01.M03';
@@ -72,9 +72,11 @@ const isPlain = (v: unknown): v is Record<string, unknown> => typeof v === 'obje
   && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 const sortedUnique = <T extends string>(xs: readonly T[]): T[] => [...new Set(xs)].sort();
 
+const PRICE_TEXT = minorAmountPattern({ sign: 'nonNegative', maxDigits: 13 });
+
 function amount(v: unknown): number | undefined {
   if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= MAX_PRICE_MINOR) return v;
-  if (typeof v === 'string' && /^(0|[1-9][0-9]{0,12})$/.test(v) && Number(v) <= MAX_PRICE_MINOR) return Number(v);
+  if (typeof v === 'string' && PRICE_TEXT.test(v) && Number(v) <= MAX_PRICE_MINOR) return Number(v);
   return undefined;
 }
 

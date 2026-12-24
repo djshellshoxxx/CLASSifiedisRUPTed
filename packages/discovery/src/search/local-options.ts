@@ -1,9 +1,9 @@
-import { appError, err, ok, uuidv7, z, type AppError, type Result } from '@classrup/kernel';
+import { appError, err, minorAmountPattern, ok, uuidv7, z, type AppError, type Result } from '@classrup/kernel';
 import { bucketBetween, cellsForRadius } from '../geoprivacy/coarse/index.ts';
 import { DEFAULT_RANKING_CONFIG, rankCandidates } from '../ranking/relevance/scoring.ts';
 import type { PublicListingProjection, RetainedListing } from './index.ts';
 
-const amount = z.string().regex(/^(0|[1-9][0-9]{0,77})$/);
+const amount = z.string().regex(minorAmountPattern({ sign: 'nonNegative' }));
 /** Local-cache filters: exact categories, declared minor units, and approximate cell overlap. */
 export const localSearchOptionsSchema = z.strictObject({
   categoryId: uuidv7().optional(),

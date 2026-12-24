@@ -21,12 +21,14 @@ import {
   type WriteScope,
 } from '@classrup/kernel';
 import { resolveCurrency } from '../../valuation/currency/index.ts';
+import { assertSameCurrency } from '../../valuation/precision/index.ts';
 import {
   UUID_ANY_RE,
   chainCheckRequestForClaim,
   dealRepo,
   deriveDealStream,
   failureReasonSchema,
+  looksLikeSecret,
   moneyWireSchema,
   noncustodialErrors,
   paymentClaimRepo,
@@ -35,7 +37,7 @@ import {
   type StatementHandlerPort,
   type StatementPublisherPort,
 } from '../noncustodial/index.ts';
-import { canonicalAddress, isValidReceivingAddress, looksLikeSecret } from './address.ts';
+import { canonicalAddress, isValidReceivingAddress } from './address.ts';
 import { cryptoVerifierErrors, getChainFinalityPolicy } from './chain-verifier.ts';
 import type { ChainCheck, ChainCheckRequest } from './check-payment.ts';
 import {
@@ -76,6 +78,10 @@ export interface CryptoClaimOwner {
     claimId: string,
     check: ChainCheck,
   ): Result<{ readonly status: ClaimStatus }, AppError>;
+  /** F09.S01.M01 callbacks for a claim held until its txid is found (PS-068-04.R06). */
+  readonly methodCallbacks?: {
+    release(ctx: CommandContext, claimId: string): Result<{ readonly claimId: string; readonly claimCid: string }, AppError>;
+  };
 }
 
 export interface CryptoRequestOptions {
@@ -92,6 +98,13 @@ export interface DueChainCheck {
   /** 0 before the first observation; a changed value at apply time discards the answer. */
   readonly observationRevision: number;
   readonly request: ChainCheckRequest;
+}
+
+/** A claim of this vault's payer that is not signed or sent until a verifier has seen its txid. */
+export interface HeldTxid {
+  readonly claimId: string;
+  readonly chainId: string;
+  readonly txid: string;
 }
 
 export interface StagedChainCheck {
@@ -219,6 +232,8 @@ export function cryptoRequestDefinitions(options: CryptoRequestOptions) {
   const tips = new Map<string, { readonly height: number; readonly atMs: number }>();
   const staged = new Map<string, StagedChainCheck>();
   let stagedSeq = 0;
+  /** Held claims whose txid the driver found; like `staged`, only this process can fill it. */
+  const foundHeld = new Map<string, string>();
 
   const local = (ctx: { readonly actor: Actor; readonly tenantId: string }): string | undefined =>
     ctx.actor.kind === 'user' && ctx.actor.id === options.localPrincipal() && ctx.tenantId === vaultId
@@ -266,7 +281,10 @@ export function cryptoRequestDefinitions(options: CryptoRequestOptions) {
     const due = BigInt(request.amount.amount);
     let covered = 0n;
     for (const o of observations.value) {
-      if (o.status === 'final' && o.receivedAmount) covered += BigInt(o.receivedAmount.amount);
+      if (o.status === 'final' && o.receivedAmount) {
+        assertSameCurrency(o.receivedAmount, request.amount);
+        covered += BigInt(o.receivedAmount.amount);
+      }
     }
     if (covered > due) covered = due;
     const live = request.claimIds.some((id) => {
@@ -644,6 +662,9 @@ export function cryptoRequestDefinitions(options: CryptoRequestOptions) {
     input: z.strictObject({ token: z.string().min(1).max(32) }),
     handler: (ctx, input) => {
       if (!local(ctx)) return err(appError('FORBIDDEN'));
+      const found = foundHeld.get(input.token);
+      foundHeld.delete(input.token);
+      if (found !== undefined) return release(ctx, found);
       const item = staged.get(input.token);
       staged.delete(input.token);
       // Only the driver in this process can stage a result.
@@ -652,12 +673,39 @@ export function cryptoRequestDefinitions(options: CryptoRequestOptions) {
     },
   });
 
+  function release(ctx: CommandContext, claimId: string): Result<ApplyOutcome, AppError> {
+    const claim = claimOf(ctx.tx, claimId);
+    if (!claim?.sendHold) return ok({ outcome: 'stale' });
+    // The callback only signs. A deal that closed or froze during the hold takes no new statement.
+    const deal = ctx.tx.repo(dealRepo).get(claim.dealId)?.data;
+    if (!deal || deal.status !== 'open' || deal.frozen) return ok({ outcome: 'stale' });
+    if (!options.claims.methodCallbacks) return err(appError('DEPENDENCY_UNAVAILABLE'));
+    const released = options.claims.methodCallbacks.release(ctx, claimId);
+    return released.ok ? ok({ outcome: 'applied', claimStatus: claim.status }) : released;
+  }
+
+  function heldTxids(tx: ReadScope, principal: string): Result<HeldTxid[], AppError> {
+    const held: HeldTxid[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = tx.repo(paymentClaimRepo).query({ where: { status: 'claimed' }, limit: 500, ...(cursor ? { cursor } : {}) });
+      if (!page.ok) return page;
+      for (const { data } of page.value.items) {
+        if (data.sendHold && data.method === 'crypto' && data.payerId === principal && data.asset?.chainId && data.txRef) {
+          held.push({ claimId: data.id, chainId: data.asset.chainId, txid: data.txRef });
+        }
+      }
+      cursor = page.value.nextCursor;
+    } while (cursor);
+    return ok(held);
+  }
+
   const due = defineQuery({
     name: 'commerce.crypto_observation.due',
     module: MODULE,
     capability: 'commerce.crypto_request.read',
     input: z.strictObject({ claimId: uuidv7().optional() }),
-    handler: (ctx, input): Result<{ readonly items: DueChainCheck[] }, AppError> => {
+    handler: (ctx, input): Result<{ readonly items: DueChainCheck[]; readonly held?: HeldTxid[] }, AppError> => {
       if (!local(ctx)) return err(appError('FORBIDDEN'));
       const requests = requestsBy(ctx.tx, { status: 'claimed' });
       if (!requests.ok) return requests;
@@ -688,7 +736,10 @@ export function cryptoRequestDefinitions(options: CryptoRequestOptions) {
       }
       // Closest to finality first.
       items.sort((a, b) => b.confirmations - a.confirmations);
-      return ok({ items: items.map(({ confirmations: _order, ...item }) => item) });
+      const held = heldTxids(ctx.tx, options.localPrincipal());
+      if (!held.ok) return held;
+      const pending = held.value.filter((h) => input.claimId === undefined || h.claimId === input.claimId);
+      return ok({ items: items.map(({ confirmations: _order, ...item }) => item), ...(pending.length ? { held: pending } : {}) });
     },
   });
 
@@ -855,8 +906,15 @@ export function cryptoRequestDefinitions(options: CryptoRequestOptions) {
       staged.set(token, item);
       return token;
     },
+    /** For check-driver.ts: a held claim's txid was found on chain, so it may be signed and sent. */
+    stageRelease(claimId: string): string {
+      const token = String(++stagedSeq);
+      foundHeld.set(token, claimId);
+      return token;
+    },
     unstage(token: string): void {
       staged.delete(token);
+      foundHeld.delete(token);
     },
   };
 }

@@ -188,3 +188,7 @@ export {
   type VerifyChainResult,
 } from './relay_sync/dedup/index.ts';
 
+
+export * from './relay_sync/ingest_gate/index.ts';
+export * from './relay_sync/tombstone/index.ts';
+export * from './relay_sync/inbox/index.ts';

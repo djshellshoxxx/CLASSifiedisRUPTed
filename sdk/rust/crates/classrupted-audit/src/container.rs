@@ -215,3 +215,20 @@ fn record_of(line: &Object) -> Result<&Object, ShapeError> {
         .and_then(Value::as_object)
         .ok_or(ShapeError)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_caller_can_raise_a_limit() {
+        let limits = |max_line_bytes, max_lines| EvidenceLimits {
+            max_line_bytes,
+            max_lines,
+        };
+        let default = EvidenceLimits::default();
+        assert_eq!(default, limits(65_536, 2_000_000));
+        assert_eq!(limits(usize::MAX, u64::MAX).tightened(), default);
+        assert_eq!(limits(1, 2).tightened(), limits(1, 2));
+    }
+}

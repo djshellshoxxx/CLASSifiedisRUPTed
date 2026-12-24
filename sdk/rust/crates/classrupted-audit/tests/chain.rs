@@ -176,6 +176,13 @@ fn checkpoint_list_rules() {
         8,
     );
     assert_fails(&run(std::slice::from_ref(&b)), F::AnchorPrefixMissing, 8);
+    // One record too late is too late; starting at the first record is not.
+    assert_fails(
+        &check(&log[3..], std::slice::from_ref(&b), &relay_policy()),
+        F::AnchorPrefixMissing,
+        8,
+    );
+    assert!(check(&log[4..], std::slice::from_ref(&b), &relay_policy()).is_verified());
 
     let same_end = edit(&b, &|c| {
         c["seqFrom"] = json!(3);
@@ -616,6 +623,7 @@ fn the_empty_policy_never_verifies() {
     let (_, e) = standard();
     let r = verify_evidence(&e.bytes(), &TrustPolicy::empty());
     assert_eq!(r.verdict, Verdict::ConsistentOnly);
+    assert!(!r.is_verified());
     let (log, _) = standard();
     let mut p = TrustPolicy::empty();
     p.hold_checkpoints(checkpoint(&log, 1, 4, RELAY).to_string().as_bytes())

@@ -248,6 +248,13 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_log_holds_as_many_entries_as_an_evidence_file_lines() {
+        let kind = |index| push_entry(&mut Vec::new(), &Value::Null, index).map_err(|e| e.kind);
+        assert_eq!(kind(1_999_999), Err(EntryShape));
+        assert_eq!(kind(2_000_000), Err(LegacyInputErrorKind::TooManyEntries));
+    }
+
+    #[test]
     fn element_by_element_equals_parsing_the_whole() {
         let pieces = [
             "[", "]", "{", "}", ",", ":", "\"", "\\", " ", "\n", "1", "\"a\"", "\"]\"", "\"\\\"\"",

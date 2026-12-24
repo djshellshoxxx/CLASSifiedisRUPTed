@@ -10,13 +10,17 @@ import {
   signRequest,
   type InboxRecord,
 } from '@classrup/federation';
-import { createFakeClock, unwrap } from '@classrup/kernel';
+import { createBus, createFakeClock, createRegistry, createUuidV7Generator, defineCommand, ok, unwrap, z } from '@classrup/kernel';
 import { openSqliteStorage } from '@classrup/kernel/node';
+import { channels } from '@classrup/notify';
 import { afterAll, describe, expect, it } from 'vitest';
 import { runAdminCommand } from './admin.ts';
 import { parseRelayConfig } from './config.ts';
 import { startRelay, type RunningRelay } from './server.ts';
 import { openRelayDatabase } from './store.ts';
+
+// A throwaway pepper for this process only; the relay refuses to start without one.
+process.env['RELAY_SECRET_AUDIT_PEPPER'] = 'p'.repeat(32);
 
 const HOUR = 3_600_000;
 const NOW = Date.parse('2026-12-24T10:00:00.000Z');
@@ -167,7 +171,71 @@ async function signalRows(path: string) {
   }
 }
 
+/** Stores channel identifiers that no consent covers, which nothing on the relay does today. */
+async function seedIdentifier(path: string, clock: ReturnType<typeof createFakeClock>) {
+  const storage = openSqliteStorage({ path });
+  const seed = defineCommand({
+    name: 'test.identifier.seed',
+    module: 'F13.S02.M03',
+    capability: 'test.identifier.seed',
+    idempotent: false,
+    input: z.strictObject({}),
+    handler: (ctx) =>
+      ctx.tx.repo(channels.identifierRepo).put('consent-1', { userDid: alice.did, issuedAt: clock.iso(), sealed: 'x' }, { expectedRevision: 0 }),
+  });
+  const bus = createBus({ registry: createRegistry().add(seed), storage, clock, ids: createUuidV7Generator(), authz: { authorize: () => ({ allow: true }) } });
+  try {
+    unwrap(await bus.dispatch({ actor: { kind: 'system', id: 'test', roles: [] }, tenantId: 'tenant:relay.example' }, seed.name, {}));
+  } finally {
+    await storage.close();
+  }
+}
+
+async function auditRows(path: string) {
+  const storage = openSqliteStorage({ path });
+  try {
+    return await storage.read((tx) =>
+      tx.records.query<{ capability: string; outcome: string }>({
+        tenant: 'tenant:relay.example',
+        type: 'security.audit_entry',
+        filters: [],
+        orderSlot: 0,
+        dir: 'asc',
+        limit: 20,
+      }),
+    );
+  } finally {
+    await storage.close();
+  }
+}
+
 describe('relay server', () => {
+  it('CTR-CAP-001:CAP-7 CTR-PRV-001:PRV-10 relay commands are audited and channel identifiers without consent are purged on maintenance', async () => {
+    const own = configFor('audit.sqlite');
+    const clock = createFakeClock(NOW);
+    const pepper = process.env['RELAY_SECRET_AUDIT_PEPPER'];
+    delete process.env['RELAY_SECRET_AUDIT_PEPPER'];
+    await expect(startRelay({ config: own, clock })).rejects.toThrow('RELAY_SECRET_AUDIT_PEPPER');
+    process.env['RELAY_SECRET_AUDIT_PEPPER'] = pepper;
+
+    const relay = await startRelay({ config: own, clock });
+    try {
+      await relay.runMaintenance();
+      await seedIdentifier(own.databasePath, clock);
+      await runAdminCommand(own, ['suspend', alice.did], clock);
+      clock.advance(HOUR);
+      expect((await relay.runMaintenance()).identifiersPurged).toBe(1);
+      const rows = await auditRows(own.databasePath);
+      expect(rows.map((row) => row.data.capability)).toEqual(
+        expect.arrayContaining(['relay.channel_identifier.purge', 'relay.moderation.apply', 'relay.signals.sweep']),
+      );
+      expect(rows.every((row) => row.data.outcome === 'allow')).toBe(true);
+      expect(JSON.stringify(rows)).not.toContain(alice.did);
+    } finally {
+      await relay.close();
+    }
+  });
+
   it('CTR-FED-001:FED-3 CTR-FED-001:FED-4 CTR-FED-001:FED-5 CTR-FED-001:FED-8 CTR-FED-001:FED-10 stores signed batches, survives a restart and runs maintenance', async () => {
     const clock = createFakeClock(NOW);
     let relay = await startRelay({ config, clock });

@@ -2294,7 +2294,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     const suspendedRegistry = createCapabilityRegistry([
       ...DEFAULT_CAPABILITY_ENTRIES,
       {
-        name: 'bazaar.listing.publish',
+        name: 'bazaar.listing.relay_publish',
         module: 'F01.S01.M03',
         surface: 'relay',
         minRole: 'member',
@@ -2332,7 +2332,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
       const pub = authorize(
         memberActor,
-        'bazaar.listing.publish',
+        'bazaar.listing.relay_publish',
         { type: 'listing', id: 'l-1', ownerId: USER_OTHER.did },
         relayCtx,
         { registry: suspendedRegistry },
@@ -2485,15 +2485,15 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       const actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: [] }, { keyId: 'kMember' });
       const listingRes = Object.assign({ type: 'listing', id: 'l-1' }, { ownerId: USER_OTHER.did });
       const accountRes = Object.assign({ type: 'account', id: USER_OTHER.did }, { ownerId: USER_OTHER.did });
-      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.publish', kind: 'command' as const, now: h.clock.now() };
+      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.relay_publish', kind: 'command' as const, now: h.clock.now() };
 
       // Initially not suspended -> allowed
-      const d1 = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const d1 = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(d1.allow).toBe(true);
       expect(calls).toBe(1);
 
       // Cached within TTL
-      const d1Cached = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const d1Cached = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(d1Cached.allow).toBe(true);
       expect(calls).toBe(1);
 
@@ -2502,7 +2502,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       relayPort.invalidate(USER_OTHER.did, 'relay');
       const d2 = await relayPort.authorize(
         actor,
-        'bazaar.listing.publish',
+        'bazaar.listing.relay_publish',
         listingRes,
         { ...ctx, suspended: false } as never,
       );
@@ -2520,14 +2520,14 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       // Revert suspension + tenant-scoped invalidate -> immediately restored
       suspendedFlag = false;
       relayPort.invalidate(USER_OTHER.did, `tenant:${TENANT_T1}`);
-      const d3 = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const d3 = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(d3.allow).toBe(true);
       expect(calls).toBe(3);
 
       // TTL expiry refreshes suspension without explicit invalidation (CAP-6)
       suspendedFlag = true;
       h.clock.advance(60_001);
-      const d4 = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const d4 = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(d4.allow).toBe(false);
       if (!d4.allow) expect(d4.params?.['reason']).toBe('suspended');
       expect(calls).toBe(4);
@@ -2535,7 +2535,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       // Resolver failure or non-boolean result fails closed (never silently allows)
       shouldThrow = true;
       relayPort.clearCache();
-      const dErr = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const dErr = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(dErr.allow).toBe(false);
       if (!dErr.allow) {
         expect(dErr.code).toBe('FORBIDDEN');
@@ -2544,7 +2544,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
       shouldThrow = false;
       suspendedFlag = 'false';
-      const dNonBool = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const dNonBool = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(dNonBool.allow).toBe(false);
       if (!dNonBool.allow) {
         expect(dNonBool.code).toBe('FORBIDDEN');
@@ -2566,13 +2566,13 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
       const actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: [] }, { keyId: 'kSub' });
       const listingRes = Object.assign({ type: 'listing', id: 'l-sub' }, { ownerId: USER_OTHER.did });
-      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.publish', kind: 'command' as const, now: h.clock.now() };
+      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.relay_publish', kind: 'command' as const, now: h.clock.now() };
 
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx)).allow).toBe(true);
 
       suspended = true;
       // Cached until moderation.action.applied subscriber runs
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx)).allow).toBe(true);
 
       const subApplied = h.bundle.subscribers.find((s) => s.name === 'security.moderation_applied')!;
       await h.runInTx(async (tx) => {
@@ -2583,7 +2583,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         return ok(undefined);
       });
 
-      const denied = await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const denied = await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(denied.allow).toBe(false);
       if (!denied.allow) expect(denied.params?.['reason']).toBe('suspended');
 
@@ -2597,14 +2597,14 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         return ok(undefined);
       });
 
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx)).allow).toBe(true);
     });
 
     it('normalizes bare tenantScope in invalidate(), context.scope, resource.scope, and F12 moderation payloads', async () => {
       const registry = createCapabilityRegistry([
         ...DEFAULT_CAPABILITY_ENTRIES,
         {
-          name: 'bazaar.listing.publish',
+          name: 'bazaar.listing.relay_publish',
           module: 'F01.S01.M01',
           surface: 'relay',
           minRole: 'member',
@@ -2627,13 +2627,13 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       });
       const actor: Actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: ['member'] }, { keyId: 'kNorm' });
       const listingRes = { type: 'listing', id: 'l-norm' };
-      const ctxT1 = { tenantId: TENANT_T1, operation: 'bazaar.listing.publish', kind: 'command' as const, origin: 'remote' as const, now: h.clock.now() };
+      const ctxT1 = { tenantId: TENANT_T1, operation: 'bazaar.listing.relay_publish', kind: 'command' as const, origin: 'remote' as const, now: h.clock.now() };
 
       // 1) Cache under tenantId=TENANT_T1, flip suspension, then invalidate with BARE TENANT_T1 (no "tenant:" prefix)
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctxT1)).allow).toBe(true);
       suspendedT1 = true;
       h.bundle.relayAuthz.invalidate(USER_OTHER.did, TENANT_T1);
-      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).toEqual({
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctxT1)).toEqual({
         allow: false,
         code: 'FORBIDDEN',
         params: { reason: 'suspended' },
@@ -2641,13 +2641,13 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
       // 2) Unprefixed context.scope and resource.scope must normalize to tenant:<id> so suspensionResolver cannot be bypassed
       const unprefixedCtx = Object.assign({ ...ctxT1 }, { scope: TENANT_T1 });
-      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, unprefixedCtx)).toEqual({
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, unprefixedCtx)).toEqual({
         allow: false,
         code: 'FORBIDDEN',
         params: { reason: 'suspended' },
       });
       const unprefixedRes = Object.assign({ type: 'listing', id: 'l-norm-2' }, { scope: TENANT_T1 });
-      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', unprefixedRes, ctxT1)).toEqual({
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', unprefixedRes, ctxT1)).toEqual({
         allow: false,
         code: 'FORBIDDEN',
         params: { reason: 'suspended' },
@@ -2674,7 +2674,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         );
         return ok(undefined);
       });
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctxT1)).allow).toBe(true);
     });
 
     it('blocks empty-string owner/actor bypass, system bypass on P3 ownerOnly, remote-origin suspension bypass, authorizeStatement ownerOnly bypass, and roleResolver error masking', async () => {

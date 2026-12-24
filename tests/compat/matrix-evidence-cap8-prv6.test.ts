@@ -54,7 +54,7 @@ describe('CTR-CAP-001:CAP-8 federated statement ingest gate quarantines unauthor
   const bob = unwrap(didKeyEncode(ed25519GetPublicKey(bobSk)));
 
   const publishCap: CapabilityDefinitionEntry = {
-    name: 'bazaar.listing.publish',
+    name: 'bazaar.listing.relay_publish',
     module: 'F01.S01.M01',
     surface: 'relay',
     minRole: 'member',
@@ -106,7 +106,7 @@ describe('CTR-CAP-001:CAP-8 federated statement ingest gate quarantines unauthor
 
   it('CTR-CAP-001:CAP-8 accepts a statement from an active role-authorized key and hands it to dedup', async () => {
     const env = statement(aliceSk, alice);
-    const gate = { authz: createStatementAuthzPort(deps()), tenantScope: SCOPE, capability: 'bazaar.listing.publish' };
+    const gate = { authz: createStatementAuthzPort(deps()), tenantScope: SCOPE, capability: 'bazaar.listing.relay_publish' };
     expect(await authorizeIngest(env, gate)).toEqual({ kind: 'accept', cid: env.cid, author: alice });
     const decided = await decideWithAuthz(env, chain, ctx, gate);
     expect(decided.ok && decided.value).toMatchObject({ kind: 'decided', decision: { kind: 'anchor', cid: env.cid } });
@@ -114,7 +114,7 @@ describe('CTR-CAP-001:CAP-8 federated statement ingest gate quarantines unauthor
 
   it('CTR-CAP-001:CAP-8 quarantines a forged signer, a revoked key and a wrong-role signer with the contract reasons', async () => {
     const env = statement(aliceSk, alice);
-    const gate = (d: StatementAuthzDeps) => ({ authz: createStatementAuthzPort(d), tenantScope: SCOPE, capability: 'bazaar.listing.publish' });
+    const gate = (d: StatementAuthzDeps) => ({ authz: createStatementAuthzPort(d), tenantScope: SCOPE, capability: 'bazaar.listing.relay_publish' });
 
     // forged signer: the key id resolves to a different owner than the claimed issuer
     expect(await authorizeIngest(env, gate(deps({ keyOwner: bob })))).toMatchObject({

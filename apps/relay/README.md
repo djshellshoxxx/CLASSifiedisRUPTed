@@ -11,6 +11,7 @@ Install, create a config and start:
 ```sh
 corepack pnpm install
 cp apps/relay/config.example.json relay.json   # replace every placeholder
+export RELAY_SECRET_AUDIT_PEPPER_FILE=/path/to/audit_pepper   # owner-readable file, at least 32 random bytes
 node apps/relay/src/main.ts relay.json         # or CLASSRUP_RELAY_CONFIG=relay.json
 ```
 
@@ -26,6 +27,9 @@ at the proxy, and allow request bodies up to `maxBodyBytes`.
 ## Configuration
 
 Unknown keys are rejected. The file holds public keys only, no secrets.
+
+The one secret is the audit log pepper, read from the environment as `RELAY_SECRET_AUDIT_PEPPER` or
+`RELAY_SECRET_AUDIT_PEPPER_FILE` (set only one). The relay and the `suspend` action refuse to run without it.
 
 | Key | Meaning |
 |---|---|
@@ -76,7 +80,12 @@ pinned keys; a peer that revoked its request key no longer authenticates. Statem
 Runs at start and on the timer: releases expired gaps, finishes pending deletions, prunes tombstones,
 quarantine rows, batch results and nonces, removes content past `recordRetentionDays`, truncates the SQLite WAL
 so purged content does not stay in it, delivers pending moderation events, drops events past the kernel's
-retention and runs the daily signal retention sweep (CTR-PRV-001 PRV-8).
+retention, runs the daily signal retention sweep (CTR-PRV-001 PRV-8) and, hourly, removes notification channel
+identifiers whose consent ended (PRV-10).
+
+The maintenance and suspension commands are checked against the capability registry at startup and each decision
+is written to the audit log in the relay database (CTR-CAP-001 CAP-1, CAP-7). Audit anchors are unsigned: the
+relay has no signing key yet. `role` and `unsuspend` write the database directly and are not audited.
 
 ## Not implemented yet
 

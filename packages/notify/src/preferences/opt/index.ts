@@ -103,6 +103,26 @@ type WriteCtx = Pick<CommandContext, 'tx' | 'emit' | 'clock' | 'ids'>;
 const iso = (ms: number) => new Date(ms).toISOString();
 const effective = (d: ChannelConsent, now: number): ChannelConsent['status'] => (d.status === 'granted' && Date.parse(d.expiresAt) <= now ? 'expired' : d.status);
 
+/**
+ * PRV-10 purge job: removes every identifier whose consent is no longer active. The composition root runs it in a
+ * transaction with the expiry sweep; it must run at least once every CHANNEL_PURGE_MAX_INTERVAL_MS (24 h).
+ */
+export function purgeChannelIdentifiers(ctx: Pick<WriteCtx, 'tx' | 'clock'>): number {
+  let purged = 0;
+  let cursor: string | undefined;
+  do {
+    const page = ctx.tx.repo(identifierRepo).query({ limit: 500, ...(cursor ? { cursor } : {}) });
+    if (!page.ok) throw new Error(`channel identifier purge failed: ${page.error.code}`);
+    for (const rec of page.value.items) {
+      const consent = ctx.tx.repo(consentRepo).get(rec.id);
+      if (consent && consent.data.userDid === rec.data.userDid && effective(consent.data, ctx.clock.now()) === 'granted') continue;
+      if (dropChannelIdentifiers(ctx.tx, rec.id)) purged++;
+    }
+    cursor = page.value.nextCursor;
+  } while (cursor);
+  return purged;
+}
+
 function timingSafeEqual(a: string, b: string): boolean {
   let diff = a.length ^ b.length;
   for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
@@ -359,26 +379,6 @@ export function optDefinitions(options: ChannelOptions) {
     const sealed = tx.repo(identifierRepo).get(consentId)?.data.sealed;
     if (!cipher || !consent || sealed === undefined || effective(consent.data, nowMs) !== 'granted') return undefined;
     return channelIdentifiersSchema.parse(JSON.parse(await cipher.open(sealed, consentId)));
-  }
-
-  /**
-   * PRV-10 purge job: removes every identifier whose consent is no longer active. The composition root runs it in a
-   * transaction with the expiry sweep; it must run at least once every CHANNEL_PURGE_MAX_INTERVAL_MS (24 h).
-   */
-  function purgeChannelIdentifiers(ctx: Pick<WriteCtx, 'tx' | 'clock'>): number {
-    let purged = 0;
-    let cursor: string | undefined;
-    do {
-      const page = ctx.tx.repo(identifierRepo).query({ limit: 500, ...(cursor ? { cursor } : {}) });
-      if (!page.ok) throw new Error(`channel identifier purge failed: ${page.error.code}`);
-      for (const rec of page.value.items) {
-        const consent = ctx.tx.repo(consentRepo).get(rec.id);
-        if (consent && consent.data.userDid === rec.data.userDid && effective(consent.data, ctx.clock.now()) === 'granted') continue;
-        if (dropChannelIdentifiers(ctx.tx, rec.id)) purged++;
-      }
-      cursor = page.value.nextCursor;
-    } while (cursor);
-    return purged;
   }
 
   const getMine = defineQuery({ name: 'notify.channel.get_mine', module: MODULE, capability: 'notify.channel.read_own',

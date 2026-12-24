@@ -25,7 +25,7 @@ import {
 import { startHttpServer, type HttpHandler } from '@classrup/kernel/node';
 import { createRelayAuthz } from './authz.ts';
 import type { RelayConfig } from './config.ts';
-import { createRelaySignals } from './signals.ts';
+import { createRelaySignals, loadAuditPepper } from './signals.ts';
 import { openRelayDatabase } from './store.ts';
 
 const INBOX_PATH = '/fed/v1/inbox';
@@ -36,6 +36,8 @@ const MAX_CONNECTIONS = 64;
 export interface MaintenanceSummary {
   readonly inbox: RelayInboxMaintenanceResult;
   readonly signalsPurged: number;
+  /** Notification channel identifiers removed because their consent ended (PRV-10). */
+  readonly identifiersPurged: number;
   /** Records whose content reached the configured retention limit. */
   readonly contentExpired: number;
 }
@@ -92,12 +94,15 @@ export async function startRelay(options: {
   const { config } = options;
   const clock = options.clock ?? createSystemClock();
   const log = options.logger ?? noopLogger;
+  // Loaded before anything is opened: without it the relay does not start.
+  const auditPepper = loadAuditPepper();
   const db = openRelayDatabase(config.databasePath);
   const signals = createRelaySignals({
     databasePath: config.databasePath,
     tenantId: config.tenantScope,
     clock,
     logger: log,
+    auditPepper,
   });
 
   const allowlist = createInMemoryPeerRegistry(config.peers);
@@ -214,7 +219,9 @@ export async function startRelay(options: {
   async function maintain(): Promise<MaintenanceSummary> {
     const inboxResult = await runRelayInboxMaintenance(deps);
     // Kernel storage is a second connection to the same file: keep it outside inbox transactions.
-    const signalsPurged = (await db.exclusive(() => signals.tick()))?.signalsPurged ?? 0;
+    const ticked = await db.exclusive(() => signals.tick());
+    const signalsPurged = ticked.sweep?.signalsPurged ?? 0;
+    const { identifiersPurged } = ticked;
     const contentExpired =
       config.recordRetentionMs === undefined ? 0 : await db.expireContent(clock.now() - config.recordRetentionMs);
     await db.housekeeping(clock.now());
@@ -228,11 +235,12 @@ export async function startRelay(options: {
       prunedTombstones: inboxResult.prunedTombstones,
       prunedQuarantine: inboxResult.prunedQuarantine,
       signalsPurged,
+      identifiersPurged,
       contentExpired,
     };
     if (Object.values(summary).some((count) => count > 0)) log.info('maintenance.completed', summary);
     if (inboxResult.purgeOverdue > 0) log.error('maintenance.purge_overdue', { count: inboxResult.purgeOverdue });
-    return { inbox: inboxResult, signalsPurged, contentExpired };
+    return { inbox: inboxResult, signalsPurged, identifiersPurged, contentExpired };
   }
 
   let queue: Promise<unknown> = Promise.resolve();

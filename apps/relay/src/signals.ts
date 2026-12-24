@@ -1,7 +1,8 @@
-// F12.S03.M02 fraud signals on the relay, on kernel SQLite storage in the relay database file. The one signal
+// The relay's command bus, on kernel SQLite storage in the relay database file. Fraud signals (F12.S03.M02): the one
 // source this relay has is its operator's own moderation action (suspension): the command emits
-// moderation.action.applied and the signals module records it. The RET-SIGNAL sweeper (CTR-PRV-001 PRV-8) runs
-// on the maintenance timer.
+// moderation.action.applied and the signals module records it. The RET-SIGNAL sweeper (CTR-PRV-001 PRV-8) and the
+// channel identifier purge (PRV-10) run on the maintenance timer. Commands are checked against the capability
+// registry at startup (CTR-CAP-001 CAP-1) and every decision is written to the audit log (CAP-7).
 import {
   createBus,
   createOutboxDispatcher,
@@ -14,7 +15,7 @@ import {
   type Clock,
   type Logger,
 } from '@classrup/kernel';
-import { openSqliteStorage } from '@classrup/kernel/node';
+import { createNodeSecretEnvFsPort, openSqliteStorage } from '@classrup/kernel/node';
 import { signalsDefinitions } from '@classrup/moderation/antifraud/signals';
 import {
   kernelSignalSweepStore,
@@ -23,11 +24,30 @@ import {
   type SweepScheduleState,
   type SweepTickResult,
 } from '@classrup/moderation/antifraud/signals/sweep';
+import { channels } from '@classrup/notify';
+import {
+  createAuditService,
+  createBusAudit,
+  createRelayAuthzPort,
+  loadCapabilitiesFromDefinitions,
+  loadSecretSync,
+  type Secret,
+} from '@classrup/security';
 import * as z from 'zod';
 
 const SWEEP = 'relay.signals.sweep';
 const APPLY = 'relay.moderation.apply';
+const PURGE = 'relay.channel_identifier.purge';
 const MAX_BATCHES_PER_TICK = 10;
+/** PRV-10 allows 24 h between identifier purges; hourly keeps a wide margin without an audit entry on every tick. */
+const PURGE_INTERVAL_MS = 3_600_000;
+
+/** The audit log pepper, from RELAY_SECRET_AUDIT_PEPPER or RELAY_SECRET_AUDIT_PEPPER_FILE. Never part of the config. */
+export function loadAuditPepper(): Secret {
+  const loaded = loadSecretSync('AUDIT_PEPPER', createNodeSecretEnvFsPort());
+  if (!loaded.ok) throw new Error(`RELAY_SECRET_AUDIT_PEPPER (or _FILE) is missing or unusable: ${loaded.error.code}`);
+  return loaded.value;
+}
 
 const actionApplied = defineEvent(
   'moderation.action.applied',
@@ -40,10 +60,10 @@ export interface RelaySignals {
   /** Records the signal for a suspension; repeating it with the same action id records nothing more. */
   recordSuspension(subjectKey: string, actionId: string): Promise<void>;
   /**
-   * Delivers pending moderation events, then sweeps when the daily slot is due or a backlog is open (else null).
-   * Throws when the sweep fails; the next call retries.
+   * Delivers pending moderation events, purges channel identifiers when due, then sweeps when the daily slot is due
+   * or a backlog is open (else `sweep` is null). Throws when a step fails; the next call retries.
    */
-  tick(): Promise<SweepTickResult | null>;
+  tick(): Promise<{ readonly sweep: SweepTickResult | null; readonly identifiersPurged: number }>;
   close(): Promise<void>;
 }
 
@@ -52,12 +72,25 @@ export function createRelaySignals(options: {
   readonly tenantId: string;
   readonly clock: Clock;
   readonly logger: Logger;
+  readonly auditPepper?: Secret;
 }): RelaySignals {
+  const auditPepper = options.auditPepper ?? loadAuditPepper();
   const storage = openSqliteStorage({ path: options.databasePath });
   // Kept in memory: after a restart the first tick sweeps, which is harmless because sweeping is idempotent.
   let state: SweepScheduleState = {};
-  const registry = createRegistry();
-  registry.add(
+  let lastPurgeMs: number | undefined;
+  const audit = createAuditService({ pepper: auditPepper, clock: options.clock, logger: options.logger });
+  const busAudit = createBusAudit(audit, () => bus);
+  const commands = [
+    busAudit.command,
+    defineCommand({
+      name: PURGE,
+      module: 'F13.S02.M03',
+      capability: PURGE,
+      idempotent: false,
+      input: z.strictObject({}),
+      handler: (ctx) => ok({ purged: channels.purgeChannelIdentifiers(ctx) }),
+    }),
     defineCommand({
       name: SWEEP,
       module: 'F12.S03.M02',
@@ -73,6 +106,8 @@ export function createRelaySignals(options: {
       capability: APPLY,
       idempotent: false,
       input: z.strictObject({ actionId: z.string(), subjectKey: z.string() }),
+      // The audit entry names the action, never the subject's key.
+      resource: (input) => ({ type: 'moderation_action', id: input.actionId }),
       handler: (ctx, input) => {
         ctx.emit(actionApplied, {
           aggregate: { type: 'moderation_action', id: input.actionId },
@@ -82,8 +117,11 @@ export function createRelaySignals(options: {
         return ok({});
       },
     }),
-    ...signalsDefinitions({ mode: 'relay' }).subscribers,
-  );
+  ];
+  const capabilities = loadCapabilitiesFromDefinitions(commands);
+  if (!capabilities.ok) throw new Error('relay commands fail the capability startup check');
+  const registry = createRegistry();
+  registry.add(...commands, ...signalsDefinitions({ mode: 'relay' }).subscribers);
   const ids = createUuidV7Generator();
   const bus = createBus({
     registry,
@@ -91,12 +129,9 @@ export function createRelaySignals(options: {
     clock: options.clock,
     ids,
     logger: options.logger,
-    authz: {
-      authorize: (actor, capability) =>
-        actor.kind === 'system' && (capability === SWEEP || capability === APPLY)
-          ? { allow: true }
-          : { allow: false, code: 'FORBIDDEN' },
-    },
+    // Only the system actor dispatches here, and these capabilities admit no role.
+    authz: createRelayAuthzPort({ registry: capabilities.value, clock: options.clock, roleResolver: { roleFor: () => null } }),
+    audit: busAudit.port,
   });
   const outbox = createOutboxDispatcher({ registry, storage, clock: options.clock, ids, logger: options.logger });
   const dispatch = async (command: string, input: unknown): Promise<unknown> => {
@@ -118,10 +153,17 @@ export function createRelaySignals(options: {
       // These events name their subject, so they must not outlive the kernel's outbox retention.
       const swept = await runRetentionSweep(storage, options.clock);
       if (!swept.ok) throw Object.assign(new Error('event retention sweep failed'), { code: swept.error.code });
-      if (!signalSweepDue({ ...state, nowMs: options.clock.now() })) return null;
-      const result = (await dispatch(SWEEP, {})) as SweepTickResult;
-      state = result.state;
-      return result;
+      const now = options.clock.now();
+      let identifiersPurged = 0;
+      // A clock stepped backwards must not postpone the purge.
+      if (lastPurgeMs === undefined || now < lastPurgeMs || now - lastPurgeMs >= PURGE_INTERVAL_MS) {
+        identifiersPurged = ((await dispatch(PURGE, {})) as { purged: number }).purged;
+        lastPurgeMs = now;
+      }
+      if (!signalSweepDue({ ...state, nowMs: now })) return { sweep: null, identifiersPurged };
+      const sweep = (await dispatch(SWEEP, {})) as SweepTickResult;
+      state = sweep.state;
+      return { sweep, identifiersPurged };
     },
     close: () => storage.close(),
   };

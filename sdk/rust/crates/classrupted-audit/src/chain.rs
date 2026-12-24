@@ -1,7 +1,7 @@
 //! Steps 5 to 7 of section 6: the hash chain, its checkpoints, the held checkpoints, and what
 //! follows for each record.
 
-use crate::checkpoint::Checkpoint;
+use crate::checkpoint::{Checkpoint, PurgeBoundary};
 use crate::code::{Assurance, EvidenceFormat, FailureCode, Limitation, Verdict};
 use crate::container::count;
 use crate::entry::{Content, Record};
@@ -44,9 +44,10 @@ struct Chain<'a> {
 /// What held checkpoints established.
 #[derive(Default)]
 struct Anchoring {
+    /// See [`Report::externally_anchored_through`].
     through: Option<u64>,
-    in_range: bool,
     out_of_range: bool,
+    above_range: bool,
 }
 
 impl Segment<'_> {
@@ -55,9 +56,12 @@ impl Segment<'_> {
         let compared_in_range = chain.check_checkpoints(self.checkpoints, policy)?;
         let anchoring = chain.check_held(policy, self.chain_head_seq)?;
         let counts = self.count(&chain);
-        let verified =
-            !policy.checkpoint_signers().is_empty() && compared_in_range && counts.unbound == 0;
-        let (verdict, assurance) = match (verified, anchoring.in_range) {
+        let rollback_unresolved = anchoring.above_range && !self.exporter_vouches();
+        let verified = !policy.checkpoint_signers().is_empty()
+            && compared_in_range
+            && counts.unbound == 0
+            && !rollback_unresolved;
+        let (verdict, assurance) = match (verified, anchoring.through.is_some()) {
             (false, _) => (Verdict::ConsistentOnly, Assurance::SelfConsistent),
             (true, false) => (Verdict::Verified, Assurance::SignedCheckpoints),
             (true, true) => (Verdict::Verified, Assurance::ExternallyAnchored),
@@ -86,11 +90,17 @@ impl Segment<'_> {
         })
     }
 
+    /// Whether a pinned exporter signed the manifest. Nothing else authenticates what only the
+    /// manifest states, such as how far the source log reached.
+    fn exporter_vouches(&self) -> bool {
+        self.origin == Origin::Signed { pinned: true }
+    }
+
     /// Walks from the last record to the first. `linked` is whether the hash of the current record
     /// is fixed by a checkpoint: directly, or through the content of the record after it.
     fn count(&self, chain: &Chain<'_>) -> Counts {
         let last_checkpointed = self.checkpoints.last().map_or(0, |c| c.seq_to);
-        let exporter_vouches = self.origin == Origin::Signed { pinned: true };
+        let exporter_vouches = self.exporter_vouches();
         let mut counts = Counts {
             checkpoints: count(self.checkpoints.len()),
             ..Counts::default()
@@ -160,6 +170,10 @@ impl Segment<'_> {
                 has_checkpoints && cut_off > 0,
             ),
             (Limitation::ResidualWindow, counts.residual > 0),
+            (
+                Limitation::RollbackUnresolved,
+                anchoring.above_range && !self.exporter_vouches(),
+            ),
             (Limitation::StartsAfterGenesis, chain.first.seq > 1),
         ]
         .into_iter()
@@ -224,8 +238,10 @@ impl<'a> Chain<'a> {
     ) -> Result<bool, Failure> {
         let mut compared_in_range = false;
         let mut previous: Option<&Checkpoint> = None;
+        let mut boundary: Option<PurgeBoundary> = None;
         for checkpoint in checkpoints {
             self.check_checkpoint(checkpoint, previous, policy)
+                .and_then(|()| advance_boundary(&mut boundary, checkpoint.purge))
                 .map_err(|code| Failure::at_seq(code, checkpoint.seq_to))?;
             compared_in_range |= self.contains(checkpoint.seq_to);
             previous = Some(checkpoint);
@@ -289,6 +305,7 @@ impl<'a> Chain<'a> {
     /// Step 7.
     fn check_held(&self, policy: &TrustPolicy, chain_head_seq: u64) -> Result<Anchoring, Failure> {
         let mut anchoring = Anchoring::default();
+        let mut matches = BTreeSet::new();
         for held in policy.held_checkpoints() {
             let fail = |code| Err(Failure::at_seq(code, held.seq_to));
             let listed = policy.checkpoint_signers().is_empty()
@@ -302,14 +319,52 @@ impl<'a> Chain<'a> {
             match self.hash_at(held.seq_to) {
                 Some(known) if known != held.root => return fail(FailureCode::HistoryRewritten),
                 Some(_) => {
-                    anchoring.through = anchoring.through.max(Some(held.seq_to));
-                    anchoring.in_range |= self.contains(held.seq_to);
+                    matches.insert(held.seq_to);
                 }
-                None => anchoring.out_of_range = true,
+                None => {
+                    anchoring.out_of_range = true;
+                    anchoring.above_range |= held.seq_to > self.last.seq;
+                }
             }
         }
+        anchoring.through = self.anchored_prefix(&matches);
         Ok(anchoring)
     }
+
+    /// The highest `seq` N for which every record up to N is fixed by a held checkpoint: directly,
+    /// or through the content of the record above it. A redaction hides that link, so records
+    /// below one need a held checkpoint of their own.
+    fn anchored_prefix(&self, matches: &BTreeSet<u64>) -> Option<u64> {
+        let mut through = None;
+        let mut linked = false;
+        for record in self.records.iter().rev() {
+            linked |= matches.contains(&record.seq);
+            through = if linked {
+                through.or(Some(record.seq))
+            } else {
+                None
+            };
+            linked &= record.is_disclosed();
+        }
+        through
+    }
+}
+
+/// Retention only ever removes more, so a later statement cannot take a boundary back or change it.
+fn advance_boundary(
+    boundary: &mut Option<PurgeBoundary>,
+    stated: Option<PurgeBoundary>,
+) -> Result<(), FailureCode> {
+    let Some(stated) = stated else {
+        return Ok(());
+    };
+    if boundary
+        .is_some_and(|b| stated.seq < b.seq || (stated.seq == b.seq && stated.hash != b.hash))
+    {
+        return Err(FailureCode::PurgeBoundaryInvalid);
+    }
+    *boundary = Some(stated);
+    Ok(())
 }
 
 /// The signer rules of section 5. With no pinned signer there is nothing to check.

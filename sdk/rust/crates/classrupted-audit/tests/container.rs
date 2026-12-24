@@ -616,17 +616,20 @@ fn exporter_rules() {
     m.remove("signature");
     m.remove("exporterDid");
     unsigned.exporter = None;
-    let r = run(&unsigned, &[EXPORTER]);
+    assert_eq!(
+        code(&run(&unsigned, &[EXPORTER])),
+        Some((F::ExporterSignatureMissing, Some(1)))
+    );
+    let r = run(&unsigned, &[]);
     assert!(r.is_verified());
     assert!(r.limitations.contains(&L::ManifestUnsigned));
     assert!(!r.limitations.contains(&L::ExporterUnpinned));
 }
 
-/// The specification does not make a pinned exporter mandatory, so whoever holds the file can take
-/// the signature off, cut the records after the last checkpoint and restate the length of the log.
-/// The verdict stays the same; only the limitation tells.
+/// Whoever holds the file can take the signature off, cut the records after the last checkpoint and
+/// restate the length of the log. A pinned exporter exposes that; without one only a limitation tells.
 #[test]
-fn a_cut_tail_in_a_file_without_a_pinned_signature_shows_only_as_a_limitation() {
+fn a_cut_tail_is_caught_only_with_a_pinned_exporter() {
     let log = log(10);
     let cps = [checkpoint(&log, 1, 6, RELAY)];
     let honest = Evidence::new(disclosed(&log), &cps, Some(EXPORTER));
@@ -637,7 +640,9 @@ fn a_cut_tail_in_a_file_without_a_pinned_signature_shows_only_as_a_limitation() 
     );
 
     let cut = Evidence::new(disclosed(&log[..6]), &cps, None);
-    let r = verify(&cut.bytes());
+    assert_fails(&cut.bytes(), F::ExporterSignatureMissing, Some(1));
+    let no_exporter = trust(&policy(&[pinned(RELAY)], &[], &[]));
+    let r = verify_evidence(&cut.bytes(), &no_exporter);
     assert!(r.is_verified());
     assert_eq!(
         r.limitations,
@@ -645,7 +650,6 @@ fn a_cut_tail_in_a_file_without_a_pinned_signature_shows_only_as_a_limitation() 
     );
     let resigned = Evidence::new(disclosed(&log[..6]), &cps, Some(STRANGER));
     assert_fails(&resigned.bytes(), F::ExporterUntrusted, Some(1));
-    let no_exporter = trust(&policy(&[pinned(RELAY)], &[], &[]));
     let r = verify_evidence(&resigned.bytes(), &no_exporter);
     assert!(r.is_verified());
     assert!(r.limitations.contains(&L::ExporterUnpinned));

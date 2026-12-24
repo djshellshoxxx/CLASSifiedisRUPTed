@@ -30,9 +30,14 @@ What each assurance level means:
 | `none` | Verification failed. Nothing may be relied on. |
 | `self_consistent` | Hashes and links agree. **Anyone who can write the file can produce this.** |
 | `signed_checkpoints` | A pinned key signed checkpoints covering the records. **An operator holding that key can still rewrite the whole history and sign it again.** |
-| `externally_anchored` | The history also matches a checkpoint the verifier obtained earlier and kept. Rewriting records up to `externallyAnchoredThrough` is detected. |
+| `externally_anchored` | The history also matches a checkpoint the verifier obtained earlier and kept. Rewriting any record in the file up to `externallyAnchoredThrough` since then is detected. |
 
 A locally stored hash chain, signed or not, is never protection against an operator who can rewrite all of it.
+
+A signed checkpoint proves that its records existed, never that retention removed them. A store may therefore start after
+a purge only if a signed checkpoint states that purge in `purgeBoundary`; until then the stored chain is `purge_boundary_unsigned`.
+The signer takes the boundary from its own store, so someone who can write to the store *before* the next checkpoint is
+signed can still have a false boundary signed. Only a held checkpoint, or a copy of the log, shows what was removed.
 
 ## 2. Audit entry (unchanged v1)
 
@@ -61,14 +66,14 @@ That difference belongs to OD-02 / OD-12 and is not decided here.
 
 ### Checkpoint list rules (in this order, first failure wins)
 
-Checkpoints are processed in the order given (evidence) or by `seqTo` (stored chain). For each one:
+Checkpoints are processed in the order given (evidence and bare logs, never sorted) or by `seqTo` (the store checking its own chain). For each one:
 
 1. `seqFrom > seqTo` → `invalid_anchor_range`.
 2. First: `seqFrom` 1 with `prevAnchorHash`, or `seqFrom` > 1 without → `anchor_chain_mismatch`; `seqFrom` greater than the first record's `seq` → `anchor_prefix_missing`.
 3. Later: same `seqTo` as the previous → `anchor_duplicate`; `seqFrom` ≠ previous `seqTo` + 1 → `anchor_sequence_gap`; `prevAnchorHash` ≠ previous `rootHash` → `anchor_chain_mismatch`.
 4. Signer (section 5), then signature → `anchor_signature_invalid`.
 5. `seqTo` above the last record's `seq` → `tail_truncated_before_anchor`. `seqTo` inside the record range, or exactly one below it (compare with the first record's `prevHash`): root differs → `anchor_root_mismatch`. Lower: no root comparison.
-6. `purgeBoundary` present: `seq` ≥ `seqTo` → `purge_boundary_invalid`; if the record at `purgeBoundary.seq`, or the first record's `prevHash` when it is one below the range, is available and differs → `purge_boundary_invalid`.
+6. `purgeBoundary` present: `seq` ≥ `seqTo` → `purge_boundary_invalid`; if the record at `purgeBoundary.seq`, or the first record's `prevHash` when it is one below the range, is available and differs → `purge_boundary_invalid`; `seq` below that of the last `purgeBoundary` stated by an earlier checkpoint, or equal with another `entryHash` → `purge_boundary_invalid`.
 
 ## 4. Evidence container `classrup.security.audit_evidence/v1`
 
@@ -91,6 +96,8 @@ Line 1 is the manifest; then all `checkpoint` lines; then all record lines (`ent
 - `authorizationRef` (1..128) is an opaque reference to the decision that allowed the export; `evidenceId` 8..128; `createdAt` 20..40.
 - `exporterDid` and `signature` are both present or both absent. The signature is Ed25519 over the JCS bytes of the manifest without `signature` (`kind` included).
 - At least one record is required.
+- The manifest `signature` is 32..256 UTF-16 units, like that of a checkpoint. An integer may be written as `1.0`: JSON numbers are compared by value.
+- A byte-order mark is a framing error only at the start of the file. On a later line it is `line_json_invalid`, and so is a line of spaces.
 
 ### Redaction and its limit
 
@@ -124,7 +131,7 @@ For each checkpoint, when `checkpointSigners` is not empty:
 
 1. Signer not listed → `anchor_signer_untrusted`.
 2. `revoked` and no byte-identical (JCS) statement in `heldCheckpoints` → `anchor_signer_revoked`.
-3. If the signer has `activeFrom` or `retiredAt`, or has a different position than the previous checkpoint's signer: `publishedAt` must parse, else `anchor_time_invalid`.
+3. If the signer has `activeFrom` or `retiredAt`, or has a different position than the previous checkpoint's signer: `publishedAt` must parse, else `anchor_time_invalid`. The same code is used when rule 5 needs the previous checkpoint's `publishedAt` and that does not parse.
 4. `publishedAt` < `activeFrom` → `anchor_signer_not_active`. `publishedAt` > `retiredAt` + 7 days → `anchor_signer_retired`.
 5. Signer older in the list than the previous checkpoint's signer while `publishedAt` < previous `publishedAt` → `anchor_signer_regressed`.
 
@@ -138,9 +145,13 @@ their signed byte layout, which is an open owner decision (OD-12).
 1. Signature invalid, or (`checkpointSigners` not empty) signer not listed → `held_checkpoint_invalid`.
 2. `seqTo` > `chainHeadSeq` → `rollback_detected`.
 3. `seqTo` in the record range, or one below it: root differs → `history_rewritten`; else it is a match.
-4. Otherwise not comparable → limitation `held_checkpoint_out_of_range`.
+4. Otherwise not comparable → limitation `held_checkpoint_out_of_range`. If `seqTo` is above the last record and no pinned exporter signed the manifest, also `rollback_unresolved`, and the verdict cannot be `verified`: only the manifest says that the log went on, and whoever edits an unauthenticated file can say so to hide a cut-off tail.
 
-`externallyAnchoredThrough` is the highest matching `seqTo` whose record is not separated from it, that is the highest match itself.
+`externallyAnchoredThrough` is the highest `seq` N for which every record up to N is bound by a matching held checkpoint.
+Binding by held checkpoints is computed like binding by checkpoints in section 4, with the matches in place of the
+checkpoints. A redaction thus limits it: records below a redaction count only if a held checkpoint ends between them and the
+redaction. It is null if the first record is not bound. A match one below the range binds no record in the file: it shows that
+the file continues the history the verifier knows, and leaves the value null.
 
 ## 6. Verification order
 
@@ -155,7 +166,7 @@ The first failure ends verification. `line` is 1-based and `seq` is given where 
 | 2, per line: shape | `line_shape_invalid` | line |
 | 2, per line: order | `line_order_invalid` (line 1 not a manifest, later manifest, checkpoint after a record) | line |
 | 3 | `body_digest_mismatch`, then `manifest_count_mismatch` (three counts, no records, `seqFrom`/`seqTo`/`headHash` against first and last record, `chainHeadSeq` < `seqTo`) | line 1 |
-| 4 | `exporter_untrusted` (signed, `exporters` not empty, not listed), `manifest_signature_invalid` | line 1 |
+| 4 | `exporter_signature_missing` (not signed, `exporters` not empty), `exporter_untrusted` (signed, `exporters` not empty, not listed), `manifest_signature_invalid` | line 1 |
 | 5, per record | `sequence_gap` / `duplicate_or_out_of_order_seq`, `prev_hash_mismatch` (first record: only `seq` 1 is checked, against genesis), `entry_hash_mismatch` | seq of the record |
 | 6 | section 3 list rules with section 5 signer rules | seq = `seqTo` of the checkpoint |
 | 7 | section 5 held checkpoints | seq = `seqTo` of the held checkpoint |
@@ -168,7 +179,12 @@ A line whose `kind` is unknown or missing is `line_shape_invalid`. In step 5 the
 `entries` (JSON Lines or one JSON array of section 2 objects, as `exportEntries` returned before this format existed) plus an
 optional JSON array of checkpoints, each a section 3 statement or a stored record (`statementId` present, `schema` absent,
 `id` ignored in favour of `statementId`). Steps 5 to 7 apply, with `chainHeadSeq` = last `seq`. Parse errors are usage errors. `evidenceFormat` is
-`legacy_entries` and the report carries `manifest_absent`.
+`legacy_entries` and the report carries `manifest_absent`. Pinned exporters are not consulted: a caller who expects a container must not ask for this mode.
+
+An empty log, a blank line and a checkpoint whose `signerDid` is not an Ed25519 `did:key` (such as the placeholder in unsigned
+local checkpoints) are usage errors. A missing final LF and JSON white space around a value, a CR included, are accepted. The
+2 000 000 entry limit applies; the line length limit does not. An implementation may refuse inputs above a documented size
+(TypeScript: 256 MiB per part; Rust: 16 MiB per entry). Refusal is always a usage error, never a verdict.
 
 ## 7. Report `classrup.security.audit_report/v1`
 
@@ -185,9 +201,9 @@ One JCS object, no time stamp, no host data and no record content, so equal inpu
 
 On failure `range`, `headHash`, `counts`, `externallyAnchoredThrough` are null and both lists are empty.
 
-`verified` needs all of: `checkpointSigners` pinned in the policy; at least one checkpoint whose root was compared with a record in range; `unbound` = 0.
-Otherwise the verdict is `consistent_only`. Assurance: `consistent_only` → `self_consistent`; `verified` → `externally_anchored` if a held checkpoint
-matched a record in range, else `signed_checkpoints`.
+`verified` needs all of: `checkpointSigners` pinned in the policy; at least one checkpoint whose root was compared with a record in range; `unbound` = 0; no `rollback_unresolved`.
+Otherwise the verdict is `consistent_only`. Assurance: `consistent_only` → `self_consistent`; `verified` → `externally_anchored` if
+`externallyAnchoredThrough` is not null, else `signed_checkpoints`. `externallyAnchoredThrough` is reported with either verdict.
 
 | Limitation | When |
 |---|---|
@@ -201,6 +217,7 @@ matched a record in range, else `signed_checkpoints`.
 | `redacted_content_unverified` | `redacted` > 0 |
 | `redaction_breaks_checkpoint_binding` | `boundByExporterOnly` + `unbound` > 0 while a checkpoint is present |
 | `residual_window` | `residual` > 0 |
+| `rollback_unresolved` | a held checkpoint ends above the last record and no pinned exporter signed the manifest |
 | `starts_after_genesis` | first `seq` > 1 |
 
 If no checkpoint is present every record is residual.

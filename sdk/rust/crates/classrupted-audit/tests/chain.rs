@@ -480,7 +480,7 @@ fn held_checkpoints() {
     assert_eq!(r.assurance, Assurance::SignedCheckpoints);
     let r = run(&log[4..], &[held(4)]);
     assert!(!r.limitations.contains(&L::HeldCheckpointOutOfRange));
-    assert_eq!(r.externally_anchored_through, Some(4));
+    assert_eq!(r.externally_anchored_through, None);
     assert_eq!(r.assurance, Assurance::SignedCheckpoints);
     let rewritten = edited(held(4), RELAY, |c| c["rootHash"] = json!("f".repeat(64)));
     assert_fails(&run(&log[4..], &[rewritten]), F::HistoryRewritten, 4);
@@ -527,6 +527,83 @@ fn a_held_checkpoint_beyond_a_partial_file_is_not_a_rollback() {
     assert_fails(&run(8), F::RollbackDetected, 9);
 }
 
+#[test]
+fn an_unproven_log_length_does_not_excuse_a_held_checkpoint() {
+    let log = log(10);
+    let held = trust(&policy(
+        &[pinned(RELAY)],
+        &[],
+        &[checkpoint(&log, 1, 9, RELAY)],
+    ));
+    for exporter in [None, Some(EXPORTER)] {
+        let e = Evidence::new(
+            disclosed(&log[..5]),
+            &[checkpoint(&log, 1, 5, RELAY)],
+            exporter,
+        )
+        .with_manifest(|m| m["chainHeadSeq"] = json!(10));
+        let r = verify_evidence(&e.bytes(), &held);
+        assert_eq!(r.verdict, Verdict::ConsistentOnly);
+        assert_eq!(r.assurance, Assurance::SelfConsistent);
+        assert!(r.limitations.contains(&L::RollbackUnresolved));
+    }
+}
+
+#[test]
+fn a_held_checkpoint_anchors_only_down_to_the_nearest_redaction() {
+    let log = log(10);
+    let run = |redacted: usize, held: &[u64]| {
+        let mut lines = disclosed(&log);
+        lines[redacted - 1] = redacted_line(&log[redacted - 1]);
+        let e = Evidence::new(lines, &[checkpoint(&log, 1, 10, RELAY)], Some(EXPORTER));
+        let held: Vec<J> = held
+            .iter()
+            .map(|to| checkpoint(&log, 1, *to, RELAY))
+            .collect();
+        let r = verify_evidence(
+            &e.bytes(),
+            &trust(&policy(&[pinned(RELAY)], &[EXPORTER], &held)),
+        );
+        assert_eq!(
+            r.assurance == Assurance::ExternallyAnchored,
+            r.externally_anchored_through.is_some()
+        );
+        assert_eq!(
+            r.limitations.contains(&L::HistoryRewriteUndetectable),
+            r.externally_anchored_through.is_none()
+        );
+        r.externally_anchored_through
+    };
+    assert_eq!(run(5, &[8]), None);
+    assert_eq!(run(5, &[3, 8]), Some(3));
+    assert_eq!(run(5, &[4, 8]), Some(8));
+    assert_eq!(run(5, &[5]), None);
+    assert_eq!(run(1, &[8]), Some(8));
+    assert_eq!(run(9, &[8]), Some(8));
+}
+
+#[test]
+fn a_purge_boundary_never_moves_back_or_changes() {
+    let log = log(10);
+    let run = |first: (u64, usize), second: (u64, usize)| {
+        let with = |from, to, (seq, hash): (u64, usize)| {
+            edited(checkpoint(&log, from, to, RELAY), RELAY, |c| {
+                c["purgeBoundary"] =
+                    json!({"seq": seq, "entryHash": text(&log[hash - 1], "entryHash")});
+            })
+        };
+        check(
+            &log[6..],
+            &[with(1, 5, first), with(6, 10, second)],
+            &relay_policy(),
+        )
+    };
+    assert!(run((3, 3), (3, 3)).is_verified());
+    assert!(run((3, 3), (4, 4)).is_verified());
+    assert_fails(&run((3, 3), (2, 2)), F::PurgeBoundaryInvalid, 10);
+    assert_fails(&run((3, 3), (3, 2)), F::PurgeBoundaryInvalid, 10);
+}
+
 /// (bound by checkpoint, by exporter only, unbound, residual)
 fn binding(r: &Report) -> (u64, u64, u64, u64) {
     let c = r.counts.expect("must not fail");
@@ -555,7 +632,8 @@ fn redaction_and_binding() {
             .map(|(from, to)| checkpoint(&log, *from, *to, RELAY))
             .collect();
         let e = Evidence::new(lines, &cps, exporter);
-        let p = policy(&[pinned(RELAY)], &[EXPORTER], &[]);
+        let exporters: &[u8] = if exporter.is_some() { &[EXPORTER] } else { &[] };
+        let p = policy(&[pinned(RELAY)], exporters, &[]);
         verify_evidence(&e.bytes(), &trust(&p))
     };
 

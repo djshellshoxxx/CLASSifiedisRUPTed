@@ -226,19 +226,18 @@ fn held_checkpoints() {
 
     assert_usage(&run(&[&d.file("bad", "{}")]), "policy_invalid");
 
-    // A file that overstates the length of the log turns the rollback into a limitation.
+    // Overstating the length of the log hides nothing: no signature with an exporter pinned fails,
+    // and without a pinned exporter the rollback stays open.
     let mut cut = Evidence::new(disclosed(&log[..6]), &[checkpoint(&log, 1, 4, RELAY)], None);
     cut.manifest["chainHeadSeq"] = json!(10);
-    let r = cr(&[
-        "evidence",
-        &d.file("cut", cut.bytes()),
-        "--trust",
-        &trust,
-        "--held",
-        &list,
-    ]);
-    assert_eq!(r.code, Some(0));
-    assert!(r.out.contains("held_checkpoint_out_of_range"), "{}", r.out);
+    let cut = d.file("cut", cut.bytes());
+    let run = |trust: &str| cr(&["evidence", &cut, "--trust", trust, "--held", &list]);
+    let r = run(&trust);
+    assert_eq!(r.code, Some(1));
+    assert!(r.out.contains("exporter_signature_missing"), "{}", r.out);
+    let r = run(&d.file("relay", policy(&[pinned(RELAY)], &[], &[]).to_string()));
+    assert_eq!(r.code, Some(3));
+    assert!(r.out.contains("rollback_unresolved"), "{}", r.out);
     assert!(r.out.contains("rolled back"), "{}", r.out);
 }
 

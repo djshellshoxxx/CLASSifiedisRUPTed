@@ -289,10 +289,10 @@ fn entry_hashes() {
 #[test]
 fn vocabularies_are_unique_snake_case_and_limitations_sort_by_string() {
     let codes: Vec<&str> = F::ALL.iter().map(|c| c.as_str()).collect();
-    assert_eq!(codes.len(), 34);
+    assert_eq!(codes.len(), 35);
     assert_eq!(codes.iter().collect::<BTreeSet<_>>().len(), codes.len());
     let limitations: Vec<&str> = Limitation::ALL.iter().map(|l| l.as_str()).collect();
-    assert_eq!(limitations.len(), 12);
+    assert_eq!(limitations.len(), 13);
     let mut sorted = limitations.clone();
     sorted.sort_unstable();
     sorted.dedup();

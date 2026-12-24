@@ -130,8 +130,7 @@ fn limitation(l: Limitation, c: &Counts) -> String {
                 .into()
         }
         Limitation::HeldCheckpointOutOfRange => {
-            "Agreement with every checkpoint you hold: at least one lies outside these records. If \
-             it is newer than the last record, the log may have been rolled back."
+            "Agreement with every checkpoint you hold: at least one lies outside these records."
                 .into()
         }
         Limitation::HistoryRewriteUndetectable => {
@@ -164,6 +163,12 @@ fn limitation(l: Limitation, c: &Counts) -> String {
              after them may have been cut off.",
             c.residual
         ),
+        Limitation::RollbackUnresolved => {
+            "That the log was not rolled back: you hold a checkpoint newer than the last record, \
+             and no exporter you pinned confirms that the log went on. The end may have been cut \
+             off."
+                .into()
+        }
         Limitation::StartsAfterGenesis => {
             "The start of the log: earlier records are not in this input.".into()
         }

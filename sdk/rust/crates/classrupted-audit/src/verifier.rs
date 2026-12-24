@@ -43,7 +43,11 @@ fn verify_container(
 /// Step 4.
 fn check_exporter(manifest: &Manifest, policy: &TrustPolicy) -> Result<Origin, FailureCode> {
     let Some(seal) = &manifest.seal else {
-        return Ok(Origin::Unsigned);
+        return if policy.exporters().is_empty() {
+            Ok(Origin::Unsigned)
+        } else {
+            Err(FailureCode::ExporterSignatureMissing)
+        };
     };
     let pinned = policy.pins_exporter(&seal.exporter);
     if !pinned && !policy.exporters().is_empty() {

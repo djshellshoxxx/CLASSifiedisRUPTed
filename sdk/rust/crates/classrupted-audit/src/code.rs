@@ -90,6 +90,8 @@ codes! {
         BodyDigestMismatch => "body_digest_mismatch",
         /// The manifest's counts, range or head hash disagree with the lines.
         ManifestCountMismatch => "manifest_count_mismatch",
+        /// The policy pins exporters, but the manifest carries no signature.
+        ExporterSignatureMissing => "exporter_signature_missing",
         /// The manifest is signed by a key the policy does not list.
         ExporterUntrusted => "exporter_untrusted",
         /// The manifest signature does not verify.
@@ -130,7 +132,7 @@ codes! {
         TailTruncatedBeforeAnchor => "tail_truncated_before_anchor",
         /// The record a checkpoint ends at has another hash.
         AnchorRootMismatch => "anchor_root_mismatch",
-        /// The stated purge boundary is impossible or contradicts the records.
+        /// The stated purge boundary is impossible, moves backwards or contradicts the records.
         PurgeBoundaryInvalid => "purge_boundary_invalid",
         /// A held checkpoint is not validly signed by a pinned signer.
         HeldCheckpointInvalid => "held_checkpoint_invalid",
@@ -168,6 +170,9 @@ codes! {
         RedactionBreaksCheckpointBinding => "redaction_breaks_checkpoint_binding",
         /// Some records are newer than the last checkpoint.
         ResidualWindow => "residual_window",
+        /// A held checkpoint lies above the last record and no pinned exporter confirms that the
+        /// log went on. The tail may have been cut off.
+        RollbackUnresolved => "rollback_unresolved",
         /// The first record is not the start of the log.
         StartsAfterGenesis => "starts_after_genesis",
     }

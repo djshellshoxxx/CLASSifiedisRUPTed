@@ -23,7 +23,7 @@ import {
   type AuditEvidenceRecord,
   type RedactedAuditRecord,
 } from './evidence.ts';
-import { AUDIT_GENESIS_PREV_HASH, type AuditEntry } from './types.ts';
+import { AUDIT_GENESIS_PREV_HASH, type AuditEntry, type AuditPurgeBoundary } from './types.ts';
 
 export const AUDIT_TRUST_SCHEMA = 'classrup.security.audit_trust/v1';
 export const AUDIT_REPORT_SCHEMA = 'classrup.security.audit_report/v1';
@@ -59,6 +59,7 @@ export type AuditEvidenceFailureCode =
   | 'line_order_invalid'
   | 'body_digest_mismatch'
   | 'manifest_count_mismatch'
+  | 'exporter_signature_missing'
   | 'exporter_untrusted'
   | 'manifest_signature_invalid'
   | 'sequence_gap'
@@ -96,6 +97,7 @@ export type AuditLimitation =
   | 'redacted_content_unverified'
   | 'redaction_breaks_checkpoint_binding'
   | 'residual_window'
+  | 'rollback_unresolved'
   | 'starts_after_genesis';
 
 export interface AuditEvidenceFailure {
@@ -301,6 +303,7 @@ function checkCheckpoints(
 ): AuditEvidenceFailure | undefined {
   let previous: AuditCheckpointStatement | undefined;
   let signerStep: SignerStep | undefined;
+  let boundary: AuditPurgeBoundary | undefined;
   for (const checkpoint of checkpoints) {
     const link = checkCheckpointLink(checkpoint, previous, records);
     if (link) return atSeq(link, checkpoint.seqTo);
@@ -312,6 +315,14 @@ function checkCheckpoints(
     if (!verifyAuditCheckpointSignature(checkpoint)) return atSeq('anchor_signature_invalid', checkpoint.seqTo);
     const root = checkCheckpointRoot(checkpoint, records);
     if (root) return atSeq(root, checkpoint.seqTo);
+    const stated = checkpoint.purgeBoundary;
+    if (stated) {
+      // Retention only ever removes more, so a later statement cannot take a boundary back or change it.
+      if (boundary && (stated.seq < boundary.seq || (stated.seq === boundary.seq && stated.entryHash !== boundary.entryHash))) {
+        return atSeq('purge_boundary_invalid', checkpoint.seqTo);
+      }
+      boundary = stated;
+    }
     previous = checkpoint;
   }
   return undefined;
@@ -331,15 +342,32 @@ export function findChainFailure(
 
 interface HeldResult {
   readonly anchoredThrough: number | null;
-  readonly matchedRecord: boolean;
   readonly outOfRange: boolean;
+  readonly aboveRange: boolean;
+}
+
+/**
+ * Highest seq N for which every record up to N is fixed by a held checkpoint: directly, or through the content of the
+ * record above it. A redaction hides that link, so records below one need a held checkpoint of their own.
+ */
+function anchoredPrefix(records: Records, matches: ReadonlySet<number>): number | null {
+  let through: number | null = null;
+  let linked = false;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const record = records[i];
+    if (!record) continue;
+    linked ||= matches.has(record.entry.seq);
+    through = linked ? (through ?? record.entry.seq) : null;
+    if (record.kind === 'redacted') linked = false;
+  }
+  return through;
 }
 
 function checkHeld(records: Records, chainHeadSeq: number, trust: Trust): AuditEvidenceFailure | HeldResult {
-  const firstSeq = records[0].entry.seq;
-  let anchoredThrough: number | null = null;
-  let matchedRecord = false;
+  const lastSeq = lastOf(records).entry.seq;
+  const matches = new Set<number>();
   let outOfRange = false;
+  let aboveRange = false;
   for (const held of trust.policy.heldCheckpoints) {
     const listed = trust.rankByDid.size === 0 || trust.rankByDid.has(held.signerDid);
     if (!listed || !verifyAuditCheckpointSignature(held)) return atSeq('held_checkpoint_invalid', held.seqTo);
@@ -347,13 +375,13 @@ function checkHeld(records: Records, chainHeadSeq: number, trust: Trust): AuditE
     const root = hashAt(records, held.seqTo);
     if (root === undefined) {
       outOfRange = true;
+      aboveRange ||= held.seqTo > lastSeq;
       continue;
     }
     if (root !== held.rootHash) return atSeq('history_rewritten', held.seqTo);
-    anchoredThrough = Math.max(anchoredThrough ?? 0, held.seqTo);
-    matchedRecord ||= held.seqTo >= firstSeq;
+    matches.add(held.seqTo);
   }
-  return { anchoredThrough, matchedRecord, outOfRange };
+  return { anchoredThrough: anchoredPrefix(records, matches), outOfRange, aboveRange };
 }
 
 // --- Report (sections 4 and 7) ---
@@ -430,10 +458,14 @@ function assess(segment: Segment, trust: Trust): AuditReport {
 
   const { checkpointSigners, exporters } = trust.policy;
   const signed = manifest?.exporterDid !== undefined;
-  const counts = countRecords(records, checkpoints, signed && exporters.includes(manifest.exporterDid));
+  const exporterPinned = signed && exporters.includes(manifest.exporterDid);
+  const counts = countRecords(records, checkpoints, exporterPinned);
   const comparedInRange = checkpoints.some((c) => c.seqTo >= firstSeq);
-  const verified = checkpointSigners.length > 0 && comparedInRange && counts.unbound === 0;
-  const anchored = verified && held.matchedRecord;
+  // Only the manifest says that the log went on after the last record, so without a pinned exporter behind it a held
+  // checkpoint above that record may just as well be the trace of a cut-off tail.
+  const rollbackUnresolved = held.aboveRange && !exporterPinned;
+  const verified = checkpointSigners.length > 0 && comparedInRange && counts.unbound === 0 && !rollbackUnresolved;
+  const anchored = verified && held.anchoredThrough !== null;
 
   const limitations: AuditLimitation[] = [];
   const note = (when: boolean, limitation: AuditLimitation): void => {
@@ -450,6 +482,7 @@ function assess(segment: Segment, trust: Trust): AuditReport {
   note(counts.redacted > 0, 'redacted_content_unverified');
   note(checkpoints.length > 0 && counts.boundByExporterOnly + counts.unbound > 0, 'redaction_breaks_checkpoint_binding');
   note(counts.residual > 0, 'residual_window');
+  note(rollbackUnresolved, 'rollback_unresolved');
   note(firstSeq > 1, 'starts_after_genesis');
 
   return {
@@ -575,8 +608,8 @@ function matchesManifest(
 }
 
 function checkExporter(manifest: AuditEvidenceManifest, trust: Trust): AuditEvidenceFailure | undefined {
-  if (manifest.exporterDid === undefined) return undefined;
   const { exporters } = trust.policy;
+  if (manifest.exporterDid === undefined) return exporters.length > 0 ? atLine('exporter_signature_missing', 1) : undefined;
   if (exporters.length > 0 && !exporters.includes(manifest.exporterDid)) return atLine('exporter_untrusted', 1);
   return verifyAuditManifestSignature(manifest) ? undefined : atLine('manifest_signature_invalid', 1);
 }

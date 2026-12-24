@@ -48,7 +48,7 @@ The evidence file is trusted for nothing. The policy is trusted completely: whoe
 |---|---|---|
 | `self_consistent` | The hashes and links agree | Who wrote the file. Anyone can produce this |
 | `signed_checkpoints` | A key you pinned signed for the records | That history was not rewritten: the holder of the key can rewrite all of it and sign again |
-| `externally_anchored` | The records linked to the held checkpoint at `externally_anchored_through` were not rewritten since you obtained it | Anything about records after it |
+| `externally_anchored` | The records up to `externally_anchored_through` were not rewritten since you obtained the held checkpoint | Anything about records after it |
 
 No result shows that a recorded event happened, or that every event was recorded.
 
@@ -56,8 +56,8 @@ No result shows that a recorded event happened, or that every event was recorded
 
 * **Read `limitations`.** They are part of the result. `verified` with `redaction_breaks_checkpoint_binding` means that some records rest on the word of the exporter alone, also when the assurance is `externally_anchored`.
 * **Times are claims.** `publishedAt` is written by the signer. Someone who stole a retired key can date a checkpoint to when it was active. Mark a compromised key `revoked`: then only checkpoints you already held count.
-* **A rollback may show only as a limitation.** The length of the source log (`chainHeadSeq`) comes from the manifest. In an unsigned file, or one whose exporter you did not pin, anyone can overstate it, and a held checkpoint past the end of the file is then `held_checkpoint_out_of_range` instead of `rollback_detected`. Pin the exporter, and treat that limitation as a question to ask.
-* **A missing signature is not a failure.** Pinning an exporter does not require one: whoever holds the file can take the signature off, cut the records after the last checkpoint and restate the length of the log, and the verdict stays the same. Refuse `manifest_unsigned` yourself if you expect signed files.
+* **A rollback may be unprovable.** The length of the source log (`chainHeadSeq`) comes from the manifest. If you hold a checkpoint newer than the last record and no pinned exporter signed that length, the verdict is `consistent_only` with `rollback_unresolved`. Ask for a newer export. With a pinned exporter it is a plain partial range, on the exporter's word.
+* **Pin the exporter if you expect signed files.** With exporters pinned, a file without a signature fails with `exporter_signature_missing`. With none pinned, whoever holds the file can cut the records after the last checkpoint and restate the length of the log, and only `manifest_unsigned` or `exporter_unpinned` tells.
 * **Memory.** All entry points need the whole input in memory (the body digest covers an evidence file), plus about 80 bytes per record. The entries and checkpoints of a bare log are parsed one by one; a single one may have up to 16 MiB of text, which can take about 40 times as much memory while it is parsed. Bound the size of untrusted input before handing it over; the format allows 2 000 000 lines of 65 536 bytes.
 * **Time.** Linear in the size of the input, with one signature check per checkpoint and per held checkpoint.
 * **Errors and reports hold no record content.** They do hold public keys, `seq` numbers, counts and one entry hash.

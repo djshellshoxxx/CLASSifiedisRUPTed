@@ -185,6 +185,7 @@ const policies = {
   'held-8-then-other-3': policy({ held: [c78, anchor(1, 3, { rootHash: hashOf(2) })] }),
   'active-from': policy({ signers: [{ did: A.did, activeFrom: '2026-03-01T00:00:00Z' }] }),
   'other-exporter-and-signer': policy({ signers: [{ did: B.did }], exporters: [Y.did] }),
+  'held-6-exporter-unpinned': policy({ exporters: [], held: [c46] }),
   'held-3-unpinned': policy({ signers: [], exporters: [], held: [c13] }),
   'held-tampered': policy({ held: [{ ...c13, id: 'anc_vector_changed' }] }),
   'held-stranger': policy({ held: [anchor(1, 3, {}, STRANGER)] }),
@@ -249,7 +250,8 @@ add('clean-full-export', 'pinned', {}, passes('signed_checkpoints', 1, 6, [6, 0,
 add('clean-one-record', 'pinned', { records: range(1, 1), checkpoints: [anchor(1, 1)] }, passes('signed_checkpoints', 1, 1, [1, 0, 1, 1, 0, 0, 0], [REWRITE]));
 add('source-vault', 'pinned', { manifest: { source: 'vault' } }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE]));
 add('exporter-unpinned', 'signer-only', {}, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], ['exporter_unpinned', REWRITE]));
-add('exporter-unsigned', 'pinned', { exporter: null }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE, 'manifest_unsigned']));
+add('exporter-unsigned', 'pinned', { exporter: null }, atLine('exporter_signature_missing', 1));
+add('exporter-unsigned-none-pinned', 'signer-only', { exporter: null }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [REWRITE, 'manifest_unsigned']));
 add('exporter-untrusted', 'other-exporter', {}, atLine('exporter_untrusted', 1));
 add('exporter-signature-of-another-key', 'pinned', { exporter: Y, manifest: { exporterDid: X.did } }, atLine('manifest_signature_invalid', 1));
 add('manifest-changed-after-signing', 'signer-only', { editText: swap('authz-decision-0001', 'authz-decision-0002') }, atLine('manifest_signature_invalid', 1));
@@ -280,17 +282,17 @@ add('checkpoint-one-below-with-other-root', 'pinned', { records: range(4, 6), ch
 // Redaction. Binding is followed from the last record down.
 add('redacted-middle-checkpoint-below-and-above', 'pinned', { redact: [4] }, passes('signed_checkpoints', 1, 6, [5, 1, 2, 6, 0, 0, 0], [REWRITE, HIDDEN]));
 add('redacted-middle-gap-above-lower-checkpoint', 'pinned', { redact: [5] }, passes('signed_checkpoints', 1, 6, [5, 1, 2, 5, 1, 0, 0], [REWRITE, HIDDEN, BREAKS]));
-add('redacted-middle-gap-unsigned', 'pinned', { redact: [5], exporter: null }, passes('self_consistent', 1, 6, [5, 1, 2, 5, 0, 1, 0], [REWRITE, 'manifest_unsigned', HIDDEN, BREAKS]));
+add('redacted-middle-gap-unsigned', 'signer-only', { redact: [5], exporter: null }, passes('self_consistent', 1, 6, [5, 1, 2, 5, 0, 1, 0], [REWRITE, 'manifest_unsigned', HIDDEN, BREAKS]));
 add('redacted-middle-gap-exporter-unpinned', 'signer-only', { redact: [5] }, passes('self_consistent', 1, 6, [5, 1, 2, 5, 0, 1, 0], ['exporter_unpinned', REWRITE, HIDDEN, BREAKS]));
 add('redacted-middle-no-checkpoint-below', 'pinned', { checkpoints: [c16], redact: [3] }, passes('signed_checkpoints', 1, 6, [5, 1, 1, 4, 2, 0, 0], [REWRITE, HIDDEN, BREAKS]));
-add('redacted-middle-no-checkpoint-below-unsigned', 'pinned', { checkpoints: [c16], redact: [3], exporter: null }, passes('self_consistent', 1, 6, [5, 1, 1, 4, 0, 2, 0], [REWRITE, 'manifest_unsigned', HIDDEN, BREAKS]));
+add('redacted-middle-no-checkpoint-below-unsigned', 'signer-only', { checkpoints: [c16], redact: [3], exporter: null }, passes('self_consistent', 1, 6, [5, 1, 1, 4, 0, 2, 0], [REWRITE, 'manifest_unsigned', HIDDEN, BREAKS]));
 add('redacted-middle-no-checkpoint-above', 'pinned', { checkpoints: [c13], redact: [5] }, passes('signed_checkpoints', 1, 6, [5, 1, 1, 3, 0, 0, 3], [REWRITE, HIDDEN, RESIDUAL]));
 add('redacted-middle-no-checkpoints', 'pinned', { checkpoints: [], redact: [3] }, passes('self_consistent', 1, 6, [5, 1, 0, 0, 0, 0, 6], [REWRITE, 'no_checkpoints', HIDDEN, RESIDUAL]));
 add('redacted-last', 'pinned', { redact: [6] }, passes('signed_checkpoints', 1, 6, [5, 1, 2, 4, 2, 0, 0], [REWRITE, HIDDEN, BREAKS]));
 add('redacted-first', 'pinned', { redact: [1] }, passes('signed_checkpoints', 1, 6, [5, 1, 2, 6, 0, 0, 0], [REWRITE, HIDDEN]));
 add('redacted-all', 'pinned', { redact: [1, 2, 3, 4, 5, 6] }, passes('signed_checkpoints', 1, 6, [0, 6, 2, 2, 4, 0, 0], [REWRITE, HIDDEN, BREAKS]));
 const forgedPrefix = [...forged, { ...main[2], prevHash: hashOf(2, forged) }, ...range(4, 6)];
-add('forged-history-before-redaction-unsigned', 'pinned', { records: forgedPrefix, checkpoints: [c16], redact: [3], exporter: null }, passes('self_consistent', 1, 6, [5, 1, 1, 4, 0, 2, 0], [REWRITE, 'manifest_unsigned', HIDDEN, BREAKS]));
+add('forged-history-before-redaction-unsigned', 'signer-only', { records: forgedPrefix, checkpoints: [c16], redact: [3], exporter: null }, passes('self_consistent', 1, 6, [5, 1, 1, 4, 0, 2, 0], [REWRITE, 'manifest_unsigned', HIDDEN, BREAKS]));
 add('forged-history-before-redaction-exporter-signed', 'pinned', { records: forgedPrefix, checkpoints: [c16], redact: [3] }, passes('signed_checkpoints', 1, 6, [5, 1, 1, 4, 2, 0, 0], [REWRITE, HIDDEN, BREAKS]));
 add('forged-history-before-redaction-lower-checkpoint', 'pinned', { records: [...forged, { ...main[2], prevHash: hashOf(2, forged) }, ...range(4, 6)], checkpoints: [anchor(1, 2), anchor(3, 6)], redact: [3] }, atSeq('anchor_root_mismatch', 2));
 
@@ -325,10 +327,22 @@ add('held-highest-match-wins-in-any-order', 'held-3-then-6', {}, passes('externa
 add('held-match-in-records-then-one-below', 'held-3-and-6', { records: range(4, 6) }, passes('externally_anchored', 4, 6, [3, 0, 2, 3, 0, 0, 0], [LATE], { through: 6 }));
 add('held-out-of-range-does-not-end-the-checks', 'held-8-then-other-3', { chainHeadSeq: 8 }, atSeq('history_rewritten', 3));
 add('held-match-without-pinned-signer', 'held-3-unpinned', {}, passes('self_consistent', 1, 6, [6, 0, 2, 6, 0, 0, 0], ['checkpoint_signer_unpinned', 'exporter_unpinned', REWRITE], { through: 3 }));
-add('held-match-one-below-the-records', 'held-3', { records: range(4, 6) }, passes('signed_checkpoints', 4, 6, [3, 0, 2, 3, 0, 0, 0], [REWRITE, LATE], { through: 3 }));
+add('held-match-one-below-the-records', 'held-3', { records: range(4, 6) }, passes('signed_checkpoints', 4, 6, [3, 0, 2, 3, 0, 0, 0], [REWRITE, LATE]));
 add('held-out-of-range-above', 'held-8', { chainHeadSeq: 8 }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [HELD_OUT, REWRITE, 'partial_range']));
 add('held-out-of-range-below', 'held-3', { records: range(5, 8) }, passes('signed_checkpoints', 5, 8, [4, 0, 2, 2, 0, 0, 2], [HELD_OUT, REWRITE, RESIDUAL, LATE]));
 add('held-rollback', 'held-6', { records: range(1, 3), checkpoints: [c13] }, atSeq('rollback_detected', 6));
+// Whoever edits the file can cut the tail and overstate chainHeadSeq, unless a pinned exporter signed the number.
+const hiddenRollback = { records: range(1, 3), checkpoints: [c13], chainHeadSeq: 8 };
+add('held-rollback-hidden-exporter-pinned-unsigned', 'held-6', { ...hiddenRollback, exporter: null }, atLine('exporter_signature_missing', 1));
+add('held-rollback-hidden-exporter-unpinned', 'held-6-exporter-unpinned', hiddenRollback, passes('self_consistent', 1, 3, [3, 0, 1, 3, 0, 0, 0], ['exporter_unpinned', HELD_OUT, REWRITE, 'partial_range', 'rollback_unresolved']));
+add('held-rollback-hidden-unsigned', 'held-6-exporter-unpinned', { ...hiddenRollback, exporter: null }, passes('self_consistent', 1, 3, [3, 0, 1, 3, 0, 0, 0], [HELD_OUT, REWRITE, 'manifest_unsigned', 'partial_range', 'rollback_unresolved']));
+add('held-above-pinned-exporter', 'held-6', hiddenRollback, passes('signed_checkpoints', 1, 3, [3, 0, 1, 3, 0, 0, 0], [HELD_OUT, REWRITE, 'partial_range']));
+// A held checkpoint reaches down only to the nearest redaction.
+add('held-match-cut-off-by-redaction', 'held-3', { redact: [2] }, passes('signed_checkpoints', 1, 6, [5, 1, 2, 5, 1, 0, 0], [REWRITE, HIDDEN, BREAKS]));
+add('forged-history-behind-redaction-held-match', 'held-6', { records: forgedPrefix, checkpoints: [c16], redact: [3] }, passes('signed_checkpoints', 1, 6, [5, 1, 1, 4, 2, 0, 0], [REWRITE, HIDDEN, BREAKS]));
+add('held-matches-on-both-sides-of-redaction', 'held-3-and-6', { redact: [5] }, passes('externally_anchored', 1, 6, [5, 1, 2, 5, 1, 0, 0], [HIDDEN, BREAKS], { through: 3 }));
+add('held-match-with-first-record-redacted', 'held-6', { redact: [1] }, passes('externally_anchored', 1, 6, [5, 1, 2, 6, 0, 0, 0], [HIDDEN], { through: 6 }));
+add('held-match-at-each-side-of-adjacent-redaction', 'held-3-and-6', { redact: [4] }, passes('externally_anchored', 1, 6, [5, 1, 2, 6, 0, 0, 0], [HIDDEN], { through: 6 }));
 add('held-history-rewritten', 'held-3', { records: rewritten, checkpoints: [anchor(1, 3, {}, A, rewritten)] }, atSeq('history_rewritten', 3));
 add('history-rewritten-without-held-copy', 'pinned', { records: rewritten, checkpoints: [anchor(1, 3, {}, A, rewritten)] }, passes('signed_checkpoints', 1, 3, [3, 0, 1, 3, 0, 0, 0], [REWRITE], { head: hashOf(3, rewritten) }));
 add('held-signature-invalid', 'held-tampered', {}, atSeq('held_checkpoint_invalid', 3));
@@ -355,6 +369,10 @@ add('tail-truncated', 'pinned', { records: range(1, 5) }, atSeq('tail_truncated_
 add('anchor-root-mismatch', 'pinned', { checkpoints: [anchor(1, 3, { rootHash: hashOf(2) })] }, atSeq('anchor_root_mismatch', 3));
 add('purge-boundary-at-own-end', 'pinned', { records: range(4, 6), checkpoints: [anchor(4, 6, { purgeBoundary: { seq: 6, entryHash: hashOf(6) } })] }, atSeq('purge_boundary_invalid', 6));
 add('purge-boundary-other-hash-one-below', 'pinned', { records: range(4, 6), checkpoints: [anchor(4, 6, { purgeBoundary: { seq: 3, entryHash: hashOf(2) } })] }, atSeq('purge_boundary_invalid', 6));
+const purge = (seq, hash = seq) => ({ purgeBoundary: { seq, entryHash: hashOf(hash) } });
+add('purge-boundary-repeated', 'pinned', { records: range(4, 6), checkpoints: [anchor(1, 3, purge(2)), anchor(4, 6, purge(2))] }, passes('signed_checkpoints', 4, 6, [3, 0, 2, 3, 0, 0, 0], [REWRITE, LATE]));
+add('purge-boundary-moves-back', 'pinned', { records: range(5, 6), checkpoints: [anchor(1, 3, purge(2)), anchor(4, 6, purge(1))] }, atSeq('purge_boundary_invalid', 6));
+add('purge-boundary-changes-hash', 'pinned', { records: range(5, 6), checkpoints: [anchor(1, 3, purge(2)), anchor(4, 6, purge(2, 1))] }, atSeq('purge_boundary_invalid', 6));
 add('purge-boundary-other-hash-in-records', 'pinned', { checkpoints: [c13, anchor(4, 6, { purgeBoundary: { seq: 2, entryHash: hashOf(3) } })] }, atSeq('purge_boundary_invalid', 6));
 
 // Evidence with two defects: the order of the checks decides which one is reported.

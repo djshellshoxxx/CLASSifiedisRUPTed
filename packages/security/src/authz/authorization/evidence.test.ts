@@ -346,7 +346,8 @@ describe('verifyAuditEvidence: redaction and binding', () => {
     lines[2] = jcs({ kind: 'entry', entry: forged[0] });
     lines[3] = jcs({ kind: 'entry', entry: forged[1] });
     lines[4] = jcs({ kind: 'redacted', entry: { seq: 3, prevHash: forged[1]!.entryHash, entryHash: entries[2]!.entryHash } });
-    const anonymous = report(reseal(lines, null));
+    expect(report(reseal(lines, null)).failure).toEqual({ code: 'exporter_signature_missing', line: 1, seq: null });
+    const anonymous = report(reseal(lines, null), { ...POLICY, exporters: [] });
     expect(anonymous.verdict).toBe('consistent_only');
     expect(anonymous.assurance).toBe('self_consistent');
     expect(anonymous.counts).toMatchObject({ boundByCheckpoint: 4, unbound: 2, boundByExporterOnly: 0 });
@@ -608,7 +609,7 @@ describe('conformance vectors', () => {
       'anchor_signature_invalid', 'anchor_signer_not_active', 'anchor_signer_regressed', 'anchor_signer_retired',
       'anchor_signer_revoked', 'anchor_signer_untrusted', 'anchor_time_invalid', 'body_digest_mismatch',
       'duplicate_or_out_of_order_seq', 'entry_hash_mismatch', 'evidence_empty', 'evidence_version_unsupported',
-      'exporter_untrusted', 'held_checkpoint_invalid', 'history_rewritten', 'invalid_anchor_range', 'line_framing_invalid',
+      'exporter_signature_missing', 'exporter_untrusted', 'held_checkpoint_invalid', 'history_rewritten', 'invalid_anchor_range', 'line_framing_invalid',
       'line_json_invalid', 'line_order_invalid', 'line_shape_invalid', 'line_too_long', 'manifest_count_mismatch',
       'manifest_signature_invalid', 'prev_hash_mismatch', 'purge_boundary_invalid', 'rollback_detected', 'sequence_gap',
       'tail_truncated_before_anchor',

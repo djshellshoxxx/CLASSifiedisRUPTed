@@ -15,7 +15,7 @@ import {
 } from '../../cryptography/index.ts';
 import { UNSIGNED_LOCAL_ANCHOR_SIGNATURE, type AuditSigner } from './audit.ts';
 import { findChainFailure, verifyAuditEvidence } from './evidence-verify.ts';
-import { AUDIT_OUTCOMES, type AuditAnchor, type AuditEntry } from './types.ts';
+import { AUDIT_OUTCOMES, type AuditAnchor, type AuditEntry, type AuditPurgeBoundary } from './types.ts';
 
 export const AUDIT_CHECKPOINT_SCHEMA = 'classrup.security.audit_anchor/v1';
 export const AUDIT_EVIDENCE_SCHEMA = 'classrup.security.audit_evidence/v1';
@@ -23,12 +23,6 @@ export const AUDIT_EVIDENCE_MAX_LINE_BYTES = 65_536;
 export const AUDIT_EVIDENCE_MAX_LINES = 2_000_000;
 export const AUDIT_EVIDENCE_SOURCES = ['relay', 'vault'] as const;
 export type AuditEvidenceSource = (typeof AUDIT_EVIDENCE_SOURCES)[number];
-
-/** The highest entry that retention removed before the checkpoint was signed. */
-export interface AuditPurgeBoundary {
-  readonly seq: number;
-  readonly entryHash: string;
-}
 
 /** Signed checkpoint, also called audit anchor (section 3). */
 export interface AuditCheckpointStatement {

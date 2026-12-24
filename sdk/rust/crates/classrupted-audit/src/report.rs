@@ -113,7 +113,8 @@ pub struct Report {
     pub head_hash: Option<String>,
     /// How many records there are and what vouches for them.
     pub counts: Option<Counts>,
-    /// The highest `seq` at which a checkpoint the verifier held matches.
+    /// The highest `seq` N for which every record up to N is fixed by a checkpoint the verifier
+    /// held. `None` if a redaction cuts the first record off from every held checkpoint.
     pub externally_anchored_through: Option<u64>,
     /// The keys that signed the checkpoints, sorted, unique.
     pub checkpoint_signers: Vec<String>,

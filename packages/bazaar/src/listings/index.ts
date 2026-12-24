@@ -70,7 +70,8 @@ export function bazaarDefinitions(options: BazaarOptions) {
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const status = found.value.data.status;
-      // Holds bind a reviewed revision; changing it under a hold needs offer reconfirmation, which is not implemented.
+      // A hold binds the revision an agreed Deal or proposal reviewed, so the listing stays unchanged under it.
+      // Open offers without a hold are flagged and reconfirmed by the buyer instead (pricing/offers).
       if ((status !== 'draft' && status !== 'unpublished' && status !== 'published') || held(ctx, input.listingId)) return err(appError('CONFLICT_STATE'));
       // PS-003-02: edits are vault-local and never sign; the signed projection and publicationCid stay as published.
       // A published row past its expiry awaits the expiry command, so every edit to it fails closed, private-only included.
@@ -238,6 +239,20 @@ export function bazaarDefinitions(options: BazaarOptions) {
   const lifecycle = archiveDefinitions();
   return { create, edit, publish, unpublish, archive, close, expire, sweep, get, list, publication, unsentChanges, reserve, release, history, lifecycle,
     all: [create, edit, publish, unpublish, get, list, publication, unsentChanges, reserve, release, ...endings.all, ...history.all, ...lifecycle.all] as const };
+}
+
+/**
+ * Deal-linked hold on a published sell listing, placed inside the caller's acceptance transaction (F01.S03.M01).
+ * Release it with releaseSubjectReservations. Statements for the hold are the caller's to publish.
+ */
+export function placeSaleHold(ctx: CommandContext, input: { readonly listingId: string; readonly holdId: string; readonly subjectId: string; readonly revisionHash: string; readonly expiresAt: string }) {
+  const found = owned(ctx, input.listingId); if (!found.ok) return found;
+  const listing = found.value;
+  if (listing.data.status !== 'published' || listing.data.kind !== 'sell' || listing.data.onHand !== 1 || !(Date.parse(input.expiresAt) > ctx.clock.now()) || held(ctx, listing.id)) return err(appError('CONFLICT_STATE'));
+  const saved = ctx.tx.repo(inventoryHoldRepo).put(input.holdId, { listingId: listing.id, ownerId: listing.data.ownerId, subjectId: input.subjectId, revisionHash: input.revisionHash, expiresAt: input.expiresAt, state: 'active' }, { expectedRevision: 0 });
+  if (!saved.ok) return saved;
+  ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: input.holdId }, revision: saved.value.revision, payload: { listingId: listing.id, state: 'active' } });
+  return saved;
 }
 
 /** Local single-item promise only; never implies a remote/global inventory lock. */

@@ -34,6 +34,7 @@ import {
   AUDIT_GENESIS_PREV_HASH,
   AUDIT_MAX_COALESCE_KEYS,
   auditAnchorSchema,
+  auditAnchorStatementSchema,
   auditEntrySchema,
   auditPurgeBoundarySchema,
   MAX_AUDIT_QUERY_SPAN_MS,
@@ -228,16 +229,45 @@ export function verifyAuditAnchorSignature(
   }
 }
 
+function toAnchorStatement(anchor: AuditAnchor): AuditAnchorStatement {
+  return {
+    schema: 'classrup.security.audit_anchor/v1',
+    id: anchor.statementId,
+    seqFrom: anchor.seqFrom,
+    seqTo: anchor.seqTo,
+    rootHash: anchor.rootHash,
+    ...(anchor.prevAnchorHash !== undefined ? { prevAnchorHash: anchor.prevAnchorHash } : {}),
+    ...(anchor.purgeBoundary !== undefined ? { purgeBoundary: anchor.purgeBoundary } : {}),
+    publishedAt: anchor.publishedAt,
+    signerDid: anchor.signerDid,
+    signature: anchor.signature,
+  };
+}
+
+function isAuthenticAnchor(anchor: AuditAnchor, options: VerifyChainOptions): boolean {
+  if (anchor.signature === UNSIGNED_LOCAL_ANCHOR_SIGNATURE) {
+    return options.allowUnsignedLocalAnchors === true && isTrustedAnchorSigner(anchor.signerDid, options);
+  }
+  return verifyAuditAnchorSignature(toAnchorStatement(anchor), options);
+}
+
 export interface VerifyChainResult {
   readonly status: 'ok' | 'broken' | 'empty';
   readonly verifiedCount: number;
   readonly seqFrom?: number;
   readonly seqTo?: number;
   readonly headHash?: string;
+  /** Checkpoints whose root was compared with the verified range; others get signature and linkage checks only. */
   readonly anchorsVerified?: number;
   readonly residualWindow?: { readonly seqFrom: number; readonly seqTo: number; readonly count: number };
   readonly breakAtSeq?: number;
   readonly reason?: string;
+  /** Trusted retention boundary the verification started from. */
+  readonly purgeBoundary?: AuditPurgeBoundary;
+  /** Rows kept below the boundary (legal hold, newer `occurredAt`), each checked on its own hash only. */
+  readonly survivorsBelowBoundary?: number;
+  /** Highest `seqTo` of a matching `heldAnchors` statement; absent when nothing external was compared. */
+  readonly externallyAnchoredThrough?: number;
 }
 
 export interface VerifyChainOptions {
@@ -245,7 +275,18 @@ export interface VerifyChainOptions {
   readonly seqTo?: number;
   readonly expectedFirstSeq?: number;
   readonly expectedPrevHash?: string;
+  /** The full checkpoint list, also when only a range is verified. */
   readonly anchors?: readonly AuditAnchor[];
+  /**
+   * Checkpoints obtained earlier through another channel, needed because a locally stored chain, signed or not,
+   * does not protect against an operator who can rewrite all of it.
+   */
+  readonly heldAnchors?: readonly (AuditAnchorStatement | AuditAnchor)[];
+  /**
+   * Boundary claimed by the local store; fails with `purge_boundary_unsigned` unless a trusted checkpoint confirms it.
+   * Ignored, as are boundaries stated by checkpoints, when `expectedFirstSeq` or `expectedPrevHash` sets the start.
+   */
+  readonly purgeBoundary?: AuditPurgeBoundary;
   readonly verifyAnchorSignatures?: boolean;
   readonly allowUnsignedLocalAnchors?: boolean;
   readonly expectedSignerDid?: string;
@@ -253,13 +294,96 @@ export interface VerifyChainOptions {
   readonly logger?: Logger;
 }
 
+type PurgeBoundaryResolution =
+  | { readonly ok: true; readonly boundary: AuditPurgeBoundary | undefined }
+  | { readonly ok: false; readonly breakAtSeq: number; readonly reason: 'purge_boundary_unsigned' | 'purge_boundary_invalid' };
+
+/**
+ * A boundary excuses missing rows, so only an authentic checkpoint of a pinned signer may supply it, even when
+ * `verifyAnchorSignatures` is off. Unsigned checkpoints count only under an explicit `allowUnsignedLocalAnchors`.
+ */
+function resolvePurgeBoundary(
+  claimed: AuditPurgeBoundary | undefined,
+  anchors: readonly AuditAnchor[],
+  options: VerifyChainOptions,
+): PurgeBoundaryResolution {
+  const signerPinned = options.expectedSignerDid !== undefined || options.trustedSigners !== undefined;
+  const mayVouch = (anchor: AuditAnchor): boolean =>
+    (signerPinned || options.allowUnsignedLocalAnchors === true) && isAuthenticAnchor(anchor, options);
+  // Boundaries never move backwards, so the newest trusted statement is the highest one.
+  const newestFirst = [...anchors].sort((a, b) => b.seqTo - a.seqTo);
+  const stated = newestFirst.find(
+    (a) => a.purgeBoundary !== undefined && a.purgeBoundary.seq < a.seqTo && mayVouch(a),
+  )?.purgeBoundary;
+
+  if (claimed === undefined || (stated !== undefined && stated.seq > claimed.seq)) return { ok: true, boundary: stated };
+  if (stated !== undefined && stated.seq === claimed.seq) {
+    return stated.entryHash === claimed.entryHash
+      ? { ok: true, boundary: stated }
+      : { ok: false, breakAtSeq: claimed.seq, reason: 'purge_boundary_invalid' };
+  }
+  const isSignedRoot = newestFirst.some((a) => a.seqTo === claimed.seq && a.rootHash === claimed.entryHash && mayVouch(a));
+  return isSignedRoot
+    ? { ok: true, boundary: claimed }
+    : { ok: false, breakAtSeq: claimed.seq, reason: 'purge_boundary_unsigned' };
+}
+
 /**
  * Pure, high-speed hash chain verifier (verifies 100k+ entries sequentially well within budget, T09/T13).
+ * `entries` is the whole stored log by rising `seq`; `seqFrom`/`seqTo` select the range to verify.
  */
 export function verifyAuditChain(
   entries: Iterable<AuditEntry>,
   options: VerifyChainOptions = {},
 ): VerifyChainResult {
+  return verifyFromBoundary(entries, options, options.anchors ?? []);
+}
+
+function verifyFromBoundary(
+  entries: Iterable<AuditEntry>,
+  options: VerifyChainOptions,
+  boundaryAnchors: readonly AuditAnchor[],
+): VerifyChainResult {
+  if (options.expectedFirstSeq !== undefined || options.expectedPrevHash !== undefined) {
+    return verifyChainRows(entries, options);
+  }
+  const resolved = resolvePurgeBoundary(options.purgeBoundary, boundaryAnchors, options);
+  if (!resolved.ok) {
+    options.logger?.error('audit.chain.broken', { breakAtSeq: resolved.breakAtSeq, reason: resolved.reason });
+    return { status: 'broken', verifiedCount: 0, breakAtSeq: resolved.breakAtSeq, reason: resolved.reason };
+  }
+  const boundary = resolved.boundary;
+  if (boundary === undefined) return verifyChainRows(entries, options);
+
+  const rows = [...entries];
+  // A copy taken before the purge still has the boundary row, so it must verify from its own start.
+  if (rows.some((row) => row.seq === boundary.seq)) return verifyChainRows(rows, options);
+
+  let survivorsBelowBoundary = 0;
+  for (const row of rows) {
+    if (row.seq > boundary.seq) continue;
+    if (options.seqFrom !== undefined && row.seq < options.seqFrom) continue;
+    if (options.seqTo !== undefined && row.seq > options.seqTo) continue;
+    if (row.entryHash !== computeAuditEntryHash(row)) {
+      options.logger?.error('audit.chain.broken', { breakAtSeq: row.seq, reason: 'entry_hash_mismatch' });
+      return { status: 'broken', verifiedCount: 0, breakAtSeq: row.seq, reason: 'entry_hash_mismatch', purgeBoundary: boundary };
+    }
+    survivorsBelowBoundary += 1;
+  }
+  const result = verifyChainRows(rows.filter((row) => row.seq > boundary.seq), options, boundary);
+  return { ...result, purgeBoundary: boundary, survivorsBelowBoundary };
+}
+
+/** Verifies contiguous rows; with `boundary`, the rows all lie above it and the log starts right after it. */
+function verifyChainRows(
+  entries: Iterable<AuditEntry>,
+  callerOptions: VerifyChainOptions,
+  boundary?: AuditPurgeBoundary,
+): VerifyChainResult {
+  const options =
+    boundary !== undefined && (callerOptions.seqFrom ?? 1) <= boundary.seq + 1
+      ? { ...callerOptions, seqFrom: boundary.seq + 1, expectedPrevHash: boundary.entryHash }
+      : callerOptions;
   let prevHash = options.expectedPrevHash ?? AUDIT_GENESIS_PREV_HASH;
   let expectedSeq: number | undefined = options.expectedFirstSeq ?? options.seqFrom;
   let verifiedCount = 0;
@@ -269,16 +393,27 @@ export function verifyAuditChain(
   let skippedPrevSeq: number | undefined;
   let skippedPrevHash: string | undefined;
   const hashBySeq = new Map<number, string>();
-  const shouldTrackHashesForAnchors = Boolean(options.anchors && options.anchors.length > 0);
+  const anchors = options.anchors ?? [];
+  const heldAnchors = options.heldAnchors ?? [];
+  const shouldTrackHashesForAnchors = anchors.length > 0 || heldAnchors.length > 0;
   const reqFirstSeq = options.expectedFirstSeq ?? options.seqFrom ?? 1;
+  let logStartSeq = boundary !== undefined ? boundary.seq + 1 : undefined;
+  let logEndSeq = boundary?.seq ?? 0;
+  let hashBeforeRange = options.expectedPrevHash;
+  let firstSeqAboveRange: number | undefined;
 
   for (const entry of entries) {
+    logStartSeq ??= entry.seq;
+    logEndSeq = Math.max(logEndSeq, entry.seq);
     if (options.seqFrom !== undefined && entry.seq < options.seqFrom) {
       skippedPrevSeq = entry.seq;
       skippedPrevHash = entry.entryHash;
       continue;
     }
-    if (options.seqTo !== undefined && entry.seq > options.seqTo) break;
+    if (options.seqTo !== undefined && entry.seq > options.seqTo) {
+      firstSeqAboveRange ??= entry.seq;
+      continue;
+    }
 
     if (firstSeq === undefined) {
       firstSeq = entry.seq;
@@ -307,6 +442,7 @@ export function verifyAuditChain(
           reason: 'prefix_truncated',
         };
       }
+      hashBeforeRange = prevHash;
     }
 
     if (entry.seq !== expectedSeq) {
@@ -359,91 +495,92 @@ export function verifyAuditChain(
     verifiedCount += 1;
   }
 
-  if (verifiedCount === 0) {
-    if (options.anchors && options.anchors.length > 0) {
-      const latestAnchor = [...options.anchors].sort((a, b) => b.seqTo - a.seqTo)[0]!;
-      return {
-        status: 'broken',
-        verifiedCount: 0,
-        breakAtSeq: latestAnchor.seqTo,
-        reason: 'tail_truncated_before_anchor',
-      };
-    }
-    return { status: 'empty', verifiedCount: 0 };
+  const broken = (breakAtSeq: number, reason: string): VerifyChainResult => {
+    options.logger?.error('audit.chain.broken', { breakAtSeq, reason });
+    return {
+      status: 'broken',
+      verifiedCount,
+      ...(verifiedCount > 0 ? { seqFrom: firstSeq, seqTo: lastSeq, headHash } : {}),
+      breakAtSeq,
+      reason,
+    };
+  };
+  /** Hash of a row in the verified range, or of the one right below it as its first row links to it. */
+  const knownHashAt = (seq: number): string | undefined =>
+    hashBySeq.get(seq) ?? (seq === reqFirstSeq - 1 ? hashBeforeRange : undefined);
+
+  if (firstSeqAboveRange !== undefined && (lastSeq ?? reqFirstSeq - 1) < options.seqTo!) {
+    return broken(firstSeqAboveRange, 'sequence_gap');
+  }
+  const rangeFilled = options.seqTo !== undefined && (lastSeq ?? boundary?.seq ?? 0) >= options.seqTo;
+
+  const sorted = [...anchors].sort((a, b) => a.seqTo - b.seqTo);
+  const latestAnchor = sorted.at(-1);
+  if (verifiedCount === 0 && latestAnchor !== undefined && latestAnchor.seqTo > logEndSeq && !rangeFilled) {
+    return broken(latestAnchor.seqTo, 'tail_truncated_before_anchor');
   }
 
+  // Checkpoint list rules of AUDIT_EVIDENCE.md section 3, in their normative order.
   let anchorsVerified = 0;
   let lastAnchoredSeq = 0;
-  if (options.anchors && options.anchors.length > 0) {
-    const sorted = [...options.anchors].sort((a, b) => a.seqTo - b.seqTo);
-    let prevAnchorRoot: string | undefined;
-    for (const anchor of sorted) {
-      if (anchor.seqFrom > anchor.seqTo) {
-        return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'invalid_anchor_range' };
-      }
-      if (prevAnchorRoot !== undefined && anchor.prevAnchorHash !== prevAnchorRoot) {
-        return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_chain_mismatch' };
-      }
-      if (firstSeq === undefined || firstSeq > anchor.seqFrom) {
-        return {
-          status: 'broken',
-          verifiedCount,
-          ...(firstSeq !== undefined ? { seqFrom: firstSeq } : {}),
-          ...(lastSeq !== undefined ? { seqTo: lastSeq } : {}),
-          ...(headHash !== undefined ? { headHash } : {}),
-          breakAtSeq: anchor.seqFrom,
-          reason: 'prefix_truncated',
-        };
-      }
-      if (lastSeq === undefined || anchor.seqTo > lastSeq) {
-        return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'tail_truncated_before_anchor' };
-      }
-      const rootAtSeqTo = hashBySeq.get(anchor.seqTo);
-      if (rootAtSeqTo === undefined) {
-        return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_entry_missing' };
-      }
-      if (rootAtSeqTo !== anchor.rootHash) {
-        return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_root_mismatch' };
-      }
-      const shouldVerifySig = options.verifyAnchorSignatures !== false;
-      if (shouldVerifySig) {
-        if (!isTrustedAnchorSigner(anchor.signerDid, options)) {
-          return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_signature_invalid' };
-        }
-        if (anchor.signature === UNSIGNED_LOCAL_ANCHOR_SIGNATURE) {
-          if (options.allowUnsignedLocalAnchors !== true) {
-            return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_signature_invalid' };
-          }
-        } else {
-          const validSig = verifyAuditAnchorSignature(
-            {
-              schema: 'classrup.security.audit_anchor/v1',
-              id: anchor.statementId,
-              seqFrom: anchor.seqFrom,
-              seqTo: anchor.seqTo,
-              rootHash: anchor.rootHash,
-              ...(anchor.prevAnchorHash !== undefined ? { prevAnchorHash: anchor.prevAnchorHash } : {}),
-              publishedAt: anchor.publishedAt,
-              signerDid: anchor.signerDid,
-              signature: anchor.signature,
-            },
-            {
-              ...(options.expectedSignerDid !== undefined ? { expectedSignerDid: options.expectedSignerDid } : {}),
-              ...(options.trustedSigners !== undefined ? { trustedSigners: options.trustedSigners } : {}),
-            },
-          );
-          if (!validSig) {
-            return { status: 'broken', verifiedCount, seqFrom: firstSeq, seqTo: lastSeq, headHash, breakAtSeq: anchor.seqTo, reason: 'anchor_signature_invalid' };
-          }
-        }
-      }
-      prevAnchorRoot = anchor.rootHash;
-      lastAnchoredSeq = Math.max(lastAnchoredSeq, anchor.seqTo);
+  let prevAnchor: AuditAnchor | undefined;
+  let prevBoundary: AuditPurgeBoundary | undefined;
+  for (const anchor of sorted) {
+    if (anchor.seqFrom > anchor.seqTo) return broken(anchor.seqTo, 'invalid_anchor_range');
+    if (prevAnchor === undefined) {
+      if ((anchor.seqFrom === 1) !== (anchor.prevAnchorHash === undefined)) return broken(anchor.seqTo, 'anchor_chain_mismatch');
+      if (logStartSeq !== undefined && anchor.seqFrom > logStartSeq) return broken(anchor.seqTo, 'anchor_prefix_missing');
+    } else {
+      if (anchor.seqTo === prevAnchor.seqTo) return broken(anchor.seqTo, 'anchor_duplicate');
+      if (anchor.seqFrom !== prevAnchor.seqTo + 1) return broken(anchor.seqTo, 'anchor_sequence_gap');
+      if (anchor.prevAnchorHash !== prevAnchor.rootHash) return broken(anchor.seqTo, 'anchor_chain_mismatch');
+    }
+    // An explicit start is the caller's claim, not a proven purge, so a checkpoint below it has lost its rows.
+    if (options.expectedFirstSeq !== undefined && anchor.seqFrom < options.expectedFirstSeq) {
+      return broken(anchor.seqFrom, 'prefix_truncated');
+    }
+    if (options.verifyAnchorSignatures !== false && !isAuthenticAnchor(anchor, options)) {
+      return broken(anchor.seqTo, 'anchor_signature_invalid');
+    }
+    if (anchor.seqTo > logEndSeq && !rangeFilled) return broken(anchor.seqTo, 'tail_truncated_before_anchor');
+    const rowHash = knownHashAt(anchor.seqTo);
+    if (rowHash !== undefined) {
+      if (rowHash !== anchor.rootHash) return broken(anchor.seqTo, 'anchor_root_mismatch');
+      lastAnchoredSeq = anchor.seqTo;
       anchorsVerified += 1;
     }
+    const stated = anchor.purgeBoundary;
+    if (stated !== undefined) {
+      const boundaryHash = knownHashAt(stated.seq);
+      const movesBack =
+        prevBoundary !== undefined &&
+        (stated.seq < prevBoundary.seq || (stated.seq === prevBoundary.seq && stated.entryHash !== prevBoundary.entryHash));
+      if (stated.seq >= anchor.seqTo || movesBack || (boundaryHash !== undefined && boundaryHash !== stated.entryHash)) {
+        return broken(anchor.seqTo, 'purge_boundary_invalid');
+      }
+      prevBoundary = stated;
+    }
+    prevAnchor = anchor;
   }
 
-  const residualCount = lastSeq !== undefined && lastSeq > lastAnchoredSeq ? lastSeq - lastAnchoredSeq : 0;
+  let externallyAnchoredThrough: number | undefined;
+  for (const held of heldAnchors) {
+    const parsed = auditAnchorStatementSchema.safeParse('statementId' in held ? toAnchorStatement(held) : held);
+    if (!parsed.success || parsed.data.seqFrom > parsed.data.seqTo || !verifyAuditAnchorSignature(parsed.data, options)) {
+      return broken(held.seqTo, 'held_checkpoint_invalid');
+    }
+    const { seqTo, rootHash } = parsed.data;
+    if (seqTo > logEndSeq) return broken(seqTo, 'rollback_detected');
+    const rowHash = knownHashAt(seqTo);
+    if (rowHash === undefined) continue;
+    if (rowHash !== rootHash) return broken(seqTo, 'history_rewritten');
+    externallyAnchoredThrough = Math.max(externallyAnchoredThrough ?? 0, seqTo);
+  }
+  const external = externallyAnchoredThrough !== undefined ? { externallyAnchoredThrough } : {};
+
+  if (firstSeq === undefined || lastSeq === undefined) return { status: 'empty', verifiedCount: 0, ...external };
+
+  const residualFrom = Math.max(lastAnchoredSeq + 1, firstSeq);
   return {
     status: 'ok',
     verifiedCount,
@@ -451,9 +588,10 @@ export function verifyAuditChain(
     seqTo: lastSeq,
     headHash,
     ...(options.anchors ? { anchorsVerified } : {}),
-    ...(residualCount > 0 && lastSeq !== undefined
-      ? { residualWindow: { seqFrom: lastAnchoredSeq + 1, seqTo: lastSeq, count: residualCount } }
+    ...(lastSeq >= residualFrom
+      ? { residualWindow: { seqFrom: residualFrom, seqTo: lastSeq, count: lastSeq - residualFrom + 1 } }
       : {}),
+    ...external,
   };
 }
 
@@ -548,6 +686,7 @@ export interface AuditService {
       readonly allowUnsignedLocalAnchors?: boolean;
       readonly expectedSignerDid?: string;
       readonly trustedSigners?: readonly string[] | ReadonlySet<string>;
+      readonly heldAnchors?: VerifyChainOptions['heldAnchors'];
     },
   ): Result<VerifyChainResult, AppError>;
   enforceRetention(
@@ -926,47 +1065,41 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
       cursor = page.value.nextCursor;
     }
 
-    let anchors: AuditAnchor[] | undefined;
-    if (verifyOpts.verifyAnchors !== false) {
-      anchors = [];
-      let aCursor: string | undefined;
-      while (true) {
-        const page = scope.repo(auditAnchorRepo).query({
-          orderBy: 'seqTo',
-          dir: 'asc',
-          cursor: aCursor,
-          limit: 500,
-        });
-        if (!page.ok) return page;
-        for (const rec of page.value.items) anchors.push(rec.data);
-        if (!page.value.nextCursor) break;
-        aCursor = page.value.nextCursor;
-      }
+    // Read even without verifyAnchors: only a checkpoint can confirm the purge boundary.
+    const anchors: AuditAnchor[] = [];
+    let aCursor: string | undefined;
+    while (true) {
+      const page = scope.repo(auditAnchorRepo).query({
+        orderBy: 'seqTo',
+        dir: 'asc',
+        cursor: aCursor,
+        limit: 500,
+      });
+      if (!page.ok) return page;
+      for (const rec of page.value.items) anchors.push(rec.data);
+      if (!page.value.nextCursor) break;
+      aCursor = page.value.nextCursor;
     }
 
-    if (verifyOpts.seqFrom !== undefined && anchors) {
-      anchors = anchors.filter((a) => a.seqFrom >= verifyOpts.seqFrom!);
-    }
+    const purged = scope.repo(auditPurgeBoundaryRepo).get('boundary')?.data;
+    const expectedSignerDid = verifyOpts.expectedSignerDid ?? options.anchorSigner?.signerDid;
 
     return ok(
-      verifyAuditChain(entries, {
-        ...(verifyOpts.seqFrom !== undefined ? { seqFrom: verifyOpts.seqFrom } : {}),
-        ...(verifyOpts.seqTo !== undefined ? { seqTo: verifyOpts.seqTo } : {}),
-        ...(anchors
-          ? {
-              anchors,
-              verifyAnchorSignatures: true,
-              ...(verifyOpts.allowUnsignedLocalAnchors === true ? { allowUnsignedLocalAnchors: true } : {}),
-              ...(verifyOpts.expectedSignerDid !== undefined
-                ? { expectedSignerDid: verifyOpts.expectedSignerDid }
-                : options.anchorSigner
-                  ? { expectedSignerDid: options.anchorSigner.signerDid }
-                  : {}),
-              ...(verifyOpts.trustedSigners !== undefined ? { trustedSigners: verifyOpts.trustedSigners } : {}),
-            }
-          : {}),
-        logger: options.logger,
-      }),
+      verifyFromBoundary(
+        entries,
+        {
+          ...(verifyOpts.seqFrom !== undefined ? { seqFrom: verifyOpts.seqFrom } : {}),
+          ...(verifyOpts.seqTo !== undefined ? { seqTo: verifyOpts.seqTo } : {}),
+          ...(purged ? { purgeBoundary: { seq: purged.seq, entryHash: purged.entryHash } } : {}),
+          ...(verifyOpts.verifyAnchors !== false ? { anchors, verifyAnchorSignatures: true } : {}),
+          ...(verifyOpts.allowUnsignedLocalAnchors === true ? { allowUnsignedLocalAnchors: true } : {}),
+          ...(expectedSignerDid !== undefined ? { expectedSignerDid } : {}),
+          ...(verifyOpts.trustedSigners !== undefined ? { trustedSigners: verifyOpts.trustedSigners } : {}),
+          ...(verifyOpts.heldAnchors !== undefined ? { heldAnchors: verifyOpts.heldAnchors } : {}),
+          logger: options.logger,
+        },
+        anchors,
+      ),
     );
   };
 

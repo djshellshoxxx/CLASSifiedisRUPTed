@@ -292,7 +292,7 @@ export interface VerifyChainOptions {
    */
   readonly heldAnchors?: readonly (AuditAnchorStatement | AuditAnchor)[];
   /**
-   * Boundary claimed by the local store; fails with `purge_boundary_unsigned` unless a trusted checkpoint confirms it.
+   * Boundary claimed by the local store; fails with `purge_boundary_unsigned` until a trusted checkpoint states it.
    * Ignored, as are boundaries stated by checkpoints, when `expectedFirstSeq` or `expectedPrevHash` sets the start.
    */
   readonly purgeBoundary?: AuditPurgeBoundary;
@@ -331,10 +331,9 @@ function resolvePurgeBoundary(
       ? { ok: true, boundary: stated }
       : { ok: false, breakAtSeq: claimed.seq, reason: 'purge_boundary_invalid' };
   }
-  const isSignedRoot = newestFirst.some((a) => a.seqTo === claimed.seq && a.rootHash === claimed.entryHash && mayVouch(a));
-  return isSignedRoot
-    ? { ok: true, boundary: claimed }
-    : { ok: false, breakAtSeq: claimed.seq, reason: 'purge_boundary_unsigned' };
+  // A checkpoint whose rootHash equals the claim shows that the row existed, not that retention removed it. Accepting it
+  // would let anyone who can write to the store delete the log up to any checkpoint.
+  return { ok: false, breakAtSeq: claimed.seq, reason: 'purge_boundary_unsigned' };
 }
 
 /**
@@ -950,7 +949,7 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
         ? lastAnchor.purgeBoundary
         : undefined;
     const purged = stated !== undefined && (recorded === undefined || recorded.seq <= stated.seq) ? stated : recorded;
-    // A boundary at the tail is stated by rootHash itself; purgeBoundary must lie below seqTo.
+    // purgeBoundary must lie below seqTo. After a purge of every entry, the next append makes room for the statement.
     const purgeBoundary = purged && purged.seq < tail.seq ? { seq: purged.seq, entryHash: purged.entryHash } : undefined;
     let signature = UNSIGNED_LOCAL_ANCHOR_SIGNATURE;
     if (options.anchorSigner) {

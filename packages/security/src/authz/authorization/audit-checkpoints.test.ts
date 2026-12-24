@@ -398,15 +398,25 @@ describe('purge boundary', () => {
     expect(await s.verify({ seqTo: 4 })).toMatchObject({ status: 'empty', verifiedCount: 0 });
   });
 
-  it('trusts a boundary that equals the root of a signed checkpoint', async () => {
+  it('does not take the root of a signed checkpoint for proof of a purge', async () => {
     const s = createStore();
     const entries = await s.append(5, { ageDays: 400 });
     await s.publish();
     await s.append(3);
     await s.purge();
-    expect(await s.verify()).toMatchObject({ status: 'ok', verifiedCount: 3, seqFrom: 6, purgeBoundary: boundaryAt(entries, 5), anchorsVerified: 1 });
-    await s.setBoundary({ seq: 5, entryHash: fakeHash('e') });
-    expect(await s.verify()).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned' });
+    expect(await s.verify()).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned', breakAtSeq: 5 });
+    expect(await s.publish()).toMatchObject({ seqFrom: 6, purgeBoundary: boundaryAt(entries, 5) });
+    expect(await s.verify()).toMatchObject({ status: 'ok', verifiedCount: 3, seqFrom: 6, purgeBoundary: boundaryAt(entries, 5), anchorsVerified: 2 });
+  });
+
+  it('catches deletion up to a signed checkpoint by someone who can write to the store but holds no key', () => {
+    const entries = makeEntries(10);
+    const cp1 = checkpoint(entries, 1, 5);
+    const cp2 = checkpoint(entries, 6, 10, { prevAnchorHash: cp1.rootHash });
+    for (const [seq, rest] of [[5, entries.slice(5)], [10, []]] as const) {
+      const claim = { purgeBoundary: boundaryAt(entries, seq), anchors: [cp1, cp2] };
+      expect(verifyAuditChain(rest, { ...PIN, ...claim })).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned', breakAtSeq: seq });
+    }
   });
 
   it('detects tampering and truncation next to the boundary', async () => {
@@ -441,7 +451,9 @@ describe('purge boundary', () => {
     await s.append(2);
     await s.purge();
     expect(await s.boundary()).toMatchObject({ seq: 10 });
-    // Boundary 10 is the root of the signed checkpoint 4..10.
+    // Boundary 10 is the root of the signed checkpoint 4..10, which does not state the purge.
+    expect(await s.verify()).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned', breakAtSeq: 10 });
+    await s.publish();
     expect(await s.verify()).toMatchObject({ status: 'ok', seqFrom: 11, verifiedCount: 2 });
     s.clock.advance(366 * DAY_MS);
     await s.append(1);
@@ -599,11 +611,11 @@ describe('sequence continuity across purges', () => {
     await s.publish();
     old.push(...(await s.append(2, { ageDays: 400 })));
     expect((await s.purge()).purgedCount).toBe(5);
-    // The checkpoint over the purged rows states the boundary as its root, not as purgeBoundary (seq < seqTo).
+    // purgeBoundary must lie below seqTo, so the checkpoint over the purged rows cannot state it; the next one can.
     const covering = (await s.publish())!;
     expect(covering).toMatchObject({ seqFrom: 4, seqTo: 5, rootHash: old[4]!.entryHash });
     expect(covering.purgeBoundary).toBeUndefined();
-    expect(await s.verify()).toMatchObject({ status: 'empty', verifiedCount: 0, purgeBoundary: boundaryAt(old, 5) });
+    expect(await s.verify()).toMatchObject({ status: 'broken', reason: 'purge_boundary_unsigned', breakAtSeq: 5 });
 
     const next = (await s.append(1))[0]!;
     expect(next).toMatchObject({ seq: 6, prevHash: old[4]!.entryHash });
@@ -690,6 +702,7 @@ describe('externally held checkpoints', () => {
     const cp = (await s.publish())!;
     await s.append(1);
     await s.purge();
+    await s.publish();
     expect(await s.verify({ heldAnchors: [cp] })).toMatchObject({ status: 'ok', externallyAnchoredThrough: 5 });
   });
 });

@@ -67,6 +67,8 @@ import {
   type StoredStatementEnvelope,
   type UnilateralCancelReason,
 } from './schema.ts';
+import type { ChainCheck } from '../crypto/index.ts';
+import { chainCheckMatchesClaim } from './chain-check.ts';
 import {
   checkListingFeeInvariants,
   createQuarantineState,
@@ -85,6 +87,7 @@ import type {
 
 export * from './schema.ts';
 export * from './types.ts';
+export * from './chain-check.ts';
 
 registerNoncustodialClassifications();
 
@@ -105,6 +108,12 @@ const EXPIRE_ELIGIBLE_CLAIM_STATUSES = new Set<ClaimStatus>([
 ]);
 
 const TERMINAL_CLAIM_STATUSES = new Set<ClaimStatus>(['acknowledged', 'final', 'failed', 'expired']);
+
+/** PS-068-03.R03: how long a reorged transaction may stay missing before the claim fails. */
+const REORG_GRACE_MS: Readonly<Record<string, number>> = {
+  'bitcoin-mainnet': 24 * 60 * 60 * 1000,
+  'ethereum-mainnet': 6 * 60 * 60 * 1000,
+};
 
 const PEER_SYNC_RANK: Record<PeerSyncState, number> = {
   local_committed: 0,
@@ -1367,10 +1376,12 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
   // ------------------------------------------------------------------ 10 subscribers
 
   function handleCryptoProgress(
-    ctx: ConsumerContext,
+    ctx: Pick<CommandContext, 'tx' | 'clock' | 'ids' | 'emit' | 'log'>,
     claimId: string,
     nextKind: 'confirming' | 'confirmed' | 'finalized' | 'reorged',
     fields: { chainId?: string; confirmations?: number; requiredConfirmations?: number; finalityPolicy?: string; verifierVersion?: string },
+    /** Set for delivered events: one that predates a reorg must not undo it. */
+    occurredAt?: string,
   ): Result<void, AppError> {
     const rec = findClaim(ctx.tx, claimId);
     if (!rec) return ok(undefined);
@@ -1394,6 +1405,9 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       return put.ok ? ok(undefined) : put;
     }
     if (c.forkDetected) return ok(undefined);
+    if (nextKind === 'confirming' && c.status === 'reorged' && occurredAt !== undefined && Date.parse(occurredAt) < Date.parse(c.lastProgressAt)) {
+      return ok(undefined);
+    }
 
     let nextStatus: ClaimStatus = c.status;
     if (nextKind === 'confirming') {
@@ -1414,7 +1428,8 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       ...c,
       status: nextStatus,
       verification: updatedVerif,
-      lastProgressAt: nowIso,
+      // A repeated report is not progress and must not push back the 14-day expiry (COM-3).
+      lastProgressAt: nextStatus !== c.status || (fields.confirmations ?? 0) > (c.verification.confirmations ?? 0) ? nowIso : c.lastProgressAt,
       revision: rec.revision + 1,
     };
     const saved = putClaim(ctx.tx, updatedClaim, rec.revision);
@@ -1433,49 +1448,133 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     name: 'commerce.noncustodial_confirming',
     module: MODULE,
     events: [confirmingEventView],
-    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'confirming', env.payload),
+    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'confirming', env.payload, env.occurredAt),
   });
 
   const onConfirmed = defineSubscriber({
     name: 'commerce.noncustodial_confirmed',
     module: MODULE,
     events: [confirmedEventView],
-    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'confirmed', env.payload),
+    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'confirmed', env.payload, env.occurredAt),
   });
 
   const onFinalized = defineSubscriber({
     name: 'commerce.noncustodial_finalized',
     module: MODULE,
     events: [finalizedEventView],
-    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'finalized', env.payload),
+    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'finalized', env.payload, env.occurredAt),
   });
 
   const onReorged = defineSubscriber({
     name: 'commerce.noncustodial_reorged',
     module: MODULE,
     events: [reorgedEventView],
-    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'reorged', env.payload),
+    handler: (ctx, env) => handleCryptoProgress(ctx, env.payload.claimId, 'reorged', env.payload, env.occurredAt),
   });
 
   const onFailed = defineSubscriber({
     name: 'commerce.noncustodial_failed',
     module: MODULE,
     events: [failedEventView],
-    handler: (ctx, env) => {
-      const rec = findClaim(ctx.tx, env.payload.claimId);
-      if (!rec) return ok(undefined);
-      const c = rec.data;
-      if (TERMINAL_CLAIM_STATUSES.has(c.status)) return ok(undefined);
-      const saved = putClaim(ctx.tx, {
-        ...c,
-        status: 'failed',
-        failureReason: env.payload.reason,
-        lastProgressAt: ctx.clock.iso(),
-        revision: rec.revision + 1,
-      }, rec.revision);
-      return saved.ok ? ok(undefined) : saved;
-    },
+    handler: (ctx, env) => handleCryptoFailure(ctx, env.payload.claimId, env.payload.reason),
   });
+
+  function handleCryptoFailure(
+    ctx: Pick<CommandContext, 'tx' | 'clock'>,
+    claimId: string,
+    reason: z.output<typeof failureReasonSchema>,
+  ): Result<void, AppError> {
+    const rec = findClaim(ctx.tx, claimId);
+    if (!rec) return ok(undefined);
+    const c = rec.data;
+    if (TERMINAL_CLAIM_STATUSES.has(c.status)) return ok(undefined);
+    const saved = putClaim(ctx.tx, {
+      ...c,
+      status: 'failed',
+      failureReason: reason,
+      lastProgressAt: ctx.clock.iso(),
+      revision: rec.revision + 1,
+    }, rec.revision);
+    return saved.ok ? ok(undefined) : saved;
+  }
+
+  /** A txid already behind another final claim in this vault must not pay a second one. */
+  function txAlreadySettled(tx: ReadScope, claim: PaymentClaim): Result<boolean, AppError> {
+    const txid = claim.txRef?.toLowerCase();
+    let cursor: string | undefined;
+    do {
+      const page = tx.repo(paymentClaimRepo).query({ where: { status: 'final' }, limit: 500, ...(cursor ? { cursor } : {}) });
+      if (!page.ok) return page;
+      if (page.value.items.some((r) => r.data.id !== claim.id && r.data.txRef?.toLowerCase() === txid)) return ok(true);
+      cursor = page.value.nextCursor;
+    } while (cursor);
+    return ok(false);
+  }
+
+  /**
+   * Applies one read-only chain look (checkChainPayment, run outside the transaction) to a crypto claim.
+   * In the payee's vault a final result signs payment_ack with verification.source chain (COM-8).
+   * Unverified or inconclusive results change nothing.
+   */
+  function applyChainCheck(
+    ctx: Pick<CommandContext, 'tx' | 'clock' | 'ids' | 'emit' | 'log'>,
+    claimId: string,
+    check: ChainCheck,
+  ): Result<{ readonly status: ClaimStatus }, AppError> {
+    const rec = findClaim(ctx.tx, claimId);
+    if (!rec) return err(appError('NOT_FOUND'));
+    const c = rec.data;
+    if (!chainCheckMatchesClaim(c, check.request)) return err(appError('CONFLICT_STATE'));
+    const unchanged = ok({ status: c.status });
+    if (TERMINAL_CLAIM_STATUSES.has(c.status) || c.forkDetected || c.sendHold) return unchanged;
+    if (check.verificationSource !== 'chain' || check.status === 'claimed' || check.matchResult === 'none') return unchanged;
+
+    const fields = {
+      chainId: check.request.chainId,
+      confirmations: check.confirmations,
+      ...(check.requiredConfirmations > 0 ? { requiredConfirmations: check.requiredConfirmations } : {}),
+      ...(check.finalityPolicy ? { finalityPolicy: check.finalityPolicy } : {}),
+      verifierVersion: check.verifierVersion,
+    };
+    const mined = c.status === 'pending_confirmation' || c.status === 'confirmed';
+    let steps: ReadonlyArray<'confirming' | 'confirmed' | 'finalized' | 'reorged'> = [];
+    let failure: z.output<typeof failureReasonSchema> | undefined;
+
+    if (check.matchResult === 'absent') {
+      // Never seen: stays claimed. Seen then gone: reorged, failed only after the grace period.
+      if (mined) steps = ['reorged'];
+      else if (c.status === 'reorged') {
+        const grace = REORG_GRACE_MS[check.request.chainId];
+        if (grace !== undefined && ctx.clock.now() - Date.parse(c.lastProgressAt) >= grace) failure = 'absent';
+      }
+    } else if (check.status === 'failed') {
+      if (check.matchResult !== 'match') failure = check.matchResult;
+    } else if (check.status === 'pending_confirmation') {
+      // An unchanged answer is not progress: it must not push back the 14-day expiry (COM-3).
+      if (c.status === 'pending_confirmation') return unchanged;
+      steps = c.status === 'confirmed' ? ['reorged'] : ['confirming'];
+    } else {
+      // Without the request's starting tip an older payment to the same address cannot be ruled out (COM-7).
+      if (check.request.chainTipAtCreation === undefined) return unchanged;
+      if (check.status === 'confirmed' && c.status === 'confirmed' && check.confirmations <= (c.verification.confirmations ?? 0)) {
+        return unchanged;
+      }
+      const settled = txAlreadySettled(ctx.tx, c);
+      if (!settled.ok) return settled;
+      if (settled.value) return unchanged;
+      steps = check.status === 'final' ? ['confirming', 'confirmed', 'finalized'] : ['confirming', 'confirmed'];
+    }
+
+    if (failure) {
+      const failed = handleCryptoFailure(ctx, claimId, failure);
+      if (!failed.ok) return failed;
+    }
+    for (const step of steps) {
+      const applied = handleCryptoProgress(ctx, claimId, step, fields);
+      if (!applied.ok) return applied;
+    }
+    return ok({ status: findClaim(ctx.tx, claimId)?.data.status ?? c.status });
+  }
 
   function resolveDealIdForDispute(tx: ReadScope, p: { dealId?: string; claimId?: string }): string | undefined {
     if (p.dealId) return p.dealId;
@@ -2032,6 +2131,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     dealPort,
     methodCallbacks,
     markPeerSync,
+    applyChainCheck,
     sweepExpired,
     exportSection,
     deletionPort,

@@ -27,6 +27,7 @@ const keys = (fill: number) => {
 };
 const alice = keys(0x11);
 const bob = keys(0x22);
+const carol = keys(0x44);
 const peer = keys(0x33);
 
 const dir = mkdtempSync(join(tmpdir(), 'relay-e2e-'));
@@ -50,7 +51,7 @@ function sign(type: string, payload: unknown, seq: number, prev: string | null, 
   );
 }
 
-const listing = (seq: number, prev: string | null) =>
+const listing = (seq: number, prev: string | null, by = alice, extra: Record<string, unknown> = {}) =>
   sign(
     'classrup.bazaar.listing/v1',
     {
@@ -79,9 +80,11 @@ const listing = (seq: number, prev: string | null) =>
       mailboxHints: [{ relayId: 'peer', mailboxId: 'mb-1' }],
       publishedAt: new Date(NOW).toISOString(),
       expiresAt: new Date(NOW + 24 * HOUR).toISOString(),
+      ...extra,
     },
     seq,
     prev,
+    by,
   );
 
 function signed(envelopes: unknown[], batchId: string, nowMs = NOW) {
@@ -316,6 +319,54 @@ describe('relay server', () => {
       const db = new DatabaseSync(own.databasePath, { readOnly: true });
       expect(db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE envelope LIKE '%moderation.action.applied%'").get()?.['n']).toBe(0);
       db.close();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('CTR-CAP-001:CAP-5 buffered statements of a suspended or revoked author are not released', async () => {
+    const own = configFor('release.sqlite');
+    const clock = createFakeClock(NOW);
+    const relay = await startRelay({ config: own, clock });
+    const gap = `sha256-${'A'.repeat(43)}`;
+    try {
+      const a1 = listing(1, null);
+      const a2 = sign('classrup.federation.tombstone/v1', { target: a1.cid, reason: 'owner' }, 2, a1.cid);
+      const a3 = listing(3, a2.cid);
+      const b5 = listing(5, gap, bob);
+      const c5 = listing(5, gap, carol);
+      await outcomes(relay, [a1, a3, listing(1, null, bob), b5, listing(1, null, carol), c5], 'g-1');
+
+      clock.advance(60_000);
+      await runAdminCommand(own, ['suspend', alice.did], clock);
+      await runAdminCommand(own, ['suspend', carol.did], clock);
+      // Alice's deletion still passes and closes her gap; Bob's revocation waits behind a gap of its own.
+      const revoke = sign('classrup.security.keyrevocation/v1', revocation(bob), 9, gap, bob);
+      expect(await outcomes(relay, [a2, revoke], 'g-2', clock.now())).toMatchObject([
+        { status: 'accepted' },
+        { status: 'accepted' },
+      ]);
+      expect(storedRecord(a3.cid, own.databasePath)).toBeUndefined();
+
+      clock.advance(25 * HOUR);
+      expect((await relay.runMaintenance()).inbox.released).toEqual([revoke.cid]);
+      for (const item of [b5, c5]) expect(storedRecord(item.cid, own.databasePath)).toBeUndefined();
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('CTR-FED-001:FED-1 refuses a listing that is not opted in or names a location finer than L2', async () => {
+    const own = configFor('export-rule.sqlite');
+    const relay = await startRelay({ config: own, clock: createFakeClock(NOW) });
+    try {
+      const notOptedIn = listing(1, null, alice, { federationOptIn: false });
+      const tooFine = listing(1, null, bob, { regionCell: 'u33dc1' });
+      expect(await outcomes(relay, [notOptedIn, tooFine], 'x-1')).toMatchObject([
+        { status: 'rejected', code: 'FEDERATION_NOT_OPTED_IN' },
+        { status: 'rejected', code: 'FEDERATION_PAYLOAD_INVALID', reason: 'location_finer_than_l2' },
+      ]);
+      for (const item of [notOptedIn, tooFine]) expect(storedRecord(item.cid, own.databasePath)).toBeUndefined();
     } finally {
       await relay.close();
     }

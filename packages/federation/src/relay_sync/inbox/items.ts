@@ -5,14 +5,17 @@ import type { ProtocolEnvelope } from '../../protocol/signatures/index.ts';
 import { verifyChainEnvelope, type VerifiedChainEnvelope } from '../dedup/index.ts';
 import { authorizeIngest } from '../ingest_gate/index.ts';
 import { RELAY_TOMBSTONE_RETENTION_MS } from '../tombstone/index.ts';
-import { chainKeyOf, dropBuffered, placeOnChain } from './chain.ts';
+import { chainKeyOf, dropBuffered, placeOnChain, type PlacementContext } from './chain.ts';
 import { FEDERATION_INBOX_ERRORS, type FederationInboxErrorCode } from './errors.ts';
 import type { InboxItemOutcome, InboxRecord, InboxTombstone, RelayInboxDeps, RelayInboxTx, RelayPeer } from './ports.ts';
-import { KEY_REVOCATION_TYPES, parseKeyRevocation } from './revocation.ts';
+import { KEY_REVOCATION_TYPES, SUSPENSION_EXEMPT_TYPES, parseKeyRevocation } from './revocation.ts';
 
 const TOMBSTONE_TYPE = 'classrup.federation.tombstone/v1';
 const REMOVAL_TYPE = 'classrup.federation.relay_removal/v1';
 const MAX_CLOCK_SKEW_MS = 5 * 60_000;
+const LISTING_TYPE = 'classrup.bazaar.listing/v1';
+/** L2, the finest location a federated payload may carry, is a 5 character geohash (CTR-PRV-001). */
+const L2_CELL_LENGTH = 5;
 export const DELETION_DEADLINE_MS = 24 * 3_600_000;
 /** Participant, relay-local and community statements never travel relay to relay (FED-1, FED-10). */
 const PEER_AUDIENCES: ReadonlySet<string> = new Set(['public', 'as_target', 'relay_to_relay']);
@@ -36,6 +39,13 @@ function atOrBefore(
   return record.signerKey === tombstone.signerKey && record.stream === tombstone.stream
     ? record.seq <= tombstone.seq
     : record.createdAtMs <= tombstone.createdAtMs;
+}
+
+/** Whether the field the shape check refused holds a location cell finer than L2. */
+function finerThanL2(payload: unknown, field: unknown): boolean {
+  if (typeof field !== 'string' || !/(cell|geohash)$/i.test(field)) return false;
+  const value = field.split('.').reduce<unknown>((o, key) => (o as Record<string, unknown> | undefined)?.[key], payload);
+  return typeof value === 'string' && value.length > L2_CELL_LENGTH;
 }
 
 function retentionFor(types: readonly string[]): number {
@@ -77,8 +87,15 @@ export async function ingestItem(
   }
 
   const shaped = validateInbound(envelope);
-  if (!shaped.ok) return rejected(cid, shaped.error);
+  if (!shaped.ok) {
+    const tooFine = finerThanL2(envelope.payload, shaped.error.params?.['field']);
+    return { ...rejected(cid, shaped.error), ...(tooFine ? { reason: 'location_finer_than_l2' as const } : {}) };
+  }
   const payload = envelope.payload as Record<string, unknown>;
+  // FED-1: only the listing schema carries the owner's opt-in, and a peer must not send one without it.
+  if (entry.type === LISTING_TYPE && payload['federationOptIn'] !== true) {
+    return rejected(cid, portableError('FEDERATION_NOT_OPTED_IN', { type }));
+  }
 
   if (entry.keyClass === 'relay') {
     // Relay-role statements count only when signed by the pinned key of the relay that delivered them.
@@ -102,13 +119,9 @@ export async function ingestItem(
     return { cid, status: 'quarantined', code: 'FEDERATION_SIGNER_ROLE_INVALID' };
   }
 
-  // CAP-5: deleting own content and revoking own keys stay available to a suspended member.
-  if (
-    deps.suspensions &&
-    type !== TOMBSTONE_TYPE &&
-    !KEY_REVOCATION_TYPES.has(type) &&
-    (await deps.suspensions.isSuspended(author, deps.tenantScope)) !== false
-  ) {
+  const authorSuspended =
+    deps.suspensions !== undefined && (await deps.suspensions.isSuspended(author, deps.tenantScope)) !== false;
+  if (authorSuspended && !SUSPENSION_EXEMPT_TYPES.has(type)) {
     return { cid, status: 'rejected', code: 'FORBIDDEN', reason: 'suspended' };
   }
 
@@ -143,7 +156,7 @@ export async function ingestItem(
     provenance: { receivedFromRelay: peer.relayId, via: [peer.relayId], receivedAtMs: nowMs },
     envelope: envelope as ProtocolEnvelope,
   };
-  const context = { source: peer.relayId, nowMs, tenantId: deps.tenantScope };
+  const context: PlacementContext = { source: peer.relayId, nowMs, tenantId: deps.tenantScope, authorSuspended };
 
   if (type === TOMBSTONE_TYPE) return applyTombstone(envelope, record, context, deps);
   if (KEY_REVOCATION_TYPES.has(type)) return applyKeyRevocation(envelope, record, context, peer, deps);
@@ -175,7 +188,7 @@ export async function ingestItem(
 async function applyTombstone(
   envelope: VerifiedChainEnvelope,
   record: Omit<InboxRecord, 'status' | 'chainGap'>,
-  context: { readonly source: string; readonly nowMs: number; readonly tenantId: string },
+  context: PlacementContext,
   deps: RelayInboxDeps,
 ): Promise<Reply> {
   const { cid, author } = record;
@@ -235,7 +248,7 @@ async function applyTombstone(
 async function applyKeyRevocation(
   envelope: VerifiedChainEnvelope,
   record: Omit<InboxRecord, 'status' | 'chainGap'>,
-  context: { readonly source: string; readonly nowMs: number; readonly tenantId: string },
+  context: PlacementContext,
   peer: RelayPeer,
   deps: RelayInboxDeps,
 ): Promise<Reply> {
@@ -267,7 +280,7 @@ async function recordTombstoneOnChain(
   tx: RelayInboxTx,
   envelope: VerifiedChainEnvelope,
   record: Omit<InboxRecord, 'status' | 'chainGap'>,
-  context: { readonly source: string; readonly nowMs: number; readonly tenantId: string },
+  context: PlacementContext,
 ): Promise<void> {
   if (chainKeyOf(envelope)) await placeOnChain(tx, envelope, record, context);
 }

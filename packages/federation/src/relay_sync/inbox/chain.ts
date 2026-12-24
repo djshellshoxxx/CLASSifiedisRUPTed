@@ -15,12 +15,21 @@ import {
   type DedupVerifiedEnvelope,
 } from '../dedup/index.ts';
 import type { InboxChainState, InboxRecord, RelayInboxTx } from './ports.ts';
+import { SUSPENSION_EXEMPT_TYPES } from './revocation.ts';
 
 export type Placement =
   | { readonly kind: 'accepted'; readonly chainGap?: true }
   | { readonly kind: 'buffered' }
   | { readonly kind: 'duplicate' }
   | { readonly kind: 'fork' };
+
+export interface PlacementContext {
+  readonly source: string;
+  readonly nowMs: number;
+  readonly tenantId: string;
+  /** Whether this relay has suspended the chain's author, read before the transaction. */
+  readonly authorSuspended: boolean;
+}
 
 const EMPTY_CHAIN: InboxChainState = { head: null, forkCids: [], conflictSeqs: [] };
 
@@ -50,9 +59,45 @@ export async function quarantineBuffered(tx: RelayInboxTx, cid: string, nowMs: n
   await dropBuffered(tx, cid);
 }
 
+/**
+ * CAP-5/CAP-8: a waiting statement is judged again before it leaves the buffer, not only when it arrived.
+ * True when it was refused and dropped; a revoked signer also leaves a quarantine row.
+ */
+export async function refuseBuffered(
+  tx: RelayInboxTx,
+  cid: string,
+  authorSuspended: boolean,
+  nowMs: number,
+): Promise<boolean> {
+  const record = await tx.getRecord(cid);
+  if (record?.status !== 'buffered') return false;
+  const { author, signerKey, type, provenance } = record;
+  const revocation = await tx.findKeyRevocation(author, signerKey);
+  const revoked =
+    revocation !== undefined &&
+    revocation.effectiveFromMs <= nowMs &&
+    revocation.cid !== cid &&
+    !revocation.finalCids.includes(cid);
+  if (!revoked && !(authorSuspended && !SUSPENSION_EXEMPT_TYPES.has(type))) return false;
+  if (revoked) {
+    await tx.putQuarantine({ cid, author, type, reason: 'signer_key_revoked', relayId: provenance.receivedFromRelay, receivedAtMs: nowMs });
+  }
+  await dropBuffered(tx, cid);
+  return true;
+}
+
 /** Accepts every buffered successor that now connects to `head`, then persists the chain state. */
-export async function drainChain(tx: RelayInboxTx, key: ChainKey, head: ChainHead, nowMs: number): Promise<void> {
-  const mine = (await tx.listBuffered()).filter((e) => sameChain(e, key) && !e.heldOnFork);
+export async function drainChain(
+  tx: RelayInboxTx,
+  key: ChainKey,
+  head: ChainHead,
+  nowMs: number,
+  authorSuspended: boolean,
+): Promise<void> {
+  const mine = [];
+  for (const entry of (await tx.listBuffered()).filter((e) => sameChain(e, key) && !e.heldOnFork)) {
+    if (!(await refuseBuffered(tx, entry.cid, authorSuspended, nowMs))) mine.push(entry);
+  }
   const result = drain(mine, head);
   for (const entry of result.accepted) {
     const record = await tx.getRecord(entry.cid);
@@ -74,7 +119,7 @@ export async function placeOnChain(
   tx: RelayInboxTx,
   envelope: DedupVerifiedEnvelope,
   record: Omit<InboxRecord, 'status' | 'chainGap'>,
-  context: { readonly source: string; readonly nowMs: number; readonly tenantId: string },
+  context: PlacementContext,
 ): Promise<Result<Placement, AppError>> {
   const key: ChainKey = { author: record.author, signerKey: record.signerKey, stream: record.stream };
   const state = (await tx.getChain(key)) ?? EMPTY_CHAIN;
@@ -130,7 +175,7 @@ export async function placeOnChain(
     case 'reanchor': {
       const chainGap = decision.kind === 'reanchor' ? ({ chainGap: true } as const) : {};
       await tx.putRecord({ ...record, status: 'accepted', ...chainGap });
-      await drainChain(tx, key, { seq: record.seq, cid: record.cid }, context.nowMs);
+      await drainChain(tx, key, { seq: record.seq, cid: record.cid }, context.nowMs, context.authorSuspended);
       return ok({ kind: 'accepted', ...chainGap });
     }
     case 'backfill':

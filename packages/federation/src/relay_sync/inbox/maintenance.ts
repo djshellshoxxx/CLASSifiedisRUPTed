@@ -1,7 +1,7 @@
 // Time-driven half of the inbox, for a relay scheduler: release expired gaps (FED-3/FED-8), finish deletions that
 // failed at receipt (FED-4, 24 h), and drop tombstone stubs and quarantine rows past retention.
 import { expired, planMissingRanges, type ChainKey, type ExpiredChainFetch } from '../dedup/index.ts';
-import { drainChain, dropBuffered, quarantineBuffered } from './chain.ts';
+import { drainChain, dropBuffered, quarantineBuffered, refuseBuffered } from './chain.ts';
 import type { RelayInboxDeps } from './ports.ts';
 
 const QUARANTINE_TTL_MS = 30 * 86_400_000;
@@ -19,9 +19,18 @@ export interface RelayInboxMaintenanceResult {
 }
 
 export async function runRelayInboxMaintenance(
-  deps: Pick<RelayInboxDeps, 'store' | 'clock' | 'blocklist'>,
+  deps: Pick<RelayInboxDeps, 'store' | 'clock' | 'blocklist' | 'suspensions' | 'tenantScope'>,
 ): Promise<RelayInboxMaintenanceResult> {
   const nowMs = deps.clock.now();
+
+  // Read before the release transaction: a host may serve this port from the same database connection.
+  const suspended = new Set<string>();
+  if (deps.suspensions) {
+    const waiting = await deps.store.transaction((tx) => tx.listBuffered());
+    for (const author of new Set(waiting.map((e) => e.author))) {
+      if ((await deps.suspensions.isSuspended(author, deps.tenantScope)) !== false) suspended.add(author);
+    }
+  }
 
   const gaps = await deps.store.transaction(async (tx) => {
     const due = expired(await tx.listBuffered(), nowMs);
@@ -44,6 +53,8 @@ export async function runRelayInboxMaintenance(
         await dropBuffered(tx, entry.cid);
         continue;
       }
+      // So may the author's suspension or the signer's revocation (CAP-5, CAP-8).
+      if (await refuseBuffered(tx, entry.cid, suspended.has(entry.author), nowMs)) continue;
       // Two statements that waited at the same seq are a fork (FED-8): the first released one stays.
       const rivals = await tx.findChainRecords(key, [entry.seq]);
       if (record.status === 'buffered' && rivals.some((r) => r.cid !== record.cid && r.status !== 'buffered')) {
@@ -59,7 +70,7 @@ export async function runRelayInboxMaintenance(
         await tx.putRecord({ ...record, status: 'accepted', chainGap: true });
         released.push(record.cid);
       }
-      if (entry.seq > (state?.head?.seq ?? 0)) await drainChain(tx, key, { seq: entry.seq, cid: entry.cid }, nowMs);
+      if (entry.seq > (state?.head?.seq ?? 0)) await drainChain(tx, key, { seq: entry.seq, cid: entry.cid }, nowMs, suspended.has(entry.author));
     }
     const fetch = [...chains.values()].map((c) => ({ chain: c.key, headSeq: c.headSeq, missing: planMissingRanges(c.headSeq, c.seqs) }));
     return { released, fetch };

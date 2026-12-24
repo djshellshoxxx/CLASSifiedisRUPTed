@@ -167,6 +167,7 @@ export interface RelayInboxTx {
   purgeContent(cid: string): Promise<void>;
   /** Keeps one revocation per (author, revokedKey): the one that takes effect first. */
   putKeyRevocation(revocation: InboxKeyRevocation): Promise<void>;
+  findKeyRevocation(author: string, revokedKey: string): Promise<InboxKeyRevocation | undefined>;
   /** Returns false when an advisory with this cid already exists. */
   putAdvisory(advisory: InboxRemovalAdvisory): Promise<boolean>;
   /** Drops tombstones past `retainUntilMs` and quarantine rows received before `quarantineBeforeMs`. */
@@ -216,8 +217,8 @@ export interface InboxItemOutcome {
   readonly cid: string;
   readonly status: 'accepted' | 'buffered' | 'duplicate' | 'advisory_recorded' | 'quarantined' | 'rejected';
   readonly code?: string;
-  /** Set with code `FORBIDDEN` (CAP-5). */
-  readonly reason?: 'suspended';
+  /** `suspended` comes with code `FORBIDDEN` (CAP-5), the location one with `FEDERATION_PAYLOAD_INVALID` (FED-1). */
+  readonly reason?: 'suspended' | 'location_finer_than_l2';
   readonly retryable?: true;
   readonly chainGap?: true;
   /** Set for an applied author tombstone. `cids` are already hidden; `dueAtMs` is the purge deadline. */

@@ -105,6 +105,7 @@ export function createInMemoryInboxStore(): InMemoryInboxStore {
         const held = revocations.get(id);
         if (!held || revocation.effectiveFromMs < held.effectiveFromMs) set(revocations, id, revocation);
       },
+      findKeyRevocation: async (author, revokedKey) => revocations.get(JSON.stringify([author, revokedKey])),
       putAdvisory: async (advisory) => {
         if (advisories.has(advisory.cid)) return false;
         set(advisories, advisory.cid, advisory);

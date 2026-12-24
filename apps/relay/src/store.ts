@@ -261,6 +261,8 @@ export function openRelayDatabase(path: string): RelayDatabase {
       stripContent(cid);
       run('DELETE FROM inbox_deletion WHERE cid = ?', cid);
     },
+    findKeyRevocation: async (author, revokedKey) =>
+      one<InboxKeyRevocation>('SELECT data FROM relay_key_revocation WHERE author = ? AND revoked_key = ?', author, revokedKey),
     putKeyRevocation: async (revocation) => {
       run(
         `INSERT INTO relay_key_revocation (author, revoked_key, effective_from_ms, data) VALUES (?, ?, ?, ?)

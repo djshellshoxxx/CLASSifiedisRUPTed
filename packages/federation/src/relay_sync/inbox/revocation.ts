@@ -13,6 +13,12 @@ export const KEY_REVOCATION_TYPES: ReadonlySet<string> = new Set([
   RELAY_KEY_REVOCATION_TYPE,
 ]);
 
+/** CAP-5: deleting own content and revoking own keys stay available to a suspended member. */
+export const SUSPENSION_EXEMPT_TYPES: ReadonlySet<string> = new Set([
+  'classrup.federation.tombstone/v1',
+  ...KEY_REVOCATION_TYPES,
+]);
+
 const MAX_FUTURE_MS = 10 * 60_000;
 const MAX_BACKDATE_MS = 30 * 86_400_000;
 const RECOVERY_DELAY_MS = 72 * 3_600_000;

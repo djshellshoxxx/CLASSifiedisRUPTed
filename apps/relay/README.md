@@ -52,7 +52,11 @@ node apps/relay/src/main.ts relay.json role <did> <member|moderator|operator|adm
 
 They write to the relay database, may run beside a live relay and apply to the next request. A suspended
 member's statements are refused with `FORBIDDEN` / `reason: "suspended"`, except tombstones and key
-revocations (CTR-CAP-001 CAP-5).
+revocations (CTR-CAP-001 CAP-5). Statements waiting in the gap buffer are checked again when they would be
+released; those of a suspended author or a revoked key are dropped.
+
+A listing that does not declare `federationOptIn: true` is refused with `FEDERATION_NOT_OPTED_IN`, and a location
+cell finer than L2 with `reason: "location_finer_than_l2"` (CTR-FED-001 FED-1).
 
 ## Key revocation
 

@@ -111,6 +111,14 @@ fn hex_encode_lower(bytes: &[u8]) -> String {
     out
 }
 
+fn check_safe_input_len(input_len: u64) -> Result<(), ParseValidationError> {
+    const MAX_SAFE_INT: u64 = (1u64 << 53) - 1;
+    if input_len > MAX_SAFE_INT {
+        return Err(ParseValidationError::Parser(ParseError::InputTooLarge));
+    }
+    Ok(())
+}
+
 /// A parser output that has crossed the CRP-IP-004 host-side strict validation boundary.
 ///
 /// Fields are private so a [`ValidatedDocument`] can only be constructed by
@@ -224,8 +232,9 @@ impl ValidatedDocument {
             &classrupted_crypto::sha256,
         )
         .map_err(ParseValidationError::Parser)?;
-        let (_, _, stage_provs) = outcome.clone().into_parts();
-        let validated = validate_parse_outcome(&outcome.into_parse_outcome(), protocol_limits)?;
+        let stage_provs = outcome.stages().to_vec();
+        let parse_outcome = outcome.into_parse_outcome();
+        let validated = validate_parse_outcome(&parse_outcome, protocol_limits)?;
         Ok((validated, stage_provs))
     }
 
@@ -265,14 +274,11 @@ impl ValidatedDocument {
     /// # Errors
     /// Returns [`ParseValidationError::Codec`] if canonical encoding exceeds `max_ext_bytes` (or
     /// `max_ext_bytes == 0`), or [`ParseValidationError::Parser`] if `inputLen` cannot be
-    /// represented exactly as an IEEE-754 integer (`> 2^53`).
+    /// represented exactly as an IEEE-754 integer (`> 2^53 - 1`).
     pub fn provenance_ext(&self, max_ext_bytes: usize) -> Result<Value, ParseValidationError> {
-        const MAX_SAFE_INT: u64 = 1u64 << 53;
         let input_len = u64::try_from(self.provenance.input_len())
             .map_err(|_| ParseValidationError::Parser(ParseError::InputTooLarge))?;
-        if input_len > MAX_SAFE_INT {
-            return Err(ParseValidationError::Parser(ParseError::InputTooLarge));
-        }
+        check_safe_input_len(input_len)?;
 
         let mut ext = Object::new();
         ext.insert(
@@ -392,5 +398,14 @@ mod tests {
             &mut StoppedClock,
         );
         assert!(doc.is_ok());
+    }
+
+    #[test]
+    fn safe_input_len_matches_js_max_safe_integer() {
+        assert!(check_safe_input_len(9_007_199_254_740_991).is_ok());
+        assert_eq!(
+            check_safe_input_len(1u64 << 53),
+            Err(ParseValidationError::Parser(ParseError::InputTooLarge))
+        );
     }
 }

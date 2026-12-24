@@ -1831,3 +1831,86 @@ fn multi_stage_pipeline_enforces_cumulative_budgets_and_chains_digests() {
         ParseError::MemoryBudgetExceeded
     );
 }
+
+#[test]
+fn pipeline_enforces_max_input_bytes_on_intermediate_stage_outputs() {
+    use classrupted_parser_api::{run_pipeline, ParseStage, PipelineLimits, StageInput, StageRole};
+
+    struct ExpandingStage;
+    impl ParseStage for ExpandingStage {
+        fn id(&self) -> &str {
+            "synthetic.expand"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn role(&self) -> StageRole {
+            StageRole::Normalize
+        }
+        fn process(
+            &self,
+            _input: &StageInput<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ctx.charge(1)?;
+            let json = br#"{"payload":"0123456789abcdef"}"#;
+            ctx.check_output_bytes(json.len())?;
+            Ok(UntrustedDocument::new(
+                "synthetic.expanded/v1",
+                json.to_vec(),
+            ))
+        }
+    }
+
+    struct RecordingStage<'a> {
+        called: &'a Cell<bool>,
+    }
+    impl ParseStage for RecordingStage<'_> {
+        fn id(&self) -> &str {
+            "synthetic.record"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn role(&self) -> StageRole {
+            StageRole::Extract
+        }
+        fn process(
+            &self,
+            _input: &StageInput<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            self.called.set(true);
+            ctx.charge(1)?;
+            Ok(UntrustedDocument::new(
+                "synthetic.record/v1",
+                b"{}".to_vec(),
+            ))
+        }
+    }
+
+    let stage0_output_len = br#"{"payload":"0123456789abcdef"}"#.len();
+    let limits = PipelineLimits::PROTOCOL_DEFAULT.with_parse_limits(
+        LIMITS
+            .with_max_input_bytes(10)
+            .with_max_output_bytes(stage0_output_len),
+    );
+    assert!(limits.parse_limits.max_input_bytes < stage0_output_len);
+    assert!(stage0_output_len <= limits.parse_limits.max_output_bytes);
+
+    let s0 = ExpandingStage;
+    let stage1_called = Cell::new(false);
+    let s1 = RecordingStage {
+        called: &stage1_called,
+    };
+    let req = ParseRequest::new(b"x");
+
+    // 2-stage pipeline must reject stage 0's output before forwarding it to stage 1.
+    let err = run_pipeline(&[&s0, &s1], &req, &limits, &mut StoppedClock, &toy_digest).unwrap_err();
+    assert_eq!(err, ParseError::InputTooLarge);
+    assert!(!stage1_called.get(), "stage 1 must not be invoked");
+
+    // Single-stage pipeline may still emit output up to max_output_bytes.
+    let single = run_pipeline(&[&s0], &req, &limits, &mut StoppedClock, &toy_digest).unwrap();
+    assert_eq!(single.document().json().len(), stage0_output_len);
+}

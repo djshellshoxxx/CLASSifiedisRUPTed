@@ -322,10 +322,9 @@ pub fn select_top_k(
     if k == 0 {
         return Ok(Vec::new());
     }
-    let Some(first_raw) = candidates.first() else {
+    if candidates.is_empty() {
         return Err(ParseError::IncompleteInput);
-    };
-    let _ = first_raw;
+    }
     let mut sorted = candidates.to_vec();
     sort_candidates(&mut sorted);
 

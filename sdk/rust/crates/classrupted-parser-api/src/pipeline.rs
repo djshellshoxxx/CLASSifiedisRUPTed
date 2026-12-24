@@ -250,7 +250,8 @@ impl PipelineOutcome {
 /// * [`ParseError::InvalidConfig`] if `stages` is empty.
 /// * [`ParseError::StageLimitExceeded`] if `stages.len() > limits.max_stages`.
 /// * [`ParseError::UnsupportedMediaType`] if `request.media_type` is malformed.
-/// * [`ParseError::InputTooLarge`] if `request.bytes.len() > limits.parse_limits.max_input_bytes`.
+/// * [`ParseError::InputTooLarge`] if `request.bytes.len() > limits.parse_limits.max_input_bytes`
+///   or an intermediate stage output exceeds `limits.parse_limits.max_input_bytes`.
 /// * Any [`ParseError`] produced by stage identity validation, stage execution, or host checks.
 pub fn run_pipeline<D>(
     stages: &[&dyn ParseStage],
@@ -328,6 +329,9 @@ where
         }
         doc.check_json_bounds(&limits.parse_limits)?;
         ctx.check_time()?;
+        if idx + 1 < stages.len() && doc.json().len() > limits.parse_limits.max_input_bytes {
+            return Err(ParseError::InputTooLarge);
+        }
 
         let output_sha256 = digest(doc.json());
         stage_provs.push(StageProvenance {

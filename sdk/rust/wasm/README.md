@@ -41,6 +41,13 @@ Standalone, portable WebAssembly (`wasm-bindgen`) binding crate for [`classrupte
 | `sign_request(input_json, seed)` | `signRequest(input, seed)` | Sign HTTP request headers per RFC 9421 (CR-PROTO-0008) |
 | `discover_cycles(input_json)` | `discoverCycles(input)` | Bounded elementary barter cycle discovery (CR-PROTO-0004) |
 | `match_local_candidates(input_json)` | `matchLocalCandidates(input)` | Deterministic BlindMatch local candidate matcher (CR-PROTO-0005) |
+| `chain_decide(envelope_text, input_json, options_json)` | `chainDecide(envelopeText, input, options?)` | Verify an envelope, then place it: duplicate, held on fork, fork, anchor, next, backfill, reanchor or buffer (CRP-ENV-070/071) |
+| `chain_drain(input_json)` | `chainDrain(input)` | Release buffered rows of one chain that follow its head |
+| `chain_expired(input_json)` | `chainExpired(input)` | Release rows past the 24 h window with `chainGap`, plus the ranges to fetch |
+| `chain_verify(input_json)` | `chainVerify(input)` | Segments, gaps and forks of one stored chain |
+| `tombstone_effect(input_json)` | `tombstoneEffect(input)` | Whether a verified tombstone or relay removal deletes, waits, or only advises (CRP-ENV-072) |
+| `check_record_time(input_json)` | `checkRecordTime(input)` | `createdAt` at most 10 minutes ahead and within `maxAge` (CRP-ENV-073) |
+| `record_supersedes(input_json)` | `recordSupersedes(input)` | Supersession by registry version or per-chain `seq`, never `createdAt` |
 
 ## Building & Testing
 

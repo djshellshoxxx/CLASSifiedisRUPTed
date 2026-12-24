@@ -9,6 +9,7 @@
 //! | [`codec`] | `classrupted-codec` | strict JSON parse, RFC 8785 canonical JSON, base64url |
 //! | [`crypto`] | `classrupted-crypto` | `Hasher`/`Verifier`/`Signer`/`Rng` traits, SHA-256, `did:key`, strict Ed25519 |
 //! | [`envelope`] | `classrupted-core` | signed protocol envelope: build, sign, verify (VS01..VS12), RFC 9421 request signatures |
+//! | [`chain`] | `classrupted-core` | chain placement, dedup, gap buffer, tombstone and record-time rules |
 //! | [`matching`] | `classrupted-matching` (feature `matching`) | bounded cycle discovery, local filter matcher |
 //! | [`parser_api`] | `classrupted-parser-api` (feature `parser-api`) | parser/ingest trait contracts and CRP-IP-004 strict validation bridge |
 //!
@@ -74,6 +75,12 @@ pub mod crypto {
 /// Signed protocol envelope and RFC 9421 request signatures (crate `classrupted-core`).
 pub mod envelope {
     pub use classrupted_core::*;
+}
+
+/// Chain, dedup and record rules (CR-PROTO-0003 CRP-ENV-070..073): pure decisions over
+/// caller-owned state with injected time.
+pub mod chain {
+    pub use classrupted_core::chain::*;
 }
 
 /// Bounded cycle discovery and the local filter matcher.

@@ -17,7 +17,7 @@ import {
   type StoredRecord,
   type Tx,
 } from '@classrup/kernel';
-import { decodeBase64url, ed25519VerifyStrict, jcs, sha256Base64url } from '@classrup/security';
+import { decodeBase64url, ed25519VerifyStrict, jcs, publicKeyFromDid, sha256Base64url } from '@classrup/security';
 import {
   cleanPlainText,
   codePointLen,
@@ -1141,7 +1141,9 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
         recordQuarantine(state, cid, inputBytes, 'key_revoked', nowMs, true);
         return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'key_revoked' } }));
       }
-      let pubKey = opts.keyStatus?.getPublicKey?.(input.envelope.kid);
+      // `authorId` is not part of the signed header. The key counts for it only through a verified device link, or
+      // when it is the author's own did:key; a key registry alone does not say whose key `kid` is.
+      let pubKey: Uint8Array | undefined;
       if (opts.deviceLinkVerifier) {
         const linkRes = opts.deviceLinkVerifier.verifyLink({
           signerId: input.authorId,
@@ -1152,7 +1154,12 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
           recordQuarantine(state, cid, inputBytes, linkRes.reason ?? 'party_unbound', nowMs, true);
           return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: linkRes.reason ?? 'party_unbound' } }));
         }
-        pubKey = linkRes.publicKey ?? pubKey;
+        pubKey = linkRes.publicKey ?? opts.keyStatus?.getPublicKey?.(input.envelope.kid);
+      } else if (input.envelope.kid === input.authorId) {
+        try { pubKey = publicKeyFromDid(input.authorId); } catch { pubKey = undefined; }
+      } else {
+        recordQuarantine(state, cid, inputBytes, 'party_unbound', nowMs, true);
+        return err(disputesErrors.make('COMMERCE_DISPUTE_STATEMENT_INVALID', { params: { reason: 'party_unbound' } }));
       }
       if (!pubKey) {
         recordQuarantine(state, cid, inputBytes, 'unverified_signer', nowMs, true);

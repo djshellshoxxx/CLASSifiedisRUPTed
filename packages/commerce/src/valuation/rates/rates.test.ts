@@ -802,6 +802,12 @@ describe('FX rates and quotes F09.S03.M02 (PS-075)', () => {
     expect(val<{ outcome: string; reason?: string }>(await vaultB.cmd('commerce.fx_quote.ingest_revocation', { envelope: wrongEnv })))
       .toEqual({ outcome: 'quarantined', reason: 'signer_not_issuer' });
 
+    // The issuer is named as author, but the stranger's key signed: refused before the issuer check.
+    const { cid: _cid, sig: _sig, ...unsigned } = { ...wrongEnv, author: issuerA.did };
+    const forgedCid = `sha256-${sha256Base64url(canonicalizeBytes(unsigned))}`;
+    const forged = { ...unsigned, cid: forgedCid, sig: encodeBase64url(strangerC.sign(canonicalizeBytes({ ...unsigned, cid: forgedCid }))) };
+    expect(errCode(await vaultB.cmd('commerce.fx_quote.ingest_revocation', { envelope: forged }))).toBe('COMMERCE_RATE_SIGNATURE_INVALID');
+
     const validEnv = makeSignedRevocationEnvelope(issuerA, qId);
     expect(val<{ outcome: string }>(await vaultB.cmd('commerce.fx_quote.ingest_revocation', { envelope: validEnv })).outcome).toBe('applied');
     expect(val<{ outcome: string }>(await vaultB.cmd('commerce.fx_quote.ingest_revocation', { envelope: validEnv })).outcome).toBe('duplicate');

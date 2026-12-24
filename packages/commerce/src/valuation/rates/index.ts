@@ -1065,11 +1065,12 @@ export function ratesDefinitions(options: RatesOptions) {
       const { cid: claimedCid, sig: claimedSig, ...unsignedNoCid } = e;
       const computedCid = `sha256-${sha256Base64url(canonicalizeBytes(unsignedNoCid))}`;
       if (computedCid !== claimedCid) return err(ratesErrors.make('COMMERCE_RATE_SIGNATURE_INVALID'));
-      const signerKey = typeof e.ext?.['signerKey'] === 'string' ? e.ext['signerKey'] : e.author;
-      if (options.keyStatus && !options.keyStatus.isActive(e.author, signerKey, ctx.clock.now())) {
+      // The issuer check below reads `author`, and no delegation can be checked here, so another signerKey is refused.
+      const foreignKey = e.ext !== undefined && Object.hasOwn(e.ext, 'signerKey') && e.ext['signerKey'] !== e.author;
+      if (foreignKey || (options.keyStatus && !options.keyStatus.isActive(e.author, e.author, ctx.clock.now()))) {
         return err(ratesErrors.make('COMMERCE_RATE_SIGNATURE_INVALID'));
       }
-      if (!verifyDidSignature(claimedSig, canonicalizeBytes({ ...unsignedNoCid, cid: claimedCid }), signerKey)) {
+      if (!verifyDidSignature(claimedSig, canonicalizeBytes({ ...unsignedNoCid, cid: claimedCid }), e.author)) {
         return err(ratesErrors.make('COMMERCE_RATE_SIGNATURE_INVALID'));
       }
 

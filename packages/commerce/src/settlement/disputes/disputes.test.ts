@@ -74,6 +74,7 @@ function verifiedDirEntry(mediatorDid = MEDIATOR): DisputeMediatorDirectoryEntry
 function setup(opts: {
   blockedPairs?: Array<[string, string]>;
   currencies?: Set<string>;
+  deviceLinks?: boolean;
 } = {}) {
   const blocked = opts.blockedPairs ?? [];
   const currencies = opts.currencies ?? new Set(['EUR', 'USD', 'BTC']);
@@ -123,6 +124,9 @@ function setup(opts: {
     keyStatus: {
       getPublicKey: (kid) => (kid === BOB_KID ? BOB_PUB : undefined),
     },
+    ...(opts.deviceLinks === false ? {} : {
+      deviceLinkVerifier: { verifyLink: ({ signerId, signingKeyId }) => ({ verified: signerId === BOB && signingKeyId === BOB_KID }) },
+    }),
   };
 
   const kernel = createTestKernel({
@@ -647,6 +651,21 @@ describe('F09.S02.M02 Disputes', () => {
     ]);
     const evt = env.kernel.events.find((e) => e.type === 'commerce.dispute.responded');
     expect(evt).toBeDefined();
+  });
+
+  it('refuses a statement whose signing key is not shown to be its author\'s', async () => {
+    const payload = { response: 'contest', description: 'Signed by Bob.' };
+    // A registered key names no owner: with a device link it must be the author's, and without one it counts for nobody.
+    for (const [deviceLinks, authorId] of [[true, ALICE], [false, BOB]] as const) {
+      const env = setup({ deviceLinks });
+      const opened = unwrap(await env.cmd<{ caseId: string }>('commerce.dispute.open', {
+        contextRef: { type: 'deal', id: DEAL_ID }, reason: 'not_received', description: 'Signer binding.',
+      }, ALICE));
+      const refused = await env.cmd('commerce.dispute.ingest', {
+        caseId: opened.caseId, statementType: 'classrup.commerce.dispute_response/v1', authorId, payload, envelope: signDisputeEnvelope(payload),
+      }, BOB);
+      expect(refused.ok ? 'OK' : [refused.error.code, refused.error.params?.['reason']]).toEqual(['COMMERCE_DISPUTE_STATEMENT_INVALID', 'party_unbound']);
+    }
   });
 
   it('rejects unsigned or invalid-payload statements on disputes.ingest (P1)', async () => {

@@ -6,10 +6,10 @@ import {
 import { deriveDealId, type StoredStatementEnvelope } from '@classrup/commerce';
 import { consentRepo, type consent } from '@classrup/comms';
 import { publicListingSchema } from '@classrup/discovery';
-import { inventoryHoldRepo, listingRepo, placeSaleHold, publicationRepo, releaseSubjectReservations } from '../../listings/index.ts';
+import { completeSale, inventoryHoldRepo, listingRepo, placeSaleHold, publicationRepo, releaseSubjectReservations } from '../../listings/index.ts';
 import {
   allRows, amountSchema, blockAddedView, cidSchema, conflictDetectedView, conflictResolvedView, consentReceivedView, DAY_MS,
-  dealCancelledView, frozenIds, HOUR_MS, inventoryChangedView, inventoryConflictView, lifetimeSchema, listingChangedView, listingEditedView, listingTerms, noteSchema, offerDealTerms, offerRepo,
+  dealCancelledView, dealCompletedView, frozenIds, HOUR_MS, inventoryChangedView, inventoryConflictView, lifetimeSchema, listingChangedView, listingEditedView, listingTerms, noteSchema, offerDealTerms, offerRepo,
   pricingKit, recordAcceptedView, RESERVATION_STATEMENT, subjectHashOf, termsDiffer,
   type Inbound, type NegotiationTermsPort, type Offer, type OfferContextTerms, type PricingPorts,
 } from '../offers/index.ts';
@@ -56,8 +56,11 @@ export const negotiationTerms: NegotiationTermsPort = {
   terms(tx, rootOfferId, roundCid) {
     const round = tx.repo(roundRepo).get(roundCid)?.data;
     const chain = round ? tx.repo(negotiationRepo).get(round.negotiationId)?.data : undefined;
-    return round && chain?.rootOfferId === rootOfferId
-      ? { amount: round.amount, agreeable: chain.lastRoundCid === roundCid && ['open', 'accept_sent', 'accepted', 'frozen'].includes(chain.status) } : undefined;
+    if (!round || chain?.rootOfferId !== rootOfferId) return undefined;
+    // A buyer is bound only by a price the buyer proposed or signed consent to. The seller's vault is exempt: it
+    // commits on the buyer's consent while its own round is still the open one.
+    const bound = chain.localRole === 'seller' || round.proposerId === chain.buyerId || chain.acceptanceConsentCid !== undefined;
+    return { amount: round.amount, agreeable: bound && chain.lastRoundCid === roundCid && ['open', 'accept_sent', 'accepted', 'frozen'].includes(chain.status) };
   },
 };
 
@@ -125,13 +128,13 @@ export function negotiationDefinitions(options: NegotiationOptions) {
   }
 
   /** V06 per vault: the revision a party may propose on or accept, and the listing's rules for amounts. */
-  function current(ctx: CommandContext, localRole: Negotiation['localRole'], listingId: string) {
+  function current(ctx: CommandContext, localRole: Negotiation['localRole'], { listingId, sellerId }: { readonly listingId: string; readonly sellerId: string }) {
     if (localRole === 'seller') {
       const found = published(ctx, listingId);
       return found && !found.unsent && found.sell.negotiable
         ? { revision: found.projection.revision, currencies: found.sell.acceptedCurrencies, asking: found.projection.value } : undefined;
     }
-    const view = options.listingView(ctx.tx, listingId);
+    const view = options.listingView(ctx.tx, listingId, { sellerId });
     return view && !view.tombstoned && view.negotiable && view.inStock && Date.parse(view.expiresAt) > ctx.clock.now()
       ? { revision: view.revision, currencies: view.acceptedCurrencies, asking: view.value } : undefined;
   }
@@ -193,7 +196,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       const recent = allRows((cursor) => ctx.tx.repo(roundRepo).query({ where: { proposer: me() }, limit: 500, ...(cursor ? { cursor } : {}) }))
         .filter((round) => Date.parse(round.data.createdAt) > now - HOUR_MS);
       if (recent.length >= ROUNDS_PER_HOUR) return err(appError('RATE_LIMITED', { retryAfterMs: HOUR_MS }));
-      const listing = current(ctx, offer.localRole, offer.listingId);
+      const listing = current(ctx, offer.localRole, offer);
       if (!listing) return err(negotiationErrors.make('BAZAAR_NEGOTIATION_LISTING_CHANGED'));
       // V13: the chain is pinned to the root offer's currency and quantity.
       if (input.amount.currency !== offer.amount.currency || !listing.currencies.includes(input.amount.currency) || !kit.withinLimit(input.amount)) return err(appError('VALIDATION_FAILED'));
@@ -275,7 +278,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       const clear = guard(ctx.tx, subject(row.id));
       if (!clear.ok) return clear;
       if (options.blocks.isBlockedEither(chain.buyerId, chain.sellerId)) return err(appError('BLOCKED_PARTY'));
-      const listing = current(ctx, chain.localRole, chain.listingId);
+      const listing = current(ctx, chain.localRole, chain);
       if (!listing || listing.revision !== chain.listingRevision || input.listingRevision !== chain.listingRevision) {
         return err(negotiationErrors.make('BAZAAR_NEGOTIATION_LISTING_CHANGED'));
       }
@@ -380,13 +383,13 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       // A chain can only be opened by the seller answering the buyer's own offer.
       if (!row && (offer.localRole !== 'buyer' || (offer.status !== 'made' && offer.status !== 'withdrawn'))) return err(appError('CONFLICT_STATE'));
       if (statement.prev !== (row?.data.lastRoundCid ?? offer.offerCid)) return quarantine(ctx, 'binding_mismatch', envelope.cid);
-      const asking = offer.localRole === 'buyer' ? options.listingView(ctx.tx, offer.listingId)?.value : published(ctx, offer.listingId)?.projection.value;
+      const asking = offer.localRole === 'buyer' ? options.listingView(ctx.tx, offer.listingId, { sellerId: offer.sellerId })?.value : published(ctx, offer.listingId)?.projection.value;
       if (!converges(history, offer, asking, statement.amount.amount)) return err(negotiationErrors.make('BAZAAR_NEGOTIATION_NOT_CONVERGING'));
     }
     const kept = remember(ctx.tx, statement.negotiationId, envelope);
     if (!kept.ok) return kept;
     const { rootOfferId, ...fields } = statement;
-    const view = offer.localRole === 'buyer' ? options.listingView(ctx.tx, offer.listingId) : undefined;
+    const view = offer.localRole === 'buyer' ? options.listingView(ctx.tx, offer.listingId, { sellerId: offer.sellerId }) : undefined;
     const stored = await storeRound(ctx, envelope, { ...fields, proposerId: envelope.author, receiptAt: ctx.clock.iso() });
     if (!stored.ok) return stored;
     if (fork && row) {
@@ -573,7 +576,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     } });
   const onListingEnded = defineSubscriber({ name: 'bazaar.negotiation.listing_ended', module: MODULE, events: [listingChangedView],
     handler(ctx, event) {
-      if (!['unpublished', 'closed', 'archived', 'expired'].includes(event.payload.action)) return ok(undefined);
+      if (!['unpublished', 'closed', 'archived', 'expired', 'sold'].includes(event.payload.action)) return ok(undefined);
       return closeSellerChains(asLocal(ctx), event.payload.listingId, 'listing_unavailable');
     } });
   const onInventoryHeld = defineSubscriber({ name: 'bazaar.negotiation.inventory_held', module: MODULE, events: [inventoryChangedView],
@@ -611,7 +614,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       const local = asLocal(ctx);
       return flagChanged(local, [...chainsWhere(local, { status: 'open' }), ...chainsWhere(local, { status: 'accept_sent' })].filter((row) => {
         if (row.data.localRole !== 'buyer' || row.data.sellerId !== event.payload.author) return false;
-        const view = options.listingView(local.tx, row.data.listingId);
+        const view = options.listingView(local.tx, row.data.listingId, { sellerId: row.data.sellerId });
         return !!view && view.revision > row.data.listingRevision && termsDiffer(rootOffer(local.tx, row.data).listingTerms, listingTerms(view));
       }));
     } });
@@ -645,7 +648,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
         const closed = closeWithStatement(local, row, 'expired', 'expired');
         return closed.ok ? ok(undefined) : closed;
       }
-      const listing = current(local, 'seller', chain.listingId);
+      const listing = current(local, 'seller', chain);
       // A stale acceptance leaves the chain open and flagged until a new round is sent on the current revision.
       if (!listing || listing.revision !== chain.listingRevision) return flagChanged(local, [row]);
       const held = allRows((cursor) => ctx.tx.repo(inventoryHoldRepo).query({ where: { listing: chain.listingId, state: 'active' }, limit: 500, ...(cursor ? { cursor } : {}) }))
@@ -686,6 +689,18 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       }
       return ok(undefined);
     } });
+  const onDealCompleted = defineSubscriber({ name: 'bazaar.negotiation.deal_completed', module: MODULE, events: [dealCompletedView],
+    handler(ctx, event) {
+      const local = asLocal(ctx);
+      const found = ctx.tx.repo(negotiationRepo).query({ where: { deal: event.payload.dealId }, limit: 10 });
+      if (!found.ok) return found;
+      for (const row of found.value.items) {
+        if (row.data.localRole !== 'seller') continue;
+        const sold = completeSale(local, { listingId: row.data.listingId, subjectId: row.id });
+        if (!sold.ok) return sold;
+      }
+      return ok(undefined);
+    } });
   const onDealCancelled = defineSubscriber({ name: 'bazaar.negotiation.deal_cancelled', module: MODULE, events: [dealCancelledView],
     handler(ctx, event) {
       const local = asLocal(ctx);
@@ -703,7 +718,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     } });
 
   const subscribers = [onListingEdited, onListingEnded, onInventoryHeld, onInventoryConflict, onBlock, onMirrorUpdate, onConsent,
-    onConflictDetected, onConflictResolved, onDealCancelled] as const;
+    onConflictDetected, onConflictResolved, onDealCancelled, onDealCompleted] as const;
   return {
     counter, accept, reject, withdraw, discardFrozen, keepFrozen, receive, sweep, get, listMine,
     all: [counter, accept, reject, withdraw, discardFrozen, keepFrozen, receive, sweep, get, listMine, ...subscribers] as const,

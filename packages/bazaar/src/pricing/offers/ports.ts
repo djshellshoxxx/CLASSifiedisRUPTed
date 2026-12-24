@@ -63,7 +63,11 @@ export interface PricingPorts {
   /** Largest minor-unit amount of a registered currency (F09.S03.M01/M03); undefined when unregistered. */
   maxAmount(currency: string): bigint | undefined;
   sellTerms(tx: ReadScope, listingId: string): SellTerms | undefined;
-  listingView(tx: ReadScope, listingId: string): ListingView | undefined;
+  /**
+   * The buyer's view of one peer's listing. A listingId is chosen by whoever publishes it, so two peers can use the
+   * same one: `of` names the seller, or the exact published revision, and the host must not return any other.
+   */
+  listingView(tx: ReadScope, listingId: string, of: { readonly sellerId: string } | { readonly listingCid: string }): ListingView | undefined;
   /** federation.record.receive for a relay search result that is not mirrored yet. */
   importListing?(ctx: CommandContext, envelope: unknown, relayId: string): Promise<Result<{ readonly cid: string }, AppError>>;
   /** comms.mailbox.list_own */

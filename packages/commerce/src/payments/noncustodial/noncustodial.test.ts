@@ -1040,6 +1040,33 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     expect(errCode(await outsiderVault.ask('commerce.deal.get', { dealId: d.dealId }))).toBe('NOT_FOUND');
   });
 
+  it('refuses an acknowledgement in the payee\'s name that the payer signed (signer must be the author)', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode('signer'))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+    for (const v of [seller, buyer]) v.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    const seen = new Set<string>();
+    await buyer.deliverNewMail(relay, seen);
+    const claim = val<{ claimId: string }>(await buyer.cmd('commerce.payment.claim', { dealId: d.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '4500', currency: 'EUR' } }));
+    await seller.deliverNewMail(relay, seen);
+    val(await seller.cmd('commerce.payment.acknowledge', { claimId: claim.claimId, expectedRevision: 1 }));
+    const genuine = relay.traffic.find((entry) => entry.type === 'classrup.commerce.payment_ack/v1')!.envelope;
+
+    const { cid: _cid, sig: _sig, ...body } = genuine;
+    const other = { ...body, ext: { ...(body['ext'] as object), signerKey: buyer.id.did } };
+    const cid = `sha256-${sha256Base64url(canonicalizeBytes(other))}`;
+    const forged = { ...other, cid, sig: encodeBase64url(buyer.id.sign(canonicalizeBytes({ ...other, cid }))) };
+    const claimStatus = async () => val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d.dealId })).claims[0]!.status;
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: forged })).outcome).toBe('quarantined');
+    expect(await claimStatus()).toBe('claimed');
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: genuine })).outcome).toBe('applied');
+    expect(await claimStatus()).toBe('acknowledged');
+  });
+
   it('TEST-PS-069-09.T11 inspects relay double traffic showing only ciphertext and routing metadata', async () => {
     const relay = createSharedRelayDouble();
     const seller = await createVaultHarness({ seedByte: 11, relay });

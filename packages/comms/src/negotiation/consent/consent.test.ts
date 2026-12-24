@@ -145,6 +145,14 @@ describe('Explicit signed consent core', () => {
     expect(val<{ items: unknown[] }>(await e.ask('comms.consent.list_for_subject', { subjectType: 'bazaar_offer', subjectRef: e.ref })).items).toEqual([]);
   });
 
+  it('refuses a consent naming a participant that someone else signed', async () => {
+    const e = await setup(); const peer = await e.make(e.bob);
+    const signature = encodeBase64url(await e.outsider.sign(consentSigningBytes(peer.payload)));
+    const statement = { payload: peer.payload, signature, cid: `sha256-${await sha256Hex(canonicalJson({ payload: peer.payload, signature }))}` };
+    expect(code(await e.cmd('comms.consent.accept', { statement, provenance: { via: ['file'] } }))).toBe('COMMS_CONSENT_SIGNATURE_INVALID');
+    expect(e.k.events).toHaveLength(0);
+  });
+
   it('keeps revocation monotonic and never orders consent, decline or revocation by time claims', async () => {
     const e = await setup(); const first = val<{ consentId: string; statement: ConsentStatement }>(await e.sign());
     const decline = await e.make(e.alice, { kind: 'decline', signedAtClaim: '2026-11-01T00:00:00.000Z' });

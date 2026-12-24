@@ -1,6 +1,6 @@
 // Vault-local plumbing shared by F01.S04.M01 and F01.S04.M02.
 import { appError, canonicalJson, err, ok, sha256Hex, type AppError, type CommandContext, type ConsumerContext, type ReadScope, type Result, type WriteScope } from '@classrup/kernel';
-import { storedStatementEnvelopeSchema, type StoredStatementEnvelope, type UnilateralCancelReason } from '@classrup/commerce';
+import { signerIsAuthor, storedStatementEnvelopeSchema, type StoredStatementEnvelope, type UnilateralCancelReason } from '@classrup/commerce';
 import { consentRepo } from '@classrup/comms';
 import { releaseSubjectReservations } from '../../listings/index.ts';
 import { pricingQuarantineRepo, pricingStatementRepo, type ListingTerms, type Mailbox } from './schema.ts';
@@ -92,7 +92,8 @@ export function pricingKit(options: PricingPorts & { readonly contextTerms: Offe
     const envelope = parsed.data;
     let verified;
     try { verified = await options.verifyStatement(structuredClone(input)); } catch { verified = undefined; }
-    if (!verified || verified.cid !== envelope.cid || verified.author !== envelope.author || verified.type !== envelope.type) {
+    // signerIsAuthor again here: a host's verifier may accept a delegated key, and nothing in pricing can check one.
+    if (!verified || verified.cid !== envelope.cid || verified.author !== envelope.author || verified.type !== envelope.type || !signerIsAuthor(envelope)) {
       const held = quarantine(ctx, 'signature_invalid');
       return held.ok ? ok({ done: held.value }) : held;
     }

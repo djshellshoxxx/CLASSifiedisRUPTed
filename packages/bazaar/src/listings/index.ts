@@ -1,7 +1,7 @@
 import { archiveDefinitions } from './archive.ts';
 import { listingLifecycleDefinitions } from './lifecycle.ts';
 export { archiveRecordRepo, archiveRecordSchema, RESTORE_WINDOW_MS, AUTO_ARCHIVE_AFTER_MS } from './archive.ts';
-import { appError, canonicalJson, defineCommand, defineEvent, defineQuery, err, ok, timestamp, uuidv7, z, type CommandContext, type QueryContext, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
+import { appError, canonicalJson, defineCommand, defineEvent, defineQuery, err, ok, timestamp, uuidv7, z, type AppError, type CommandContext, type QueryContext, type Result, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
 import { publicListingSchema, tombstoneSchema, type PublicListingProjection, type VerifiedStatement } from '@classrup/discovery';
 
 import { fields, listingSchema, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
@@ -253,6 +253,32 @@ export function placeSaleHold(ctx: CommandContext, input: { readonly listingId: 
   if (!saved.ok) return saved;
   ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: input.holdId }, revision: saved.value.revision, payload: { listingId: listing.id, state: 'active' } });
   return saved;
+}
+
+/**
+ * The Deal behind a sale hold has completed (PS-008-03.R05): the hold converts and the single item leaves stock, so it
+ * cannot be offered or held again. Stock is taken even when the hold has already lapsed or was released.
+ */
+export function completeSale(ctx: CommandContext, input: { readonly listingId: string; readonly subjectId: string }): Result<void, AppError> {
+  if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
+  const holds = ctx.tx.repo(inventoryHoldRepo);
+  const page = holds.query({ where: { subject: input.subjectId, state: 'active' }, limit: 500 });
+  if (!page.ok) return page;
+  if (page.value.nextCursor) return err(appError('PRECONDITION_FAILED'));
+  for (const hold of page.value.items) {
+    if (hold.data.ownerId !== ctx.actor.id) return err(appError('FORBIDDEN'));
+    const saved = holds.put(hold.id, { ...hold.data, state: 'converted' }, { expectedRevision: hold.revision });
+    if (!saved.ok) return saved;
+    // The inventory event only says whether a hold is still live; a converted one is not.
+    ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: hold.id }, revision: saved.value.revision, payload: { listingId: hold.data.listingId, state: 'released' } });
+  }
+  const listing = owned(ctx, input.listingId);
+  // A listing that no longer exists has no stock left to take.
+  if (!listing.ok || listing.value.data.onHand === 0) return ok(undefined);
+  const saved = ctx.tx.repo(listingRepo).put(listing.value.id, { ...listing.value.data, onHand: 0 }, { expectedRevision: listing.value.revision });
+  if (!saved.ok) return saved;
+  emitChange(ctx, saved.value, 'sold');
+  return ok(undefined);
 }
 
 /** Local single-item promise only; never implies a remote/global inventory lock. */

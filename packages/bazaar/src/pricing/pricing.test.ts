@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { appError, canonicalJson, defineCommand, err, ok, unwrap, z } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
 import {
-  currencyDefinitions, currencySnapshotSigningBytes, dealRepo, deriveDealId, noncustodialDefinitions, verifyCurrencySnapshot,
+  currencyDefinitions, currencySnapshotSigningBytes, dealCompletedEvent, dealRepo, deriveDealId, noncustodialDefinitions, verifyCurrencySnapshot,
   type CurrencySnapshotPayload, type StatementPublisherPort, type StoredStatementEnvelope,
 } from '@classrup/commerce';
 import { consent } from '@classrup/comms';
@@ -14,7 +14,7 @@ import {
   consentPortFrom, createOfferContextTerms, offerConsentSubject, offerConsentWording, offerDefinitions, offerRepo,
   type ListingView, type Offer,
 } from './offers/index.ts';
-import { negotiationConsentSubject, negotiationConsentWording, negotiationDefinitions, type Negotiation } from './negotiation/index.ts';
+import { negotiationConsentSubject, negotiationConsentWording, negotiationDefinitions, negotiationTerms, type Negotiation } from './negotiation/index.ts';
 
 const TEXT_HASH = 'a'.repeat(64);
 const bytes = (value: unknown) => new TextEncoder().encode(canonicalJson(value));
@@ -90,7 +90,18 @@ async function vault(seed: number, world: World) {
     configuredChains: [], allowedCurrencies: ['EUR'], cryptoEnabled: () => false });
   const seedCurrencies = defineCommand({ name: 'test.currency.seed', module: 'F09.S03.M01', capability: 'test.currency.seed', idempotent: true,
     input: z.strictObject({}), handler: (ctx) => currencies.seed(ctx) });
-  k.registry.add(...listings.all, ...consentDefs.all, ...offers.all, ...negotiation.all, seedCurrencies);
+  // Stands in for noncustodial payments settling the Deal, and for the DealPort asking whether a round binds.
+  const completeDeal = defineCommand({ name: 'test.deal.complete', module: 'F09.S01.M01', capability: 'test.deal.complete', idempotent: true,
+    input: z.strictObject({ dealId: z.string() }), handler(ctx, { dealId }) {
+      const deal = ctx.tx.repo(dealRepo).get(dealId)!.data;
+      ctx.emit(dealCompletedEvent, { aggregate: { type: 'commerce.deal', id: dealId }, revision: deal.revision, payload: { dealId,
+        contextRef: deal.contextRef, contextId: dealId, completionCid: digest(dealId), parties: deal.parties, completedAt: ctx.clock.iso() } });
+      return ok({});
+    } });
+  const roundTerms = defineCommand({ name: 'test.round.terms', module: 'F01.S04.M02', capability: 'test.round.terms', idempotent: true,
+    input: z.strictObject({ rootOfferId: z.string(), roundCid: z.string() }),
+    handler: (ctx, input) => ok({ agreeable: negotiationTerms.terms(ctx.tx, input.rootOfferId, input.roundCid)?.agreeable ?? false }) });
+  k.registry.add(...listings.all, ...consentDefs.all, ...offers.all, ...negotiation.all, seedCurrencies, completeDeal, roundTerms);
   unwrap(await k.cmd('test.currency.seed', {}, { actor }));
 
   async function run<T = Record<string, unknown>>(name: string, input: unknown): Promise<T> {
@@ -165,6 +176,21 @@ describe('purchase offers', () => {
     expect((await rival.offer(second.offerId))?.data).toMatchObject({ status: 'expired', decisionReason: 'superseded' });
   });
 
+  it('PS-008-03.R05: a completed Deal converts the sale hold, so the sold item cannot be offered on after the hold would lapse', async () => {
+    const { world, seller, buyer, listingId, makeInput } = await market();
+    const rival = await vault(3, world);
+    const made = await buyer.run<{ offerId: string }>('bazaar.offer.make', makeInput('4500'));
+    await seller.receive(buyer);
+    const accepted = await seller.run<{ dealId: string; holdId: string }>('bazaar.offer.accept', { offerId: made.offerId, expectedRevision: 1, readConfirmed: true });
+    await seller.run('test.deal.complete', { dealId: accepted.dealId });
+    expect((await seller.read('bazaar.inventory_hold', accepted.holdId))?.data).toMatchObject({ state: 'converted' });
+    expect((await seller.read('bazaar.listing', listingId))?.data).toMatchObject({ onHand: 0 });
+    seller.k.clock.advance(8 * 86_400_000);
+    rival.k.clock.advance(8 * 86_400_000);
+    await rival.run('bazaar.offer.make', makeInput('4600'));
+    expect(await seller.code('bazaar.offer.receive', { envelope: rival.sent[0] })).toBe('VALIDATION_FAILED');
+  });
+
   it('TEST-PS-011-09.T07 (PS-011-04.R03): a material listing change blocks acceptance until the buyer reconfirms', async () => {
     const { seller, buyer, listingId, publish, makeInput } = await market();
     const made = await buyer.run<{ offerId: string }>('bazaar.offer.make', makeInput('4500'));
@@ -216,7 +242,7 @@ describe('price negotiation', () => {
   });
 
   it('TEST-PS-010-09.T05/T23/T27: counters converge, the buyer accepts and the seller confirms with a hold and Deal', async () => {
-    const { seller, buyer, makeInput } = await market();
+    const { world, seller, buyer, makeInput } = await market();
     const made = await buyer.run<{ offerId: string }>('bazaar.offer.make', makeInput('4000'));
     await seller.receive(buyer);
     const money = (amount: string) => ({ amount, currency: 'EUR' });
@@ -233,9 +259,14 @@ describe('price negotiation', () => {
     await buyer.receive(seller);
 
     const open = (await buyer.chain(id))!;
+    const onSellerRound = { rootOfferId: made.offerId, roundCid: open.data.lastRoundCid };
+    // PS-010-03.R02: the seller's own counter binds nobody until the buyer signs consent to it.
+    expect(await buyer.run('test.round.terms', onSellerRound)).toEqual({ agreeable: false });
+    expect(await seller.run('test.round.terms', onSellerRound)).toEqual({ agreeable: true });
     const sentAccept = await buyer.run<{ status: string }>('bazaar.negotiation.accept', { negotiationId: id, expectedRevision: open.revision, roundNo: 3,
       roundCid: open.data.lastRoundCid, listingRevision: open.data.listingRevision, readConfirmed: true });
     expect(sentAccept.status).toBe('accept_sent');
+    expect(await buyer.run('test.round.terms', onSellerRound)).toEqual({ agreeable: true });
     await seller.receive(buyer);
     const agreed = (await seller.chain(id))!.data;
     expect(agreed).toMatchObject({ status: 'accepted', dealId: deriveDealId({ type: 'offer', id: made.offerId }, open.data.lastRoundCid) });
@@ -243,5 +274,14 @@ describe('price negotiation', () => {
     expect(await seller.read(dealRepo.type, agreed.dealId!)).toBeDefined();
     await buyer.receive(seller);
     expect((await buyer.chain(id))?.data).toMatchObject({ status: 'accepted', dealId: agreed.dealId });
+    // The hold lapses while the Deal is still open and another buyer offers: completing the sale ends that offer.
+    const rival = await vault(3, world);
+    seller.k.clock.advance(8 * 86_400_000);
+    rival.k.clock.advance(8 * 86_400_000);
+    const late = await rival.run<{ offerId: string }>('bazaar.offer.make', makeInput('4600'));
+    await seller.run('bazaar.offer.receive', { envelope: rival.sent[0] });
+    await seller.run('test.deal.complete', { dealId: agreed.dealId });
+    expect((await seller.read('bazaar.inventory_hold', agreed.holdId!))?.data).toMatchObject({ state: 'converted' });
+    expect((await seller.offer(late.offerId))?.data).toMatchObject({ status: 'expired', decisionReason: 'listing_unavailable' });
   });
 });

@@ -92,8 +92,10 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
       : type === 'bazaar_negotiation' ? negotiationConsentSubject(tx, ref, revision) : undefined });
 
   /** The buyer's view of a verified peer listing. Listings carry no sell terms yet, so the alpha terms apply. */
-  function listingView(tx: ReadScope, listingId: string): ListingView | undefined {
-    const row = rowsOf(tx, retainedListingRepo).find((item) => item.data.listingId === listingId && item.data.ownerId !== me);
+  function listingView(tx: ReadScope, listingId: string, of: Parameters<PricingPorts['listingView']>[2]): ListingView | undefined {
+    // Retained rows are per owner: another peer may publish the same listingId and must not stand in for the seller.
+    const row = rowsOf(tx, retainedListingRepo).find((item) => item.data.listingId === listingId && item.data.ownerId !== me
+      && ('sellerId' in of ? item.data.ownerId === of.sellerId : item.data.cid === of.listingCid));
     if (!row) return undefined;
     const listing = row.data.projection;
     return { sellerId: row.data.ownerId, listingCid: row.data.cid, revision: row.data.remoteRevision, kind: listing?.kind ?? 'sell',
@@ -170,8 +172,8 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
   const overview = defineQuery({ name: 'market.pwa.overview', module: 'F01.S04.M01', capability: 'market.pwa.read', input: z.strictObject({}),
     handler(ctx) {
       const retained = rowsOf(ctx.tx, retainedListingRepo);
-      const title = (listingId: string) => ctx.tx.repo(listingRepo).get(listingId)?.data.title
-        ?? retained.find((row) => row.data.listingId === listingId)?.data.projection?.title ?? listingId;
+      const title = (listingId: string, sellerId: string) => (sellerId === me ? ctx.tx.repo(listingRepo).get(listingId)?.data.title
+        : retained.find((row) => row.data.ownerId === sellerId && row.data.listingId === listingId)?.data.projection?.title) ?? listingId;
       const numbered = <T>(row: StoredRecord<T>) => ({ id: row.id, revision: row.revision, data: row.data });
       const offerRows = rowsOf(ctx.tx, offerRepo).filter((row) => !row.data.hiddenFromSeller)
         .sort((a, b) => b.data.createdAt.localeCompare(a.data.createdAt) || b.id.localeCompare(a.id));
@@ -182,7 +184,7 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
             && listing.availability === 'available' && Date.parse(listing.expiresAt) > Date.now()
             ? [{ listingId: data.listingId, listingCid: data.cid, title: listing.title, currency: listing.value?.currency ?? 'CAD' }] : [];
         }),
-        offers: offerRows.map((row) => ({ ...numbered(row), title: title(row.data.listingId) })),
+        offers: offerRows.map((row) => ({ ...numbered(row), title: title(row.data.listingId, row.data.sellerId) })),
         negotiations: rowsOf(ctx.tx, negotiationRepo).map((row) => ({ ...numbered(row),
           rounds: allRows((cursor) => ctx.tx.repo(roundRepo).query({ where: { negotiation: row.id }, limit: 500, ...(cursor ? { cursor } : {}) }))
             .map((round) => round.data).sort((a, b) => a.roundNo - b.roundNo) })),

@@ -421,14 +421,21 @@ export function statementBodyCid(envWithoutCidAndSig: Record<string, unknown>): 
   return `sha256-${sha256Base64url(canonicalizeBytes(envWithoutCidAndSig))}`;
 }
 
-/** Verify FED-2 envelope CID and Ed25519 signature strictly over canonicalizeBytes(withoutSig). */
+/**
+ * True when a statement names no signing key but its author's. Every consumer authorizes on `author`, and no
+ * delegation can be checked here (CR-PROTO-0003 CRP-ENV-015, OD-03), so another `ext.signerKey` proves nothing.
+ */
+export function signerIsAuthor(env: { readonly author: string; readonly ext?: Readonly<Record<string, unknown>> | undefined }): boolean {
+  return !env.ext || !Object.hasOwn(env.ext, 'signerKey') || env.ext['signerKey'] === env.author;
+}
+
+/** Verify FED-2 envelope CID and the author's Ed25519 signature strictly over canonicalizeBytes(withoutSig). */
 export function verifyStatementSignature(env: StoredStatementEnvelope): boolean {
   const { cid, sig, ...body } = env;
   const expectedCid = statementBodyCid(body);
-  if (cid !== expectedCid) return false;
-  const signerDid = typeof env.ext?.['signerKey'] === 'string' ? env.ext['signerKey'] : env.author;
+  if (cid !== expectedCid || !signerIsAuthor(env)) return false;
   try {
-    const pub = publicKeyFromDid(signerDid);
+    const pub = publicKeyFromDid(env.author);
     const sigBytes = decodeBase64url(sig, 64);
     if (sigBytes.length !== 64) return false;
     const withCid = { ...body, cid };

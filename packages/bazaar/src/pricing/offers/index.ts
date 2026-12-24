@@ -7,7 +7,7 @@ import { deriveDealId, type StoredStatementEnvelope } from '@classrup/commerce';
 import { consentRepo } from '@classrup/comms';
 import { publicListingSchema } from '@classrup/discovery';
 import { encodeBase64url } from '@classrup/security';
-import { inventoryHoldRepo, listingRepo, placeSaleHold, publicationRepo, releaseSubjectReservations } from '../../listings/index.ts';
+import { completeSale, inventoryHoldRepo, listingRepo, placeSaleHold, publicationRepo, releaseSubjectReservations } from '../../listings/index.ts';
 import {
   amountSchema, cidSchema, DAY_MS, DECISION_STATEMENT, decisionStatementSchema, HOUR_MS, lifetimeSchema, noteSchema,
   OFFER_CONSENT_KEY, OFFER_STATEMENT, offerAcceptedEvent, offerErrors, offerExpiredEvent, offerMadeEvent, offerRejectedEvent, offerRepo,
@@ -43,6 +43,7 @@ export const consentReceivedView = defineEvent('comms.consent.received', 1, 'P2'
 export const conflictDetectedView = defineEvent('federation.conflict.detected', 1, 'P2', z.object({ freezeScope: z.union([z.string(), z.array(z.string())]) }));
 export const conflictResolvedView = defineEvent('federation.conflict.resolved', 1, 'P2', z.object({ freezeScope: z.union([z.string(), z.array(z.string())]), decision: z.string() }));
 export const dealCancelledView = defineEvent('commerce.deal.cancelled', 1, 'P2', z.object({ dealId: z.string() }));
+export const dealCompletedView = defineEvent('commerce.deal.completed', 1, 'P2', z.object({ dealId: z.string() }));
 
 /** Ids named by a freeze scope such as consent:bazaar_offer:<id>. */
 export function frozenIds(scope: string | readonly string[], subjectType: string): string[] {
@@ -137,11 +138,11 @@ export function offerDefinitions(options: OfferOptions) {
     quantity: number; amount: Offer['amount']; note?: string | undefined; expiresInMs: number;
   }) {
     const buyer = me();
-    let view = options.listingView(ctx.tx, input.listingId);
+    let view = options.listingView(ctx.tx, input.listingId, { listingCid: input.listingCid });
     if (view?.listingCid !== input.listingCid && input.listingEnvelope !== undefined && input.relayId) {
       const imported = await options.importListing?.(ctx, input.listingEnvelope, input.relayId);
       if (!imported?.ok || imported.value.cid !== input.listingCid) return err(offerErrors.make('BAZAAR_LISTING_NOT_OFFERABLE'));
-      view = options.listingView(ctx.tx, input.listingId);
+      view = options.listingView(ctx.tx, input.listingId, { listingCid: input.listingCid });
     }
     if (!view || view.listingCid !== input.listingCid || view.kind !== 'sell' || view.tombstoned || !(Date.parse(view.expiresAt) > ctx.clock.now())) {
       return err(offerErrors.make('BAZAAR_LISTING_NOT_OFFERABLE'));
@@ -153,7 +154,7 @@ export function offerDefinitions(options: OfferOptions) {
     // Listings are single-item without variants, so one unit is all that can be in stock.
     if (input.variantId || input.quantity !== 1 || !view.inStock) return err(appError('VALIDATION_FAILED'));
     const mine = allRows((cursor) => ctx.tx.repo(offerRepo).query({ where: { buyer }, limit: 500, ...(cursor ? { cursor } : {}) }));
-    if (mine.some((row) => row.data.status === 'made' && row.data.listingId === input.listingId)) return err(offerErrors.make('BAZAAR_OFFER_DUPLICATE'));
+    if (mine.some((row) => row.data.status === 'made' && row.data.listingId === input.listingId && row.data.sellerId === view.sellerId)) return err(offerErrors.make('BAZAAR_OFFER_DUPLICATE'));
     if (mine.filter((row) => Date.parse(row.data.createdAt) > ctx.clock.now() - HOUR_MS).length >= RATE_PER_HOUR) return err(appError('RATE_LIMITED', { retryAfterMs: HOUR_MS }));
     const replyMailboxes = options.ownMailboxes(ctx.tx).slice(0, 3);
     const peerMailboxes = view.mailboxes.slice(0, 3);
@@ -203,8 +204,8 @@ export function offerDefinitions(options: OfferOptions) {
       const found = open(ctx, input, 'buyer');
       if (!found.ok) return found;
       const offer = found.value.data;
-      const view = options.listingView(ctx.tx, offer.listingId);
-      if (!view || view.listingCid !== input.listingCid || !termsDiffer(offer.listingTerms, listingTerms(view))) return err(appError('CONFLICT_STATE'));
+      const view = options.listingView(ctx.tx, offer.listingId, { listingCid: input.listingCid });
+      if (!view || view.sellerId !== offer.sellerId || view.listingCid !== input.listingCid || !termsDiffer(offer.listingTerms, listingTerms(view))) return err(appError('CONFLICT_STATE'));
       const withdrawn = withdrawOffer(ctx, found.value, 'buyer_withdrew');
       if (!withdrawn.ok) return withdrawn;
       return makeOffer(ctx, { listingId: offer.listingId, listingCid: input.listingCid, quantity: offer.quantity, amount: input.amount ?? offer.amount,
@@ -519,7 +520,7 @@ export function offerDefinitions(options: OfferOptions) {
     } });
   const onListingEnded = defineSubscriber({ name: 'bazaar.offer.listing_ended', module: MODULE, events: [listingChangedView],
     handler(ctx, event) {
-      if (!['unpublished', 'closed', 'archived', 'expired'].includes(event.payload.action)) return ok(undefined);
+      if (!['unpublished', 'closed', 'archived', 'expired', 'sold'].includes(event.payload.action)) return ok(undefined);
       return endOpenOffers(asLocal(ctx), event.payload.listingId, 'listing_unavailable');
     } });
   const onInventoryHeld = defineSubscriber({ name: 'bazaar.offer.inventory_held', module: MODULE, events: [inventoryChangedView],
@@ -568,7 +569,7 @@ export function offerDefinitions(options: OfferOptions) {
     for (const row of open) {
       const offer = row.data;
       if (offer.localRole !== 'buyer' || !include(offer)) continue;
-      const view = options.listingView(ctx.tx, offer.listingId);
+      const view = options.listingView(ctx.tx, offer.listingId, { sellerId: offer.sellerId });
       const changed = !!view && view.revision > offer.listingRevisionAtOffer && termsDiffer(offer.listingTerms, listingTerms(view));
       const unavailable = tombstoned || !view || view.tombstoned || !view.inStock || !(Date.parse(view.expiresAt) > ctx.clock.now());
       if ((changed || offer.listingChangedSinceOffer) === offer.listingChangedSinceOffer && unavailable === offer.listingUnavailable) continue;
@@ -587,7 +588,7 @@ export function offerDefinitions(options: OfferOptions) {
       const { targetCid, issuerKind } = event.payload;
       // Only the author's own tombstone withdraws a signed statement; a relay removal changes no offer.
       if (issuerKind !== 'author' || !targetCid) return ok(undefined);
-      return refreshFromMirror(asLocal(ctx), (offer) => offer.listingCid === targetCid || options.listingView(ctx.tx, offer.listingId)?.listingCid === targetCid, true);
+      return refreshFromMirror(asLocal(ctx), (offer) => offer.listingCid === targetCid || options.listingView(ctx.tx, offer.listingId, { sellerId: offer.sellerId })?.listingCid === targetCid, true);
     } });
 
   const onConsent = defineSubscriber({ name: 'bazaar.offer.consent_received', module: MODULE, events: [consentReceivedView],
@@ -667,6 +668,19 @@ export function offerDefinitions(options: OfferOptions) {
       return ok(undefined);
     } });
 
+  const onDealCompleted = defineSubscriber({ name: 'bazaar.offer.deal_completed', module: MODULE, events: [dealCompletedView],
+    handler(ctx, event) {
+      const local = asLocal(ctx);
+      const found = ctx.tx.repo(offerRepo).query({ where: { deal: event.payload.dealId }, limit: 10 });
+      if (!found.ok) return found;
+      for (const row of found.value.items) {
+        if (row.data.localRole !== 'seller') continue;
+        const sold = completeSale(local, { listingId: row.data.listingId, subjectId: row.id });
+        if (!sold.ok) return sold;
+      }
+      return ok(undefined);
+    } });
+
   /** F01.S04.M02: the first counter closes the root offer in the counter transaction, without a decision (N10). */
   function closeAsCountered(ctx: CommandContext, offerId: string): Result<void, AppError> {
     const row = ctx.tx.repo(offerRepo).get(offerId);
@@ -678,7 +692,7 @@ export function offerDefinitions(options: OfferOptions) {
   }
 
   const subscribers = [onListingEdited, onListingEnded, onInventoryHeld, onInventoryConflict, onBlock, onMirrorUpdate, onTombstone,
-    onConsent, onConflictDetected, onConflictResolved, onDealCancelled] as const;
+    onConsent, onConflictDetected, onConflictResolved, onDealCancelled, onDealCompleted] as const;
   return {
     make, reconfirm, receive, accept, reject, withdraw, resolveConflict, sweep, listForListing, listMine, closeAsCountered,
     all: [make, reconfirm, receive, accept, reject, withdraw, resolveConflict, sweep, listForListing, listMine, ...subscribers] as const,

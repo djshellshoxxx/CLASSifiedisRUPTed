@@ -16,8 +16,8 @@ let {
   productionBackupCodecs, describeBackupCoverage, describeAttachmentCoverage, readBackupInspection, protectVaultSession, runForSession,
   defaultPeerSearch, parsePeerSearch, createBarterRuntime, mountBarter, createMarketRuntime, mountMarket, mountNotifications,
   drainNotificationDelivery, parseImportJson, listingHistory, listingClosure, createListingMaintenance, mountListingEditor, mountLocationPreferences,
-  mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, formatMoney, createBus, createOutboxDispatcher,
-  createRegistry, createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES, bazaarDefinitions,
+  mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, formatMoney, actorFor, createAppBus, createOutboxDispatcher,
+  createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES, bazaarDefinitions,
   listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions
 } = {} as typeof Domain;
 async function loadDomain(): Promise<void> {
@@ -29,7 +29,7 @@ async function loadDomain(): Promise<void> {
     defaultPeerSearch, parsePeerSearch, createBarterRuntime, mountBarter, createMarketRuntime, mountMarket, mountNotifications,
     drainNotificationDelivery, parseImportJson, listingHistory, listingClosure, createListingMaintenance, mountListingEditor,
     mountLocationPreferences, mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, formatMoney,
-    createBus, createOutboxDispatcher, createRegistry, createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope,
+    actorFor, createAppBus, createOutboxDispatcher, createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope,
     MAX_ENVELOPE_BYTES, bazaarDefinitions, listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions
   } = domain);
   ids ??= domain.createUuidV7Generator();
@@ -114,12 +114,14 @@ function current() {
 async function command(name: string, input: unknown): Promise<unknown> {
   const { bus, context, vault } = current();
   return runForSession(vault, () => unlocked, async () => {
-    const result = await bus.dispatch(context, name, input, { idempotencyKey: ids.next() });
+    const result = await bus.dispatch({ ...context, actor: actorFor(name, context.actor) }, name, input, { idempotencyKey: ids.next() });
+    // A payment method rule refusal names its reason in params; report that reason rather than the wrapper code.
+    const refusal = !result.ok && result.error.code === 'COMMERCE_CLAIM_METHOD_RULE' ? String(result.error.params?.['code'] ?? result.error.code) : undefined;
     if (!result.ok) throw result.error.code === 'BAZAAR_ARCHIVE_HOLD_ACTIVE'
       ? new UiError('error.archive_hold')
       // UX-2: the record moved on under this view; action() reloads it before reporting.
       : result.error.code === 'CONFLICT_REVISION' || result.error.code === 'CONFLICT_STATE' ? new UiError('error.conflict')
-      : new UiError('error.command_rejected', { params: { code: result.error.code }, retryable: result.error.retryable });
+      : new UiError('error.command_rejected', { params: { code: refusal ?? result.error.code }, retryable: result.error.retryable });
     return result.value.value;
   }, syncNotifications);
 }
@@ -352,13 +354,13 @@ async function connect(session: UnlockedVault): Promise<void> {
   const barterRuntime = createBarterRuntime(session);
   const notifyDefinitions = localNotificationDefinitions({ localPrincipal: () => session.principal, isBlocked: barterRuntime.isBlocked, isThreadMuted: () => false });
   const marketRuntime = await runForSession(session, () => unlocked, () => createMarketRuntime(session, barterRuntime.isBlocked));
-  const registry = createRegistry().add(...definitions.all, ...discoveryDefinitions({ verifyEnvelope }).all,
-    ...locationDefinitions({ localPrincipal: () => session.principal }).all, ...barterRuntime.definitions, ...notifyDefinitions.all,
-    ...marketRuntime.definitions);
-  bus = createBus({ registry, storage: session.storage,
-    clock: createSystemClock(), ids,
-    authz: { authorize: (actor, _capability, _resource, context) => context.tenantId === session.principal && actor.kind === 'user' && actor.id === session.principal && unlocked === session ? { allow: true } : { allow: false, code: 'FORBIDDEN' } },
-    origin: `vault:${session.principal}` });
+  const appBus = await runForSession(session, () => unlocked, () => createAppBus({ principal: session.principal, storage: session.storage,
+    clock: createSystemClock(), ids, isActive: () => unlocked === session,
+    definitions: [...definitions.all, ...discoveryDefinitions({ verifyEnvelope }).all,
+      ...locationDefinitions({ localPrincipal: () => session.principal }).all, ...barterRuntime.definitions, ...notifyDefinitions.all,
+      ...marketRuntime.definitions] }));
+  bus = appBus.bus;
+  const registry = appBus.registry;
   element('access').hidden = true; element('workspace').hidden = false; element('principal').textContent = session.principal;
   // The access form is now hidden; focus a heading rather than a temporarily disabled button.
   routeFocus.focus({ routeId: 'workspace', target: element('vault-title'), title: t('shell.your_vault') });

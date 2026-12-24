@@ -7,7 +7,7 @@ import {
   NEGOTIATION_CONSENT_KEY, OFFER_CONSENT_KEY, type ListingView, type PricingPorts,
 } from '../../../packages/bazaar/src/index.ts';
 import {
-  cryptoRequestDefinitions, cryptoRequestRepo, cryptoRequestStatementHandler, currencyDefinitions, currencyRepo, dealRepo,
+  cryptoMethodRule, cryptoRequestDefinitions, cryptoRequestRepo, cryptoRequestStatementHandler, currencyDefinitions, currencyRepo, dealRepo,
   noncustodialDefinitions, paymentClaimRepo, storedStatementEnvelopeSchema, verifyCurrencySnapshot, verifyStatementSignature,
   type DealPort,
 } from '../../../packages/commerce/src/index.ts';
@@ -79,7 +79,9 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
   const snapshot = await verifyCurrencySnapshot(CURRENCY_SNAPSHOT, CURRENCY_SNAPSHOT.signerDid);
   if (!snapshot.ok) throw new Error('Bundled currency definitions failed verification');
   const commerce = noncustodialDefinitions({ localPrincipal, vaultId, statementPublisher: signing.publisher,
-    contextTerms: terms.port, blockPort: blocks, statementHandlers: [cryptoRequestStatementHandler(vaultId)] });
+    contextTerms: terms.port, blockPort: blocks, statementHandlers: [cryptoRequestStatementHandler(vaultId)],
+    // No chain verifier is configured here, so a crypto claim needs an open request and a transaction ID the payer vouches for.
+    methodRule: cryptoMethodRule({ verifierConfigured: () => false }) });
   const requests = cryptoRequestDefinitions({ localPrincipal, vaultId, statementPublisher: signing.publisher, claims: commerce,
     clock: { now: () => Date.now() } });
   const currencies = currencyDefinitions({ localPrincipal, vaultId, snapshot: snapshot.value,

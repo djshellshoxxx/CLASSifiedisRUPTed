@@ -109,6 +109,10 @@ test('offer, counter-offer, acceptance, payment record and acknowledgement trave
   await expect(wanted).toContainText('Address: bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq');
   await expect(wanted).toContainText('Not verified');
   await wanted.getByLabel('Reference or transaction ID').fill('a'.repeat(64));
+  // Without a chain verifier the payer has to vouch for the transaction ID.
+  await wanted.getByRole('button', { name: 'Record that I sent payment' }).click();
+  await expect(buyer.locator('#error')).toContainText('Confirm that you copied the transaction ID');
+  await wanted.getByLabel('I copied this transaction ID from my own wallet').check();
   const claimed = await downloaded(buyer, () => wanted.getByRole('button', { name: 'Record that I sent payment' }).click());
   await give(seller, claimed);
   await expect(camera).toContainText('the payer says it was sent. Not verified.');

@@ -42,6 +42,11 @@ export interface RecordOptions {
   readonly skipKeys?: ReadonlySet<string>;
   /** A top-level member whose value is `undefined` counts as ABSENT (the snapshot omits it) instead of a domain error. */
   readonly undefinedIsAbsent?: boolean;
+  /**
+   * The same for object members at any depth. Only for unsigned caller metadata (chain state): inside signed content an
+   * `undefined` stays an error. An `undefined` array element is always an error.
+   */
+  readonly nestedUndefinedIsAbsent?: boolean;
 }
 
 const fail = (kind: SnapshotErrorKind, message: string): never => {
@@ -83,12 +88,12 @@ export function snapshotRecord(value: unknown, maxDepth: number, options: Record
     const desc = Object.getOwnPropertyDescriptor(value, k);
     if (!isDataEnumerable(desc)) return fail('domain', 'Accessor or non-enumerable property is not allowed');
     if (desc.value === undefined && options.undefinedIsAbsent === true) continue;
-    define(out, k, walk(desc.value, 1, maxDepth, active));
+    define(out, k, walk(desc.value, 1, maxDepth, active, options.nestedUndefinedIsAbsent === true));
   }
   return out;
 }
 
-function walk(value: unknown, depth: number, maxDepth: number, active: Set<object>): unknown {
+function walk(value: unknown, depth: number, maxDepth: number, active: Set<object>, omitUndefined = false): unknown {
   if (value === null || typeof value === 'boolean' || typeof value === 'string' || typeof value === 'number') return value;
   if (typeof value !== 'object') return fail('domain', 'Not a JSON value');
   const nextDepth = depth + 1;
@@ -99,13 +104,14 @@ function walk(value: unknown, depth: number, maxDepth: number, active: Set<objec
     const proto: unknown = Object.getPrototypeOf(value);
     const keys = Reflect.ownKeys(value);
     if (keys.some((k) => typeof k === 'symbol')) return fail('domain', 'Symbols are not allowed');
-    if (Array.isArray(value)) return walkArray(value, proto, keys.length, nextDepth, maxDepth, active);
+    if (Array.isArray(value)) return walkArray(value, proto, keys.length, nextDepth, maxDepth, active, omitUndefined);
     if (proto !== Object.prototype && proto !== null) return fail('domain', 'Not a plain JSON object');
     const out: Record<string, unknown> = {};
     for (const k of keys as string[]) {
       const desc = Object.getOwnPropertyDescriptor(value, k);
       if (!isDataEnumerable(desc)) return fail('domain', 'Accessor or non-enumerable property is not allowed');
-      define(out, k, walk(desc.value, nextDepth, maxDepth, active));
+      if (desc.value === undefined && omitUndefined) continue;
+      define(out, k, walk(desc.value, nextDepth, maxDepth, active, omitUndefined));
     }
     return out;
   } finally {
@@ -113,7 +119,7 @@ function walk(value: unknown, depth: number, maxDepth: number, active: Set<objec
   }
 }
 
-function walkArray(value: unknown[], proto: unknown, keyCount: number, depth: number, maxDepth: number, active: Set<object>): unknown[] {
+function walkArray(value: unknown[], proto: unknown, keyCount: number, depth: number, maxDepth: number, active: Set<object>, omitUndefined: boolean): unknown[] {
   const lengthDesc = Object.getOwnPropertyDescriptor(value, 'length');
   const length: unknown = lengthDesc !== undefined && 'value' in lengthDesc ? lengthDesc.value : undefined;
   // length + 1 own keys (every index and 'length') BEFORE any allocation: a sparse 2^31-length array dies here.
@@ -124,7 +130,7 @@ function walkArray(value: unknown[], proto: unknown, keyCount: number, depth: nu
   for (let i = 0; i < length; i++) {
     const desc = Object.getOwnPropertyDescriptor(value, String(i));
     if (!isDataEnumerable(desc)) return fail('domain', 'Invalid array element');
-    out.push(walk(desc.value, depth, maxDepth, active));
+    out.push(walk(desc.value, depth, maxDepth, active, omitUndefined));
   }
   return out;
 }
@@ -197,6 +203,8 @@ const CHAIN_INPUTS = {
     signerAuthorized: optional(bool),
     signerIsRelay: optional(bool),
     targetAuthor: optional(text),
+    issuerPending: optional(uint),
+    tenantPending: optional(uint),
     receiver: (x) => x === 'issuing_relay' || x === 'peer_relay' || x === 'vault',
   }),
   checkRecordTime: shape({ createdAtMs: int, nowMs: int, maxAgeMs: optional(uint), ownImport: optional(bool) }),
@@ -211,9 +219,9 @@ function oversized(x: unknown): boolean {
   return isRecord(x) && Object.values(x).some(oversized);
 }
 
-function snapshotInput(input: unknown, maxDepth: number): InputResult {
+function snapshotInput(input: unknown, maxDepth: number, nestedUndefinedIsAbsent = false): InputResult {
   try {
-    return { ok: true, value: snapshotRecord(input, maxDepth, { undefinedIsAbsent: true }) };
+    return { ok: true, value: snapshotRecord(input, maxDepth, { undefinedIsAbsent: true, nestedUndefinedIsAbsent }) };
   } catch (e) {
     if (!(e instanceof SnapshotError)) throw e;
     return { ok: false, code: e.kind === 'limit' ? 'PORT_LIMIT_EXCEEDED' : 'PORT_INVALID_INPUT', message: e.message };
@@ -222,7 +230,8 @@ function snapshotInput(input: unknown, maxDepth: number): InputResult {
 
 /** The caller's chain input as one validated snapshot. Chain state is caller-owned, so every defect is a caller bug. */
 export function snapshotChainInput(operation: ChainOperation, input: unknown): InputResult {
-  const snap = snapshotInput(input, ENVELOPE_DEPTH);
+  // Chain inputs hold no signed content, so `{x: undefined}` means what the declared optional `x?` means.
+  const snap = snapshotInput(input, ENVELOPE_DEPTH, true);
   if (!snap.ok) return snap;
   if (oversized(snap.value)) return { ok: false, code: 'PORT_LIMIT_EXCEEDED', message: `${operation}: more than ${MAX_CHAIN_ROWS} rows` };
   return CHAIN_INPUTS[operation](snap.value) ? snap : { ok: false, code: 'PORT_INVALID_INPUT', message: `${operation}: malformed input` };

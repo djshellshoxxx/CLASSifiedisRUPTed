@@ -417,8 +417,12 @@ if (batch.ok) await fetch(batch.value.targetUri, batch.value); // method, header
 - `targetUri` must be the receiver's configured inbox URI. The Rust SDK accepts only the normal-form subset (`CRP-SIG-070`); legacy TS accepts more (KD-57).
 - Chain operations (`chainDecide`, `chainDrain`, `chainExpired`, `chainVerify`, `tombstoneEffect`, `checkRecordTime`, `recordSupersedes`) are pure decisions over state the caller owns. Rows other than the envelope given to `chainDecide` are metadata the caller vouches for.
 - Errors are `ExtensionErrorCode`: the port codes plus `PORT_UNSUPPORTED` and `PORT_BUFFER_FULL`.
+- In chain inputs an optional member set to `undefined` counts as left out, at any depth.
+- `tombstoneEffect` needs `issuerPending` and `tenantPending` when the target is unseen, and answers `refused_pending_limit` over 50 and 1000.
 - `legacy-ts` has no pure form of `tombstoneEffect`, `checkRecordTime` and `recordSupersedes`: they answer `PORT_UNSUPPORTED`. So does the Rust adapter for any operation its bindings lack.
 - Known difference: legacy `chainDecide` requires `ext.signerKey`; the SDK falls back to `author`.
+- A `neighbours` cid counts as known in both adapters, so its redelivery is `duplicate`. The legacy adapter adds this:
+  the TypeScript `decide` itself checks only `knownCids` and `head.cid` (vector `diverge-neighbour-redelivered`).
 
 ## Test cost
 

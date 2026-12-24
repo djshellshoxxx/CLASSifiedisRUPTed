@@ -4,9 +4,9 @@
 
 use classrupted_core::chain::{
     check_record_time, pending_tombstone_admissible, stub_retention_until_ms, supersedes,
-    tombstone_effect, verify_chain, ChainKey, ChainLink, MonotonicClock, Receiver, RecordTimeError,
-    RecordVersion, TombstoneEffect, TombstoneError, TombstoneStatement, MAX_CHAIN_SEQ,
-    MIN_STUB_RETENTION_MS, RELAY_REMOVAL_TYPE, TOMBSTONE_TYPE,
+    tombstone_effect, verify_chain, ChainKey, ChainLink, MonotonicClock, PendingTombstones,
+    Receiver, RecordTimeError, RecordVersion, TombstoneEffect, TombstoneError, TombstoneStatement,
+    MAX_CHAIN_SEQ, MIN_STUB_RETENTION_MS, RELAY_REMOVAL_TYPE, TOMBSTONE_TYPE,
 };
 
 fn key(stream: &str) -> ChainKey {
@@ -30,7 +30,9 @@ const fn statement(envelope_type: &'static str) -> TombstoneStatement<'static> {
 #[test]
 fn only_an_author_signed_tombstone_deletes() {
     let own = statement(TOMBSTONE_TYPE);
-    let run = |s: &TombstoneStatement<'_>, target| tombstone_effect(s, target, Receiver::Vault);
+    let run = |s: &TombstoneStatement<'_>, target| {
+        tombstone_effect(s, target, Receiver::Vault, PendingTombstones::default())
+    };
     assert_eq!(run(&own, Some("did:author")), Ok(TombstoneEffect::Delete));
     assert_eq!(run(&own, None), Ok(TombstoneEffect::PendingTarget));
     assert_eq!(
@@ -65,6 +67,28 @@ fn only_an_author_signed_tombstone_deletes() {
 }
 
 #[test]
+fn a_tombstone_for_an_unseen_target_is_refused_over_the_pending_cap() {
+    let at = |issuer, tenant, target| {
+        let pending = PendingTombstones { issuer, tenant };
+        tombstone_effect(
+            &statement(TOMBSTONE_TYPE),
+            target,
+            Receiver::PeerRelay,
+            pending,
+        )
+    };
+    assert_eq!(at(49, 999, None), Ok(TombstoneEffect::PendingTarget));
+    assert_eq!(at(50, 0, None), Err(TombstoneError::PendingLimit));
+    assert_eq!(at(0, 1_000, None), Err(TombstoneError::PendingLimit));
+    assert_eq!(TombstoneError::PendingLimit.code(), "RATE_LIMITED");
+    // A seen target is not held, so the cap does not apply.
+    assert_eq!(
+        at(50, 1_000, Some("did:author")),
+        Ok(TombstoneEffect::Delete)
+    );
+}
+
+#[test]
 fn a_relay_removal_never_deletes() {
     let removal = TombstoneStatement {
         signer_is_relay: true,
@@ -76,16 +100,31 @@ fn a_relay_removal_never_deletes() {
         (Receiver::Vault, TombstoneEffect::Advisory),
     ] {
         assert_eq!(
-            tombstone_effect(&removal, Some("did:author"), receiver),
+            tombstone_effect(
+                &removal,
+                Some("did:author"),
+                receiver,
+                PendingTombstones::default()
+            ),
             Ok(effect)
         );
     }
     assert_eq!(
-        tombstone_effect(&statement(RELAY_REMOVAL_TYPE), None, Receiver::IssuingRelay),
+        tombstone_effect(
+            &statement(RELAY_REMOVAL_TYPE),
+            None,
+            Receiver::IssuingRelay,
+            PendingTombstones::default()
+        ),
         Err(TombstoneError::Unauthorized)
     );
     assert_eq!(
-        tombstone_effect(&statement("classrup.x/v1"), None, Receiver::Vault),
+        tombstone_effect(
+            &statement("classrup.x/v1"),
+            None,
+            Receiver::Vault,
+            PendingTombstones::default()
+        ),
         Err(TombstoneError::NotATombstone)
     );
 }

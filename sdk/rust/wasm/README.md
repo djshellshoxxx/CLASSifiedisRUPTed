@@ -46,7 +46,7 @@ Standalone, portable WebAssembly (`wasm-bindgen`) binding crate for [`classrupte
 | `chain_drain(input_json)` | `chainDrain(input)` | Release buffered rows of one chain that follow its head |
 | `chain_expired(input_json)` | `chainExpired(input)` | Release rows past the 24 h window with `chainGap`, plus the ranges to fetch |
 | `chain_verify(input_json)` | `chainVerify(input)` | Segments, gaps and forks of one stored chain |
-| `tombstone_effect(input_json)` | `tombstoneEffect(input)` | Whether a verified tombstone or relay removal deletes, waits, or only advises (CRP-ENV-072) |
+| `tombstone_effect(input_json)` | `tombstoneEffect(input)` | Whether a verified tombstone or relay removal deletes, waits, or only advises (CRP-ENV-072). For an unseen target pass `issuerPending` and `tenantPending`; over 50 and 1000 it returns `RATE_LIMITED` |
 | `check_record_time(input_json)` | `checkRecordTime(input)` | `createdAt` at most 10 minutes ahead and within `maxAge` (CRP-ENV-073) |
 | `record_supersedes(input_json)` | `recordSupersedes(input)` | Supersession by registry version or per-chain `seq`, never `createdAt` |
 
@@ -59,6 +59,7 @@ writes `js/dist/node` and `js/dist/web`, which git ignores.
 |---|---|
 | `classrupted-wasm` | `loadNodeWasm()`, `createClassRuptedWasm(raw)` |
 | `classrupted-wasm/relay` | `sendRelayBatch(url, batch, options?)` for a relay inbox |
+| `classrupted-wasm/builders` | `buildListing`, `buildProfile`, `buildTombstone`, `publicHour` |
 | `classrupted-wasm/web` | the `--target web` bindings |
 
 A quickstart against `apps/relay` is in [`../README.md`](../README.md).

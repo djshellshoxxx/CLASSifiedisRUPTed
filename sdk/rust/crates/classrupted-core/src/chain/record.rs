@@ -28,6 +28,15 @@ pub enum Receiver {
     Vault,
 }
 
+/// Tombstones already held whose target is unseen, for the statement's issuer and for its tenant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PendingTombstones {
+    /// Held for this issuer.
+    pub issuer: usize,
+    /// Held in this tenant, over all issuers.
+    pub tenant: usize,
+}
+
 /// The verified facts of a tombstone or relay removal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TombstoneStatement<'a> {
@@ -76,6 +85,9 @@ pub enum TombstoneError {
     NotATombstone,
     /// `FEDERATION_TOMBSTONE_UNAUTHORIZED`: the signer may not remove this target.
     Unauthorized,
+    /// `RATE_LIMITED`: the target is unseen and the issuer or tenant already holds as many
+    /// pending tombstones as it may (mod_records V17).
+    PendingLimit,
 }
 
 impl TombstoneError {
@@ -84,18 +96,22 @@ impl TombstoneError {
         match self {
             Self::NotATombstone => "VALIDATION_FAILED",
             Self::Unauthorized => "FEDERATION_TOMBSTONE_UNAUTHORIZED",
+            Self::PendingLimit => "RATE_LIMITED",
         }
     }
 }
 
 /// Decides the effect of a verified statement. `target_author` is the `author` of the stored
-/// target, `None` if the target has not been seen.
+/// target, `None` if the target has not been seen. `pending` counts the tombstones already held
+/// for unseen targets; it matters only when this one would be held too, and a statement over the
+/// cap is refused instead.
 ///
 /// Only an author-signed tombstone ever deletes. A relay key can never delete, whatever it claims.
 pub fn tombstone_effect(
     statement: &TombstoneStatement<'_>,
     target_author: Option<&str>,
     receiver: Receiver,
+    pending: PendingTombstones,
 ) -> Result<TombstoneEffect, TombstoneError> {
     match statement.envelope_type {
         TOMBSTONE_TYPE => {
@@ -105,7 +121,10 @@ pub fn tombstone_effect(
                 return Err(TombstoneError::Unauthorized);
             }
             match target_author {
-                None => Ok(TombstoneEffect::PendingTarget),
+                None if pending_tombstone_admissible(pending.issuer, pending.tenant) => {
+                    Ok(TombstoneEffect::PendingTarget)
+                }
+                None => Err(TombstoneError::PendingLimit),
                 Some(a) if a == statement.author => Ok(TombstoneEffect::Delete),
                 Some(_) => Err(TombstoneError::Unauthorized),
             }

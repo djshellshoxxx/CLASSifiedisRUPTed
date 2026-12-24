@@ -4,6 +4,7 @@
 // The request signing key comes from QUICKSTART_RELAY_SEED (64 hex characters) and is never printed.
 import { randomBytes } from 'node:crypto';
 import { loadNodeWasm } from 'classrupted-wasm';
+import { buildListing, publicHour } from 'classrupted-wasm/builders';
 import { sendRelayBatch } from 'classrupted-wasm/relay';
 
 const port = Number(process.env.RELAY_PORT ?? 8787);
@@ -49,50 +50,37 @@ if (mode === 'config') {
   const authorSeed = Uint8Array.from(randomBytes(32));
   const author = unwrap(sdk.ed25519PublicKey(authorSeed)).did;
   const now = Date.now();
-  // The relay accepts public listing times only on the hour.
-  const hour = now - (now % 3_600_000);
-  const createdAt = new Date(hour).toISOString();
-
-  const envelope = unwrap(
-    sdk.signEnvelope(
-      {
-        type: 'classrup.bazaar.listing/v1',
-        author,
-        createdAt,
-        seq: 1,
-        prev: null,
-        ext: { stream: 'pub', signerKey: author },
-        payload: {
-          listingId: 'listing-1',
-          title: 'Road bike',
-          description: 'Blue, 54cm',
-          categoryId: 'bikes',
-          tenantId: relayId,
-          locale: 'en',
-          regionCell: 'u33d',
-          listingRevision: 1,
-          inStock: true,
-          barterAcceptable: true,
-          federationOptIn: true,
-          tags: [],
-          media: [],
-          kind: 'sell',
-          sell: {
-            askingPrice: { amount: '25000', currency: 'EUR' },
-            acceptedCurrencies: ['EUR'],
-            paymentMethods: ['cash'],
-            negotiable: true,
-            pickup: true,
-            delivery: false,
-          },
-          mailboxHints: [{ relayId, mailboxId: 'mb-1' }],
-          publishedAt: createdAt,
-          expiresAt: new Date(hour + 24 * 3_600_000).toISOString(),
+  // The builder refuses what the relay would refuse, before anything is signed.
+  const draft = unwrap(
+    buildListing({
+      author,
+      previous: null,
+      listing: {
+        listingId: 'listing-1',
+        kind: 'sell',
+        title: 'Road bike',
+        description: 'Blue, 54cm',
+        categoryId: 'bikes',
+        tenantId: relayId,
+        locale: 'en',
+        regionCell: 'u33d',
+        barterAcceptable: true,
+        federationOptIn: true,
+        sell: {
+          askingPrice: { amount: '25000', currency: 'EUR' },
+          acceptedCurrencies: ['EUR'],
+          paymentMethods: ['cash'],
+          negotiable: true,
+          pickup: true,
+          delivery: false,
         },
+        mailboxHints: [{ relayId, mailboxId: 'mb-1' }],
+        // Public times are on the hour.
+        expiresAt: publicHour(now + 24 * 3_600_000),
       },
-      authorSeed,
-    ),
+    }),
   );
+  const envelope = unwrap(sdk.signEnvelope(draft, authorSeed));
 
   const batch = unwrap(
     sdk.buildRelayBatch(

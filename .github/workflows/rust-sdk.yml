@@ -165,7 +165,7 @@ jobs:
       - name: ProtocolPort Rust SDK adapter conformance and differential tests
         env:
           WASM_PKG_DIR: ${{ runner.temp }}/wasm-pkg
-        run: corepack pnpm exec vitest run packages/protocol-port/src/adapters/rust-sdk.test.ts tests/integration/pwa-protocol-rust-sdk.test.ts tests/integration/sdk-relay-batch-interop.test.ts tests/integration/sdk-relay-client.test.ts
+        run: corepack pnpm exec vitest run packages/protocol-port/src/adapters/rust-sdk.test.ts tests/integration/pwa-protocol-rust-sdk.test.ts tests/integration/sdk-relay-batch-interop.test.ts tests/integration/sdk-relay-client.test.ts tests/integration/sdk-relay-builders.test.ts
       - name: External ProtocolPort consumer example
         env:
           WASM_PKG_DIR: ${{ runner.temp }}/wasm-pkg

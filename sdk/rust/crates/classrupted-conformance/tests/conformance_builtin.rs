@@ -52,7 +52,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("mutiny-cycle-discovery", 806),
     ("blindmatch-local-matcher", 579),
     ("envelope-reasons", 56),
-    ("chain-order", 46),
+    ("chain-order", 47),
 ];
 
 fn assert_suite_conforms(id: &str) {

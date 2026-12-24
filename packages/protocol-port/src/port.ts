@@ -309,11 +309,17 @@ export interface TombstoneEffectInput {
   readonly signerAuthorized?: boolean;
   readonly signerIsRelay?: boolean;
   readonly targetAuthor?: string | null;
+  /**
+   * Tombstones already held for unseen targets, by this issuer and by the whole tenant. Both are required when the
+   * target is unseen (`targetAuthor` absent), so the cap (mod_records V17: 50 and 1000) cannot be skipped.
+   */
+  readonly issuerPending?: number;
+  readonly tenantPending?: number;
   readonly receiver: 'issuing_relay' | 'peer_relay' | 'vault';
 }
 
 export interface TombstoneEffectOutcome {
-  readonly effect: 'delete' | 'pending_target' | 'remove_from_index' | 'advisory' | 'refused_unauthorized' | 'refused_invalid';
+  readonly effect: 'delete' | 'pending_target' | 'remove_from_index' | 'advisory' | 'refused_unauthorized' | 'refused_invalid' | 'refused_pending_limit';
 }
 
 export interface RecordTimeInput {

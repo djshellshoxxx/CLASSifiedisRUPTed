@@ -214,7 +214,10 @@ describe('relay batch and chain rules through the legacy-ts port', () => {
 
   it('answers the chain-order vectors, and says so when it has no implementation', async () => {
     const port = createLegacyTsPort();
-    await runChainVectors(port, (c) => c.expect);
+    // The one TypeScript difference the adapter closes itself; see the protocol-port README.
+    await runChainVectors(port, (c) => (c.id === 'diverge-neighbour-redelivered' && c.rust ? c.rust : c.expect));
+    // An optional member set to `undefined` is the same as one left out, at any depth.
+    expect(await port.chainVerify({ links: [{ cid: 'sha256-a', author: 'did:a', signerKey: 'did:d', stream: 'pub', seq: 1, prev: undefined as unknown as null }] })).toMatchObject({ ok: true });
     expect(await port.checkRecordTime({ createdAtMs: 0, nowMs: 0 })).toMatchObject({ ok: false, error: { code: 'PORT_UNSUPPORTED' } });
   });
 });
@@ -237,6 +240,11 @@ describe.runIf(WASM_PKG_DIR !== null)('relay batch and chain rules through the R
       receiver: 'vault',
     } as const;
     expect(ok(await port.tombstoneEffect(statement))).toEqual({ effect: 'refused_unauthorized' });
+    // An unseen target is held only under the V17 cap, and the counts cannot be left out.
+    const { targetAuthor: _seen, ...unseen } = { ...statement, signerKey: 'did:a' };
+    expect(await port.tombstoneEffect(unseen)).toMatchObject({ ok: false, error: { code: 'PORT_INVALID_INPUT' } });
+    expect(ok(await port.tombstoneEffect({ ...unseen, issuerPending: 49, tenantPending: 999 }))).toEqual({ effect: 'pending_target' });
+    expect(ok(await port.tombstoneEffect({ ...unseen, issuerPending: 50, tenantPending: 0 }))).toEqual({ effect: 'refused_pending_limit' });
     expect(ok(await port.checkRecordTime({ createdAtMs: 600_001, nowMs: 0 }))).toEqual({ valid: false, reason: 'in_future' });
     const version = { author: 'did:a', signerKey: 'did:device', stream: 'pub', seq: 1 };
     expect(ok(await port.recordSupersedes({ newer: { ...version, seq: 2 }, older: version }))).toEqual({ supersedes: true });

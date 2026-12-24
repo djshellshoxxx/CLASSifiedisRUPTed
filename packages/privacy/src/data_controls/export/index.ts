@@ -70,7 +70,8 @@ export async function buildExportBundle(sections: readonly ExportSectionPort[], 
       for await (const line of port.lines({ tenantId: options.tenantId, exportedAt }, { includeMedia: options.includeMedia ?? false, ownerDid: options.signer.principal })) {
         const fields = Object.hasOwn(info.classifications, line.schema) ? info.classifications[line.schema] : undefined;
         if (!fields || !info.schemas.includes(line.schema)) return broken();
-        const safe = redactForExport(line.record, { schema: line.schema, fields });
+        // The export is the owner's own copy, so P2 and P3 flow; P4 and unclassified paths never do (CTR-PRV-001).
+        const safe = redactForExport(line.record, { schema: line.schema, fields }, { owner: true });
         if (safe.refused) return broken();
         lines.push(`${canonicalJson({ schema: line.schema, record: safe.value })}\n`);
       }
@@ -85,3 +86,5 @@ export async function buildExportBundle(sections: readonly ExportSectionPort[], 
   const signature = await options.signer.sign(new TextEncoder().encode(canonicalJson(manifest)));
   return ok({ manifest, text: `${canonicalJson({ ...manifest, signature })}\n${body.join('')}` });
 }
+
+export { recordSection, registerExportSection, userExportSections, REQUIRED_EXPORT_SECTIONS, type ExportRecordContext, type ExportRecordSpec, type ExportSectionDefinition } from './registry.ts';

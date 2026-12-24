@@ -161,6 +161,9 @@ importers:
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@classrup/privacy':
+        specifier: workspace:*
+        version: link:../privacy
 
   packages/commerce:
     dependencies:

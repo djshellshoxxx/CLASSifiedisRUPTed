@@ -53,7 +53,7 @@ export interface SafeSpotOptions {
   readonly starterEntries?: readonly SafeSpotStarterEntry[];
 }
 
-const spotDraftRepo = defineRepo({
+export const spotDraftRepo = defineRepo({
   type: 'comms.safe_spot_draft',
   schema: z.strictObject({
     name: z.string(),
@@ -71,7 +71,7 @@ const spotDraftRepo = defineRepo({
   indexes: { cell: d => d.l2Cell },
 });
 
-const publishedSpotRepo = defineRepo({
+export const publishedSpotRepo = defineRepo({
   type: 'comms.safe_spot',
   schema: z.strictObject({
     l2Cell: z.string(),
@@ -93,7 +93,7 @@ const curatorListRepo = defineRepo({
   indexes: {},
 });
 
-const reportRepo = defineRepo({
+export const reportRepo = defineRepo({
   type: 'comms.safe_spot_report',
   schema: z.strictObject({
     spotId: uuidv7(),
@@ -105,7 +105,7 @@ const reportRepo = defineRepo({
   indexes: { spotReporter: d => `${d.spotId}/${d.reporterDid}` },
 });
 
-const trustRepo = defineRepo({
+export const trustRepo = defineRepo({
   type: 'comms.safe_spot_trust',
   schema: z.strictObject({
     pinnedCurators: z.array(z.string()),

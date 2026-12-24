@@ -696,6 +696,39 @@ describe('sequence continuity across purges', () => {
     expect((await s.append(1))[0]).toMatchObject({ seq: 3, prevHash: old[1]!.entryHash });
   });
 
+  it('removes the checkpoints on vault erase, so that a new log in the same store verifies', async () => {
+    const s = await createPurgedStore();
+    const old = (await s.publish())!;
+    expect(await s.run((tx) => s.audit.purgeAllVaultEntries(tx))).toEqual({ erasedCount: 5 });
+    expect(await s.run((tx) => tx.repo(auditAnchorRepo).query({ orderBy: 'seqTo', limit: 10 }))).toMatchObject({ items: [] });
+    expect(await s.verify()).toMatchObject({ status: 'empty' });
+
+    await s.append(12);
+    const first = (await s.publish())!;
+    expect(first).toMatchObject({ seqFrom: 1, seqTo: 12 });
+    expect(first.prevAnchorHash).toBeUndefined();
+    expect(first.purgeBoundary).toBeUndefined();
+    expect(await s.verify()).toMatchObject({ status: 'ok', seqFrom: 1, seqTo: 12, anchorsVerified: 1 });
+    // The erase stays visible to whoever kept a checkpoint of the erased log.
+    expect(await s.verify({ heldAnchors: [old] })).toMatchObject({ status: 'broken', reason: 'history_rewritten', breakAtSeq: old.seqTo });
+  });
+
+  it('erases more checkpoints than fit in one page', async () => {
+    const s = createStore();
+    await s.append(1);
+    const cp = (await s.publish())!;
+    await s.run((tx) => {
+      const repo = tx.repo(auditAnchorRepo);
+      for (let i = 2; i <= 501; i += 1) {
+        const res = repo.put(`anc_page_${i}`, { ...cp, id: `anc_page_${i}`, statementId: `anc_page_${i}`, seqFrom: i, seqTo: i }, { expectedRevision: 0 });
+        if (!res.ok) return res;
+      }
+      return ok(undefined);
+    });
+    await s.run((tx) => s.audit.purgeAllVaultEntries(tx));
+    expect(await s.run((tx) => tx.repo(auditAnchorRepo).query({ limit: 10 }))).toMatchObject({ items: [] });
+  });
+
   it('removes the entries, the tail and the boundary on vault erase', async () => {
     const s = await createPurgedStore();
     expect(await s.run((tx) => s.audit.purgeAllVaultEntries(tx))).toEqual({ erasedCount: 5 });

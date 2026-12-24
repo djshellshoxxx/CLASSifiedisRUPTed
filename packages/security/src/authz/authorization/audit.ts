@@ -741,6 +741,10 @@ export interface AuditService {
   ): Result<{ readonly purgedCount: number; readonly skippedLegalHold: boolean }, AppError>;
   placeLegalHold(tx: WriteScope, actorIdentifier: string, holdId?: string): Result<void, AppError>;
   releaseLegalHold(tx: WriteScope, actorIdentifier: string): Result<void, AppError>;
+  /**
+   * Erases the whole audit log with its checkpoints; the next entry starts a new log at `seq` 1. `erasedCount` counts
+   * entries only. Afterwards only a checkpoint kept outside the store shows that the erased log existed.
+   */
   purgeAllVaultEntries(tx: WriteScope): Result<{ readonly erasedCount: number }, AppError>;
   exportEntries(scope: ReadScope): Result<readonly AuditEntry[], AppError>;
 }
@@ -1283,6 +1287,17 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
     if (boundaryRec) {
       const rmBoundary = boundaryRepo.remove('boundary', { expectedRevision: boundaryRec.revision });
       if (!rmBoundary.ok) return rmBoundary;
+    }
+    // The next log starts at seq 1 again, so checkpoints of the erased one could only contradict it.
+    const anchorRepo = tx.repo(auditAnchorRepo);
+    while (true) {
+      const page = anchorRepo.query({ orderBy: 'seqTo', dir: 'asc', limit: 500 });
+      if (!page.ok) return page;
+      if (page.value.items.length === 0) break;
+      for (const rec of page.value.items) {
+        const rm = anchorRepo.remove(rec.id, { expectedRevision: rec.revision });
+        if (!rm.ok) return rm;
+      }
     }
     return ok({ erasedCount });
   };

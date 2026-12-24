@@ -41,6 +41,10 @@ backdated entry would move the boundary past recent records.
 The signer takes the boundary from its own store, so someone who can write to the store *before* the next checkpoint is
 signed can still have a false boundary signed. Only a held checkpoint, or a copy of the log, shows what was removed.
 
+Erasing a vault removes its audit log together with the checkpoints, and the next entry starts a new log at `seq` 1. The store
+then holds no trace of the old log. Wherever a checkpoint held from before the erase can be compared with the new log, it fails
+(`rollback_detected` or `history_rewritten`): a verifier can't tell an erase from tampering and must learn of it another way.
+
 ## 2. Audit entry (unchanged v1)
 
 `entryHash` is lower-case hex SHA-256 over the RFC 8785 JCS bytes of exactly these members, absent optional members

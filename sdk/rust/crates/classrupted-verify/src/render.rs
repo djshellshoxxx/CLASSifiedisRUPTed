@@ -95,7 +95,7 @@ fn guarantees(r: &Report) -> Vec<String> {
     }
     if let Some(seq) = r.externally_anchored_through {
         texts.push(format!(
-            "The log matches a checkpoint you held at seq {seq}. The records linked to it have not \
+            "The log matches a checkpoint you held at seq {seq}. The records up to seq {seq} have not \
              been rewritten since you obtained it."
         ));
     }
@@ -114,6 +114,14 @@ fn non_guarantees(r: &Report) -> Vec<String> {
         Assurance::SignedCheckpoints | Assurance::ExternallyAnchored => {}
     }
     texts.push("That the recorded events happened, or that every event was recorded.".into());
+    if let (Some(seq), Some(range)) = (r.externally_anchored_through, r.range) {
+        if seq < range.to {
+            texts.push(format!(
+                "That the records after seq {seq} were not rewritten: whoever holds the checkpoint \
+                 key can rewrite them and sign again. Only a newer checkpoint you held reveals that."
+            ));
+        }
+    }
     let counts = r.counts.unwrap_or_default();
     texts.extend(r.limitations.iter().map(|l| limitation(*l, &counts)));
     texts

@@ -379,6 +379,11 @@ function checkHeld(records: Records, chainHeadSeq: number, trust: Trust): AuditE
       continue;
     }
     if (root !== held.rootHash) return atSeq('history_rewritten', held.seqTo);
+    if (held.seqTo < records[0].entry.seq && records[0].kind === 'redacted') {
+      // Anyone can write the prevHash of a redacted first record, so only disagreement means something.
+      outOfRange = true;
+      continue;
+    }
     matches.add(held.seqTo);
   }
   return { anchoredThrough: anchoredPrefix(records, matches), outOfRange, aboveRange };

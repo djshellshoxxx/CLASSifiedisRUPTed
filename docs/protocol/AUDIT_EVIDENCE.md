@@ -138,7 +138,9 @@ For each checkpoint, when `checkpointSigners` is not empty:
 When it is empty, signatures are still checked and the report carries `checkpoint_signer_unpinned`.
 
 A store checking its own chain uses the same idea without times: the operator pins the keys used before the current one,
-oldest first (`previousAnchorSigners`), and a key that signs again after its successor is `anchor_signer_regressed`.
+oldest first (`previousAnchorSigners`), and a key that signs again after its successor is `anchor_signer_regressed`. Such a
+checkpoint supplies no purge boundary either. Rows that retention kept below the boundary are compared with every checkpoint
+that ends at one of them; a match does not extend the verified range.
 
 Key rotation is judged only against this pinned history. Verifying `classrup.platform.relay_rotation/v1` statements needs
 their signed byte layout, which is an open owner decision (OD-12).
@@ -154,7 +156,12 @@ their signed byte layout, which is an open owner decision (OD-12).
 Binding by held checkpoints is computed like binding by checkpoints in section 4, with the matches in place of the
 checkpoints. A redaction thus limits it: records below a redaction count only if a held checkpoint ends between them and the
 redaction. It is null if the first record is not bound. A match one below the range binds no record in the file: it shows that
-the file continues the history the verifier knows, and leaves the value null.
+the file continues the history the verifier knows, and leaves the value null. If the first record is redacted it does not even
+show that, because nothing authenticates the `prevHash` of a redacted first record: a different root still fails, but an equal
+one counts as not comparable (`held_checkpoint_out_of_range`).
+
+A consumer that shows `externally_anchored` to a person must also show how far it reaches: records above
+`externallyAnchoredThrough` can still have been rewritten by the holder of the checkpoint key.
 
 ## 6. Verification order
 

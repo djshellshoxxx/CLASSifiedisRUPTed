@@ -328,6 +328,9 @@ add('held-match-in-records-then-one-below', 'held-3-and-6', { records: range(4, 
 add('held-out-of-range-does-not-end-the-checks', 'held-8-then-other-3', { chainHeadSeq: 8 }, atSeq('history_rewritten', 3));
 add('held-match-without-pinned-signer', 'held-3-unpinned', {}, passes('self_consistent', 1, 6, [6, 0, 2, 6, 0, 0, 0], ['checkpoint_signer_unpinned', 'exporter_unpinned', REWRITE], { through: 3 }));
 add('held-match-one-below-the-records', 'held-3', { records: range(4, 6) }, passes('signed_checkpoints', 4, 6, [3, 0, 2, 3, 0, 0, 0], [REWRITE, LATE]));
+// Nothing authenticates the prevHash of a redacted first record, so agreement with it proves nothing.
+add('held-one-below-a-redacted-first-record', 'held-3', { records: range(4, 6), redact: [4] }, passes('signed_checkpoints', 4, 6, [2, 1, 2, 3, 0, 0, 0], [HELD_OUT, REWRITE, HIDDEN, LATE]));
+add('held-one-below-a-redacted-first-record-differs', 'held-3', { records: [{ ...main[3], prevHash: hashOf(1) }, ...range(5, 6)], checkpoints: [c46], redact: [4] }, atSeq('history_rewritten', 3));
 add('held-out-of-range-above', 'held-8', { chainHeadSeq: 8 }, passes('signed_checkpoints', 1, 6, [6, 0, 2, 6, 0, 0, 0], [HELD_OUT, REWRITE, 'partial_range']));
 add('held-out-of-range-below', 'held-3', { records: range(5, 8) }, passes('signed_checkpoints', 5, 8, [4, 0, 2, 2, 0, 0, 2], [HELD_OUT, REWRITE, RESIDUAL, LATE]));
 add('held-rollback', 'held-6', { records: range(1, 3), checkpoints: [c13] }, atSeq('rollback_detected', 6));

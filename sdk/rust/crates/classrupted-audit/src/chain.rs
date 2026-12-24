@@ -318,6 +318,11 @@ impl<'a> Chain<'a> {
             }
             match self.hash_at(held.seq_to) {
                 Some(known) if known != held.root => return fail(FailureCode::HistoryRewritten),
+                // Anyone can write the `prevHash` of a redacted first record, so only disagreement
+                // means something.
+                Some(_) if !self.contains(held.seq_to) && !self.first.is_disclosed() => {
+                    anchoring.out_of_range = true;
+                }
                 Some(_) => {
                     matches.insert(held.seq_to);
                 }

@@ -217,6 +217,13 @@ fn held_checkpoints() {
     assert!(r.out.contains("externally_anchored"), "{}", r.out);
     assert!(r.out.contains("seq 7"), "{}", r.out);
 
+    assert!(r.out.contains("records up to seq 7 have not"), "{}", r.out);
+    assert!(r.out.contains("records after seq 7"), "{}", r.out);
+    let last = d.file("last", checkpoint(&log, 1, 10, RELAY).to_string());
+    let r = run(&[&last]);
+    assert_eq!(r.code, Some(0));
+    assert!(!r.out.contains("records after seq"), "{}", r.out);
+
     let newer = edited(checkpoint(&log, 1, 10, RELAY), RELAY, |c| {
         c["seqTo"] = json!(11);
     });

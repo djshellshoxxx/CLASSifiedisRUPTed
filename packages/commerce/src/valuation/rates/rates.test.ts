@@ -9,7 +9,7 @@ import { createTestKernel } from '@classrup/kernel/testing';
 import { canonicalizeBytes, didFromPublicKey, ed25519GetPublicKey, ed25519Sign, encodeBase64url, sha256Base64url } from '@classrup/security';
 import { classification } from '@classrup/privacy';
 import { formatApprox, type ApproxOptions, type CurrencySpec, type QuoteLabel as I18nQuoteLabel } from '@classrup/i18n';
-import { convert, money } from '../precision/index.ts';
+import { add, convert, money } from '../precision/index.ts';
 import { currencyDefinitions, currencySnapshotSigningBytes, verifyCurrencySnapshot, type CurrencySnapshotPayload } from '../currency/index.ts';
 import {
   FX_QUOTE_CLASSIFICATION_MAP,
@@ -26,6 +26,7 @@ import {
   type QuoteLabel,
   type RateSourcePort,
   type TrustedRelayKey,
+  convertPinned,
 } from './index.ts';
 
 type Res = { ok: boolean; value?: unknown; error?: { code: string; params?: Record<string, unknown> } };
@@ -1069,5 +1070,35 @@ describe('FX rates and quotes F09.S03.M02 (PS-075)', () => {
       expect(rendered.ok).toBe(true);
     }
     expect(calls).toHaveLength(7);
+  });
+});
+
+describe('CTR-MNY-001 pinned quote conversion', () => {
+  it('CTR-MNY-001:MNY-4 MNY-6 converts under a quote pinned by id, is EXPIRED at expiresAt and throws INTERNAL on a currency mismatch', async () => {
+    const e = await createRatesHarness();
+    e.k.registry.add(
+      defineQuery({
+        name: 'test.rates.convert', module: 'F09.S03.M02', capability: 'test.rates.convert',
+        input: z.strictObject({ quoteId: z.string(), currency: z.string() }),
+        handler: (ctx, input) => {
+          const out = convertPinned(ctx.tx, input.quoteId, unwrap(money(10_000n, input.currency)), ctx.clock.now());
+          return out.ok ? ok({ ...out.value, amount: `${out.value.amount.amount} ${out.value.amount.currency}` }) : out;
+        },
+      }),
+      defineQuery({
+        name: 'test.rates.mismatch', module: 'F09.S03.M02', capability: 'test.rates.mismatch', input: z.strictObject({}),
+        handler: () => add(unwrap(money(1n, 'EUR')), unwrap(money(1n, 'USD'))),
+      }),
+    );
+    const q = val<FxQuote>(await e.cmd('commerce.fx_quote.request', { base: 'EUR', quote: 'USD', validForMs: 900_000 }));
+    const converted = val<{ amount: string; quoteId: string; source: string; asOf: string; expiresAt: string }>(
+      await e.ask('test.rates.convert', { quoteId: q.id, currency: 'EUR' }),
+    );
+    expect(converted).toEqual({ amount: '10870 USD', quoteId: q.id, source: q.source, asOf: q.asOf, expiresAt: q.expiresAt });
+    expect(errCode(await e.ask('test.rates.convert', { quoteId: q.id, currency: 'USD' }))).toBe('INTERNAL');
+    expect(errCode(await e.ask('test.rates.mismatch', {}))).toBe('INTERNAL');
+
+    e.k.clock.set(Date.parse(q.expiresAt));
+    expect(errCode(await e.ask('test.rates.convert', { quoteId: q.id, currency: 'EUR' }))).toBe('EXPIRED');
   });
 });

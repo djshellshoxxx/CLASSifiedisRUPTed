@@ -13,4 +13,5 @@ export {
 export * from './address.ts';
 export * from './request-schema.ts';
 export * from './payment-request.ts';
+export * from './method-rule.ts';
 export * from './check-driver.ts';

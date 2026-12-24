@@ -31,6 +31,8 @@ import {
   UUID_ANY_RE,
   cancelModeSchema,
   cancelReasonSchema,
+  claimMayMove,
+  claimStatusMachine,
   claimStatusSchema,
   cleanPlainText,
   codePointLen,
@@ -67,6 +69,8 @@ import {
   type StoredStatementEnvelope,
   type UnilateralCancelReason,
 } from './schema.ts';
+import { assertSameCurrency } from '../../valuation/precision/index.ts';
+import { looksLikeSecretTxRef } from './secret-text.ts';
 import type { ChainCheck } from '../crypto/index.ts';
 import { chainCheckMatchesClaim } from './chain-check.ts';
 import {
@@ -88,6 +92,7 @@ import type {
 export * from './schema.ts';
 export * from './types.ts';
 export * from './chain-check.ts';
+export * from './secret-text.ts';
 
 registerNoncustodialClassifications();
 
@@ -398,6 +403,11 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
   }
 
   function putClaim(tx: WriteScope, claim: PaymentClaim, expectedRevision: number): Result<PaymentClaim, AppError> {
+    // PS-069-03.R01: every write goes through the declared machine.
+    const from = tx.repo(paymentClaimRepo).get(claim.id)?.data.status;
+    if (from === undefined ? claim.status !== claimStatusMachine.initial : !claimMayMove(from, claim.status)) {
+      return err(appError('CONFLICT_STATE', { params: { reason: 'claim_transition' } }));
+    }
     const saved = tx.repo(paymentClaimRepo).put(claim.id, claim, { expectedRevision });
     return saved.ok ? ok(saved.value.data) : saved;
   }
@@ -557,6 +567,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
             || (c.method === 'crypto' && c.status === 'final' && c.verification.source === 'chain')
           )
         ) {
+          assertSameCurrency(c.amount, ob.amount);
           sum += BigInt(c.amount.amount);
         }
       }
@@ -948,6 +959,10 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       if (input.note !== undefined && (codePointLen(input.note) > 280 || !cleanPlainText(input.note))) {
         return err(appError('VALIDATION_FAILED', { fields: [{ path: 'note', code: 'INVALID_TEXT' }] }));
       }
+      // COM-1: a key pasted where a txid belongs is never stored, signed or sent, whatever rule is composed.
+      if (input.method === 'crypto' && input.txRef !== undefined && looksLikeSecretTxRef(input.txRef)) {
+        return err(noncustodialErrors.make('COMMERCE_CLAIM_METHOD_RULE', { params: { code: 'COMMERCE_CRYPTO_SECRET_REJECTED' } }));
+      }
       const deal = findDeal(ctx.tx, input.dealId);
       if (!deal) return err(appError('NOT_FOUND'));
       if (deal.status !== 'open' || Date.parse(deal.expiresAt) <= ctx.clock.now()) {
@@ -998,6 +1013,8 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
             ...(input.note !== undefined ? { note: input.note } : {}),
             ...(input.cryptoRequestId !== undefined ? { cryptoRequestId: input.cryptoRequestId } : {}),
             ...(input.txidAttested !== undefined ? { txidAttested: input.txidAttested } : {}),
+            tx: ctx.tx,
+            nowMs: ctx.clock.now(),
           })
         : ok({ status: 'pass' as const });
       if (!ruleRes.ok) return ruleRes;
@@ -1487,7 +1504,8 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     const rec = findClaim(ctx.tx, claimId);
     if (!rec) return ok(undefined);
     const c = rec.data;
-    if (TERMINAL_CLAIM_STATUSES.has(c.status)) return ok(undefined);
+    // `failed` is a chain outcome: a cash or external claim never reaches it.
+    if (c.method !== 'crypto' || TERMINAL_CLAIM_STATUSES.has(c.status)) return ok(undefined);
     const saved = putClaim(ctx.tx, {
       ...c,
       status: 'failed',

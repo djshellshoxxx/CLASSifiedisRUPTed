@@ -65,6 +65,9 @@ export interface MethodCheckInput {
   readonly note?: string;
   readonly cryptoRequestId?: string;
   readonly txidAttested?: boolean;
+  /** The claim command's own transaction and clock, so a rule can read this vault's records. */
+  readonly tx?: ReadScope;
+  readonly nowMs?: number;
 }
 
 export type MethodCheckDecision =

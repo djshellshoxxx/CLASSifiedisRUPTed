@@ -50,7 +50,23 @@ export function boundedString(opts: BoundedStringOptions) {
 }
 
 export type MoneySign = 'any' | 'positive' | 'nonNegative';
-const AMOUNT_RE = /^-?(0|[1-9][0-9]{0,77})$/;
+
+/** Widest amount any grammar accepts. A module may narrow it, never widen it. */
+export const MAX_AMOUNT_DIGITS = 78;
+
+/**
+ * The one minor-unit money grammar (CTR-MNY-001 MNY-1, DIV-07): a canonical decimal integer with no
+ * leading zeros, plus sign or '-0'. Every other definition is this pattern with a sign rule and a bound.
+ */
+export function minorAmountPattern(rule: { readonly sign?: MoneySign; readonly maxDigits?: number } = {}): RegExp {
+  const { sign = 'any', maxDigits = MAX_AMOUNT_DIGITS } = rule;
+  if (!Number.isInteger(maxDigits) || maxDigits < 1 || maxDigits > MAX_AMOUNT_DIGITS) throw new TypeError('Amount digit bound out of range');
+  const positive = `[1-9][0-9]{0,${maxDigits - 1}}`;
+  const body = sign === 'positive' ? positive : sign === 'nonNegative' ? `0|${positive}` : `0|-?${positive}`;
+  return new RegExp(`^(${body})$`);
+}
+
+const AMOUNT_RE = minorAmountPattern();
 const CURRENCY_RE = /^[A-Z][A-Z0-9]{2,9}$/;
 
 function signOk(amount: string, sign: MoneySign): boolean {
@@ -65,7 +81,7 @@ export function money(opts: { readonly sign?: MoneySign } = {}) {
   return z.strictObject({
     amount: z
       .string()
-      .refine((v) => AMOUNT_RE.test(v), { params: { code: 'INVALID_AMOUNT' }, abort: true })
+      .refine((v) => v === '-0' || AMOUNT_RE.test(v), { params: { code: 'INVALID_AMOUNT' }, abort: true })
       .refine((v) => signOk(v, sign), { params: { code: 'INVALID_SIGN' } }),
     currency: z.string().refine((v) => CURRENCY_RE.test(v), { params: { code: 'INVALID_CURRENCY' } }),
   });

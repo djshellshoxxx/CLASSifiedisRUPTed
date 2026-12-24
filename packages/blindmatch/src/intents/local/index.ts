@@ -1,8 +1,8 @@
-import { appError, defineRepo, err, ok, timestamp, uuidv7, z,
+import { appError, defineRepo, err, minorAmountPattern, ok, timestamp, uuidv7, z,
   type AppError, type Clock, type RepoDef, type Result, type Storage, type StoredRecord, type Tx } from '@classrup/kernel';
 
 const opaqueId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-const amount = z.string().max(78).regex(/^(0|[1-9][0-9]{0,77})$/);
+const amount = z.string().max(78).regex(minorAmountPattern({ sign: 'nonNegative' }));
 const ordered = (min: string, max: string): boolean => min.length < max.length || (min.length === max.length && min <= max);
 const price = z.strictObject({ currency: z.string().regex(/^[A-Z][A-Z0-9]{2,9}$/), min: amount.optional(), max: amount.optional() })
   .refine(value => value.min === undefined || value.max === undefined || ordered(value.min, value.max));

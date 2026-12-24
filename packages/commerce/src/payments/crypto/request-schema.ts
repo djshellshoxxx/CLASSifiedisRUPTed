@@ -1,6 +1,6 @@
 // CryptoPaymentRequest and ChainObservation records and the events this module produces
 // (PS-068-01, PS-068-04). Both records are P2 and hold no key material.
-import { defineErrors, defineEvent, defineRepo, timestamp, uuidv7, z } from '@classrup/kernel';
+import { defineErrors, defineEvent, defineRepo, minorAmountPattern, timestamp, uuidv7, z } from '@classrup/kernel';
 import { classification } from '@classrup/privacy';
 import {
   UUID_ANY_RE,
@@ -42,7 +42,7 @@ export const verifierTrustSchema = z.enum(['user-node', 'user-endpoint', 'relay-
 export type VerifierTrust = z.output<typeof verifierTrustSchema>;
 
 const did = z.string().min(1).max(200);
-const coveredMoneySchema = z.strictObject({ amount: z.string().regex(/^(0|[1-9]\d{0,37})$/), currency: cryptoAssetCodeSchema });
+const coveredMoneySchema = z.strictObject({ amount: z.string().regex(minorAmountPattern({ sign: 'nonNegative', maxDigits: 38 })), currency: cryptoAssetCodeSchema });
 
 export const cryptoPaymentRequestSchema = z.strictObject({
   id: uuidv7(),

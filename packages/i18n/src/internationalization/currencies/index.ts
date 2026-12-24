@@ -2,7 +2,7 @@
 // Headless library: no commands, queries or events, no I/O, no state except a bounded Intl.NumberFormat cache.
 // Amounts are minor-unit decimal strings and are never converted to a JavaScript Number (the BigInt path only
 // formats the whole as a BigInt and substitutes localized digits from the exact fraction).
-import { defineErrors, err, ok, z, type AppError, type Result } from '@classrup/kernel';
+import { defineErrors, err, minorAmountPattern, ok, z, type AppError, type Result } from '@classrup/kernel';
 
 export const currencyErrors = defineErrors({
   I18N_MONEY_INVALID: { status: 422, retryable: false },
@@ -33,7 +33,7 @@ export interface ApproxOptions { readonly timeZone: string; /** Injected clock, 
 
 const FSI = '⁨', PDI = '⁩';
 const BIDI = /[؜‎‏‪-‮⁦-⁩]/g;
-const AMOUNT_RE = /^(?:0|-?[1-9][0-9]{0,77})$/;
+const AMOUNT_RE = minorAmountPattern();
 const OLD_QUOTE_MS = 24 * 3_600_000;
 const MAX_PARSE_CHARS = 40;
 const MAX_PARSE_DIGITS = 30;

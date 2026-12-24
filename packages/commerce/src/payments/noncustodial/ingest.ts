@@ -788,8 +788,8 @@ export function ingestStatement(
       return ok({ outcome: 'duplicate' });
     }
 
-    // Late ack after local expiry: keep as late evidence, do not re-activate expired claim
-    if (c.status === 'expired') {
+    // Late ack on a claim this vault already expired or failed: keep it as evidence, never re-activate.
+    if (c.status === 'expired' || c.status === 'failed') {
       const updated = hooks.putClaim(ctx.tx, {
         ...c,
         ackCid: env.cid,

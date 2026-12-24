@@ -45,8 +45,24 @@ export interface ChainBlockRef {
   readonly hash: string;
 }
 
+export interface ChainTxOutput {
+  readonly address: string;
+  /** Asset minor units, exact. */
+  readonly amount: string;
+  /** Set for native transfers; token transfers are identified by `contract`. */
+  readonly asset?: string;
+  readonly contract?: string;
+}
+
 export interface ChainTxObservation {
   readonly found: boolean;
+  /** Every visible transfer. When present it replaces the single toAddress/amount/asset/contract. */
+  readonly outputs?: readonly ChainTxOutput[];
+  /**
+   * Value may have moved where the adapter cannot see it: 'native' for internal transfers of a contract
+   * call, 'all' while a contract call is pending. A mismatch is then unverified, not failed.
+   */
+  readonly unseenTransfers?: 'native' | 'all';
   readonly toAddress?: string;
   readonly amount?: string;
   readonly asset?: string;
@@ -136,10 +152,37 @@ function isValidBlockHeight(height: number): boolean {
   return Number.isSafeInteger(height) && height >= 0;
 }
 
-function comparePositiveBigInt(a: string, b: string): number {
-  const ba = BigInt(a);
-  const bb = BigInt(b);
-  return ba < bb ? -1 : ba > bb ? 1 : 0;
+type TransferMatch = 'match' | 'underpaid' | 'wrong_address' | 'wrong_asset';
+
+/** Bech32 is case-insensitive; base58 is not. */
+function sameBtcAddress(a: string, b: string): boolean {
+  const norm = (s: string) => (/^BC1[0-9A-Z]+$/.test(s) ? s.toLowerCase() : s);
+  return norm(a) === norm(b);
+}
+
+function matchTransfer(tx: ChainTxObservation, input: EvaluateChainFinalityInput, isEvm: boolean): TransferMatch {
+  const sameAddress = (a: string | undefined) =>
+    a !== undefined &&
+    (isEvm ? a.toLowerCase() === input.expectedAddress.toLowerCase() : sameBtcAddress(a, input.expectedAddress));
+  const sameAsset = (t: { readonly asset?: string; readonly contract?: string }) => {
+    if (input.expectedContract === undefined) return t.contract === undefined && t.asset === input.expectedAsset;
+    const contract = isEvm ? t.contract?.toLowerCase() : t.contract;
+    const expected = isEvm ? input.expectedContract.toLowerCase() : input.expectedContract;
+    // In a transfer list the contract alone identifies the token.
+    return contract === expected && (tx.outputs !== undefined || tx.asset === input.expectedAsset);
+  };
+  const transfers =
+    tx.outputs ?? [{ address: tx.toAddress, amount: tx.amount, asset: tx.asset, contract: tx.contract }];
+  const toPayee = transfers.filter((t) => sameAddress(t.address));
+  if (toPayee.length === 0) return 'wrong_address';
+  const inAsset = toPayee.filter(sameAsset);
+  if (inAsset.length === 0) return 'wrong_asset';
+  let total = 0n;
+  for (const t of inAsset) {
+    if (t.amount === undefined || !UNSIGNED_INT_RE.test(t.amount)) return 'underpaid';
+    total += BigInt(t.amount);
+  }
+  return total < BigInt(input.expectedAmount) ? 'underpaid' : 'match';
 }
 
 /**
@@ -216,46 +259,18 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
     };
   }
   const isEvm = policy.finalityPolicy === 'evm-finalized-tag';
-  const addressMatches = isEvm
-    ? tx.toAddress?.toLowerCase() === input.expectedAddress.toLowerCase()
-    : tx.toAddress === input.expectedAddress;
-  if (!addressMatches) {
+  const match = matchTransfer(tx, input, isEvm);
+  if (match !== 'match') {
+    const unverifiable =
+      tx.unseenTransfers === 'all' || (tx.unseenTransfers === 'native' && input.expectedContract === undefined);
     return {
-      status: 'failed',
-      verificationSource: 'chain',
+      status: unverifiable ? 'claimed' : 'failed',
+      verificationSource: unverifiable ? 'self' : 'chain',
       finalityPolicy: policy.finalityPolicy,
       confirmations: 0,
       requiredConfirmations: policy.requiredConfirmations,
-      matchResult: 'wrong_address',
-      label: 'transaction does not match request',
-    };
-  }
-  const contractMatches =
-    input.expectedContract === undefined
-      ? tx.contract === undefined
-      : isEvm
-        ? tx.contract?.toLowerCase() === input.expectedContract.toLowerCase()
-        : tx.contract === input.expectedContract;
-  if (tx.asset !== input.expectedAsset || !contractMatches) {
-    return {
-      status: 'failed',
-      verificationSource: 'chain',
-      finalityPolicy: policy.finalityPolicy,
-      confirmations: 0,
-      requiredConfirmations: policy.requiredConfirmations,
-      matchResult: 'wrong_asset',
-      label: 'transaction does not match request',
-    };
-  }
-  if (tx.amount === undefined || !UNSIGNED_INT_RE.test(tx.amount) || comparePositiveBigInt(tx.amount, input.expectedAmount) < 0) {
-    return {
-      status: 'failed',
-      verificationSource: 'chain',
-      finalityPolicy: policy.finalityPolicy,
-      confirmations: 0,
-      requiredConfirmations: policy.requiredConfirmations,
-      matchResult: 'underpaid',
-      label: 'transaction does not match request',
+      matchResult: unverifiable ? 'none' : match,
+      label: unverifiable ? 'claimed (unverified)' : 'transaction does not match request',
     };
   }
   if (tx.blockHeight === undefined) {

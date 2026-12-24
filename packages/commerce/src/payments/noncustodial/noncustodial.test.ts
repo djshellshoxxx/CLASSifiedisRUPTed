@@ -66,7 +66,9 @@ import {
   type PaymentClaim,
   type StatementHandlerPort,
   type StatementPublisherPort,
+  chainCheckRequestForClaim,
 } from './index.ts';
+import { checkChainPayment, createMockChainVerifier, type ChainCheck, type ChainVerifierPort } from '../crypto/index.ts';
 
 type Res = { ok: boolean; value?: unknown; error?: { code: string; params?: Record<string, unknown> } };
 const val = <T>(r: Res): T => {
@@ -436,6 +438,14 @@ async function createVaultHarness(opts: {
       idempotent: false,
       input: z.strictObject({ claimId: z.string() }),
       handler: (ctx, input) => defs.methodCallbacks.discard(ctx, input.claimId),
+    }),
+    defineCommand({
+      name: 'test.chain.apply',
+      module: 'F09.S01.M01',
+      capability: 'commerce.payment.claim',
+      idempotent: false,
+      input: z.strictObject({ claimId: z.string(), check: z.record(z.string(), z.unknown()) }),
+      handler: (ctx, input) => defs.applyChainCheck(ctx, input.claimId, input.check as unknown as ChainCheck),
     }),
     defineCommand({
       name: 'test.deal.sweep',
@@ -924,6 +934,64 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     expect(afterFinal.claims[0]!.status).toBe('final');
     expect(afterFinal.claims[0]!.ackCid).toBeDefined();
     expect(afterFinal.deal.status).toBe('completed');
+  });
+
+  it('CTR-COM-001:COM-5 CTR-COM-001:COM-8 payee chain verifier drives a crypto claim to final and signs a chain ack; errors change nothing', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode('chain-check'))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did, '4500000', 'USDC', ['crypto'], {
+      code: 'USDC', kind: 'crypto', decimals: 6, chainId: 'ethereum-mainnet', contract: CONTRACT_USDC,
+    });
+    for (const v of [seller, buyer]) {
+      v.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    }
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    await buyer.deliverNewMail(relay);
+    const c = val<{ claimId: string }>(await buyer.cmd('commerce.payment.claim', {
+      dealId: d.dealId, obligationId: 'o1', method: 'crypto', amount: { amount: '4500000', currency: 'USDC' },
+      cryptoRequestId: buyer.k.ids.next(), txRef: `0x${'ab'.repeat(32)}`,
+    }));
+    await seller.deliverNewMail(relay);
+    const view = async () => val<{ deal: Deal; claims: PaymentClaim[] }>(await seller.ask('commerce.deal.get', { dealId: d.dealId }));
+
+    const payTo = `0x${'11'.repeat(20)}`;
+    const request = chainCheckRequestForClaim((await view()).claims[0]!, { address: payTo, chainTipAtCreation: 99 })!;
+    let finalizedHeight = 90;
+    let down = false;
+    const verifier: ChainVerifierPort = {
+      ...createMockChainVerifier({
+        verifierId: 'evm-jsonrpc@1',
+        tips: { 'ethereum-mainnet': { height: 110, hash: '0x1' } },
+        txs: {
+          [`ethereum-mainnet:${request.txid}`]: {
+            found: true, blockHeight: 100, blockHash: '0x2',
+            outputs: [{ address: payTo, amount: '4500000', contract: CONTRACT_USDC }],
+          },
+        },
+      }),
+      finalized: async () => (down ? err(appError('DEPENDENCY_UNAVAILABLE')) : { ok: true, value: { height: finalizedHeight, hash: '0x3' } }),
+    };
+    const apply = async () => {
+      const check = await checkChainPayment(verifier, request);
+      if (check.ok) val(await seller.cmd('test.chain.apply', { claimId: c.claimId, check: check.value }));
+      return check.ok;
+    };
+
+    down = true;
+    expect(await apply()).toBe(false);
+    expect((await view()).claims[0]!.status).toBe('claimed');
+    down = false;
+    expect(await apply()).toBe(true);
+    expect((await view()).claims[0]!.status).toBe('confirmed');
+    finalizedHeight = 105;
+    await apply();
+    const after = await view();
+    expect(after.claims[0]).toMatchObject({ status: 'final', verification: { source: 'chain', verifierVersion: 'evm-jsonrpc@1' } });
+    expect(after.claims[0]!.ackCid).toBeDefined();
+    expect(after.deal.status).toBe('completed');
   });
 
   it('TEST-PS-069-09.T10 quarantines forged, wrong-role, and inactive-key statements and returns NOT_FOUND to non-parties', async () => {

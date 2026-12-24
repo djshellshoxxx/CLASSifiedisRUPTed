@@ -130,7 +130,8 @@ fn limitation(l: Limitation, c: &Counts) -> String {
                 .into()
         }
         Limitation::HeldCheckpointOutOfRange => {
-            "Agreement with every checkpoint you hold: at least one lies outside these records."
+            "Agreement with every checkpoint you hold: at least one lies outside these records. If \
+             it is newer than the last record, the log may have been rolled back."
                 .into()
         }
         Limitation::HistoryRewriteUndetectable => {

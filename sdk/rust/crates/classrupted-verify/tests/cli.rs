@@ -225,6 +225,21 @@ fn held_checkpoints() {
     assert!(r.out.contains("rollback_detected at seq 11"), "{}", r.out);
 
     assert_usage(&run(&[&d.file("bad", "{}")]), "policy_invalid");
+
+    // A file that overstates the length of the log turns the rollback into a limitation.
+    let mut cut = Evidence::new(disclosed(&log[..6]), &[checkpoint(&log, 1, 4, RELAY)], None);
+    cut.manifest["chainHeadSeq"] = json!(10);
+    let r = cr(&[
+        "evidence",
+        &d.file("cut", cut.bytes()),
+        "--trust",
+        &trust,
+        "--held",
+        &list,
+    ]);
+    assert_eq!(r.code, Some(0));
+    assert!(r.out.contains("held_checkpoint_out_of_range"), "{}", r.out);
+    assert!(r.out.contains("rolled back"), "{}", r.out);
 }
 
 #[test]

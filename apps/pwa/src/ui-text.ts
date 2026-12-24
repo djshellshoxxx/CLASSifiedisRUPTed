@@ -1,6 +1,6 @@
 import {
   createI18n, shellEnglish, loadShellCatalog, SHIPPED_LOCALES, PSEUDO_LOCALES, type Params, type ShellKey,
-} from '../../../packages/i18n/src/index.ts';
+} from '@classrup/i18n/shell';
 
 export type { ShellKey };
 const create = () => createI18n({ en: shellEnglish, supported: [...SHIPPED_LOCALES, ...PSEUDO_LOCALES], loadCatalog: loadShellCatalog });

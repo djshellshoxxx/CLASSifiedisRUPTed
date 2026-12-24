@@ -131,3 +131,53 @@ test('offer, counter-offer, acceptance, payment record and acknowledgement trave
   await expect(offerCard(seller, 'Trading camera')).toContainText('Address: bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq');
   await expect(seller.locator('#error')).toBeHidden();
 });
+
+async function agree(seller: Page, buyer: Page, title: string, currency: string) {
+  await buyer.locator('#peer-file').setInputFiles(file(await publishListing(seller, title)));
+  await expect(buyer.locator('#peers')).toContainText(title);
+  await give(seller, await makeOffer(buyer, title, '9000', currency));
+  await offerCard(seller, title).getByRole('button', { name: 'Accept offer', exact: true }).click();
+  await give(buyer, await confirm(seller, 'Accept offer'));
+  await expect(offerCard(buyer, title)).toContainText('Agreement for');
+}
+
+test('CTR-UX-001:UX-2 a payment dispute, a mutual deal cancellation and a payment request cancellation travel as signed files', async ({ browser }) => {
+  const seller = await (await browser.newContext()).newPage();
+  const buyer = await (await browser.newContext()).newPage();
+  for (const page of [seller, buyer]) await page.goto('/');
+  await open(seller, 'seller', 'Create a new vault');
+  await open(buyer, 'buyer', 'Create a new vault');
+
+  await agree(seller, buyer, 'Disputed lamp', 'CAD');
+  const lamp = offerCard(seller, 'Disputed lamp');
+  await expect(lamp).toContainText('(exact, as signed)');
+  const sent = await downloaded(buyer, () => offerCard(buyer, 'Disputed lamp').getByRole('button', { name: 'Record that I sent payment' }).click());
+  await expect(offerCard(buyer, 'Disputed lamp')).toContainText('Waiting for the other person.');
+  await give(seller, sent);
+  await lamp.getByLabel('Reason for the dispute').selectOption('not_received');
+  await lamp.getByRole('button', { name: 'Open a dispute', exact: true }).click();
+  await give(buyer, await confirm(seller, 'Open a dispute'));
+  await expect(lamp).toContainText('disputed');
+  await expect(offerCard(buyer, 'Disputed lamp')).toContainText('disputed');
+
+  await agree(seller, buyer, 'Cancelled chair', 'CAD');
+  const chair = offerCard(seller, 'Cancelled chair');
+  const theirs = offerCard(buyer, 'Cancelled chair');
+  await chair.getByRole('button', { name: 'Cancel agreement', exact: true }).click();
+  await give(buyer, await confirm(seller, 'Cancel agreement'));
+  await expect(chair).toContainText('You asked to cancel.');
+  await expect(theirs).toContainText('The other person asked to cancel this agreement.');
+  await theirs.getByRole('button', { name: 'Agree to cancel', exact: true }).click();
+  await give(seller, await confirm(buyer, 'Agree to cancel'));
+  for (const card of [chair, theirs]) await expect(card).toContainText(/Agreement for .*: cancelled/);
+
+  await agree(seller, buyer, 'Crypto clock', 'BTC');
+  const clock = offerCard(seller, 'Crypto clock');
+  await clock.getByLabel('Your receiving address').fill('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq');
+  await give(buyer, await downloaded(seller, () => clock.getByRole('button', { name: 'Create payment request' }).click()));
+  await expect(offerCard(buyer, 'Crypto clock')).toContainText('waiting for a payment record');
+  await clock.getByRole('button', { name: 'Cancel payment request', exact: true }).click();
+  await give(buyer, await confirm(seller, 'Cancel payment request'));
+  for (const card of [clock, offerCard(buyer, 'Crypto clock')]) await expect(card).toContainText(/Payment request .*: cancelled/);
+  for (const page of [seller, buyer]) await expect(page.locator('#error')).toBeHidden();
+});

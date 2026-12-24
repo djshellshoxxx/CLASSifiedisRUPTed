@@ -366,6 +366,7 @@ export function mountBarter(options: BarterMountOptions) {
     for (const leg of snapshot.legs) legs.append(node('li', t('barter.proposal_leg', { giver: short(leg.giverId), item: leg.inventoryItemId, receiver: short(leg.receiverId),
       consent: t(state.consentCids[leg.giverId] ? 'barter.signed' : 'barter.missing'), reservation: t(state.reservationCids[leg.giverId] ? 'barter.signed_claim' : 'barter.missing') })));
     article.append(legs);
+    if (!recoveryOnly && state.status === 'proposed') article.append(node('p', t('barter.pending')));
     article.append(button(t('barter.download_evidence'), async () => {
       const latest = (await coordinationRows()).find(r => r.id === row.id);
       if (!latest) throw new UiError('barter.proposal_gone');

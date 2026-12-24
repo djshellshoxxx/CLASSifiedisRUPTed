@@ -76,6 +76,7 @@ export {
 } from './types.ts';
 
 export {
+  CAPABILITY_ID_RE,
   DEFAULT_CAPABILITY_ENTRIES,
   DEFAULT_CAPABILITY_REGISTRY,
   createCapabilityRegistry,
@@ -154,3 +155,7 @@ export {
   type SecurityAuthzBundleOptions,
   type SecurityAuthzBundle,
 } from './commands.ts';
+
+export { DOMAIN_CAPABILITY_ENTRIES } from './domain-capabilities.ts';
+export { createBusAudit, BUS_AUDIT_OPERATION, type BusAudit } from './bus-audit.ts';
+export { createDeviceKeyLoginVerifier } from './device-login.ts';

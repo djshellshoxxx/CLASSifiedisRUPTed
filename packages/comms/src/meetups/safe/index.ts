@@ -309,7 +309,8 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
       const repo = ctx.tx.repo(spotDraftRepo);
       const existing = repo.get(spotId);
       if (existing) {
-        if (existing.data.curatorDid !== ctx.actor.id) return err(appError('FORBIDDEN'));
+        // ERR-4: drafts are private, so another curator's draft looks absent.
+        if (existing.data.curatorDid !== ctx.actor.id) return err(appError('NOT_FOUND'));
         if (existing.data.status === 'retired') return err(appError('CONFLICT_STATE'));
       }
       const version = (existing?.data.version ?? 0) + 1;
@@ -352,7 +353,7 @@ export function safeSpotDefinitions(options: SafeSpotOptions) {
         return err(appError('EXPIRED'));
       }
       const curatorSigner = options.signer();
-      if (curatorSigner.principal !== existing.data.curatorDid) return err(appError('FORBIDDEN'));
+      if (curatorSigner.principal !== existing.data.curatorDid) return err(appError('NOT_FOUND'));
       const statement = await signSafeSpot(curatorSigner, {
         spotId: input.spotId,
         l2Cell: existing.data.l2Cell,

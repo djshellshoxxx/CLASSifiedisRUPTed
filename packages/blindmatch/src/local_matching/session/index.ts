@@ -54,7 +54,8 @@ export function createLocalMatchSession(options: LocalMatchSessionOptions): Loca
   }
 
   function intentStateError(data: PrivateIntent, revision: number, expectedRevision: number): AppError | undefined {
-    if (data.ownerId !== principal) return appError('FORBIDDEN');
+    // ERR-4: another principal's private intent is indistinguishable from a missing one.
+    if (data.ownerId !== principal) return appError('NOT_FOUND');
     if (revision !== expectedRevision) return appError('CONFLICT_REVISION');
     if (data.state !== 'active') return appError('PRECONDITION_FAILED');
     return undefined;

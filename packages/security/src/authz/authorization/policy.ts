@@ -18,6 +18,7 @@ import {
   type ResourceRef,
   type Result,
 } from '@classrup/kernel';
+import { DOMAIN_CAPABILITY_ENTRIES } from './domain-capabilities.ts';
 import {
   AUDIT_CATEGORIES,
   CAPABILITY_SURFACES,
@@ -58,8 +59,11 @@ export interface CapabilityDefinitionEntry {
   readonly description?: string;
 }
 
+/** CTR-CAP-001:CAP-1 capability id: <featureSlug>.<resource>.<action>. */
+export const CAPABILITY_ID_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
+
 const capabilityEntrySchema = z.strictObject({
-  name: z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,5}$/),
+  name: z.string().regex(CAPABILITY_ID_RE),
   module: z.string().regex(/^F\d+\.S\d+\.M\d+$/),
   surface: z.enum(CAPABILITY_SURFACES),
   minRole: z.enum(['anonymous', ...ROLES] as const),
@@ -306,6 +310,15 @@ export const DEFAULT_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = 
     allowSystem: false,
     auditCategory: 'audit_required_write',
   },
+  // Appends the bus's Allow/Deny records (CAP-7); the handler admits the system actor only.
+  {
+    name: 'security.auditentry.record',
+    module: 'F16.S01.M01',
+    surface: 'shared',
+    minRole: 'admin',
+    auditCategory: 'audit_privileged',
+  },
+  ...DOMAIN_CAPABILITY_ENTRIES,
 ]);
 
 export interface CapabilityRegistry {
@@ -352,15 +365,29 @@ export function createCapabilityRegistry(
   };
 }
 
+/**
+ * Startup check (CTR-CAP-001:CAP-1): every command and query declares one registered <slug>.<resource>.<action>
+ * capability, and a query's capability is a read capability. Subscribers declare none.
+ */
 export function loadCapabilitiesFromDefinitions(
-  definitions: readonly { readonly name: string }[],
+  definitions: readonly { readonly name: string; readonly capability?: string; readonly kind?: string }[],
   entries: readonly CapabilityDefinitionEntry[] = DEFAULT_CAPABILITY_ENTRIES,
 ): Result<CapabilityRegistry, AppError> {
   try {
     const registry = createCapabilityRegistry(entries);
-    const check = registry.verifyCompleteness(definitions.map((d) => d.name));
-    if (!check.ok) return check;
-    return ok(registry);
+    const fields: { path: string; code: string }[] = [];
+    for (const def of definitions) {
+      if (def.kind === 'subscriber') continue;
+      const entry = def.capability === undefined ? undefined : registry.get(def.capability);
+      if (def.capability === undefined || !CAPABILITY_ID_RE.test(def.capability)) {
+        fields.push({ path: def.name, code: 'INVALID_CAPABILITY' });
+      } else if (!entry) {
+        fields.push({ path: def.capability, code: 'MISSING_CAPABILITY' });
+      } else if (def.kind === 'query' && entry.auditCategory !== 'audit_denied_read') {
+        fields.push({ path: def.name, code: 'READ_CAPABILITY_REQUIRED' });
+      }
+    }
+    return fields.length > 0 ? err(appError('VALIDATION_FAILED', { fields })) : ok(registry);
   } catch (error) {
     return err(
       appError('VALIDATION_FAILED', {
@@ -903,7 +930,8 @@ export interface RelayAuthzPortOptions extends PureAuthorizeOptions {
 }
 
 export interface RelayAuthzPort extends AuthzPort {
-  invalidate(subjectDid: string, tenantScope?: string): void;
+  /** `beforeCommit`: the change is still inside its transaction, so lookups for the subject stay uncached for one TTL. */
+  invalidate(subjectDid: string, tenantScope?: string, when?: { readonly beforeCommit?: boolean }): void;
   clearCache(): void;
 }
 
@@ -923,6 +951,10 @@ export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthz
   const clock = options.clock ?? createSystemClock();
   const ttlMs = Math.max(0, Math.min(MAX_ROLE_CACHE_TTL_MS, options.cacheTtlMs ?? MAX_ROLE_CACHE_TTL_MS));
   const cache = new Map<string, RelayAuthzCacheEntry>();
+  // CAP-6: role changes invalidate inside their transaction, before commit. A lookup made until then still reads the
+  // old role, so nothing for that subject is cached or served from cache for one TTL.
+  const uncacheableUntil = new Map<string, number>();
+  const uncacheable = (subjectDid: string, now: number): boolean => (uncacheableUntil.get(subjectDid) ?? 0) > now;
   const decisionCounter = options.metrics?.counter(AUTHZ_DECISION_METRIC);
 
   const cacheKey = (subjectDid: string, scope: string): string => `${subjectDid}\0${scope}`;
@@ -949,9 +981,10 @@ export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthz
     | { readonly ok: false; readonly reason: 'suspension_check_failed' }
   > => {
     const k = cacheKey(subjectDid, scope);
-    if (ttlMs > 0) {
+    if (ttlMs > 0 && !uncacheable(subjectDid, now)) {
       const hit = cache.get(k);
-      if (hit && hit.expiresAtMs > now) {
+      // An entry from the future (clock stepped back) could outlive the TTL, so it is not served.
+      if (hit && hit.expiresAtMs > now && hit.expiresAtMs - ttlMs <= now) {
         return { ok: true, resolved: hit.resolved, suspended: hit.suspended };
       }
     }
@@ -974,14 +1007,19 @@ export function createRelayAuthzPort(options: RelayAuthzPortOptions): RelayAuthz
         return { ok: false, reason: 'suspension_check_failed' };
       }
     }
-    if (ttlMs > 0) {
+    if (ttlMs > 0 && !uncacheable(subjectDid, clock.now())) {
       setCacheEntry(k, { resolved, suspended, expiresAtMs: now + ttlMs }, now);
     }
     return { ok: true, resolved, suspended };
   };
 
   return {
-    invalidate: (subjectDid, tenantScope) => {
+    invalidate: (subjectDid, tenantScope, when) => {
+      if (when?.beforeCommit === true) {
+        const at = clock.now();
+        for (const [did, until] of uncacheableUntil) if (until <= at) uncacheableUntil.delete(did);
+        uncacheableUntil.set(subjectDid, at + MAX_ROLE_CACHE_TTL_MS);
+      }
       if (tenantScope && !isGlobalRelayScope(tenantScope)) {
         cache.delete(cacheKey(subjectDid, normalizeScope(tenantScope)));
       } else {

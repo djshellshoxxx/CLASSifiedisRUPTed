@@ -1207,7 +1207,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     const check = loadCapabilitiesFromDefinitions([...h.bundle.commands, ...h.bundle.queries]);
     expect(check.ok).toBe(true);
 
-    const missingCap = loadCapabilitiesFromDefinitions([{ name: 'security.nonexistent.cmd' }]);
+    const missingCap = loadCapabilitiesFromDefinitions([{ name: 'security.nonexistent.cmd', capability: 'security.nonexistent.cmd' }]);
     expect(missingCap.ok).toBe(false);
 
     const dupEntry: CapabilityDefinitionEntry = {
@@ -1871,7 +1871,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     const customReg = createCapabilityRegistry([
       ...DEFAULT_CAPABILITY_ENTRIES,
       {
-        name: 'moderation.relay_only_op',
+        name: 'moderation.relay_only.op',
         module: 'F16.S01.M01',
         surface: 'relay',
         minRole: 'moderator',
@@ -1934,36 +1934,36 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     // 3) Key checks: absent key, unknown key, revoked signerKey alongside active keyId, and wrong ownerDidForKey:
     const absentKey = await customRelayAuthz.authorize(
       { kind: 'user', id: MOD_1.did, roles: [] },
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(absentKey.allow).toBe(false);
     if (!absentKey.allow) expect(absentKey.params?.['reason']).toBe('missing_signer_key');
 
     const unknownKey = await customRelayAuthz.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { signerKey: 'kDoesNotExist' }),
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(unknownKey.allow).toBe(false);
     if (!unknownKey.allow) expect(unknownKey.params?.['reason']).toBe('signer_key_inactive');
 
     const revokedSignerKey = await customRelayAuthz.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'kModActive', signerKey: 'kModRevoked' }),
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(revokedSignerKey.allow).toBe(false);
     if (!revokedSignerKey.allow) expect(revokedSignerKey.params?.['reason']).toBe('signer_key_revoked');
 
     const foreignOwnerKey = await customRelayAuthz.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'kForeignActive' }),
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(foreignOwnerKey.allow).toBe(false);
     if (!foreignOwnerKey.allow) expect(foreignOwnerKey.params?.['reason']).toBe('signer_key_owner_mismatch');
@@ -1971,9 +1971,9 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     // 4) Resolved tenant scope (tenant:T1) denies relay-only capability even when caller specifies tenantId: T1:
     const tenantOnRelayCap = await customRelayAuthz.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'kModActive' }),
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(tenantOnRelayCap.allow).toBe(false);
     if (!tenantOnRelayCap.allow) expect(tenantOnRelayCap.code).toBe('FORBIDDEN');

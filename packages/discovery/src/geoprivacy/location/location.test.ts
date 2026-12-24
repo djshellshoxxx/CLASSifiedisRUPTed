@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { defineCommand, ok, z } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
 import { locationDefinitions, locationSettingRepo, locationUpdated, type LocationView } from './index.ts';
 
@@ -102,5 +103,21 @@ describe('PS-048 local coarse location preferences', () => {
     expect(cleared).toEqual({ settingId: cleared.settingId, revision: 2, publicLevel: 'L0' });
     expect(code(await f.k.cmd('discovery.location.clear_home', { expectedRevision: 2 }, f.call))).toBe('ok');
     expect(f.k.events).toHaveLength(2);
+  });
+});
+
+describe('location record ownership refusals', () => {
+  it('CTR-ERR-001:ERR-4 hides a stored setting that belongs to another owner as NOT_FOUND', async () => {
+    const f = fixture();
+    f.k.registry.add(defineCommand({ name: 'test.location.seed', module: 'F99.S01.M01', capability: 'test.location.seed', idempotent: false, input: z.strictObject({}),
+      handler(ctx) {
+        const put = ctx.tx.repo(locationSettingRepo).put(f.principal, { settingId: ctx.ids.next(), ownerDid: 'did:key:zOtherOwner', homeCell5: 'u4pru', publicLevel: 'L1',
+          entryMode: 'map_tile', changeTimes: [], changeCount24h: 0 }, { expectedRevision: 0 });
+        return put.ok ? ok(null) : put;
+      } }));
+    expect(code(await f.k.cmd('test.location.seed', {}, f.call))).toBe('ok');
+    expect(code(await f.k.ask('discovery.location.get_own', {}, f.call))).toBe('NOT_FOUND');
+    expect(code(await f.set('c2b2q', 1))).toBe('NOT_FOUND');
+    expect(code(await f.k.cmd('discovery.location.clear_home', { expectedRevision: 1 }, f.call))).toBe('NOT_FOUND');
   });
 });

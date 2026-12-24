@@ -97,12 +97,13 @@ describe('private local matching session composition', () => {
     } finally { network.mockRestore(); log.mockRestore(); warn.mockRestore(); error.mockRestore(); }
   });
 
-  it('requires an owned active, current revision before loading candidates', async () => {
+  it('CTR-ERR-001:ERR-4 requires an owned active, current revision before loading candidates', async () => {
     const h = await setup(), loader = vi.fn(async () => [candidate()]);
     const session = h.session({ loadCandidates: loader });
     expect(await session.match({ ...h.request, expectedRevision: 1 })).toMatchObject({ ok: false, error: { code: 'CONFLICT_REVISION' } });
     const other = h.session({ principal: 'did:key:other', loadCandidates: loader });
-    expect(await other.match(h.request)).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    // CTR-ERR-001:ERR-4: a private intent of another principal is hidden, not refused.
+    expect(await other.match(h.request)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
     const paused = value(await h.store.setState({ ...h.request, state: 'paused' }));
     expect(await session.match({ id: paused.id, expectedRevision: paused.revision })).toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
     expect(loader).not.toHaveBeenCalled();

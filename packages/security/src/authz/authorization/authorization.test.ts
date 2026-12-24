@@ -1576,8 +1576,14 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     expect(rows[1]!.actorKey).toBe(computeActorKey(PEPPER_VAL, ADMIN_1.did));
     expect(computeActorKey(PEPPER_ALT, ADMIN_1.did)).not.toBe(rows[1]!.actorKey);
 
-    // Vault DeletionPort purge erases entire vault audit log:
+    // Vault DeletionPort purge erases entire vault audit log, with the read denials still waiting in memory:
+    h.bundle.audit.bufferReadDenial({ actorIdentifier: USER_M.did, capability: 'vault.item.read', resourceType: 'item', resourceId: 'item_erased', errorCode: 'CAPABILITY_DENIED' });
+    expect(h.bundle.audit.pendingCoalesceCount()).toBe(1);
+    expect(h.metrics.value('classrup_security_audit_entries_since_anchor')).toBeGreaterThan(0);
     await h.runInTx((tx) => h.bundle.audit.purgeAllVaultEntries(tx));
+    expect(h.bundle.audit.pendingCoalesceCount()).toBe(0);
+    expect(h.metrics.value('classrup_security_audit_entries_since_anchor')).toBe(0);
+    await h.runInTx((tx) => h.bundle.audit.flushBufferedDenials(tx));
     const afterErase = await h.bus.query(h.localCtx(), 'security.auditentry.list', {});
     expect(afterErase.ok).toBe(true);
     if (afterErase.ok) {

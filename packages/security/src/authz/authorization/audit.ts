@@ -742,8 +742,9 @@ export interface AuditService {
   placeLegalHold(tx: WriteScope, actorIdentifier: string, holdId?: string): Result<void, AppError>;
   releaseLegalHold(tx: WriteScope, actorIdentifier: string): Result<void, AppError>;
   /**
-   * Erases the whole audit log with its checkpoints; the next entry starts a new log at `seq` 1. `erasedCount` counts
-   * entries only. Afterwards only a checkpoint kept outside the store shows that the erased log existed.
+   * Erases the whole audit log with its checkpoints and the buffered read denials; the next entry starts a new log at
+   * `seq` 1. `erasedCount` counts entries only. Afterwards only a checkpoint kept outside the store shows that the
+   * erased log existed.
    */
   purgeAllVaultEntries(tx: WriteScope): Result<{ readonly erasedCount: number }, AppError>;
   exportEntries(scope: ReadScope): Result<readonly AuditEntry[], AppError>;
@@ -1299,6 +1300,9 @@ export function createAuditService(options: AuditServiceOptions): AuditService {
         if (!rm.ok) return rm;
       }
     }
+    // Read denials of the erased vault must not reach the new log. Like a flush, this is not undone by a rollback.
+    pendingCoalesced.clear();
+    entriesSinceAnchorGauge?.set({}, 0);
     return ok({ erasedCount });
   };
 

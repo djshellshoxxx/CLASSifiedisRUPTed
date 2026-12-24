@@ -16,7 +16,7 @@ use classrupted_sdk::crypto::{
     sha256_base64url as sdk_sha256_base64url, CryptoError, PublicKey, SecretSeed,
 };
 use classrupted_sdk::envelope::request::{
-    self, Request, RequestError, RequestProfile, SignRequestOptions,
+    self, RelayBatch, RelayBatchError, Request, RequestError, RequestProfile, SignRequestOptions,
 };
 use classrupted_sdk::envelope::{
     cid_of, sign_envelope as sdk_sign_envelope, verify_envelope as sdk_verify_envelope,
@@ -835,6 +835,58 @@ pub fn sign_request(input_json: &str, seed: &[u8]) -> String {
             content_digest: h.content_digest,
         }),
         Err(e) => err_request(&e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RelayBatchInputJson {
+    target_uri: String,
+    keyid: String,
+    batch_id: String,
+    now_ms: i64,
+    expires_in_sec: Option<u64>,
+    envelopes: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SignedRelayBatchValue {
+    body: String,
+    signature_input: String,
+    signature: String,
+    content_digest: String,
+}
+
+/// Builds and signs a relay inbox batch (`{targetUri, keyid, batchId, nowMs, expiresInSec?,
+/// envelopes: [wire JSON text]}`) with the relay profile and `nonce = batchId`.
+pub fn build_relay_batch(input_json: &str, seed: &[u8]) -> String {
+    let secret = match SecretSeed::from_slice(seed) {
+        Ok(s) => s,
+        Err(e) => return err_crypto(e),
+    };
+    let signer = Ed25519Signer::from_seed(&secret);
+    let input: RelayBatchInputJson = match serde_json::from_str(input_json) {
+        Ok(i) => i,
+        Err(_) => {
+            return err_invalid_input("invalid_batch_input", "invalid build_relay_batch JSON")
+        }
+    };
+    let envelopes: Vec<&str> = input.envelopes.iter().map(String::as_str).collect();
+    let mut batch = RelayBatch::new(&input.target_uri, &input.batch_id, &envelopes);
+    if let Some(sec) = input.expires_in_sec {
+        batch = batch.expires_in_sec(sec);
+    }
+    match request::sign_relay_batch(&batch, &signer, &input.keyid, input.now_ms) {
+        Ok(signed) => ok_json(SignedRelayBatchValue {
+            body: signed.body,
+            signature_input: signed.headers.signature_input,
+            signature: signed.headers.signature,
+            content_digest: signed.headers.content_digest,
+        }),
+        Err(RelayBatchError::Envelope { error, .. }) => err_envelope(&error),
+        Err(RelayBatchError::Signing(e)) => err_request(&e),
+        Err(e) => err_simple(e.code().as_str(), e.reason(), e.to_string()),
     }
 }
 

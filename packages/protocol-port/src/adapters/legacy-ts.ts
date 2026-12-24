@@ -19,14 +19,24 @@ import {
   MAX_PROTOCOL_ENVELOPE_DEPTH,
   canonicalize,
   cidOf,
+  decide,
   didKeyDecode,
   didKeyEncode,
+  drain,
+  expired,
   federationCryptoOps,
   parseStrict,
   parseStrictJson,
   sha256Base64url,
   signProtocolEnvelope,
+  signRequest,
+  verifyChain,
+  verifyChainEnvelope,
   verifyProtocolEnvelopeAsync,
+  type BufferedEnvelopeEntry,
+  type ChainView,
+  type DedupVerifiedEnvelope,
+  type ExpiredOptions,
   type ProtocolEnvelopeDraft,
 } from '@classrup/federation';
 import type { AppError, Result } from '@classrup/kernel';
@@ -34,15 +44,30 @@ import { mapLegacyCode, type PortErrorCode } from '../errors.ts';
 import {
   portErr,
   portOk,
+  type ChainDecideInput,
+  type ChainDrainInput,
+  type ChainExpiredInput,
+  type ChainVerifyInput,
   type EnvelopeDraft,
+  type ExtendedProtocolPort,
+  type ExtensionResult,
   type PortInfo,
   type PortResult,
   type PortVerifiedEnvelope,
-  type ProtocolPort,
+  type RelayBatchInput,
   type SignedEnvelope,
+  type SignedRelayBatch,
   type VerifyOptions,
 } from '../port.ts';
-import { SnapshotError, snapshotRecord, snapshotValue } from './snapshot.ts';
+import {
+  SnapshotError,
+  extensionErr,
+  guardExtension,
+  snapshotChainInput,
+  snapshotRecord,
+  snapshotRelayBatch,
+  snapshotValue,
+} from './snapshot.ts';
 
 export const TEMPORARY_ADAPTER = Object.freeze({
   id: 'legacy-ts',
@@ -247,7 +272,66 @@ async function runSelfCheck(hooks: CryptoHooks): Promise<string | null> {
   }
 }
 
-export function createLegacyTsPort(): ProtocolPort {
+/* ---------------------------------------------------------------- relay batches and chain rules */
+
+const guardLegacy = <T>(fn: () => ExtensionResult<T> | Promise<ExtensionResult<T>>): Promise<ExtensionResult<T>> => guardExtension('legacy', fn);
+
+/** Optional members the caller sent as `null` count as absent. */
+const present = <T extends object>(x: T): T => Object.fromEntries(Object.entries(x).filter(([, v]) => v !== null && v !== undefined)) as T;
+
+const rowIds = (entries: readonly { readonly id: string }[]): string[] => entries.map((e) => e.id);
+
+const accept = <T>(value: unknown): ExtensionResult<T> => ({ ok: true, value: deepFreeze(structuredClone(value)) as T });
+
+function fromLegacyChain(e: AppError): ExtensionResult<never> {
+  // Chain state is validated before this point, so VALIDATION_FAILED is about the envelope's chain metadata.
+  const code = e.code === 'FEDERATION_BUFFER_FULL' ? 'PORT_BUFFER_FULL' : e.code === 'VALIDATION_FAILED' ? 'PORT_ENVELOPE_INVALID' : 'PORT_INTERNAL';
+  return extensionErr(code, describeLegacy(e), e);
+}
+
+function legacyDrain(input: ChainDrainInput): ExtensionResult<never> {
+  const snap = snapshotChainInput('chainDrain', input);
+  if (!snap.ok) return extensionErr(snap.code, snap.message);
+  const { head, bufferedEntries } = snap.value as unknown as ChainDrainInput;
+  const out = drain(bufferedEntries as readonly BufferedEnvelopeEntry[], head);
+  return accept({
+    accepted: rowIds(out.accepted),
+    skippedDuplicates: rowIds(out.skippedDuplicates),
+    forks: out.forks,
+    remaining: rowIds(out.remaining),
+    head: out.head,
+  });
+}
+
+function legacyExpired(input: ChainExpiredInput): ExtensionResult<never> {
+  const snap = snapshotChainInput('chainExpired', input);
+  if (!snap.ok) return extensionErr(snap.code, snap.message);
+  const { bufferedEntries, nowMs, ...rest } = snap.value as unknown as ChainExpiredInput;
+  const out = expired(bufferedEntries as readonly BufferedEnvelopeEntry[], nowMs, present(rest) as ExpiredOptions);
+  if (!out.ok) return extensionErr('PORT_INVALID_INPUT', describeLegacy(out.error), out.error);
+  const { released, remaining, fetch, fetchByChain, nextObservedNowMs } = out.value;
+  return accept({
+    released: released.map((r) => ({ id: r.entry.id, chainGap: r.chainGap })),
+    remaining: rowIds(remaining),
+    fetch,
+    fetchByChain,
+    nextObservedNowMs,
+  });
+}
+
+function legacyVerifyChain(input: ChainVerifyInput): ExtensionResult<never> {
+  const snap = snapshotChainInput('chainVerify', input);
+  if (!snap.ok) return extensionErr(snap.code, snap.message);
+  // The caller vouches for these rows (ChainLinkRow); legacy verifyChain reads only cid, seq and prev.
+  const out = verifyChain((snap.value as unknown as ChainVerifyInput).links as unknown as readonly DedupVerifiedEnvelope[]);
+  return out.ok ? accept(out.value) : fromLegacyChain(out.error);
+}
+
+/** Legacy TypeScript has no pure form of the tombstone, record-time and supersession rules. */
+const unsupported = (operation: string) => async (): Promise<ExtensionResult<never>> =>
+  extensionErr('PORT_UNSUPPORTED', `legacy-ts has no implementation of ${operation}`);
+
+export function createLegacyTsPort(): ExtendedProtocolPort {
   const hooks = snapshotHooks();
   let selfCheck: Promise<string | null> | undefined;
 
@@ -261,7 +345,74 @@ export function createLegacyTsPort(): ProtocolPort {
     return name === null ? null : portErr('PORT_INTERNAL', `federationCryptoOps.${name} was replaced after this port was created: refusing to hash, sign or verify (fail closed)`);
   };
 
-  return Object.freeze<ProtocolPort>({
+  const port: ExtendedProtocolPort = Object.freeze<ExtendedProtocolPort>({
+    buildRelayBatch(input: RelayBatchInput, secretKey: Uint8Array): Promise<ExtensionResult<SignedRelayBatch>> {
+      return guardLegacy<SignedRelayBatch>(async () => {
+        if (!isBytes(secretKey) || secretKey.length !== 32) return extensionErr('PORT_INVALID_INPUT', 'secretKey must be a 32-byte Uint8Array');
+        const snap = snapshotRelayBatch(input);
+        if (!snap.ok) return extensionErr(snap.code, snap.message);
+        const { targetUri, keyid, batchId, nowMs, expiresInSec, envelopes } = snap.value as unknown as RelayBatchInput;
+        const crypto = await selfCheckFailure();
+        if (crypto) return crypto;
+        const tampered = hookReplaced();
+        if (tampered) return tampered;
+        const decoder = new TextDecoder();
+        const items: string[] = [];
+        for (const envelope of envelopes) {
+          let wire: string;
+          try {
+            wire = decoder.decode(canonicalize(envelope, LIMITS));
+          } catch (e) {
+            const code = classifyThrow(e);
+            if (code === 'PORT_INTERNAL') throw e;
+            return extensionErr(code, `envelope is not canonicalizable: ${e instanceof Error ? e.message : 'unknown'}`, e);
+          }
+          const parsed = fromLegacy(parseStrict(wire));
+          if (!parsed.ok) return parsed;
+          items.push(wire);
+        }
+        // "batchId" sorts before "envelopes", so this text is already canonical (the same bytes the SDK builds).
+        const body = new TextEncoder().encode(`{"batchId":${decoder.decode(canonicalize(batchId))},"envelopes":[${items.join(',')}]}`);
+        const signed = signRequest({ method: 'POST', targetUri, body }, secretKey, keyid, batchId, nowMs, {
+          profile: 'relay',
+          ...(expiresInSec === undefined ? {} : { expiresInSec }),
+        });
+        if (!signed.ok) return extensionErr('PORT_INVALID_INPUT', describeLegacy(signed.error), signed.error);
+        return { ok: true, value: Object.freeze({ method: 'POST', targetUri, headers: Object.freeze({ ...signed.value }), body }) };
+      });
+    },
+
+    chainDecide(raw: string, input: ChainDecideInput) {
+      return guardLegacy<never>(async () => {
+        const snap = snapshotChainInput('chainDecide', input);
+        if (!snap.ok) return extensionErr(snap.code, snap.message);
+        if (typeof raw !== 'string') return extensionErr('PORT_INVALID_INPUT', 'raw must be a string');
+        const verified = await port.verifyEnvelope(raw);
+        if (!verified.ok) return verified;
+        // Only verifyChainEnvelope can brand an envelope for decide(); it repeats the signature check.
+        const link = verifyChainEnvelope(JSON.stringify(verified.value.envelope));
+        if (!link.ok) return fromLegacyChain(link.error);
+        const { view, source, nowMs } = snap.value as unknown as ChainDecideInput;
+        const { head, neighbours, bufferedEntries, ...rest } = view;
+        const chain = {
+          ...present(rest),
+          head: head ?? null,
+          knownCids: view.knownCids ?? [],
+          ...(neighbours ? { neighbours: new Map(neighbours.map((n) => [n.seq, n])) } : {}),
+          ...(bufferedEntries ? { bufferedEntries } : {}),
+        } as ChainView;
+        const decided = decide(link.value, chain, { source, nowMs });
+        return decided.ok ? accept(decided.value) : fromLegacyChain(decided.error);
+      });
+    },
+
+    chainDrain: (input: ChainDrainInput) => guardLegacy(() => legacyDrain(input)),
+    chainExpired: (input: ChainExpiredInput) => guardLegacy(() => legacyExpired(input)),
+    chainVerify: (input: ChainVerifyInput) => guardLegacy(() => legacyVerifyChain(input)),
+    tombstoneEffect: unsupported('tombstoneEffect'),
+    checkRecordTime: unsupported('checkRecordTime'),
+    recordSupersedes: unsupported('recordSupersedes'),
+
     async info(): Promise<PortInfo> {
       return { implementation: TEMPORARY_ADAPTER.id, protocolVersion: 1, sdkVersion: null };
     },
@@ -361,4 +512,5 @@ export function createLegacyTsPort(): ProtocolPort {
       });
     },
   });
+  return port;
 }

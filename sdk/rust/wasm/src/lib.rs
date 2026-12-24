@@ -133,6 +133,12 @@ pub fn sign_request(input_json: &str, seed: &[u8]) -> String {
     api::sign_request(input_json, seed)
 }
 
+/// Builds and signs a relay inbox batch (relay profile, `nonce = batchId`).
+#[wasm_bindgen]
+pub fn build_relay_batch(input_json: &str, seed: &[u8]) -> String {
+    api::build_relay_batch(input_json, seed)
+}
+
 /// Runs bounded elementary cycle discovery (CR-PROTO-0004).
 #[wasm_bindgen]
 pub fn discover_cycles(input_json: &str) -> String {

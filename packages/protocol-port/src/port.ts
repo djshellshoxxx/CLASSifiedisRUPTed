@@ -131,3 +131,229 @@ export interface ProtocolPort {
    */
   verifyEnvelope(raw: string | Uint8Array, opts?: VerifyOptions): Promise<PortResult<PortVerifiedEnvelope>>;
 }
+
+/* ---------------------------------------------------------------- extensions: relay batches and chain rules */
+// Additive to ProtocolPort, which stays as it was. Both shipped adapters implement them (see ExtendedProtocolPort).
+
+/** PortErrorCode plus the two verdicts only the extension operations can give. */
+export type ExtensionErrorCode =
+  | PortErrorCode
+  /** This adapter (or the bindings it was given) has no implementation of the operation. */
+  | 'PORT_UNSUPPORTED'
+  /** A gap-buffer cap refused the envelope (retryable). */
+  | 'PORT_BUFFER_FULL';
+
+export interface ExtensionError {
+  readonly code: ExtensionErrorCode;
+  readonly message: string;
+  readonly cause?: unknown;
+}
+
+export type ExtensionResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: ExtensionError };
+
+export interface RelayBatchInput {
+  /** The receiving relay's canonical inbox URI, exactly as configured there. */
+  readonly targetUri: string;
+  /** Name under which the receiver pinned the public key of `secretKey`. */
+  readonly keyid: string;
+  /** 1..128 characters. Also the request nonce: use a fresh one for every new batch. */
+  readonly batchId: string;
+  /** 1..100 signed envelopes, in delivery order. Signatures are NOT checked here; the receiver verifies them. */
+  readonly envelopes: readonly (SignedEnvelope | Readonly<Record<string, unknown>>)[];
+  /** Clock, in milliseconds since the Unix epoch. */
+  readonly nowMs: number;
+  /** Optional signature lifetime, 1..300 seconds. */
+  readonly expiresInSec?: number;
+}
+
+/** A ready-to-send request (RFC 9421 relay profile). Send `headers` and `body` unchanged. */
+export interface SignedRelayBatch {
+  readonly method: 'POST';
+  readonly targetUri: string;
+  readonly headers: {
+    readonly 'Signature-Input': string;
+    readonly Signature: string;
+    readonly 'Content-Digest': string;
+  };
+  readonly body: Uint8Array;
+}
+
+export interface RelayBatchPort {
+  /** `secretKey` = the relay's 32-byte request-signing seed; used for this call only, never stored or logged. */
+  buildRelayBatch(input: RelayBatchInput, secretKey: Uint8Array): Promise<ExtensionResult<SignedRelayBatch>>;
+}
+
+export interface ChainHeadRef {
+  readonly seq: number;
+  readonly cid: string;
+}
+
+/** Chain metadata of an envelope that ALREADY verified. The caller vouches for it. */
+export interface ChainLinkRow {
+  readonly cid: string;
+  readonly author: string;
+  readonly signerKey: string;
+  readonly stream: string;
+  readonly seq: number;
+  readonly prev: string | null;
+}
+
+export interface BufferedChainRow extends ChainLinkRow {
+  readonly id: string;
+  readonly source: string;
+  readonly isFreshAuthor: boolean;
+  readonly receivedAtMs: number;
+  readonly bufferedUntilMs: number;
+  readonly heldOnFork?: boolean;
+}
+
+export interface ChainViewInput {
+  readonly head?: ChainHeadRef | null;
+  readonly knownCids?: readonly string[];
+  readonly neighbours?: readonly { readonly cid: string; readonly seq: number; readonly prev: string | null }[];
+  readonly openForks?: { readonly cids: readonly string[]; readonly conflictSeqs?: readonly number[] };
+  readonly authorAnchoredAtMs?: number;
+  readonly authorAcceptedCount?: number;
+  readonly bufferedEntries?: readonly BufferedChainRow[];
+}
+
+export interface ChainDecideInput {
+  readonly view: ChainViewInput;
+  readonly source: string;
+  readonly nowMs: number;
+}
+
+export type ChainDecision =
+  | { readonly kind: 'duplicate'; readonly cid: string }
+  | { readonly kind: 'held_on_fork'; readonly cid: string; readonly prev: string | null; readonly seq: number }
+  | {
+      readonly kind: 'fork';
+      readonly reason: 'seq_collision' | 'prev_mismatch';
+      readonly conflictSeq: number;
+      readonly existingCid: string;
+      readonly incomingCid: string;
+      readonly expectedPrev?: string | null;
+      readonly actualPrev?: string | null;
+    }
+  | { readonly kind: 'anchor' | 'next'; readonly cid: string; readonly seq: number; readonly head: ChainHeadRef }
+  | { readonly kind: 'backfill'; readonly cid: string; readonly seq: number; readonly prev: string | null; readonly neighboursChecked: readonly number[] }
+  | { readonly kind: 'reanchor'; readonly reason: 'FEDERATION_GAP_TOO_LARGE'; readonly cid: string; readonly seq: number; readonly missing: readonly [number, number] }
+  | {
+      readonly kind: 'buffer';
+      readonly cid: string;
+      readonly seq: number;
+      readonly missing: readonly [number, number];
+      readonly until: string;
+      readonly bufferedUntilMs: number;
+      readonly evictIds: readonly string[];
+    };
+
+export interface ChainForkRow {
+  readonly reason: 'seq_collision' | 'prev_mismatch';
+  readonly seq: number;
+  readonly cid: string;
+  readonly existingCid?: string;
+  readonly expectedPrev?: string | null;
+  readonly actualPrev?: string | null;
+}
+
+export interface ChainDrainInput {
+  readonly head: ChainHeadRef;
+  readonly bufferedEntries: readonly BufferedChainRow[];
+}
+
+export interface ChainDrainOutcome {
+  readonly accepted: readonly string[];
+  readonly skippedDuplicates: readonly string[];
+  readonly forks: readonly ChainForkRow[];
+  readonly remaining: readonly string[];
+  readonly head: ChainHeadRef;
+}
+
+export interface ChainExpiredInput {
+  readonly bufferedEntries: readonly BufferedChainRow[];
+  readonly nowMs: number;
+  readonly headSeq?: number;
+  readonly headSeqByChain?: Readonly<Record<string, number>>;
+  readonly lastObservedNowMs?: number;
+  readonly heldOnForkIds?: readonly string[];
+}
+
+export interface ChainExpiredOutcome {
+  readonly released: readonly { readonly id: string; readonly chainGap: true }[];
+  readonly remaining: readonly string[];
+  readonly fetch: readonly (readonly [number, number])[];
+  readonly fetchByChain: readonly {
+    readonly chain: { readonly author: string; readonly signerKey: string; readonly stream: string };
+    readonly headSeq: number;
+    readonly missing: readonly (readonly [number, number])[];
+  }[];
+  readonly nextObservedNowMs: number;
+}
+
+export interface ChainVerifyInput {
+  readonly links: readonly ChainLinkRow[];
+}
+
+export interface ChainVerifyOutcome {
+  readonly segments: readonly { readonly startSeq: number; readonly endSeq: number; readonly headCid: string; readonly length: number }[];
+  readonly gaps: readonly (readonly [number, number])[];
+  readonly forks: readonly ChainForkRow[];
+}
+
+export interface TombstoneEffectInput {
+  readonly type: string;
+  readonly author: string;
+  readonly signerKey: string;
+  /** The caller checked that `signerKey` is delegated by `author`. */
+  readonly signerAuthorized?: boolean;
+  readonly signerIsRelay?: boolean;
+  readonly targetAuthor?: string | null;
+  readonly receiver: 'issuing_relay' | 'peer_relay' | 'vault';
+}
+
+export interface TombstoneEffectOutcome {
+  readonly effect: 'delete' | 'pending_target' | 'remove_from_index' | 'advisory' | 'refused_unauthorized' | 'refused_invalid';
+}
+
+export interface RecordTimeInput {
+  readonly createdAtMs: number;
+  readonly nowMs: number;
+  readonly maxAgeMs?: number;
+  readonly ownImport?: boolean;
+}
+
+export interface RecordTimeOutcome {
+  readonly valid: boolean;
+  readonly reason?: string;
+}
+
+export interface RecordVersionRow {
+  readonly registryVersion?: number;
+  readonly author: string;
+  readonly signerKey: string;
+  readonly stream: string;
+  readonly seq: number;
+}
+
+export interface RecordSupersedesInput {
+  readonly newer: RecordVersionRow;
+  readonly older: RecordVersionRow;
+}
+
+/**
+ * Chain and record rules (CR-PROTO-0003 CRP-ENV-070..073): pure decisions over caller-owned state with injected time.
+ * Nothing is stored. None of them establishes that `signerKey` may sign for `author`.
+ */
+export interface ChainPort {
+  /** Verifies the wire envelope, then places it in its chain. */
+  chainDecide(raw: string, input: ChainDecideInput): Promise<ExtensionResult<ChainDecision>>;
+  chainDrain(input: ChainDrainInput): Promise<ExtensionResult<ChainDrainOutcome>>;
+  chainExpired(input: ChainExpiredInput): Promise<ExtensionResult<ChainExpiredOutcome>>;
+  chainVerify(input: ChainVerifyInput): Promise<ExtensionResult<ChainVerifyOutcome>>;
+  tombstoneEffect(input: TombstoneEffectInput): Promise<ExtensionResult<TombstoneEffectOutcome>>;
+  checkRecordTime(input: RecordTimeInput): Promise<ExtensionResult<RecordTimeOutcome>>;
+  recordSupersedes(input: RecordSupersedesInput): Promise<ExtensionResult<{ readonly supersedes: boolean }>>;
+}
+
+export type ExtendedProtocolPort = ProtocolPort & RelayBatchPort & ChainPort;

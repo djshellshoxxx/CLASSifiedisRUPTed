@@ -148,6 +148,20 @@ export interface SignedRequestHeaders {
   contentDigest: string;
 }
 
+export interface RelayBatchInput {
+  targetUri: string;
+  keyid: string;
+  /** Also the request nonce; 1..128 UTF-16 code units. */
+  batchId: string;
+  nowMs: number;
+  expiresInSec?: number;
+  /** Wire JSON text of each signed envelope (1..100). */
+  envelopes: string[];
+}
+export interface SignedRelayBatchResult extends SignedRequestHeaders {
+  /** Canonical JSON body; send it unchanged. */
+  body: string;
+}
 export interface MatchEdgeInput {
   giverId: string;
   receiverId: string;
@@ -396,6 +410,7 @@ export interface RawWasmBindings {
   compute_content_digest(body: Uint8Array): string;
   verify_content_digest(header: string, body: Uint8Array): string;
   sign_request(input_json: string, seed: Uint8Array): string;
+  build_relay_batch(input_json: string, seed: Uint8Array): string;
   discover_cycles(input_json: string): string;
   match_local_candidates(input_json: string): string;
   chain_decide(envelope_text: string, input_json: string, options_json: string): string;
@@ -447,6 +462,10 @@ export interface ClassRuptedWasmSdk {
     input: SignRequestInput | string,
     seed: Uint8Array,
   ): SdkResult<SignedRequestHeaders>;
+  buildRelayBatch(
+    input: RelayBatchInput | string,
+    seed: Uint8Array,
+  ): SdkResult<SignedRelayBatchResult>;
   discoverCycles(input: DiscoverCyclesInput | string): SdkResult<DiscoverCyclesResult>;
   matchLocalCandidates(
     input: MatchLocalCandidatesInput | string,

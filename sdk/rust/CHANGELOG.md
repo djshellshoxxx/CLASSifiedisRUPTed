@@ -29,6 +29,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - `#[non_exhaustive]` added to `UnknownErrorCode`, `BomPolicy`, `FieldIssue`, `PayloadPresence`, `ParseValidationError`, `MatchLimits`, `MatchOptions`, `MatchStats`, `MatchResult`, `CycleSuggestion`, `CycleScore`, `Truncation`, `LocalMatchOptions`, `LocalMatchSuggestion`, `Kind`, `Condition`, `Capabilities`, `ParseRequest`, `ParserInfo`, and `ParseLimits` (in addition to previously annotated error, policy, and envelope enums).
   - `Limits`, `ParseOptions`, `CanonOptions`, and `MatchEdge` remain intentionally literal-constructible in `0.1.0` and are tracked for pre-publication `0.2.0` review.
 
+### Verification
+
+- Browser conformance adapter (`protocol/conformance/adapter-examples/wasm-browser/`): the `--target web` build answers 7,780 `cr-conformance` cases and the 59 strict `did:key` vectors inside Chromium, Firefox and WebKit under the PWA CSP plus `'wasm-unsafe-eval'`; CI now also runs the Node WASM conformance vectors.
+
 ### Security
 
 - **`AUD-01` (zeroization):** `SecretSeed::generate` and `SecretSeed::from_slice` fill `seed.0` in place (removing unzeroized stack temporaries). `Ed25519Signer` wraps `Box<SigningKey>` and implements `zeroize::ZeroizeOnDrop`.

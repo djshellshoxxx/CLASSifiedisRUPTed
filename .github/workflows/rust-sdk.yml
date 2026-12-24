@@ -1,12 +1,13 @@
 name: Rust SDK and protocol
 # Fast per-push Linux gates (Rust workspace + WASM/ProtocolPort interop) plus slower qualification jobs on main, nightly or by hand.
-# Scope: sdk/rust/**, protocol/**, and packages/protocol-port/**; PWA app code is neither built nor tested here.
+# Scope: sdk/rust/**, protocol/**, and packages/protocol-port/**; PWA app code is neither built nor tested here
+# (apps/pwa/index.html is only read, for the CSP the browser WASM checks run under).
 on:
   push:
     branches: [main]
-    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', '.github/workflows/rust-sdk.yml']
+    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'apps/pwa/index.html', '.github/workflows/rust-sdk.yml']
   pull_request:
-    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', '.github/workflows/rust-sdk.yml']
+    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'apps/pwa/index.html', '.github/workflows/rust-sdk.yml']
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
@@ -150,6 +151,14 @@ jobs:
         env:
           WASM_PKG_DIR: ${{ runner.temp }}/wasm-pkg
         run: node --test sdk/rust/wasm/tests/node-wasm.test.mjs
+      - name: Node.js WASM conformance vectors
+        env:
+          WASM_PKG_DIR: ${{ runner.temp }}/wasm-pkg
+        run: |
+          cargo build --locked --jobs 4 --manifest-path sdk/rust/Cargo.toml -p classrupted-conformance
+          "$CARGO_TARGET_DIR/debug/cr-conformance" run --strict-annotations --adapter \
+            --class CC-2 --suite envelope-golden --suite envelope-differential --class CC-6b \
+            -- node protocol/conformance/adapter-examples/wasm-node/adapter.mjs
       - name: Install pnpm workspace dependencies
         run: corepack pnpm install --frozen-lockfile
       - name: ProtocolPort Rust SDK adapter conformance and differential tests
@@ -160,6 +169,74 @@ jobs:
         env:
           WASM_PKG_DIR: ${{ runner.temp }}/wasm-pkg
         run: node sdk/rust/wasm/examples/protocol-port-consumer.mjs
+
+  wasm-browser:
+    name: WASM in ${{ matrix.browser }} (conformance vectors + CSP)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Install pinned toolchain and wasm32 target
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/cargo-target" >> "$GITHUB_ENV"
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -t wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-src-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock', 'sdk/rust/fuzz/Cargo.lock', 'sdk/rust/wasm/Cargo.lock') }}
+          restore-keys: cargo-src-${{ runner.os }}-
+      - name: Cache pinned wasm-bindgen-cli
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.wasm-bindgen-cli-${{ env.WASM_BINDGEN_VERSION }}
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ env.WASM_BINDGEN_VERSION }}-${{ env.RUST_TOOLCHAIN }}
+      - name: Install pinned wasm-bindgen-cli when not cached
+        run: |
+          set -euo pipefail
+          wb_root="$HOME/.wasm-bindgen-cli-${WASM_BINDGEN_VERSION}"
+          if [ ! -x "$wb_root/bin/wasm-bindgen" ]; then
+            cargo install --locked --root "$wb_root" "wasm-bindgen-cli@${WASM_BINDGEN_VERSION}"
+          fi
+          echo "$wb_root/bin" >> "$GITHUB_PATH"
+      - name: Build classrupted-wasm, browser bindings and the conformance runner
+        run: |
+          set -euo pipefail
+          cargo build --locked --jobs 4 --manifest-path sdk/rust/wasm/Cargo.toml --target wasm32-unknown-unknown --release
+          cargo build --locked --jobs 4 --manifest-path sdk/rust/Cargo.toml -p classrupted-conformance
+          wasm-bindgen --target web --out-dir "$RUNNER_TEMP/wasm-web" \
+            "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/classrupted_wasm.wasm"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.x
+      - name: Install pnpm workspace dependencies and the browser
+        run: |
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      - name: CSP and strict did:key checks
+        env:
+          CR_BROWSER: ${{ matrix.browser }}
+          WASM_WEB_DIR: ${{ runner.temp }}/wasm-web
+        run: node --test protocol/conformance/adapter-examples/wasm-browser/browser.test.mjs
+      - name: Conformance vectors inside the browser
+        env:
+          CR_BROWSER: ${{ matrix.browser }}
+          WASM_WEB_DIR: ${{ runner.temp }}/wasm-web
+        run: |
+          "$CARGO_TARGET_DIR/debug/cr-conformance" run --strict-annotations --adapter \
+            --class CC-2 --suite envelope-golden --suite envelope-differential --class CC-6b \
+            -- node protocol/conformance/adapter-examples/wasm-browser/adapter.mjs
 
   msrv:
     name: MSRV 1.88 tests

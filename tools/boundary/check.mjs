@@ -78,7 +78,8 @@ export function checkRustClosure(meta, rules) {
 }
 
 const IMPORT = /\b(?:import|export)\b[^'"`;()]*?\bfrom\s*['"]([^'"]+)['"]|(?<![\w$.])import\s*['"]([^'"]+)['"]|(?<![\w$.])(?:import|require)\s*\(\s*['"]([^'"]+)['"]\s*[,)]/g;
-const CALL = /(?<![\w$.])(?:import|require)\s*\(\s*(?!['"][^'"]*['"]\s*[,)])/;
+// `require(name: string)` declares a method; no call has an identifier followed by a colon there.
+const CALL = /(?<![\w$.])(?:import|require)\s*\(\s*(?!['"][^'"]*['"]\s*[,)])(?![A-Za-z_$][\w$]*\??\s*:)/;
 
 /** Static scan of the evidence sources and every file they reach through relative imports. */
 export function checkTypeScriptImports(root, rules) {

@@ -78,7 +78,7 @@ test('evidence sources may not reach matching, marketplace or app code, however 
       "export { c } from './helper.ts';",
       'const d = await import(name);',
     ].join('\n'),
-    [`${AUTH}/types.ts`]: 'export const a = 1;\n',
+    [`${AUTH}/types.ts`]: 'export const a = 1;\nexport interface Store { require(name: string): number }\n',
     [`${AUTH}/helper.ts`]: "export { c } from '../../../../rentals/src/index.ts';\n",
   });
   const found = checkTypeScriptImports(root, rules.typescript);

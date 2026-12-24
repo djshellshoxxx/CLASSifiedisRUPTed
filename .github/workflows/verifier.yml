@@ -5,6 +5,19 @@ name: Offline verifier
 on:
   push:
     branches: [main]
+    paths:
+      - 'sdk/rust/crates/classrupted-audit/**'
+      - 'sdk/rust/crates/classrupted-verify/**'
+      - 'sdk/rust/crates/classrupted-types/**'
+      - 'sdk/rust/crates/classrupted-codec/**'
+      - 'sdk/rust/crates/classrupted-crypto/**'
+      - 'sdk/rust/Cargo.lock'
+      - 'packages/security/src/authz/authorization/**'
+      - 'packages/security/scripts/**'
+      - 'tools/toolchain/**'
+      - 'tools/supply/**'
+      - 'tools/boundary/**'
+      - '.github/workflows/verifier.yml'
   pull_request:
     paths:
       - 'sdk/rust/crates/classrupted-audit/**'
@@ -51,6 +64,8 @@ jobs:
         run: corepack pnpm toolchain:check
       - name: Audit evidence vectors match their generator
         run: node packages/security/scripts/gen-audit-evidence-vectors.mjs --check
+      - name: Verifier stays free of matching, parser and marketplace code
+        run: node tools/boundary/check.mjs
       - name: Install pinned toolchain and no_std targets
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -t thumbv7em-none-eabi -t wasm32-unknown-unknown

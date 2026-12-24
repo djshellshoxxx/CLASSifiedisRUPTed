@@ -7,9 +7,10 @@
       "contact": "verification maintainer",
       "paths": [
         "packages/security/src/authz/authorization/audit*.ts",
-        {"glob": "packages/security/src/authz/authorization/evidence*.ts", "pending": true},
-        {"glob": "sdk/rust/crates/classrupted-audit/**", "pending": true},
-        {"glob": "sdk/rust/crates/classrupted-verify/**", "pending": true}
+        "packages/security/src/authz/authorization/evidence*.ts",
+        "sdk/rust/crates/classrupted-audit/**",
+        "sdk/rust/crates/classrupted-verify/**",
+        "packages/security/scripts/gen-audit-evidence-vectors.mjs"
       ]
     },
     {
@@ -19,17 +20,24 @@
       "paths": [
         "tools/inventory/**",
         "tools/ci/**",
-        {"glob": "tools/toolchain/**", "pending": true},
-        {"glob": "tools/supply/**", "pending": true},
-        {"glob": "tools/boundary/**", "pending": true},
-        {"glob": ".github/workflows/verifier*.yml", "pending": true},
+        "tools/toolchain/**",
+        "tools/supply/**",
+        "tools/boundary/**",
+        ".github/workflows/verifier*.yml",
         "tests/tooling/inventory-*.test.mjs",
         "tests/tooling/ci-plan.test.mjs",
-        {"glob": "tests/tooling/toolchain-*.test.mjs", "pending": true},
-        {"glob": "tests/tooling/supply-*.test.mjs", "pending": true},
-        {"glob": "tests/tooling/boundary-*.test.mjs", "pending": true},
+        "tests/tooling/toolchain-*.test.mjs",
+        "tests/tooling/verifier-workflow.test.mjs",
+        "tests/tooling/classify-failure.test.mjs",
+        "tests/tooling/sbom.test.mjs",
+        "tests/tooling/boundary.test.mjs",
+        "tests/tooling/readiness.test.mjs",
+        "tools/release/**",
+        "sdk/rust/rust-toolchain.toml",
         "docs/development/OWNERSHIP.json",
-        "docs/development/ENGINEERING_TOOLS.md"
+        "docs/development/ENGINEERING_TOOLS.md",
+        "docs/development/SUPPLY_CHAIN.md",
+        "docs/development/TOOLCHAINS.md"
       ]
     },
     {
@@ -55,6 +63,8 @@
       "status": "external",
       "contact": "Rust SDK maintainer",
       "paths": [
+        "sdk/rust/Cargo.toml",
+        "sdk/rust/Cargo.lock",
         "sdk/rust/crates/classrupted-types/**",
         "sdk/rust/crates/classrupted-codec/**",
         "sdk/rust/crates/classrupted-crypto/**",

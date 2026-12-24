@@ -17,14 +17,14 @@ const runs = (job) => job.steps.map((s) => s.run ?? '').join('\n');
 const linux = workflow.jobs.verifier;
 const release = workflow.jobs.release;
 
-test('pull requests are limited to the verifier inputs; pushes are main only', () => {
+test('pull requests and pushes to main are limited to the verifier inputs', () => {
   assert.deepEqual(Object.keys(workflow.on).sort(), ['pull_request', 'push', 'workflow_dispatch']);
   assert.deepEqual(workflow.on.pull_request.paths, [
     ...['audit', 'verify', 'types', 'codec', 'crypto'].map((c) => `sdk/rust/crates/classrupted-${c}/**`),
     'sdk/rust/Cargo.lock', 'packages/security/src/authz/authorization/**', 'packages/security/scripts/**',
     'tools/toolchain/**', 'tools/supply/**', 'tools/boundary/**', '.github/workflows/verifier.yml',
   ]);
-  assert.deepEqual(workflow.on.push, { branches: ['main'] });
+  assert.deepEqual(workflow.on.push, { branches: ['main'], paths: workflow.on.pull_request.paths });
 });
 
 test('least privilege, stale-run cancellation, and the same pinned first-party actions as the other workflows', () => {

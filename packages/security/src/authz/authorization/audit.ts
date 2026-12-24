@@ -35,6 +35,7 @@ import {
   AUDIT_MAX_COALESCE_KEYS,
   auditAnchorSchema,
   auditEntrySchema,
+  auditPurgeBoundarySchema,
   MAX_AUDIT_QUERY_SPAN_MS,
   type AuditAnchor,
   type AuditAnchorStatement,
@@ -88,6 +89,13 @@ export const auditTailRepo = defineRepo({
     seq: z.int().min(1),
     entryHash: z.string().regex(/^[0-9a-f]{64}$/),
   }),
+  indexes: {},
+});
+
+/** Highest entry removed by retention. It proves nothing until a trusted checkpoint states it. */
+export const auditPurgeBoundaryRepo = defineRepo({
+  type: 'security.audit_purge_boundary',
+  schema: auditPurgeBoundarySchema.extend({ id: z.literal('boundary') }),
   indexes: {},
 });
 
@@ -170,6 +178,9 @@ export function computeAuditAnchorSigningBytes(
     seqTo: anchor.seqTo,
     rootHash: anchor.rootHash,
     ...(anchor.prevAnchorHash !== undefined ? { prevAnchorHash: anchor.prevAnchorHash } : {}),
+    ...(anchor.purgeBoundary !== undefined
+      ? { purgeBoundary: { seq: anchor.purgeBoundary.seq, entryHash: anchor.purgeBoundary.entryHash } }
+      : {}),
     publishedAt: anchor.publishedAt,
     signerDid: anchor.signerDid,
   });

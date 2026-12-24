@@ -121,6 +121,9 @@ export {
   type AuditService,
 } from './audit.ts';
 
+export { auditPurgeBoundaryRepo } from './audit.ts';
+export { auditPurgeBoundarySchema, type AuditPurgeBoundary } from './types.ts';
+
 export {
   roleAssignmentRepo,
   keyStatusRepo,

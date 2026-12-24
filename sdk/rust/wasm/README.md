@@ -50,6 +50,19 @@ Standalone, portable WebAssembly (`wasm-bindgen`) binding crate for [`classrupte
 | `check_record_time(input_json)` | `checkRecordTime(input)` | `createdAt` at most 10 minutes ahead and within `maxAge` (CRP-ENV-073) |
 | `record_supersedes(input_json)` | `recordSupersedes(input)` | Supersession by registry version or per-chain `seq`, never `createdAt` |
 
+## JavaScript package
+
+`js/` is the package `classrupted-wasm` (not published). `node js/build.mjs` (or `npm run build` inside `js/`)
+writes `js/dist/node` and `js/dist/web`, which git ignores.
+
+| Import | Contains |
+|---|---|
+| `classrupted-wasm` | `loadNodeWasm()`, `createClassRuptedWasm(raw)` |
+| `classrupted-wasm/relay` | `sendRelayBatch(url, batch, options?)` for a relay inbox |
+| `classrupted-wasm/web` | the `--target web` bindings |
+
+A quickstart against `apps/relay` is in [`../README.md`](../README.md).
+
 ## Building & Testing
 
 Keep build outputs (`CARGO_TARGET_DIR` and `wasm-bindgen --out-dir`) outside the git repository so `target/` and `pkg/` are never checked in:

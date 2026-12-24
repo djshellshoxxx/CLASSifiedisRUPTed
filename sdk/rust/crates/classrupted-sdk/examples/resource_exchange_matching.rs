@@ -28,6 +28,11 @@ struct SimpleAsciiNormalizer;
 
 #[cfg(not(feature = "nfc"))]
 impl TextNormalizer for SimpleAsciiNormalizer {
+    // Correct for ASCII only, which the demo data is. Apps with other text enable `nfc`.
+    fn nfc(&self, s: &str) -> String {
+        s.to_owned()
+    }
+
     fn is_nfc(&self, s: &str) -> bool {
         s.is_ascii()
     }

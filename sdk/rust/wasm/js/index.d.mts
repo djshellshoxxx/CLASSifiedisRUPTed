@@ -493,4 +493,4 @@ export interface ClassRuptedWasmSdk {
 }
 
 export function createClassRuptedWasm(raw: RawWasmBindings): Readonly<ClassRuptedWasmSdk>;
-export function loadNodeWasm(pkgDir: string): Promise<Readonly<ClassRuptedWasmSdk>>;
+export function loadNodeWasm(pkgDir?: string): Promise<Readonly<ClassRuptedWasmSdk>>;

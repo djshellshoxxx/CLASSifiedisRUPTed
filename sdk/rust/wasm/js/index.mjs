@@ -343,12 +343,15 @@ export function createClassRuptedWasm(raw) {
 /**
  * Convenience loader for Node.js using a `wasm-bindgen --target nodejs` output directory.
  *
- * @param {string} pkgDir - Directory containing `classrupted_wasm.js` and `classrupted_wasm_bg.wasm`.
+ * @param {string} [pkgDir] - Directory containing `classrupted_wasm.js` and `classrupted_wasm_bg.wasm`.
+ *   Defaults to the output of this package's `build` script.
  */
 export async function loadNodeWasm(pkgDir) {
   const { createRequire } = await import('node:module');
   const { resolve } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
   const require = createRequire(import.meta.url);
-  const raw = require(resolve(pkgDir, 'classrupted_wasm.js'));
+  const dir = pkgDir ?? fileURLToPath(new URL('./dist/node', import.meta.url));
+  const raw = require(resolve(dir, 'classrupted_wasm.js'));
   return createClassRuptedWasm(raw);
 }

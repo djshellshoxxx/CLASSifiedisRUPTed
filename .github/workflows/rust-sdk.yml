@@ -5,9 +5,9 @@ name: Rust SDK and protocol
 on:
   push:
     branches: [main]
-    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'apps/pwa/index.html', '.github/workflows/rust-sdk.yml']
+    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'tests/integration/sdk-relay-*.test.ts', 'apps/relay/**', 'apps/pwa/index.html', '.github/workflows/rust-sdk.yml']
   pull_request:
-    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'apps/pwa/index.html', '.github/workflows/rust-sdk.yml']
+    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'tests/integration/sdk-relay-*.test.ts', 'apps/relay/**', 'apps/pwa/index.html', '.github/workflows/rust-sdk.yml']
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
@@ -165,7 +165,7 @@ jobs:
       - name: ProtocolPort Rust SDK adapter conformance and differential tests
         env:
           WASM_PKG_DIR: ${{ runner.temp }}/wasm-pkg
-        run: corepack pnpm exec vitest run packages/protocol-port/src/adapters/rust-sdk.test.ts tests/integration/pwa-protocol-rust-sdk.test.ts
+        run: corepack pnpm exec vitest run packages/protocol-port/src/adapters/rust-sdk.test.ts tests/integration/pwa-protocol-rust-sdk.test.ts tests/integration/sdk-relay-batch-interop.test.ts tests/integration/sdk-relay-client.test.ts
       - name: External ProtocolPort consumer example
         env:
           WASM_PKG_DIR: ${{ runner.temp }}/wasm-pkg

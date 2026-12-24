@@ -135,6 +135,18 @@ describe('legacy envelope: honest behaviour preserved (wire format, cid, errors)
     await expect(verifyEnvelope(null, { now: NOW })).rejects.toThrow();
   });
 
+  it('DIV-09 errors carry a stable code beside the unchanged message', async () => {
+    const badCid = { ...GOLDEN, payload: { note: 'tampered' } };
+    await expect(verifyEnvelope(badCid, { now: NOW })).rejects.toMatchObject({ message: 'CID mismatch', code: 'FEDERATION_CID_MISMATCH' });
+    await expect(verifyEnvelope({ ...GOLDEN, extra: 1 }, { now: NOW })).rejects.toMatchObject({
+      message: 'Invalid envelope fields',
+      code: 'FEDERATION_ENVELOPE_FIELDS_INVALID',
+    });
+    const raw = decodeBase64url(GOLDEN.sig, 64).slice();
+    raw[40] = (raw[40] ?? 0) ^ 1;
+    await expect(verifyEnvelope({ ...GOLDEN, sig: encodeBase64url(raw) }, { now: NOW })).rejects.toMatchObject({ code: 'FED_SIGNATURE_INVALID' });
+  });
+
   it('flipped bit in honest sig rejected with Invalid signature', async () => {
     const raw = decodeBase64url(GOLDEN.sig, 64).slice();
     raw[40] = (raw[40] ?? 0) ^ 1;

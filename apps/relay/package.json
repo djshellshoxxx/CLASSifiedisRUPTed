@@ -15,6 +15,7 @@
     "@classrup/kernel": "workspace:*",
     "@classrup/moderation": "workspace:*",
     "@classrup/notify": "workspace:*",
+    "@classrup/platform": "workspace:*",
     "@classrup/security": "workspace:*",
     "zod": "4.6.7"
   }

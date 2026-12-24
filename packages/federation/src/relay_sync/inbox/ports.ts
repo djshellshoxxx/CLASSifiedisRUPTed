@@ -199,7 +199,7 @@ export interface RelayInboxDeps {
   readonly blocklist: InboxBlocklistPort;
   readonly authz: StatementAuthzPort;
   /** Optional per-statement inputs of the CAP-8 gate. Without them an `author` role requirement quarantines. */
-  readonly authzOptions?: (envelope: DedupVerifiedEnvelope) => {
+  readonly authzOptions?: (envelope: DedupVerifiedEnvelope, peer: RelayPeer) => {
     readonly capability?: string;
     readonly ownerDid?: string;
     readonly context?: unknown;
@@ -217,8 +217,11 @@ export interface InboxItemOutcome {
   readonly cid: string;
   readonly status: 'accepted' | 'buffered' | 'duplicate' | 'advisory_recorded' | 'quarantined' | 'rejected';
   readonly code?: string;
-  /** `suspended` comes with code `FORBIDDEN` (CAP-5), the location one with `FEDERATION_PAYLOAD_INVALID` (FED-1). */
-  readonly reason?: 'suspended' | 'location_finer_than_l2';
+  /**
+   * `suspended` comes with code `FORBIDDEN` (CAP-5). The other two come with `FEDERATION_PAYLOAD_INVALID`: a location
+   * cell finer than L2 (FED-1), or a public time that is not on the hour.
+   */
+  readonly reason?: 'suspended' | 'location_finer_than_l2' | 'time_not_on_hour';
   readonly retryable?: true;
   readonly chainGap?: true;
   /** Set for an applied author tombstone. `cids` are already hidden; `dueAtMs` is the purge deadline. */

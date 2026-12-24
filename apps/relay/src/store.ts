@@ -1,8 +1,8 @@
 // SQLite adapters of the relay inbox ports (node:sqlite). One connection, one writer queue: every statement
 // goes through `exclusive`, so nothing can join (and be rolled back with) another caller's open transaction.
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
+import { DatabaseSync, backup, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import type {
   BufferedEnvelopeEntry,
   ChainKey,
@@ -17,13 +17,21 @@ import type {
   RelayInboxStorePort,
   RelayInboxTx,
 } from '@classrup/federation';
+import { KERNEL_SQL_MIGRATIONS, applyKernelMigrations, type SqlMigration } from '@classrup/kernel/node';
 
 /** Live request nonces one peer key may hold; more than this inside the replay window is refused. */
 const MAX_LIVE_NONCES_PER_KEY = 10_000;
 const DEFAULT_NONCE_TTL_MS = 600_000;
 
-// Upserts keep a row's rowid, so ORDER BY rowid is first-insertion order (what the in-memory adapter does).
-const SCHEMA = `
+/**
+ * Relay tables as recorded migrations (CTR-SCH-001 SCH-5). Forward-only: never edit an applied one, add the next.
+ * The first two keep IF NOT EXISTS so that a database from before they were recorded is adopted as it is.
+ * Upserts keep a row's rowid, so ORDER BY rowid is first-insertion order (what the in-memory adapter does).
+ */
+export const RELAY_SQL_MIGRATIONS: readonly SqlMigration[] = [
+  {
+    id: 'relay:0001_inbox',
+    sql: `
 CREATE TABLE IF NOT EXISTS inbox_record (
   cid TEXT PRIMARY KEY, author TEXT NOT NULL, signer_key TEXT NOT NULL, stream TEXT NOT NULL, seq INTEGER NOT NULL,
   status TEXT NOT NULL, record_key TEXT, received_at_ms INTEGER NOT NULL, data TEXT NOT NULL);
@@ -46,8 +54,11 @@ CREATE TABLE IF NOT EXISTS inbox_nonce (
   key_id TEXT NOT NULL, nonce TEXT NOT NULL, expires_at_ms INTEGER NOT NULL, PRIMARY KEY (key_id, nonce));
 CREATE TABLE IF NOT EXISTS inbox_quota (
   relay_id TEXT PRIMARY KEY, start_ms INTEGER NOT NULL, batches INTEGER NOT NULL, envelopes INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS inbox_record_content ON inbox_record (received_at_ms)
-  WHERE status = 'accepted' AND json_type(data, '$.envelope') IS NOT NULL;
+`,
+  },
+  {
+    id: 'relay:0002_directory',
+    sql: `
 CREATE TABLE IF NOT EXISTS relay_key_revocation (
   author TEXT NOT NULL, revoked_key TEXT NOT NULL, effective_from_ms INTEGER NOT NULL, data TEXT NOT NULL,
   PRIMARY KEY (author, revoked_key));
@@ -55,7 +66,18 @@ CREATE TABLE IF NOT EXISTS relay_suspension (
   tenant_scope TEXT NOT NULL, subject_did TEXT NOT NULL, action_id TEXT NOT NULL, PRIMARY KEY (tenant_scope, subject_did));
 CREATE TABLE IF NOT EXISTS relay_role (
   tenant_scope TEXT NOT NULL, subject_did TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (tenant_scope, subject_did));
-`;
+`,
+  },
+  {
+    // PRV-6 retention also strips content that is still held in the gap buffer.
+    id: 'relay:0003_content_expiry_index',
+    sql: `
+DROP INDEX IF EXISTS inbox_record_content;
+CREATE INDEX inbox_record_content ON inbox_record (received_at_ms)
+  WHERE status IN ('accepted', 'buffered') AND json_type(data, '$.envelope') IS NOT NULL;
+`,
+  },
+];
 
 /** Expired record contents removed per maintenance pass; the rest follows on the next one. */
 const CONTENT_EXPIRY_BATCH = 1000;
@@ -72,6 +94,8 @@ export interface RelayDirectory {
   unsuspend(subjectDid: string, tenantScope: string): Promise<void>;
   roleOf(subjectDid: string, tenantScope: string): Promise<RelayRole | undefined>;
   setRole(subjectDid: string, tenantScope: string, role: RelayRole): Promise<void>;
+  /** The action id of the suspension in force, if any. */
+  suspensionOf(subjectDid: string, tenantScope: string): Promise<string | undefined>;
   /** True when `author` can no longer sign with `key`. The revocation itself and its `finalCids` stay acceptable. */
   isKeyRevoked(author: string, key: string, cid: string, nowMs: number): Promise<boolean>;
 }
@@ -87,15 +111,27 @@ export interface RelayDatabase {
   exclusive<R>(fn: () => R | Promise<R>): Promise<R>;
   /** Throws when the database cannot be read. */
   ping(): Promise<void>;
-  /** Drops expired nonces and truncates the WAL, so purged content does not linger in it. */
-  housekeeping(nowMs: number): Promise<void>;
+  /** False when a row cannot be committed (read-only or full database). */
+  writable(): Promise<boolean>;
+  /**
+   * Drops expired nonces and truncates the WAL, so purged content does not linger in it. With a WAL archiver the
+   * truncation is its job (`drainWal`): pass `checkpoint: false`.
+   */
+  housekeeping(nowMs: number, options?: { readonly checkpoint?: boolean }): Promise<void>;
+  /** Copies the live database to `path` with SQLite's online backup API. */
+  snapshot(path: string): Promise<void>;
+  /**
+   * Hands the whole WAL to `archive` while no one can write, then truncates it, also when `archive` throws.
+   * `gap` is true when another process committed in between, so frames may have left the WAL unarchived.
+   */
+  drainWal(archive: (wal: Uint8Array) => Promise<void>): Promise<{ readonly gap: boolean }>;
   /** Waits for queued work, then closes the connection. */
   close(): Promise<void>;
 }
 
 type Row = Record<string, unknown>;
 
-export function openRelayDatabase(path: string): RelayDatabase {
+export function openRelayDatabase(path: string, options: { readonly walArchived?: boolean } = {}): RelayDatabase {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   try {
@@ -104,7 +140,9 @@ export function openRelayDatabase(path: string): RelayDatabase {
     // A peer is told "accepted" after COMMIT, so the commit must survive power loss.
     db.exec('PRAGMA synchronous = FULL');
     db.exec('PRAGMA secure_delete = ON');
-    db.exec(SCHEMA);
+    // An automatic checkpoint would let frames leave the WAL before they are archived.
+    if (options.walArchived) db.exec('PRAGMA wal_autocheckpoint = 0');
+    applyKernelMigrations(db, [...KERNEL_SQL_MIGRATIONS, ...RELAY_SQL_MIGRATIONS]);
   } catch (error) {
     db.close();
     throw error;
@@ -399,6 +437,11 @@ export function openRelayDatabase(path: string): RelayDatabase {
           );
         }
       }),
+    suspensionOf: (subjectDid, tenantScope) =>
+      exclusive(() => {
+        const row = get('SELECT action_id FROM relay_suspension WHERE tenant_scope = ? AND subject_did = ?', tenantScope, subjectDid);
+        return row?.['action_id'] as string | undefined;
+      }),
     isKeyRevoked: (author, key, cid, nowMs) =>
       exclusive(() => {
         const revocation = one<InboxKeyRevocation>(
@@ -419,7 +462,7 @@ export function openRelayDatabase(path: string): RelayDatabase {
     expireContent: (receivedBeforeMs) =>
       atomically(() => {
         const due = prepare(
-          `SELECT cid FROM inbox_record WHERE status = 'accepted' AND json_type(data, '$.envelope') IS NOT NULL
+          `SELECT cid FROM inbox_record WHERE status IN ('accepted', 'buffered') AND json_type(data, '$.envelope') IS NOT NULL
            AND received_at_ms < ? ORDER BY received_at_ms LIMIT ?`,
         ).all(receivedBeforeMs, CONTENT_EXPIRY_BATCH) as Row[];
         for (const row of due) stripContent(row['cid'] as string);
@@ -430,10 +473,40 @@ export function openRelayDatabase(path: string): RelayDatabase {
       exclusive(() => {
         get('SELECT 1 AS ok FROM inbox_quota LIMIT 1');
       }),
-    housekeeping: (nowMs) =>
+    writable: () =>
+      atomically(() => {
+        run("INSERT OR REPLACE INTO inbox_nonce (key_id, nonce, expires_at_ms) VALUES ('', 'readiness', 0)");
+        run("DELETE FROM inbox_nonce WHERE key_id = '' AND nonce = 'readiness'");
+        return true;
+      }).catch(() => false),
+    housekeeping: (nowMs, { checkpoint = true } = {}) =>
       exclusive(() => {
         run('DELETE FROM inbox_nonce WHERE expires_at_ms <= ?', nowMs);
-        db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        if (checkpoint) db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      }),
+    snapshot: (target) =>
+      exclusive(async () => {
+        await backup(db, target);
+      }),
+    drainWal: (archive) =>
+      exclusive(async () => {
+        const version = (): unknown => get('PRAGMA data_version')?.['data_version'];
+        const walPath = `${path}-wal`;
+        let before: unknown;
+        try {
+          // The write lock keeps other processes from appending while the file is read.
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            before = version();
+            const wal = existsSync(walPath) ? readFileSync(walPath) : undefined;
+            if (wal && wal.length > 0) await archive(wal);
+          } finally {
+            rollback();
+          }
+        } finally {
+          db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        }
+        return { gap: version() !== before };
       }),
     close: () => exclusive(() => db.close()),
   };

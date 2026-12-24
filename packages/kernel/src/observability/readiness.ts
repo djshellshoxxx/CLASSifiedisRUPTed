@@ -16,7 +16,7 @@ export interface ReadinessOptions {
   readonly storage: Storage;
   readonly migrations?: readonly Migration[];
   /** Current outbox lag in ms (OutboxDispatcher.lagMs). */
-  readonly lagMs?: () => number;
+  readonly lagMs?: () => number | Promise<number>;
   readonly maxLagMs?: number;
 }
 

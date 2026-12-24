@@ -39,6 +39,8 @@ const schema = z.strictObject({
   maxConcurrentBatches: positiveInt.max(256).default(8),
   /** Off when absent: relay retention of public records is the operator's published policy (PRV-6). */
   recordRetentionDays: positiveInt.max(36_500).optional(),
+  /** Off when absent. The key comes from the environment (RELAY_BACKUP_KEY_FILE), never from this file. */
+  backups: z.strictObject({ directory: z.string().min(1) }).optional(),
   peers: z.array(peer),
   blocklist: z
     .strictObject({
@@ -62,6 +64,8 @@ export interface RelayConfig {
   readonly maxConcurrentBatches: number;
   /** How long record content is kept after receipt; absent means no limit. */
   readonly recordRetentionMs?: number;
+  /** Where encrypted backups go; absent means no backups. */
+  readonly backupDirectory?: string;
   /** Allowlisted peers by request key id. */
   readonly peers: Readonly<Record<string, RelayPeer>>;
   readonly blocklist: {
@@ -102,6 +106,7 @@ export function parseRelayConfig(input: unknown, baseDir: string): RelayConfig {
     maxBodyBytes: value.maxBodyBytes,
     maxConcurrentBatches: value.maxConcurrentBatches,
     ...(value.recordRetentionDays === undefined ? {} : { recordRetentionMs: value.recordRetentionDays * 86_400_000 }),
+    ...(value.backups === undefined ? {} : { backupDirectory: resolve(baseDir, value.backups.directory) }),
     peers,
     blocklist: value.blocklist,
   };

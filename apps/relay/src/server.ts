@@ -1,5 +1,6 @@
 // The relay process: node:http in front of the inbox pipeline, SQLite behind it, maintenance on a timer.
 // TLS terminates at a reverse proxy; this listener speaks plain HTTP and binds loopback unless told otherwise.
+import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   createInMemoryBlocklist,
@@ -14,21 +15,32 @@ import {
 } from '@classrup/federation';
 import {
   PROBLEM_CONTENT_TYPE,
+  PROMETHEUS_CONTENT_TYPE,
   appError,
+  createMetricsRegistry,
+  createReadiness,
   createSystemClock,
+  createUuidV7Generator,
   noopLogger,
+  ok,
   toProblemJson,
   type AppError,
   type Clock,
   type Logger,
 } from '@classrup/kernel';
-import { startHttpServer, type HttpHandler } from '@classrup/kernel/node';
+import { KERNEL_SQL_MIGRATIONS, createNodeSecretEnvFsPort, startHttpServer, type HttpHandler } from '@classrup/kernel/node';
+import { loadSecretSync } from '@classrup/security';
 import { createRelayAuthz } from './authz.ts';
 import type { RelayConfig } from './config.ts';
+import { loadBackupKey } from './ops/backups/artifact.ts';
+import { createBackupRuntime, type BackupRuntime } from './ops/backups/runtime.ts';
+import { renderSchemas } from './schemas.ts';
 import { createRelaySignals, loadAuditPepper } from './signals.ts';
-import { openRelayDatabase } from './store.ts';
+import { RELAY_SQL_MIGRATIONS, openRelayDatabase } from './store.ts';
 
 const INBOX_PATH = '/fed/v1/inbox';
+/** How often the backup schedule is looked at; it decides what is due. */
+const BACKUP_TICK_MS = 60_000;
 /** The only request headers the signature check reads. */
 const SIGNED_HEADERS = ['signature-input', 'signature', 'content-digest'] as const;
 const MAX_CONNECTIONS = 64;
@@ -62,6 +74,19 @@ function problem(error: AppError, headers: Record<string, string> = {}): Reply {
   return { status: error.status, body: toProblemJson(error), type: PROBLEM_CONTENT_TYPE, headers };
 }
 
+const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
+
+/** The operator's bearer token for /metrics, from RELAY_SECRET_METRICS_TOKEN (or _FILE). Unset leaves it closed. */
+function loadMetricsToken(): Buffer | undefined {
+  const env = createNodeSecretEnvFsPort();
+  if (env.getEnv('RELAY_SECRET_METRICS_TOKEN') === undefined && env.getEnv('RELAY_SECRET_METRICS_TOKEN_FILE') === undefined) {
+    return undefined;
+  }
+  const loaded = loadSecretSync('METRICS_TOKEN', env);
+  if (!loaded.ok) throw new Error(`RELAY_SECRET_METRICS_TOKEN (or _FILE) is unusable: ${loaded.error.code}`);
+  return digest(`Bearer ${loaded.value.reveal()}`);
+}
+
 /** Null when the body exceeds `limit` (declared or actual) or the client gave up. Nothing is parsed here. */
 function readBody(req: IncomingMessage, limit: number): Promise<Buffer | 'too_large' | null> {
   if (Number(req.headers['content-length'] ?? 0) > limit) {
@@ -93,17 +118,51 @@ export async function startRelay(options: {
 }): Promise<RunningRelay> {
   const { config } = options;
   const clock = options.clock ?? createSystemClock();
-  const log = options.logger ?? noopLogger;
-  // Loaded before anything is opened: without it the relay does not start.
+  const log = (options.logger ?? noopLogger).child({ module: 'relay' });
+  // Loaded before anything is opened: without them the relay does not start.
   const auditPepper = loadAuditPepper();
-  const db = openRelayDatabase(config.databasePath);
+  const metricsToken = loadMetricsToken();
+  const backupKey = config.backupDirectory === undefined ? undefined : loadBackupKey();
+  const walArchived = config.backupDirectory !== undefined;
+  const metrics = createMetricsRegistry();
+  const requests = metrics.counter({ name: 'classrup_http_requests_total', help: 'HTTP requests by outcome and code.', labels: ['outcome', 'code'] });
+  const items = metrics.counter({ name: 'classrup_federation_inbox_items_total', help: 'Inbox envelopes by outcome and code.', labels: ['outcome', 'code'] });
+  const correlationIds = createUuidV7Generator();
+  const schemas = renderSchemas();
+  const db = openRelayDatabase(config.databasePath, { walArchived });
   const signals = createRelaySignals({
     databasePath: config.databasePath,
     tenantId: config.tenantScope,
     clock,
-    logger: log,
+    logger: log.child({ module: 'relay.signals' }),
     auditPepper,
+    metrics,
+    walArchived,
   });
+  const readiness = createReadiness({
+    storage: signals.storage,
+    migrations: [...KERNEL_SQL_MIGRATIONS, ...RELAY_SQL_MIGRATIONS].map((m) => ({ id: m.id, up: () => ok() })),
+    lagMs: () => signals.outboxLagMs(),
+  });
+  let backups: BackupRuntime | undefined;
+  try {
+    if (config.backupDirectory !== undefined) {
+      backups = await createBackupRuntime({
+        directory: config.backupDirectory,
+        databasePath: config.databasePath,
+        db,
+        clock,
+        relayId: config.tenantScope,
+        logger: log,
+        metrics,
+        ...(backupKey ? { key: backupKey } : {}),
+      });
+    }
+  } catch (error) {
+    await signals.close();
+    await db.close();
+    throw error;
+  }
 
   const allowlist = createInMemoryPeerRegistry(config.peers);
   /** A peer whose request key it has since revoked no longer authenticates. */
@@ -124,7 +183,8 @@ export async function startRelay(options: {
     peers: { findByKeyId: findPeer },
     quotas: db.quotas,
     blocklist: createInMemoryBlocklist(config.blocklist),
-    authz: createRelayAuthz(db.directory, clock),
+    authz: createRelayAuthz(db.directory, clock, Object.values(config.peers)),
+    authzOptions: (envelope, peer) => ({ context: { envelope, statementKeys: peer.statementKeys } }),
     suspensions: db.directory,
     federationKilled: () => config.federationOff,
   };
@@ -134,7 +194,7 @@ export async function startRelay(options: {
   let uploads = 0;
   let degraded = false;
 
-  async function inbox(req: IncomingMessage): Promise<Reply> {
+  async function inbox(req: IncomingMessage, rlog: Logger): Promise<Reply> {
     if (req.method !== 'POST') return { status: 405, body: { status: 'method_not_allowed' }, headers: { allow: 'POST' } };
     const headers: Record<string, string> = {};
     for (const name of SIGNED_HEADERS) {
@@ -164,21 +224,48 @@ export async function startRelay(options: {
       // The signed target is the configured public URL: behind the proxy the request line cannot say it.
       const result = await ingestRelayBatch({ method: 'POST', targetUri: config.inboxUri, headers, body }, deps);
       if (!result.ok) {
-        log.warn('inbox.refused', { code: result.error.code });
+        rlog.warn('inbox.refused', { code: result.error.code });
         return problem(result.error);
       }
       const counts: Record<string, number> = {};
-      for (const item of result.value.results) counts[item.status] = (counts[item.status] ?? 0) + 1;
-      log.info('inbox.batch', { relayId: result.value.relayId, replayed: result.value.replayed, counts });
+      for (const item of result.value.results) {
+        counts[item.status] = (counts[item.status] ?? 0) + 1;
+        items.inc({ outcome: item.status, code: item.code ?? 'OK' });
+      }
+      rlog.info('inbox.batch', { relayId: result.value.relayId, replayed: result.value.replayed, counts });
       return { status: 200, body: result.value };
     } finally {
       uploads -= 1;
     }
   }
 
-  async function route(req: IncomingMessage): Promise<Reply> {
+  /** OBS-6: database writable, migrations recorded, outbox lag under 60 s. */
+  async function ready(): Promise<Reply> {
+    const writable = await db.writable();
+    const report = await db.exclusive(() => readiness.check());
+    const isReady = !draining && writable && report.ready;
+    return {
+      status: isReady ? 200 : 503,
+      body: { status: isReady ? 'ready' : 'not_ready', checks: { ...report.checks, storage: writable && report.checks.storage } },
+    };
+  }
+
+  async function exposeMetrics(req: IncomingMessage): Promise<Reply> {
+    if (!metricsToken) return problem(appError('NOT_FOUND'));
+    if (!timingSafeEqual(digest(req.headers.authorization ?? ''), metricsToken)) {
+      return problem(appError('UNAUTHENTICATED'), { 'www-authenticate': 'Bearer' });
+    }
+    // Refreshes the lag gauges.
+    await db.exclusive(() => signals.outboxLagMs()).catch(() => undefined);
+    return { status: 200, body: metrics.render(), type: PROMETHEUS_CONTENT_TYPE };
+  }
+
+  async function route(req: IncomingMessage, rlog: Logger): Promise<Reply> {
     const path = (req.url ?? '/').split('?', 1)[0];
-    if (path === INBOX_PATH) return inbox(req);
+    if (path === INBOX_PATH) return inbox(req, rlog);
+    if (path === '/readyz' && req.method === 'GET') return ready();
+    if (path === '/metrics' && req.method === 'GET') return exposeMetrics(req);
+    if (path === '/api/v1/schemas' && req.method === 'GET') return { status: 200, body: { schemas } };
     if (path === '/healthz' && req.method === 'GET') {
       try {
         await db.ping();
@@ -197,15 +284,21 @@ export async function startRelay(options: {
       'x-content-type-options': 'nosniff',
       ...reply.headers,
     });
-    res.end(JSON.stringify(reply.body));
+    res.end(typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body));
+    const code = (reply.body as { code?: unknown }).code;
+    requests.inc({
+      outcome: reply.status < 400 ? 'ok' : 'error',
+      code: typeof code === 'string' ? code : reply.status < 400 ? 'OK' : String(reply.status),
+    });
   }
 
   const handler: HttpHandler = Object.assign(
     (req: IncomingMessage, res: ServerResponse): void => {
       inFlight += 1;
-      route(req)
+      const rlog = log.child({ correlationId: correlationIds.next() });
+      route(req, rlog)
         .catch((error: unknown) => {
-          log.error('http.unhandled', { error });
+          rlog.error('http.unhandled', { error });
           return problem(appError('INTERNAL'));
         })
         .then((reply) => send(res, reply))
@@ -216,7 +309,18 @@ export async function startRelay(options: {
     { setDraining: (value: boolean) => void (draining = value), inFlight: () => inFlight },
   );
 
+  /** A failed backup step degrades health but never stops maintenance or the relay. */
+  async function backup(step: () => Promise<void>, rlog: Logger): Promise<void> {
+    try {
+      await step();
+    } catch (error) {
+      degraded = true;
+      rlog.error('backup.failed', { error });
+    }
+  }
+
   async function maintain(): Promise<MaintenanceSummary> {
+    const mlog = log.child({ module: 'relay.maintenance', correlationId: correlationIds.next() });
     const inboxResult = await runRelayInboxMaintenance(deps);
     // Kernel storage is a second connection to the same file: keep it outside inbox transactions.
     const ticked = await db.exclusive(() => signals.tick());
@@ -224,8 +328,10 @@ export async function startRelay(options: {
     const { identifiersPurged } = ticked;
     const contentExpired =
       config.recordRetentionMs === undefined ? 0 : await db.expireContent(clock.now() - config.recordRetentionMs);
-    await db.housekeeping(clock.now());
+    // With backups on, the WAL is archived before it is truncated.
+    await db.housekeeping(clock.now(), { checkpoint: !backups });
     degraded = inboxResult.purgeOverdue > 0;
+    if (backups) await backup(backups.tick, mlog);
     const summary = {
       released: inboxResult.released.length,
       // Predecessors this relay is still missing; nothing fetches them from peers yet.
@@ -238,8 +344,8 @@ export async function startRelay(options: {
       identifiersPurged,
       contentExpired,
     };
-    if (Object.values(summary).some((count) => count > 0)) log.info('maintenance.completed', summary);
-    if (inboxResult.purgeOverdue > 0) log.error('maintenance.purge_overdue', { count: inboxResult.purgeOverdue });
+    if (Object.values(summary).some((count) => count > 0)) mlog.info('maintenance.completed', summary);
+    if (inboxResult.purgeOverdue > 0) mlog.error('maintenance.purge_overdue', { count: inboxResult.purgeOverdue });
     return { inbox: inboxResult, signalsPurged, identifiersPurged, contentExpired };
   }
 
@@ -260,8 +366,20 @@ export async function startRelay(options: {
     if (queued === 0) void runMaintenance().catch(() => undefined);
   };
 
+  // WAL archiving keeps its own cadence when maintenance runs less often. It never holds back a maintenance pass.
+  let backupQueued = false;
+  const backupTick = (): void => {
+    if (!backups || backupQueued || queued > 0) return;
+    const { tick: run } = backups;
+    backupQueued = true;
+    queue = queue.then(() => backup(run, log)).finally(() => {
+      backupQueued = false;
+    });
+  };
+
   const release = async (): Promise<void> => {
     await queue;
+    if (backups) await backup(backups.archiveWal, log);
     await signals.close();
     await db.close();
   };
@@ -275,6 +393,7 @@ export async function startRelay(options: {
   }
   server.server.maxConnections = MAX_CONNECTIONS;
   const timer = setInterval(tick, config.maintenanceIntervalMs);
+  const backupTimer = backups ? setInterval(backupTick, BACKUP_TICK_MS) : undefined;
   // Catch up on anything that came due while the process was down.
   tick();
 
@@ -283,6 +402,7 @@ export async function startRelay(options: {
     runMaintenance,
     async close() {
       clearInterval(timer);
+      clearInterval(backupTimer);
       await server.close();
       await release();
     },

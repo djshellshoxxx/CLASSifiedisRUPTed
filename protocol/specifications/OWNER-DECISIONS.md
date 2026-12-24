@@ -42,6 +42,9 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 | OD-32 | TypeScript app fixes surfaced by the differential work (`__proto__` member, nonce eviction, float/depth quirks) | App team fixes in a separate change; spec and SDK already strict | KD-52/53/55/56/59, app security posture |
 | OD-33 | Rust-only SDK hardening choices (limit clamp, zero-seed refusal, parser executor isolation) | Keep as implemented; require host isolation for untrusted parsers | CRP-CYC-022, CRP-IP-004/005, 0.x API |
 | OD-34 | Reserved top-level member names (`__proto__`): ordinary signed member (spec/SDK) or rejected (app port) | Reserve the name: reject in spec, SDK and TS alike | CRP-ENV-010, CRP-SER-006, KD-56, IR-014 |
+| OD-35 | Request method case mapping, KD-65 (Unicode-version dependence of `@method` and header-name folding) | Require RFC 9110 tokens (ASCII) for the method and every looked-up or covered header name, signer and verifier, with ASCII-only folding; decide with OD-31 | CRP-SIG-075 leaving Proposed, a CC-5 claim that holds across toolchains |
+| OD-36 | `sign_envelope` with invalid `Limits` and a present `ext` reports `VALIDATION_FAILED`, not `INTERNAL` | Map invalid options to `INTERNAL` there too (two lines and a test) | CRP-SER-017 (1) at every entry point |
+| OD-37 | Iterative `Drop` for hand-built `Value`s (API shape) | Keep as documented in 0.x; revisit before 1.0 | Abort-free handling of caller-built deep values |
 
 ## OD-01 Licence, copyright holder, patent grant, brand
 
@@ -72,7 +75,7 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 ## OD-04 Parser ownership and licensing
 
 - **Question.** Will there be a proprietary parser, who owns it, under what licence, and is it distributed with or apart from the SDK?
-- **Facts.** None exists (IP-BOUNDARY section 1). `classrupted-parser-api` is a stub.
+- **Facts.** None exists (IP-BOUNDARY section 1). `classrupted-parser-api` holds the contract and the host side only: the `Parser` trait, the plain-data types, `ParseLimits`, the executor `run_parser` with its non-validating `check_json_bounds`, a static `Registry` and one synthetic parser that counts bytes and lines; it contains no parser for any real format (CRP-IP-002).
 - **Options.** (A) No proprietary parser; contract crate only for synthetic and open parsers. (B) Proprietary parser outside the repository, linked by the host. (C) Proprietary parser distributed separately under its own licence.
 - **Recommended default.** A until the owner names a concrete component; if B or C, CRP-IP-001..012 apply unchanged.
 - **Blocks.** Content of `classrupted-parser-api`; CI allow-list.
@@ -262,7 +265,7 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Facts.** TS behaviour verified and vectored (`duplicate-pair*` cases; the check runs before the skip rules, so a duplicate is an error even when both copies would be skipped). A retry cannot succeed unless the snapshot changes.
 - **Options.** (A) Keep in 0.x; document that the correct reaction is to rebuild the snapshot (CRP-LOC-071). (B) `VALIDATION_FAILED`. (C) A dedicated code (for example `BLINDMATCH_DUPLICATE_CANDIDATE`).
 - **Recommended default.** A until TS may change; then C, so the vectors keep a distinct case.
-- **Blocks.** Client retry logic; the 567 local vectors if the code changes.
+- **Blocks.** Client retry logic; the 577 local vectors if the code changes.
 - **Affects.** CRP-LOC-071, KD-44.
 
 ## OD-28 Alpha trade-proposal statement types versus the canonical envelope
@@ -286,9 +289,9 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 ## OD-30 NFC Unicode version of the `nfc` feature
 
 - **Question.** The `nfc` feature uses `unicode-normalization` 0.1.26, whose tables are Unicode 18.0.0. The oracle and the pin (OD-23) are Unicode 17.0. Lowercase, Cased, Case_Ignorable and Cf are now committed Unicode 17.0 tables inside the crate; Cc is `char::is_control`.
-- **Facts (measured).** Over all 1,112,064 scalar values NFC and NFD agree with the oracle. Combining class differs for exactly 34 code points (unassigned in 17.0, ccc != 0 in 18.0: U+05C8, U+05C9, U+1ADE, U+1ADF, U+1AEC..1AF0, U+10ECB..10ECF, U+10EF0..10EF9, U+1D127, U+1D128, U+1D250..1D252, U+1D25B, U+1D25C, U+1D25F, U+1D280, U+1D281). Only strings containing them can differ (1 mismatch in 400,000 random sequences; 0 after excluding them). A tripwire test pins the finding. A 17.0-embedding release (0.1.25 per crate source, **not run against the vectors**) is untested.
+- **Facts (measured).** Over all 1,112,064 scalar values NFC and NFD agree with the oracle. Combining class differs for exactly 34 code points (unassigned in 17.0, ccc != 0 in 18.0: U+05C8, U+05C9, U+1ADE, U+1ADF, U+1AEC..1AF0, U+10ECB..10ECF, U+10EF0..10EF9, U+1D127, U+1D128, U+1D250..1D252, U+1D25B, U+1D25C, U+1D25F, U+1D280, U+1D281). Only strings containing them can differ (1 mismatch in 400,000 random sequences; 0 after excluding them). A tripwire test pins the finding. A 17.0-embedding release exists: `unicode-normalization` 0.1.25 (Unicode 17.0.0). Phase 5 review measurement (scratch probe of the reviewer, two builds pinned to `=0.1.25` and `=0.1.26`, not committed): 0.1.25 passes the committed NFC cases of `unicode-text.json` (`nfc_single` 1120/1120 and `nfc_sequences` 2427/2427) exactly as 0.1.26 does, and over all 1,112,064 scalar values in a composition context exactly 34 code points differ between the two releases, the list above (the KD-48 list). The **local-matcher vectors with the `nfc` feature pinned to 0.1.25 were not re-run**, so the vector condition of option B is met for the NFC tables and not yet end to end.
 - **Options.** (A) Accept the documented divergence. (B) Pin the 17.0 release after running the vectors. (C) Ship generated NFC tables in the crate like lowercase. (D) Hosts that need exact parity inject their own `TextNormalizer`.
-- **Recommended default.** B if the vectors pass, else A; C if exact parity is a release criterion.
+- **Recommended default.** B (viable on the evidence above; re-run the `nfc` local-matcher vectors against the pinned release first), else A; C if exact parity is a release criterion.
 - **Blocks.** A full Unicode 17.0 conformance claim for the `nfc` feature.
 - **Affects.** OD-23, CRP-LOC-027, KD-48.
 
@@ -298,7 +301,7 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Options.** (A) Parity with TS (today). (B) Bound and validate at signing in the SDK and TS together. (C) SDK only (diverges from the oracle).
 - **Recommended default.** B: a signer should never emit what its own verifier refuses.
 - **Blocks.** CRP-SIG-074/075 leaving Proposed.
-- **Affects.** CRP-SIG-054, 074, 075, CRP-ENV-005, KD-58, KD-61.
+- **Affects.** CRP-SIG-054, 074, 075, CRP-ENV-005, KD-58, KD-61. The verifier side of the method token and the Unicode dependence of the case mapping are OD-35 (decide both together).
 
 ## OD-32 TypeScript app fixes surfaced by the differential work
 
@@ -316,6 +319,7 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Recommended default.** Keep (a)-(d); document (e) (done) and add the typed adapter before any parser is integrated (OD-04).
 - **Blocks.** First publication of the matching and parser-api crates.
 - **Affects.** CRP-CYC-022, CRP-IP-004/005/006, OD-04.
+- **Update 2026-12-16 (Phase 5).** (b) has a deliberate counterpart: `generate_nonce` does **not** refuse an all-zero draw. A nonce is public (it travels in `Signature-Input`) and is only the replay key `(keyid, nonce)`; zero is a valid value (2^-128 from a CSPRNG); a stuck generator is fail-closed (the second request is a replay, RS12) and one draw cannot show a constant stream anyway, whereas a zero seed is a private key anybody can recompute. Recorded in the rustdoc of `generate_nonce` and in SECURITY.md. (e): the executor's non-catching of panics is now also in the rustdoc of `run_parser` and `Parser`. (f) `MatchOptions::new` defaults (lmax 5, expansion 100,000, time 250 ms, suggestions 500) are not clamped to a tightened `MatchLimits`; a call that passes `MatchOptions::new(now)` under a tightened `MatchLimits` (for example `max_lmax` 3) is refused with `InvalidLmax`/`InvalidTimeBudget` (fail closed, documented in the rustdoc of `MatchOptions::new`; the host sets the option explicitly): keep, or clamp.
 
 ## OD-34 Reserved top-level member names
 
@@ -324,3 +328,32 @@ How to close an entry: record the outcome as the next numbered decision in `DECI
 - **Recommended default.** B. Reserving the name removes a prototype-pollution-shaped trap for every language binding and matches the port; it costs one reserved member name and a spec change (Proposed) that touches CRP-ENV-010, CRP-SER-006 and the `proto-top-level-*` vectors.
 - **Blocks.** Closing KD-56 and IR-014; any interoperable claim for envelopes carrying unknown top-level members.
 - **Affects.** CR-PROTO-0003 CRP-ENV-010, CR-PROTO-0002 CRP-SER-006, `protocol/test-vectors/federation` (`proto-top-level-*`), HANDOFF next step N2.
+
+## OD-35 Request method case mapping, KD-65
+
+- **Question.** `@method` is upper-cased (CRP-SIG-043) and header names are lower-cased for lookup and for the "covered component names are lower case" rule (CRP-SIG-049, CRP-SIG-071) with the host's **full Unicode case mapping**, as TypeScript `toUpperCase`/`toLowerCase` does and as the SDK does with `str::to_uppercase`/`to_lowercase`. That mapping changes between Unicode releases, so verifiers on different tables derive different signature bases for a non-ASCII method, or decide differently whether a header name matches. Should the protocol remove the dependence, and how?
+- **Facts (measured 2026-12-16, all 1,112,064 scalar values, lower and upper, full mappings).** rustc 1.85 equals rustc 1.88 (Unicode 16.0); rustc 1.97 equals Node 22.23.5 (Unicode 17.0), 0 differences. rustc 1.88 differs from rustc 1.97 and Node on 56 code points: lower-case U+A7CE, U+A7D2, U+A7D4, U+16EA0..U+16EB8 (28); upper-case U+A7CF, U+A7D3, U+A7D5, U+16EBB..U+16ED3 (28); none maps to or from ASCII. CPython 3.13 (Unicode 15.1) against Node: 55 upper-case and 55 lower-case differences. The code points that fold into ASCII are identical in every version and in TS (lower: U+212A KELVIN SIGN to `k`; upper: `ß` to `SS`, `ı` to `I`, `ſ` to `S`, U+FB00..U+FB06 ligatures). Demonstration (Phase 5, scratch crate): `build_signature_base` with covered component `x-<U+A7CF>` and header `x-<U+A7CE>` gives `FEDERATION_REQUEST_SIGNATURE_INVALID` on rustc 1.88 and `Ok` on 1.97; method `<U+A7CF>x` gives the base value `<U+A7CF> X` on 1.88 and `<U+A7CE> X` on 1.97. So the SDK itself differs between its MSRV and a current toolchain, for these inputs only.
+- **Reachability and effect.** Only a request that a trusted key validly signed and whose covered components or method contain such a character, verified by builds on different Unicode tables: a different base, hence rejection (`bad_signature`) or an ambiguity. It is availability and interoperability, **not** forgery: the verifier rebuilds the base from the bytes it received and an attacker cannot produce a signature. Valid HTTP never carries these strings (methods and field names are ASCII `token`s, RFC 9110); no vector has a non-ASCII method or header name; TS and the SDK accept any non-empty method (KD-61) and the verifier checks no token grammar.
+- **Where it is documented today.** CR-PROTO-0008 KD-65 (and CRP-SIG-043, 049, 075), the module rustdoc "Case folding of header names and methods" of `classrupted-core::request`, SECURITY.md and COMPATIBILITY.md. No behaviour was changed.
+- **Options.** (A) Keep and document; hosts MUST reject non-ASCII methods and header names before the library. (B) Promote CRP-SIG-075 (method is an RFC 9110 `token`) from SHOULD to MUST for signer **and** verifier, checked when the base is built (RS11, no reason): closes the method case only. (C) B plus: every header field name the verifier looks up or a signer covers is an RFC 9110 `token` (ASCII), else `FEDERATION_REQUEST_SIGNATURE_INVALID` with no reason; the mapping of those names and of `@method` is ASCII-only (`to_ascii_lowercase`/`to_ascii_uppercase`). It needs a new KD (TS accepts non-ASCII names and folds them with version-dependent tables: a header `x-api-<KELVIN SIGN>ey` matches `x-api-key` in TS and is refused in the SDK), the matching change in the TS application (an OD-32 style change) and vectors for non-ASCII method and header names. (D) Pin one Unicode version in the crate (a generated table like the matcher's `unicode_tables.rs`): more code, and it still diverges from older Node and from every other language's tables.
+- **Recommended default.** C. Every real method and header name is an ASCII token, so the cost is a refusal that no HTTP server produces, and it removes the dependence for all inputs (the Phase 5 code worker's option "require tokens on both sides, ASCII folds" and the specification worker's option "promote CRP-SIG-075 plus ASCII-only folding of header names" are this direction). Decide it together with OD-31, whose CRP-SIG-075 is the signer half, so the signer and verifier rules land at once.
+- **Blocks.** CRP-SIG-075 leaving Proposed; a CC-5 claim that holds for builds on different Unicode tables.
+- **Affects.** CRP-SIG-043, 049, 071, 072, 075, KD-61, KD-65, OD-31, OD-32, vectors `rfc9421-differential.json` (new non-ASCII cases), `classrupted-core` `request/base.rs` and `request/mod.rs`.
+
+## OD-36 `sign_envelope` with invalid Limits and a present `ext`
+
+- **Question.** With a locally built invalid `Limits` (`max_depth` 0 or above 256, `max_envelope_bytes` 0), every entry point of `classrupted-core` that takes a hand-built value reports the options error (`INTERNAL`) before it looks at the value (CRP-SER-017 (1), "invalid options first"), **except** `sign_envelope` when the draft carries an `ext`: there `validate_ext` maps the codec's invalid-option error to `VALIDATION_FAILED` with the field issue `ext` / `NOT_CANONICALIZABLE`. Should that case also report `INTERNAL`?
+- **Facts.** Phase 5 review R2-SEC-01 found that the nesting guard (`Value::check_nesting`) ran before the options check, so a deep hand-built value with invalid `Limits` gave `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` where the earlier tree gave `INTERNAL`. Fixed: an O(1) options check (`check_limits`) now precedes the guard in `verify_envelope`, `Envelope::to_canonical_json`, `cid_of`, `signing_bytes` and the payload guard of `sign_envelope`; five regression tests (`invalid_limits_outrank_hostile_nesting_in_*`) in `classrupted-core/tests/hardening.rs`. The `ext` path behaved as described before and after the fix. No wire input reaches it (a verifier or signer chooses `Limits` locally); both outcomes fail closed. CRP-SER-017 is a SHOULD and Proposed (diagnostic).
+- **Options.** (A) Keep and document. (B) Map invalid options to `INTERNAL` in `validate_ext` (two lines and a test).
+- **Recommended default.** B, when the code is next touched: no wire effect, and CRP-SER-017 (1) then holds at every entry point.
+- **Blocks.** Nothing.
+- **Affects.** CRP-SER-016, CRP-SER-017, `classrupted-core` `sign.rs`/`ext.rs`.
+
+## OD-37 Iterative `Drop` for hand-built `Value`s
+
+- **Question.** `classrupted_codec::Value` (and `Object`) derive `Clone`, `PartialEq` and `Debug` and get a compiler-generated `Drop`, all recursive once per nesting level. A hand-built value nested far beyond 256 levels aborts the process (stack overflow) when its owner drops, clones, compares or prints it, including a value that `Value::check_nesting` has just rejected. Should the crate implement a non-recursive `Drop` (and the other three)?
+- **Facts (Phase 5 measurements, x86_64 Linux, release; bisection about +-5 %).** Abort depth by operation at 8 MiB (main) / 2 MiB / 256 KiB stacks: drop about 133,000 / 33,000 / 4,000; `clone` about 48,000 / 12,000 / 1,500; `==` about 266,000 (arrays) and 180,000 (objects) / 65,000 and 44,000 / 8,000 and 5,000; `{:?}` about 25,000 and 11,000 / 6,400 and 2,800 / about 1,000. Every entry point of `classrupted-core` and `classrupted-codec` that accepts a caller-built value refuses nesting above 256 iteratively before it clones or recurses (155 API/shape runs, no abort). What remains is the caller's own drop of its hostile value. The documentation now states the thresholds and tells integrators to enforce a depth of at most 256 (or their `max_depth`) at construction, or to build values through the parser. An iterative `Drop` needs a manual `Drop` impl, which forbids moving fields out of the enum by pattern (compile error E0509): the call sites in `classrupted-codec` and `classrupted-core` that destructure `Value` change, so this is an API-shaping change, not a drop-in.
+- **Options.** (A) Keep and document (today). (B) Manual iterative `Drop` for `Value` and `Object` (explicit stack, moves through `core::mem::take`), and manual non-recursive `Clone`/`PartialEq`/`Debug` if the whole class is to be closed. (C) Keep the type and make construction fallible (a builder that refuses depth above the bound), so a deep value cannot exist.
+- **Recommended default.** A in 0.x; decide B or C before 1.0 and before any host builds `Value`s from untrusted data other than through the parser (OD-13 scope).
+- **Blocks.** Nothing in 0.x.
+- **Affects.** `classrupted-codec` `value.rs`, SECURITY.md ("What is NOT guaranteed", integrator obligation 6), OD-33.

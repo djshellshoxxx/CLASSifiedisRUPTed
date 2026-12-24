@@ -272,7 +272,7 @@ pub const SUITES: &[SuiteDef] = &[
     suite!(
         "ts-constants",
         ["crypto/ts-constants.json"],
-        ["CR-PROTO-0003", "CR-PROTO-0008"],
+        ["CR-PROTO-0003"],
         "CC-3",
         false,
         false,
@@ -342,6 +342,15 @@ pub const SUITES: &[SuiteDef] = &[
         request::differential
     ),
     suite!(
+        "ts-constants-request",
+        ["crypto/ts-constants.json"],
+        ["CR-PROTO-0008"],
+        "CC-5",
+        false,
+        false,
+        constants::ts_constants_request
+    ),
+    suite!(
         "mutiny-cycle-discovery",
         ["matching/cycle-discovery.json"],
         ["CR-PROTO-0004"],
@@ -400,6 +409,7 @@ const CC5: &[&str] = &[
     "rfc8032",
     "ed25519-strict",
     "did-key",
+    "ts-constants-request",
     "rfc9421",
     "rfc9421-differential",
 ];

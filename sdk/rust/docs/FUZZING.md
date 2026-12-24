@@ -182,6 +182,11 @@ drops a corpus entry. Current entries:
 | --- | --- |
 | `regressions/codec_parse/huge-integer-canonical-has-fraction` | `reject_floats` accepts a 22-digit integer literal, whose canonical text is `1.2345678901234568e+21`; see finding F1 |
 | `regressions/request_verify/oversized-nonce-signs-but-does-not-verify` | a 4000-byte nonce makes `sign_request` emit a `Signature-Input` over 4096 UTF-16 units that `verify_request` rejects; see finding F2 |
+| `regressions/parser_registry/sleeper-depth-zero-wins-over-time-budget` | `run_parser` checks the depth of the returned document, then its node count, before the final time check; the `parser_registry` oracle for the never-charging `sleeper` expects `DepthExceeded` for `max_depth` 0 (and `max_nodes` 100) although the time budget is also 0; Phase 5 finding R2-match-F1 |
+| `regressions/parser_registry/sleeper-node-limit-zero-wins-over-time-budget` | same oracle, `max_depth` 32 and `max_nodes` 0: expects `NodeLimitExceeded` before `TimeBudgetExceeded` |
+| `regressions/parser_registry/sleeper-depth-and-nodes-zero-depth-reported-first` | same oracle, both bounds 0: expects `DepthExceeded` (depth is checked before the node count) |
+
+The three `sleeper-*` inputs are also built by `tests/replay.rs` (`sleeper_oracle_depth_and_node_branches_are_replayed`), which checks against the real executor that each lands in the branch it is named for. The oracle was already correct at the head the reviewer started from (commit `bbcd0a3` fixed it after `a9e0f20` had been red in the CI step "Fuzz corpus replay"); what was missing was an input per branch, so the corpus hitting them was luck.
 
 ## Results
 

@@ -74,18 +74,20 @@ Three independent axes: **wire version** (`v`, an integer; 1 today; fixed semant
 
 ## 7. Conformance
 
-- **CRP-VER-001** An implementation claims conformance per *class*; a claim names the spec version, wire version, class and — for envelope-layer classes CC-1, CC-3 and CC-4 (CR-PROTO-0003 CRP-PRF-003) — the conformance profile (`profile=portable` or `profile=compat`), e.g. `CR-PROTO/0.1 wire=1 class=CC-3 profile=portable` or `CR-PROTO/0.1 wire=1 class=CC-5`. A class is satisfied only if **every** rule listed for it is implemented and every vector whose `covers` field cites those rules passes under the claimed profile.
+- **CRP-VER-001** An implementation claims conformance per *class*. A claim names the specification version, the wire version and the class, and for the classes marked "yes" in the *Profile* column below also the envelope profile of CRP-PRF-001 (`portable` or `compat`): `CR-PROTO/0.1 wire=1 class=CC-3 profile=portable`, `CR-PROTO/0.1 wire=1 class=CC-5`. A class is satisfied only if **every** rule listed for it is implemented, except the rules that are Spec-only or Proposed (not targets until promoted, CRP-VER-002), and every vector whose `covers` field cites those rules passes. Vectors that carry an annotation (`non_reproducible`, `uri_failclosed`: the TS verdict is recorded but is not the expectation of this specification; CRP-PRF-003, CR-PROTO-0008 KD-14) are evaluated as the document named there says; `type_violation` vectors are excluded for typed implementations (CRP-SIG-053). A claim for a class with annotated vectors (CC-3, CC-4, CC-5) SHOULD state whether it reproduced the documented verdict (*strict*) or also accepted the TS verdict (*lenient*); only a strict claim covers the behaviour that the annotations protect against the TS verdict (KD-54, KD-55, KD-56, KD-57).
 
-| Class | Name | Rules |
-|---|---|---|
-| CC-1 | Codec | CRP-SER-* |
-| CC-2 | Crypto | CRP-DID-*, CRP-SIG-001..007, SHA-256 (FIPS 180-4) |
-| CC-3 | Envelope verifier | CC-1, CC-2, CRP-ENV-001..016, 030..043, CRP-LIM-*, CRP-PRF-001..003 |
-| CC-4 | Envelope producer | CC-3, CRP-ENV-020..027 |
-| CC-5 | Request signer/verifier | CC-2, CRP-SIG-040..075 |
-| CC-6a | Cycle engine (`discover_cycles`, `canonical_ring`, `cycle_key`) | CRP-CYC-* (CR-PROTO-0004) |
-| CC-6b | Local matcher (`match_local_candidates`) | CRP-LOC-001..089 (CR-PROTO-0005) |
-| CC-6c | Intent lifecycle and matching-session admission | CRP-STM-001..019, CRP-LOC-100..107 (CR-PROTO-0005; model-checked, no vectors) |
+| Class | Name | Rules | Profile |
+|---|---|---|---|
+| CC-1 | Codec | CRP-SER-* | no |
+| CC-2 | Crypto | CRP-DID-*, CRP-SIG-001..007, SHA-256 (FIPS 180-4) | no |
+| CC-3 | Envelope verifier | CC-1, CC-2, CRP-ENV-001..016, 030..036, 040..043, CRP-LIM-*, CRP-PRF-001..003 (CRP-ENV-044 is informative) | yes |
+| CC-4 | Envelope producer | CC-3, CRP-ENV-020..027 | yes |
+| CC-5 | Request signer/verifier | CC-2, CRP-SER-033, CRP-SIG-040..064, 071..073 (not 065, 070, 074, 075, which are Proposed) | no |
+| CC-6a | Cycle engine (`discover_cycles`, `canonical_ring`, `cycle_key`) | CRP-CYC-* (CR-PROTO-0004) | no |
+| CC-6b | Local matcher (`match_local_candidates`) | CRP-LOC-001..089 (CR-PROTO-0005) | no |
+| CC-6c | Intent lifecycle and matching-session admission | CRP-STM-001..019, CRP-LOC-100..107 (CR-PROTO-0005; model-checked, no vectors) | no |
+
+A range such as `CRP-ENV-001..016` names an allocation of the id space, and its endpoints are upper bounds: only ids that the cited document defines are rules (no `CRP-ENV` id between 016 and 020 is defined, `CRP-LOC` has none between 085 and 099, and `CRP-CYC` none above 163). Where a document marks a rule inside a listed range Proposed or Spec-only, the rule is outside the class until promoted (CRP-VER-002). Constants are claimed with the class that uses them: CC-3 needs the envelope constants (CRP-LIM-001..008 and the numbers of CRP-ENV-0nn), CC-5 the request-signature constants (`REQUEST_WINDOW_SEC`, `NONCE_TTL_SEC`, `RELAY_REQUEST_TAG`, CRP-SIG-064). The profile column follows what changes between `portable` and `compat` (CRP-PRF-001: BOM stripping by the verifier, `createdAt`, `seq` verification, signing-key check): the codec, the crypto, the request signatures and the matching classes behave identically under both, their suites run once, and a profile written on such a claim has no meaning (CRP-PRF-003).
 
 - **CRP-VER-002** An implementation MUST NOT claim a class if any rule marked Implemented-TS in that class is knowingly unimplemented, MUST NOT weaken a MUST, and MAY implement stricter behaviour only where this specification says "MAY reject". Spec-only and Proposed rules are conformance targets only when a later revision of the document promotes them.
 
@@ -113,7 +115,7 @@ Structured HTTP error responses use RFC 9457 `application/problem+json` (`protoc
 | Transport / relay unreachable | Network error / 5xx | Local vault state unchanged; delivery status "unknown/pending" (ADR-0016) | Outbox with exponential full-jitter backoff, base 500 ms, cap 30 s, 8 attempts then dead letter (app-level, Implemented-TS in `kernel/src/outbox/{backoff,dispatcher}.ts`; informative) |
 | Unknown error code from peer | Uncatalogued code (CRP-VER-006) | Never treat as success; classify by HTTP status class | 4xx (except 429): do not retry; 429 or 5xx: retry with bounded backoff |
 | Matching engine validation / graph size / duplicate snapshot / cancellation | `MUTINY_*` (CR-PROTO-0004 §12), `VALIDATION_FAILED` (422), `PAYLOAD_TOO_LARGE` (413), `CONFLICT_REVISION` (409), `PRECONDITION_FAILED` (412) | Fail closed; no partial suggestions (`CRP-CYC-140`, `CRP-LOC-070`) | Never retry unchanged; prune invalid admitted edges (`CRP-CYC-161`), rebuild candidate snapshot (`CRP-LOC-071`), or supply a fresh cancellation token (`CRP-LOC-072`); never tight-loop `MUTINY_INTERNAL` (500) |
-| Verifier restart / nonce-store loss | n/a | Stateless envelope verification unaffected; request replay possible only inside the ±300 s `created` window unless store is durable (CRP-SEC-031) | Use durable shared nonce store in production |
+| Verifier restart / nonce-store loss | n/a | Stateless envelope verification unaffected; request replay is possible only while its `created` window (±300 s of the verifier clock) is still open, that is until `created` + 300 s, which is up to about 600 s after capture for a request whose `created` lay 300 s in the verifier's future, unless the store is durable (CRP-SEC-031) | Use durable shared nonce store in production |
 | Valid signature, unauthorized/unknown semantics | Record-layer code (Spec-only) | Record layer rejects or stores opaque; signature layer reports `not-checked` for chain/delegation/revocation (CRP-ENV-043) | Per record-layer rule |
 | Resource exhaustion | `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` (422), `PAYLOAD_TOO_LARGE` (413), `MUTINY_GRAPH_TOO_LARGE` (422/413) | Limits are checked before crypto or search (CRP-SER-014, CRP-ENV-040, CRP-CYC-040, CRP-LOC-033) | Sender must shrink input |
 
@@ -125,7 +127,7 @@ Structured HTTP error responses use RFC 9457 `application/problem+json` (`protoc
 |---|---|---|
 | CR-PROTO-0001 | This overview | CRP-VER-001..009 |
 | CR-PROTO-0002 | Canonical serialization | CRP-SER-001..052 |
-| CR-PROTO-0003 (+ annex) | Signed envelope; did:key; Ed25519; limits; profiles; legacy and related formats | CRP-ENV-001..079, CRP-DID-001..006, CRP-SIG-001..007, CRP-LIM-001..008, CRP-PRF-001..003 |
+| CR-PROTO-0003 (+ annex) | Signed envelope; did:key; Ed25519; limits; envelope profiles; legacy and related formats | CRP-ENV-001..079, CRP-DID-001..006, CRP-SIG-001..007, CRP-LIM-001..008, CRP-PRF-001..003 |
 | CR-PROTO-0004 | Cycle matching (Mutiny `discoverCycles`) | CRP-CYC-001..189 |
 | CR-PROTO-0005 | Local matching (BlindMatch matcher, intent lifecycle, session, Mutiny proposal machine) | CRP-LOC-001..107, CRP-STM-001..029 |
 | CR-PROTO-0006 | Versioning and compatibility | CRP-VER-020..049 |
@@ -134,7 +136,7 @@ Structured HTTP error responses use RFC 9457 `application/problem+json` (`protoc
 | IP-BOUNDARY | Proprietary-component boundary | CRP-IP-001..012 |
 | OWNER-DECISIONS | Open owner decisions OD-01..34 | - |
 
-Companions: `protocol/schemas/` (`envelope`, `did-key`, `request-signature`, `error-response`, `match-edge`, `cycle-discovery-input`, `cycle-discovery-output`, `local-match-input`, `local-match-output` `*.schema.json`, plus `error-codes.json` and `third-party-inventory.json`), `protocol/diagrams/*.mmd` (`envelope-sign-verify-sequence`, `envelope-verification-flowchart`, `request-signature-sequence`, `error-recovery-flowchart`, `trust-boundaries`, `sdk-integration`, `sdk-module-dependencies`, `matching-flowchart`, `matching-data-flow`, `blindmatch-intent-state`, `mutiny-proposal-state`), `protocol/state-machines/` (`blindmatch-intent.json`, `mutiny-proposal.json`, `check_state_machine.py`, `check_intent_trace.py`), `protocol/test-vectors/` and `protocol/conformance/` (including `reference-python/`, the clean-room Python references, and `blind/`, the spec-only reimplementations). Tests and vectors cite rules in a `covers` field using these IDs. IDs are never renumbered or reused; a withdrawn rule is marked `WITHDRAWN`.
+Companions: `protocol/schemas/` (`envelope`, `did-key`, `request-signature`, `error-response`, `match-edge`, `cycle-discovery-input`, `cycle-discovery-output`, `local-match-input`, `local-match-output` `*.schema.json`, plus `error-codes.json` and `third-party-inventory.json`), `protocol/diagrams/*.mmd` (`envelope-sign-verify-sequence`, `envelope-verification-flowchart`, `request-signature-sequence`, `error-recovery-flowchart`, `trust-boundaries`, `sdk-integration`, `sdk-module-dependencies`, `matching-flowchart`, `matching-data-flow`, `blindmatch-intent-state`, `mutiny-proposal-state`), `protocol/state-machines/` (`blindmatch-intent.json`, `mutiny-proposal.json`, `check_state_machine.py`, `check_intent_trace.py`), `protocol/test-vectors/` and `protocol/conformance/` (including `reference-python/`, the clean-room Python references, and `blind/`, the spec-only reimplementations). Tests and vectors cite rules in a `covers` field using these IDs. IDs are never renumbered or reused; a withdrawn rule is marked `WITHDRAWN`. The ranges of this table are allocations (upper bounds), not claims that every id in the range is defined (section 7).
 
 ## 11. References
 

@@ -130,7 +130,10 @@ impl Envelope {
     /// An envelope assembled by hand is not bounded by the parser: its nesting is checked
     /// (iteratively, before anything is cloned) and anything deeper than the codec's hard bound
     /// fails with `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE` / `depth_exceeded` like parsed input.
+    /// Invalid `limits` (`max_depth` outside `1..=256`, `max_envelope_bytes` of 0) are reported
+    /// first, as `INTERNAL`, whatever the nesting (CRP-SER-017 (1)).
     pub fn to_canonical_json(&self, limits: &Limits) -> Result<String, EnvelopeError> {
+        check_limits(limits, VerifyStep::Vs01)?;
         self.obj
             .check_nesting()
             .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs01))?;
@@ -153,6 +156,18 @@ pub(crate) fn canon_options(limits: &Limits) -> CanonOptions {
     }
 }
 
+/// Invalid options first (CRP-SER-017 (1)), for the entry points that take a caller-built value.
+///
+/// The nesting guard ([`classrupted_codec::Value::check_nesting`]) must not mask a `Limits` the
+/// codec refuses (`max_depth` of 0 or above `ABSOLUTE_MAX_DEPTH`, `max_envelope_bytes` of 0):
+/// that is an `INTERNAL` programming error, whatever the value looks like. The check is the
+/// codec's own option validation, run on a constant: `O(1)`, no recursion, no clone of the value.
+pub(crate) fn check_limits(limits: &Limits, step: VerifyStep) -> Result<(), EnvelopeError> {
+    canonicalize(&Value::Null, &canon_options(limits))
+        .map(|_| ())
+        .map_err(|e| EnvelopeError::from_codec(e, step))
+}
+
 /// `obj` without the named members, as a `Value`.
 fn without(obj: &Object, excluded: &[&str]) -> Value {
     let members: Vec<(String, Value)> = obj
@@ -168,6 +183,7 @@ fn without(obj: &Object, excluded: &[&str]) -> Value {
 /// `obj` may be caller-built (`cid_of`): its nesting is bounded iteratively *before* `without`
 /// clones it, so a hostile depth cannot overflow the stack.
 pub(crate) fn unsigned_bytes(obj: &Object, limits: &Limits) -> Result<Vec<u8>, EnvelopeError> {
+    check_limits(limits, VerifyStep::Vs10)?;
     obj.check_nesting()
         .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs10))?;
     canonicalize_bytes(&without(obj, &["cid", "sig"]), &canon_options(limits))
@@ -190,6 +206,7 @@ pub(crate) fn signing_bytes_of_object(
     obj: &Object,
     limits: &Limits,
 ) -> Result<Vec<u8>, EnvelopeError> {
+    check_limits(limits, VerifyStep::Vs11)?;
     obj.check_nesting()
         .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs11))?;
     canonicalize_bytes(&without(obj, &["sig"]), &canon_options(limits))

@@ -27,12 +27,16 @@ changed:
 * `non_reproducible`: the oracle behaviour cannot be reproduced by a conforming implementation; the
   documented verdict (`rust`) is given next to the TypeScript one (`expect`).
 * `portable`: the verdict of the strict **portable** profile where it differs from **compat**.
-* `uri_failclosed` (KD-14): a conservative refusal of an unusual target URI is allowed.
+* `uri_failclosed` (KD-14): the vector records the TypeScript verdict for a target URI outside the
+  normal form of CRP-SIG-070; the file does not record the fail-closed expectation, the harness
+  applies it (ADAPTER-PROTOCOL.md section 4.4, CR-PROTO-0008 KD-14), and the runner also accepts the
+  TypeScript verdict unless `--strict-annotations` is given.
 * `type_violation`: an input outside the protocol's types; excluded, not run.
 
 Profiles: **compat** reproduces the TypeScript behaviour, including accepted legacy forms;
-**portable** is the strict specification-only behaviour (CR-PROTO-0006). The runner applies both
-to the suites whose verdict differs, unless `--profile` picks one.
+**portable** is the strict specification-only behaviour (CR-PROTO-0003 CRP-PRF-001..003). Only
+the envelope classes CC-3 and CC-4 depend on the profile. The runner applies both profiles to the
+suites whose verdict differs and runs every other suite once, whatever `--profile` says.
 
 | file | suite id | cases (manifest) | class |
 | --- | --- | --- | --- |
@@ -42,7 +46,7 @@ to the suites whose verdict differs, unless `--profile` picks one.
 | `crypto/ed25519-strict.json` | `ed25519-strict` | 354 | CC-2 |
 | `crypto/did-key.json` | `did-key` | 427 | CC-2 |
 | `crypto/did-key-strict.json` | strict `did:key` decode vectors (IR-010 / N1; cross-checked in Rust tests) | 59 | CC-2 |
-| `crypto/ts-constants.json` | `ts-constants` | 73 | CC-3 |
+| `crypto/ts-constants.json` | `ts-constants`, `ts-constants-request` | 73 | CC-3 / CC-5 |
 | `federation/created-at-differential.json` | `created-at-differential` | 3387 | CC-3 |
 | `federation/envelope-golden.json` | `envelope-golden`, `envelope-golden-sign` | 6 | CC-3 / CC-4 |
 | `federation/envelope-differential.json` | `envelope-differential` (`envelope-reasons`, advisory) | 3176 | CC-3 |
@@ -55,7 +59,7 @@ to the suites whose verdict differs, unless `--profile` picks one.
 
 The runner reports the number of **checks it executed**, which can differ from the manifest's
 `caseCount`: a vector file can hold several kinds of entry that become one request each (for
-example `rfc8032` is 14 manifest cases and 24 checks), and profiled suites are run once per profile. CC-6c (intent lifecycle) is model-checked (`protocol/state-machines/`) and has no vectors.
+example `rfc8032` is 14 manifest cases and 24 checks), and profiled suites are run once per profile. One file can feed two suites: `crypto/ts-constants.json` is read by `ts-constants` (the envelope constants and the catalogue entries of CC-3, 29 checks) and by `ts-constants-request` (the request-signature constants of CC-5, 2 checks); the manifest counts the 73 leaf values of the file once. There are 17 suites: 16 that belong to a class and the advisory `envelope-reasons`. CC-6c (intent lifecycle) is model-checked (`protocol/state-machines/`) and has no vectors.
 
 ## 2. Run the in-process Rust SDK
 
@@ -105,31 +109,36 @@ An example adapter that passes the two matching suites is in
 
 ## 4. Claiming conformance
 
-An implementation **conforms to class CC-n under profile P** when
+An implementation **conforms to class CC-n** (for CC-3 and CC-4: **under profile P**) when
 
 ```sh
 cr-conformance run --adapter --class CC-n --profile P --json -- <adapter command> > report.json
 ```
 
-exits with status 0. That means every suite the class needs has no failed case, no unsupported case,
-at least one passed case, and was not abandoned. Cases the vectors themselves exclude do not count
-against you. Publish `report.json` with the claim; it names the vector manifest hash. Wording per
-CRP-VER-001: `CR-PROTO/0.1 wire=1 class=CC-3 profile=portable`.
+exits with status 0. That means every suite the class needs has no failed case, no unsupported
+case, at least one passed case, and was not abandoned. Cases the vectors themselves exclude do not
+count against you. `--profile P` matters only for CC-3 and CC-4; for CC-1, CC-2, CC-5, CC-6a and
+CC-6b leave it out (a profile given there has no effect: those suites run once). Publish
+`report.json` with the claim; it names the vector manifest hash. Wording per CRP-VER-001:
+`CR-PROTO/0.1 wire=1 class=CC-3 profile=portable` for the envelope classes CC-3 and CC-4 (a CC-3 or
+CC-4 claim without a profile is not a claim, CRP-PRF-003), and `CR-PROTO/0.1 wire=1 class=CC-5` for
+every class that has no profile (CC-1, CC-2, CC-5, CC-6a, CC-6b, CC-6c).
 
 | class | needs the suites |
 | --- | --- |
 | CC-1 Codec | `codec-differential`, `rfc8785` |
 | CC-2 Crypto | `rfc8032`, `ed25519-strict`, `did-key` |
-| CC-3 Envelope verifier | CC-1, CC-2, `ts-constants`, `created-at-differential`, `envelope-golden`, `envelope-differential` |
-| CC-4 Envelope producer | CC-3, `envelope-golden-sign`, `envelope-sign-differential` |
-| CC-5 Request signer/verifier | CC-2, `rfc9421`, `rfc9421-differential` |
+| CC-3 Envelope verifier (profile) | CC-1, CC-2, `ts-constants` (envelope constants only), `created-at-differential`, `envelope-golden`, `envelope-differential` |
+| CC-4 Envelope producer (profile) | CC-3, `envelope-golden-sign`, `envelope-sign-differential` |
+| CC-5 Request signer/verifier | CC-2, `ts-constants-request`, `rfc9421`, `rfc9421-differential` |
 | CC-6a Cycle engine | `mutiny-cycle-discovery` |
 | CC-6b Local matcher | `blindmatch-local-matcher` |
 | CC-6c | no vectors; model-checked |
 
 For an adapter the annotated cases accept the documented verdict **or** the TypeScript verdict
 (*lenient*); the report counts them as `annotated`. `--strict-annotations` requires the documented
-verdict, which is what the Rust SDK is held to. A claim should say which one it used.
+verdict, which is what the Rust SDK is held to. A claim for CC-3, CC-4 or CC-5 (the classes with
+annotated vectors) SHOULD say which one it used (CRP-VER-001).
 The suite `envelope-reasons` (the *Proposed* diagnostic slugs) is advisory: it belongs to no class and
 runs only with `--suite envelope-reasons` or `--suite all`.
 

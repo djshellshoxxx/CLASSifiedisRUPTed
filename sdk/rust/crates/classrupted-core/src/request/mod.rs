@@ -22,6 +22,21 @@
 //! differently. Clients should send the normalized form (what every HTTP client puts on the
 //! wire).
 //!
+//! # Case folding of header names and methods
+//!
+//! Header names (lookup, and the "covered component names are lower case" rule) and the `@method`
+//! value are folded with `str::to_lowercase` / `str::to_uppercase`, the full Unicode mapping, as the
+//! canonical implementation does with `toLowerCase` / `toUpperCase`. Characters that fold into ASCII
+//! (U+212A KELVIN SIGN to `k`; `ß`, `ſ`, `ı` and the `ﬁ`-type ligatures to upper-case ASCII) fold the
+//! same in every Unicode version. For other non-ASCII characters the result follows the Unicode
+//! tables of the toolchain's `std`: 56 code points (U+A7CE..U+A7D5, U+16EA0..U+16ED3) are mapped by
+//! rustc 1.97 and Node 22 (Unicode 17) but not by rustc 1.88 (Unicode 16), so a request that covers
+//! a header or a method containing one of them is judged differently by verifiers built with
+//! different toolchains (fail closed: a different signature base, never a forgery). Valid HTTP never
+//! carries them (field names and methods are ASCII `token`s, RFC 9110); a host whose HTTP stack does
+//! not enforce that SHOULD reject a non-ASCII method or header name before it calls this module.
+//! The `Content-Digest` algorithm name is matched ASCII case-insensitively, which is equivalent.
+//!
 //! # Example
 //!
 //! ```

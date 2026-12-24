@@ -124,7 +124,13 @@ something that is not a response to `id` 0 is aborted with exit status 2 before 
   (`now`, `now_ms`), always injected by the runner: the implementation must not read the clock.
 * **Numbers.** The runner parses vector numbers as IEEE 754 doubles and writes them back without
   loss. Integers beyond 2^53 never appear as JSON numbers (the vectors carry them as strings).
-  Where the runner compares numbers, `1` and `1.0` are equal.
+  Where the runner compares numbers, `1` and `1.0` are equal. The same holds on the way in: an
+  integer-valued number is an integer whatever its spelling (`1000`, `1000.0`, `1e3`), so an adapter
+  whose JSON library decodes every number to a double must still accept it wherever an integer is
+  expected (sizes, limits, `expires_in_sec`, `now_ms`, matching options). The builtin adapter does for
+  every integer option (tested with every integer of all requests rewritten to its float spelling).
+  A fractional, negative or out-of-range value, a string or a `null` where an integer is required is
+  not a spelling difference: it is refused as the protocol says for that operation.
 * **Result comparison.** For each operation section 4 lists the result members that are compared;
   other members are ignored. Strings are compared byte for byte, booleans and numbers by value.
   Where a whole result is compared (cycle discovery) the comparison is *JSON equality*: objects
@@ -158,6 +164,19 @@ depth and size limits, `\u` surrogate rules); the options use the TypeScript nam
 raw bytes, so invalid UTF-8 and lone surrogates reach the adapter. `base64url` is the unpadded
 canonical alphabet of RFC 4648 section 5, `base64` the padded standard alphabet; both decoders
 reject non-canonical text (CRP-SER-030..033). `max_bytes` bounds the decoded size.
+
+The option `maxRawBytes` is counted in the **unit of the entry point that reads it** (CRP-SER-003,
+KD-04): **bytes** on an entry that takes bytes, **UTF-16 code units** on an entry that takes text (the
+TypeScript `string.length`). The adapter always receives bytes (`input_hex`), but the vector decides
+the unit: `maxRaw-utf16-units-astral-ok` (`"` + U+1F600 + `"`, 6 bytes, 4 units, limit 4: accept),
+`maxRaw-utf16-units-astral-over` (limit 3: reject) and `maxRaw-utf16-units-bmp` (`"` + U+20AC + `"`,
+5 bytes, 3 units, limit 3: accept) expect the UTF-16 count. An adapter whose library has both entries
+therefore decodes valid UTF-8 and calls the text entry, and sends only input that is not valid UTF-8
+(invalid sequences, lone surrogates as WTF-8) to the byte entry, where the limit is in bytes; the
+builtin adapter does exactly this. A library with only a byte entry counts bytes and fails those three
+vectors for a reason that is documented (KD-04), not a defect of the vector. The tests of the Rust
+crates (`classrupted-codec` `strict_json.rs`, `classrupted-core` `hardening.rs`) drive the byte entry
+with non-ASCII input directly.
 
 ### 4.2 Crypto (class CC-2; CR-PROTO-0003 sections on signatures and DIDs)
 
@@ -213,7 +232,9 @@ runner removed repeated identical spellings (section 5).
 
 `now_ms` may be a fractional number (floor it) or `null` (a clock that is not a finite number: the
 request cannot be signed, answer `FEDERATION_REQUEST_SIGNATURE_INVALID`); `expires_in_sec` that is
-negative, fractional or not a number is likewise unsignable.
+negative, fractional or not a number is likewise unsignable (a JSON `null` stands for a JavaScript
+`NaN`: the option was given and is not a whole number; an absent member means "not given",
+CR-PROTO-0008 CRP-SIG-045a).
 
 `request.verify_sequence` is one operation because verification is **stateful** (RS12 records the
 nonce). The adapter creates a **fresh in-memory nonce store** for each call and processes the steps
@@ -239,8 +260,11 @@ The runner compares `keyid`, `kind` and `tag` on success and `reason`, `outcome`
 failure (a missing `reason` equals an expected absent one).
 
 **Fail-closed target URIs (KD-14).** CR-PROTO-0008 supports a conservative subset of target URIs; the
-TypeScript oracle accepts some URIs outside it. A request marked `uri_failclosed` in a vector may be
-refused by the implementation while the signature base is built:
+TypeScript oracle accepts some URIs outside it. The vector of a case marked `uri_failclosed` records
+the **TypeScript** verdict only (28 of the 38 `signature_base` cases record `ok: true`); the
+fail-closed expectation is applied by the harness, by the rules below (CR-PROTO-0008 KD-14, CRP-SIG-070,
+CRP-SIG-072). A request marked `uri_failclosed` may be refused by the implementation while the
+signature base is built:
 
 * `request.sign` and `request.signature_base`: the refusal `ok:false`, code
   `FEDERATION_REQUEST_SIGNATURE_INVALID`, **no `reason`**, is the documented verdict; lenient
@@ -297,12 +321,27 @@ the four common codes `VALIDATION_FAILED`, `PAYLOAD_TOO_LARGE`, `CONFLICT_REVISI
 17.0 pin** of CRP-LOC-027; a runtime with another Unicode version may disagree on a few characters
 (the Python reference does not on any current vector).
 
-### 4.7 Constants (class CC-3; CR-PROTO-0003 / 0008)
+### 4.7 Constants (classes CC-3 and CC-5; CR-PROTO-0003 / 0008)
 
 | op | input | result | compared |
 | --- | --- | --- | --- |
 | `constants.get` | `{}` | `{limits: {MAX_PROTOCOL_ENVELOPE_BYTES, MAX_PROTOCOL_ENVELOPE_DEPTH, MAX_EXT_BYTES, MAX_CRIT_ITEMS, REQUEST_WINDOW_SEC, NONCE_TTL_SEC, MAX_PAYLOAD_BYTES}, strings: {RELAY_REQUEST_TAG, ENVELOPE_FORMAT}}` | every member listed in `crypto/ts-constants.json` |
 | `errors.describe` | `code` | `{status, retryable}` (HTTP status and retry hint of the catalogue entry) | `status`, `retryable` for each wire code of `common`, `federation_signature` and `security_signature` |
+
+Both operations are called by **two suites** that read the same vector file (`crypto/ts-constants.json`)
+and belong to different classes (CRP-VER-001 claims constants with the class that uses them):
+
+| suite | class | `constants.get` members compared | `errors.describe` codes compared |
+| --- | --- | --- | --- |
+| `ts-constants` | CC-3 | `limits`: `MAX_PROTOCOL_ENVELOPE_BYTES`, `MAX_PROTOCOL_ENVELOPE_DEPTH`, `MAX_EXT_BYTES`, `MAX_CRIT_ITEMS`, `MAX_PAYLOAD_BYTES`; `strings`: `ENVELOPE_FORMAT` | every wire code of `common`, `federation_signature` and `security_signature` except `FEDERATION_REQUEST_SIGNATURE_INVALID` (28 codes) |
+| `ts-constants-request` | CC-5 | `limits`: `REQUEST_WINDOW_SEC`, `NONCE_TTL_SEC`; `strings`: `RELAY_REQUEST_TAG` | `FEDERATION_REQUEST_SIGNATURE_INVALID` only |
+
+An envelope-only implementation therefore passes `ts-constants` and fails `ts-constants-request`, and a
+request-signature-only implementation the other way round. The operations and the JSON shapes are the
+same for both; a vector member that neither suite owns makes the runner report an error instead of
+skipping it. (`MAX_PAYLOAD_BYTES`, `ENVELOPE_FORMAT` and the `security_signature` group belong to the
+security envelope of `packages/security`, which is not the CR-PROTO-0003 envelope; they are still
+checked by `ts-constants`, a grouping this document does not change.)
 
 An implementation that does not expose such an introspection API can still implement the two
 operations in its adapter from the constants it hard-codes.
@@ -341,12 +380,15 @@ reading the vectors by hand:
 
 ## 6. Profiles and annotations
 
-The protocol has two profiles (CR-PROTO-0006): **`compat`** reproduces the TypeScript implementation
+The protocol has two envelope profiles (CR-PROTO-0003 CRP-PRF-001..003): **`compat`** reproduces the TypeScript implementation
 (including accepted legacy forms such as the V8-parsed `createdAt` variants of KD-07) and
 **`portable`** is the strict, specification-only behaviour. Suites whose verdict depends on the
 profile (`created-at-differential`, `envelope-golden`, `envelope-golden-sign`,
 `envelope-differential`, `envelope-sign-differential`, `envelope-reasons`) are sent once per profile
-with `"profile"` set; the others have no `profile` member. `--profile P` restricts a run to one.
+with `"profile"` set; the others have no `profile` member and run once. Only the classes CC-3 and CC-4
+depend on the profile (CRP-PRF-003): the codec, crypto, request-signature and matching suites contain no
+profile-dependent expectation, and `--profile P` has no effect on them. `--profile P` restricts the
+profiled suites to one profile.
 
 Some vector cases carry **annotations** because the TypeScript oracle and the specification differ
 on purpose, or because one input cannot be reproduced: `non_reproducible` (with a documented
@@ -364,25 +406,29 @@ cases that matched only through an annotation as `annotated` (a subset of `passe
 CR-PROTO-0001 section 7 defines conformance classes. This section defines what a claim means in
 terms of runs of this suite.
 
-**Definition.** An implementation *conforms to class CC-n of CR-PROTO under profile P* when a run
-with `--class CC-n --profile P` (or the equivalent explicit `--suite` list) reports, for **every**
-suite the class needs, **zero failed cases, zero unsupported cases, at least one passed case and no
+**Definition.** An implementation *conforms to class CC-n of CR-PROTO* (for CC-3 and CC-4: *under
+profile P*) when a run with `--class CC-n` (`--profile P` for CC-3 and CC-4; or the equivalent explicit
+`--suite` list) reports, for **every** suite the class needs, **zero failed cases, zero unsupported cases, at least one passed case and no
 aborted suite**. Cases the vectors exclude themselves (`excluded:` reasons, section 5) do not count
 against the claim. Suites that do not depend on a profile count for both profiles. The claim also
 names the vector manifest (the `manifestSha256` of the report, the SHA-256 of `manifest.json`) and
 whether annotations were strict or lenient. CRP-VER-001 (CR-PROTO-0001 section 7) fixes the wording:
-a claim names specification version, wire version and class, for example
-`CR-PROTO/0.1 wire=1 class=CC-3`; add `profile=portable` (or `compat`) for the profile that was run.
-The suite lists below are the machine-checkable form of CRP-VER-001 ("every vector whose `covers`
+a claim names the specification version, the wire version and the class, and for the classes that
+depend on the envelope profile (CC-3 and CC-4 only) also the profile: `CR-PROTO/0.1 wire=1 class=CC-3
+profile=portable` (or `profile=compat`); a CC-3 or CC-4 claim without a profile is not a claim
+(CRP-PRF-003). The other classes carry none: `CR-PROTO/0.1 wire=1 class=CC-5`, and a profile written on
+one has no meaning. A claim for CC-3, CC-4 or CC-5 (the classes with annotated vectors) SHOULD say
+whether it reproduced the documented verdict (*strict*) or also accepted the TypeScript verdict
+(*lenient*). The suite lists below are the machine-checkable form of CRP-VER-001 ("every vector whose `covers`
 field cites those rules passes"); the normative text is the specification.
 
 | class | suites a claim needs (dependencies included) |
 | --- | --- |
 | CC-1 Codec | `codec-differential`, `rfc8785` |
 | CC-2 Crypto | `rfc8032`, `ed25519-strict`, `did-key` |
-| CC-3 Envelope verifier | CC-1, CC-2, `ts-constants`, `created-at-differential`, `envelope-golden`, `envelope-differential` |
-| CC-4 Envelope producer | CC-3, `envelope-golden-sign`, `envelope-sign-differential` |
-| CC-5 Request signer/verifier | CC-2, `rfc9421`, `rfc9421-differential` |
+| CC-3 Envelope verifier (profile) | CC-1, CC-2, `ts-constants` (envelope constants), `created-at-differential`, `envelope-golden`, `envelope-differential` |
+| CC-4 Envelope producer (profile) | CC-3, `envelope-golden-sign`, `envelope-sign-differential` |
+| CC-5 Request signer/verifier | CC-2, `ts-constants-request` (request-signature constants), `rfc9421`, `rfc9421-differential` |
 | CC-6a Cycle engine | `mutiny-cycle-discovery` |
 | CC-6b Local matcher | `blindmatch-local-matcher` |
 | CC-6c Intent lifecycle | no vectors (model-checked, `protocol/state-machines/`) |

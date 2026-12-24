@@ -87,7 +87,7 @@ Output is sorted ascending by **Unicode code point sequence** of `ownerId`, then
 
 ### Length rules (kept per field, verified on astral characters)
 
-`title`, `description`, `tags` count Unicode code points (kernel `boundedString`). `query` has an explicit 120 UTF-16 unit check. `ownerId`, `cid`, `locale` use zod 4's `string().min/max`, which counts UTF-16 units but **switches to code points when the unit count crosses a bound** (zod 4.6.7 `checks.js`); implemented as `units_between` and pinned by vectors.
+`title`, `description`, `tags` count Unicode code points (kernel `boundedString`). `query` has an explicit 120 UTF-16 unit check. `ownerId`, `cid`, `locale` use zod 4.6.7's `string().min/max`, which counts **code points** (CRP-LOC-020/021, KD-36; an earlier description of this rule as "UTF-16 units, switching to code points near a bound" was wrong). zod's own code (`checks.js`) takes the UTF-16 length as a shortcut only where it cannot change the outcome, and `units_between` copies that code, so the observable rule is the code point count; pinned by vectors (astral boundary cases, e.g. `candidate-owner-128-points-astral-ok`). Only `query` is measured in UTF-16 units.
 
 ### Unicode and the `nfc` feature
 

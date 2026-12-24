@@ -153,6 +153,14 @@ pub struct MatchOptions<'a> {
 
 impl<'a> MatchOptions<'a> {
     /// All defaults at time `now`.
+    ///
+    /// The defaults ([`DEFAULT_LMAX`] 5, [`DEFAULT_EXPANSION_BUDGET`] 100,000,
+    /// [`DEFAULT_TIME_BUDGET_MS`] 250 ms, [`DEFAULT_MAX_SUGGESTIONS`] 500) are the protocol's and are
+    /// **not** clamped to the [`MatchLimits`] the call runs under. A host that tightens a limit
+    /// below its default (for example `max_lmax` of 3, or `max_time_budget_ms` of 100) therefore
+    /// gets the matching `Invalid*` error ([`MatchError::InvalidLmax`], `InvalidTimeBudget`, ...)
+    /// from `MatchOptions::new(now)` itself: fail closed, never a silent clamp. Set the option
+    /// explicitly (`lmax: Some(3)`) when you tighten the limit.
     pub const fn new(now: i64) -> Self {
         Self {
             now,

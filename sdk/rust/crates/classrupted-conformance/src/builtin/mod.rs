@@ -356,4 +356,100 @@ mod tests {
         assert_eq!(call("cycles.canonical_ring", ring.clone()).code(), None);
         assert_eq!(call("cycles.cycle_key", ring).code(), None);
     }
+    /// R2-match-F2: the codec size/depth options, the base64 `max_bytes` and `request.sign`'s
+    /// `expires_in_sec` go through the same integer reader as the matching options, so a float
+    /// spelling of an integer (`1000.0`, `1e3`) is the same request (ADAPTER-PROTOCOL.md section 3:
+    /// `1` and `1.0` are equal numbers), and a genuinely fractional value is still refused.
+    #[test]
+    fn integer_valued_float_tokens_are_not_a_bad_request_in_codec_options() {
+        let parse = |t: &str| serde_json::from_str::<Value>(t).unwrap();
+        // 4 bytes of `[1]` + padding is far under every limit below; `maxDepth` 1 is still enough.
+        let strict = |opts: &str| {
+            call(
+                "json.parse_strict",
+                parse(&format!("{{\"input_hex\":\"5b315d\",\"options\":{opts}}}")),
+            )
+        };
+        let want = strict("{\"maxBytes\":1000,\"maxDepth\":2,\"maxRawBytes\":4000}");
+        assert_eq!(want.code(), None, "{want:?}");
+        assert_eq!(
+            want.result().and_then(|r| r.get("canonical")),
+            Some(&json!("[1]"))
+        );
+        for opts in [
+            "{\"maxBytes\":1000.0,\"maxDepth\":2.0,\"maxRawBytes\":4000.0}",
+            "{\"maxBytes\":1e3,\"maxDepth\":2e0,\"maxRawBytes\":4E3}",
+        ] {
+            let got = strict(opts);
+            assert_eq!(got.code(), None, "spurious bad request for {opts}: {got:?}");
+            assert_eq!(got.result(), want.result(), "{opts}");
+        }
+        // the limit is honoured, not just parsed: a float-spelled `maxDepth` of 1.0 still rejects `[[1]]`
+        let deep = call(
+            "json.parse_strict",
+            parse("{\"input_hex\":\"5b5b315d5d\",\"options\":{\"maxDepth\":1.0}}"),
+        );
+        assert_eq!(deep.code(), Some(codec::CODEC_REJECTED), "{deep:?}");
+        // fractional, negative and out-of-range sizes are still a bad request
+        for opts in [
+            "{\"maxBytes\":1.5}",
+            "{\"maxDepth\":-1.0}",
+            "{\"maxRawBytes\":1e300}",
+            "{\"maxBytes\":\"10\"}",
+        ] {
+            assert_eq!(strict(opts).code(), Some(ERR_BAD_REQUEST), "{opts}");
+        }
+
+        for op in ["base64url.decode", "base64.decode"] {
+            let decode = |max: &str| {
+                call(
+                    op,
+                    parse(&format!("{{\"text\":\"AQID\",\"max_bytes\":{max}}}")),
+                )
+            };
+            let want = decode("3");
+            assert_eq!(want.code(), None, "{op}: {want:?}");
+            for max in ["3.0", "3e0", "30E-1"] {
+                assert_eq!(decode(max).result(), want.result(), "{op} {max}");
+            }
+            // the limit is honoured: 2.0 is too small for 3 decoded bytes
+            assert_eq!(decode("2.0").code(), Some(codec::CODEC_REJECTED), "{op}");
+            assert_eq!(decode("2.5").code(), Some(ERR_BAD_REQUEST), "{op}");
+        }
+    }
+
+    /// R2-match-F2 (second half): `request.sign` with `expires_in_sec` spelled as a float.
+    #[test]
+    fn integer_valued_float_tokens_are_not_unsignable_in_request_sign() {
+        let sign = |expires: &str| {
+            let text = format!(
+                "{{\"seed_hex\":\"{}\",\"keyid\":\"k\",\"nonce\":\"n\",\"now_ms\":1793786400000,\"request\":{{\"method\":\"POST\",\"target_uri\":\"https://relay.example/fed/v1/inbox\",\"headers\":[],\"body_hex\":\"7b7d\"}},\"options\":{{\"profile\":\"device\",\"expires_in_sec\":{expires}}}}}",
+                "07".repeat(32)
+            );
+            call(
+                "request.sign",
+                serde_json::from_str::<Value>(&text).unwrap(),
+            )
+        };
+        let want = sign("300");
+        assert_eq!(want.code(), None, "{want:?}");
+        for expires in ["300.0", "3e2", "3.0E2"] {
+            let got = sign(expires);
+            assert_eq!(got.code(), None, "unsignable for {expires}: {got:?}");
+            assert_eq!(got.result(), want.result(), "{expires}");
+        }
+        // the lifetime is honoured: 1.0 differs from 300 (the `expires` parameter is covered)
+        let one = sign("1.0");
+        assert_eq!(one.code(), None, "{one:?}");
+        assert_ne!(one.result(), want.result());
+        assert_eq!(one.result(), sign("1").result());
+        // fractional, negative and non-numeric lifetimes stay unsignable
+        for expires in ["1.5", "-1.0", "-1", "\"300\"", "null"] {
+            assert_eq!(
+                sign(expires).code(),
+                Some("FEDERATION_REQUEST_SIGNATURE_INVALID"),
+                "{expires}"
+            );
+        }
+    }
 }

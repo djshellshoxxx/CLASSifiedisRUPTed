@@ -17,7 +17,8 @@
 //! ```text
 //!   proprietary / OSS / third-party parser  ──►  classrupted-parser-api  ──►  classrupted-types
 //!   classrupted-core, -codec, -crypto, -matching  ──►  classrupted-types       (no edge to this crate)
-//!   classrupted-sdk (facade)  ──►  everything above; may re-export this crate's traits
+//!   classrupted-sdk (facade)  ──►  everything above; re-exports this whole crate as
+//!                                  `classrupted_sdk::parser_api` (feature `parser-api`, on by default)
 //! ```
 //!
 //! A parser crate depends on this crate; **this crate and the protocol crates never depend on a

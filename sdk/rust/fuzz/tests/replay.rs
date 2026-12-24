@@ -49,6 +49,89 @@ fn smoke_inputs() {
     }
 }
 
+/// R2-match-F1: `run_parser` checks the bounds of the returned document (depth first, then node
+/// count) before its final time check, and the `parser_registry` oracle for the never-charging
+/// `sleeper` has three expected outcomes accordingly. The corpus happens to hit them; this pins one
+/// input per branch plus the both-zero order case (also committed as
+/// `regressions/parser_registry/sleeper-*`), and checks
+/// against the executor itself that each input really lands in the branch it is named for, so the
+/// oracle's guard cannot silently stop matching.
+///
+/// Input layout (`src/reader.rs`, `src/parser.rs`): `[input output depth nodes steps time] [clock]
+/// [parser] [pad] [media]`, then `text` and `bytes` as `u16` length 0, then the (empty) input.
+/// Selector bytes index the limit tables of `parser_registry`: input `3` = 256, output `2` = 16,
+/// depth `0` = 0 / `3` = 32, nodes `0` = 0 / `4` = 100, steps `4` = 100,000,000, time `0` = 0;
+/// parser `3` = `sleeper`.
+#[test]
+fn sleeper_oracle_depth_and_node_branches_are_replayed() {
+    use classrupted_parser_api::{
+        registry, Capabilities, ParseContext, ParseError, ParseLimits, ParseRequest, Parser,
+        Registry, UntrustedDocument,
+    };
+
+    struct Sleeper;
+    impl Parser for Sleeper {
+        fn id(&self) -> &str {
+            "sleeper"
+        }
+        fn version(&self) -> &str {
+            "0.0.1"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                media_types: &[],
+                max_input_bytes: None,
+            }
+        }
+        fn parse(
+            &self,
+            _: &ParseRequest<'_>,
+            _: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            Ok(UntrustedDocument::new("sleeper/v1", b"{}".to_vec()))
+        }
+    }
+
+    let input = |depth: u8, nodes: u8| vec![3, 2, depth, nodes, 4, 0, 0, 3, 0, 0, 0, 0, 0, 0];
+    let outcome = |max_depth: usize, max_nodes: usize| {
+        let limits = ParseLimits {
+            max_input_bytes: 256,
+            max_output_bytes: 16,
+            max_depth,
+            max_nodes,
+            max_steps: 100_000_000,
+            time_budget_ms: 0,
+        };
+        let parsers = registry().with(Sleeper);
+        let mut clock = || 0_u64;
+        parsers.parse(
+            "sleeper",
+            &ParseRequest::new(b""),
+            &limits,
+            &mut clock,
+            &|b: &[u8]| classrupted_crypto::sha256(b),
+        )
+    };
+    let cases = [
+        // max_depth == 0: the document `{}` is already one level too deep.
+        (input(0, 4), outcome(0, 100), ParseError::DepthExceeded),
+        // both zero: depth is checked first, so it is the one reported (the order pinned here).
+        (input(0, 0), outcome(0, 0), ParseError::DepthExceeded),
+        // max_depth >= 1 and max_nodes == 0: depth passes, the one node is over.
+        (input(3, 0), outcome(32, 0), ParseError::NodeLimitExceeded),
+        // both bounds hold: only the zero time budget is left.
+        (
+            input(3, 4),
+            outcome(32, 100),
+            ParseError::TimeBudgetExceeded,
+        ),
+    ];
+    for (bytes, got, want) in cases {
+        assert_eq!(got, Err(want), "executor outcome for {want:?}");
+        classrupted_fuzz::parser_registry(&bytes);
+    }
+}
+
 /// Documented quirk (inherited from the TypeScript oracle, `primitives.ts` L369): with `reject_floats`
 /// the parser accepts the integer literal `1234567890123456789012` but its canonical text
 /// `1.2345678901234568e+21` contains a `.`, which the same parser then rejects. The `codec_parse`

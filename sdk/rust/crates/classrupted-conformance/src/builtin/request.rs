@@ -1,6 +1,6 @@
 //! `request.*` operations (RFC 9421 request signatures, CR-PROTO-0008).
 
-use super::{bad, ok, In, R};
+use super::{bad, json_u64, ok, In, R};
 use crate::protocol::Answer;
 use classrupted_core::request::{
     build_signature_base, compute_content_digest, sign_request, verify_content_digest,
@@ -117,9 +117,9 @@ pub(super) fn sign(i: In<'_>) -> R<Answer> {
     }
     match o.0.get("expires_in_sec") {
         None => {}
-        Some(v) => match v.as_u64() {
+        Some(v) => match json_u64(v) {
             Some(n) => opts = opts.expires_in_sec(n),
-            // Negative, fractional or non-numeric lifetimes are not signable.
+            // Negative, fractional or non-numeric lifetimes are not signable (`300.0` is 300).
             None => representable = false,
         },
     }

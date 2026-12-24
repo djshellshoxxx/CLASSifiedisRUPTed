@@ -107,7 +107,13 @@ pub struct Limits {
     /// bytes on the byte entry points (checked before UTF-8 decoding), UTF-16 code units on the
     /// text entry points (the TypeScript string semantics; CRP-SER-003, KD-04).
     pub max_raw_bytes: usize,
-    /// Maximum container nesting ([`MAX_PROTOCOL_ENVELOPE_DEPTH`]).
+    /// Maximum container nesting ([`MAX_PROTOCOL_ENVELOPE_DEPTH`], 32). Must be in `1..=256`
+    /// (`ABSOLUTE_MAX_DEPTH` of `classrupted-codec`); anything else is an invalid option
+    /// (`INTERNAL`, never honoured). The recursive steps (parse, canonicalize, sign, verify) need
+    /// stack in proportion to this: about 64 KiB in a release build and about 512 KiB in a debug
+    /// build at 256 (x86_64), far less at 32, so a thread with a small stack must keep it low.
+    /// It does not bound the drop, clone, compare or print of a hand-built `Value`: see the
+    /// "Nesting of hand-built values" section of `classrupted_codec::Value`.
     pub max_depth: usize,
     /// Maximum canonical `ext` size ([`MAX_EXT_BYTES`]).
     pub max_ext_bytes: usize,

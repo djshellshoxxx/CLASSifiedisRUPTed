@@ -54,9 +54,13 @@ pub fn verify_content_digest(header: &str, body: &[u8]) -> bool {
         if eq == 0 {
             return false;
         }
+        // JS: `.trim().toLowerCase() === "sha-256"`. ASCII case folding gives the same verdict for
+        // every string: the Unicode lower-casing of any non-ASCII character contains a character
+        // outside `sha-256` (checked over all scalar values by a test, U+212A KELVIN SIGN folds to
+        // `k` only), so a non-ASCII name never matches under either fold. It also keeps this check
+        // independent of the Unicode tables of the toolchain.
         let alg = trim_js(part.get(..eq).unwrap_or_default());
         let raw = trim_js(part.get(eq + 1..).unwrap_or_default());
-        // Zero-allocation ASCII match: no non-ASCII scalar lowercases to any char of "sha-256".
         if alg.eq_ignore_ascii_case("sha-256") {
             if matched.is_some() {
                 return false;

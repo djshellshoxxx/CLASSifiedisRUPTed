@@ -1,5 +1,5 @@
 // F09.S03.M03: pure, exact minor-unit arithmetic (CTR-MNY-001).
-import { minorAmountPattern } from '@classrup/kernel';
+import { minorAmountPattern } from '@classrup/kernel/money';
 import { defineErrors, err, ok, type Result } from '@classrup/kernel/errors';
 
 export interface Money { readonly amount: bigint; readonly currency: string }

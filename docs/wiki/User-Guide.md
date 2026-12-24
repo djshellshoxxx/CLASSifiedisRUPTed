@@ -39,7 +39,7 @@ Export the encrypted alpha backup before substantial updates and preserve the or
 ## Listings and file exchange
 
 1. Create a listing with its public details, exact value where applicable and optional coarse location. Private notes stay in the owner vault.
-2. Edit draft or unpublished listings locally. Saving does not publish. Published listings must be explicitly unpublished before editing.
+2. Edit draft, unpublished or published listings locally. Saving does not publish. Changes to a published listing stay on this device until you select **Publish changes**.
 3. Publish and share the signed listing file through a channel you choose. Other users import the file into their own vaults.
 4. Review retained peer listings and their verification status. A signature establishes control of a signing key; it does not prove ownership or physical availability of an item.
 5. Close, unpublish or archive your own listings as appropriate and share signed withdrawal evidence where generated. A download does not prove a recipient received it.

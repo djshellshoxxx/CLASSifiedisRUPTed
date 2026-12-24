@@ -1,6 +1,6 @@
 # Editing an optional declared value
 
-The local listing editor supports draft and unpublished listings. Choose **Remove
+The local listing editor supports draft, unpublished and published listings. Choose **Remove
 declared value** and then **Save listing changes** to delete a stored value. The
 amount field is disabled while removal is selected. Unchecking removal restores
 the amount you were editing; cancelling or locking the vault discards the unsaved
@@ -34,10 +34,11 @@ boolean alongside its existing flat editable fields and `expectedRevision`:
   a JavaScript number occurs, and zero is not treated as absence.
 
 Ownership, optimistic revision checks, publication-state restrictions and active
-inventory holds apply to removal exactly as to other local edits. Removal cannot
-edit a published listing or bypass publication validation. The listing update,
+inventory holds apply to removal exactly as to other local edits. Removal of a
+published listing's value is a local edit only: it never changes the signed file
+and does not bypass publication validation. The listing update,
 required history snapshot and events commit together; failure preserves the
 previous listing. Public signed schemas and backup record formats are unchanged.
 
-This alpha command is not the broader proposed patch API or published-edit and
-buyer-reconfirmation workflow in the canonical listing-editing specification.
+This alpha command is not the broader proposed patch API or the buyer-reconfirmation
+workflow in the canonical listing-editing specification.

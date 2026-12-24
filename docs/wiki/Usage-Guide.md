@@ -12,7 +12,7 @@ Use a new vault name and strong passphrase. Keys and records stay in the browser
 2. Review public fields before selecting **Publish signed file**.
 3. The app downloads signed JSON. Choose how to transfer it; nothing is sent automatically.
 4. The recipient imports the file into their own vault. A signature binds content to a key, but does not prove ownership or availability.
-5. Unpublish before editing a published item. Share signed withdrawal evidence where available.
+5. Editing a published item changes only this device until you select **Publish changes**; peers keep the previously signed file until then. To withdraw a listing, unpublish it and share the signed withdrawal evidence where available.
 
 Use fictional items and values in the demo. It is not a public marketplace and does not process payments.
 

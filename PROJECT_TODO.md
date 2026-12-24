@@ -31,7 +31,7 @@ Current evidence: [project status](docs/status/PROJECT_STATUS.md), [generated fe
 - [ ] Complete remaining encrypted-storage load/rotation/recovery contracts after the implemented row-encryption and migration slice.
 - [ ] Finish canonical identity/device rotation, revocation and recovery contracts.
 - [x] Implement vault-local domain editing of published listings: no signing, material-change revisions/events, and fail-closed refusal under holds or from expiry.
-- [ ] Specify and implement sending unsent published edits, expose published editing in the PWA, and implement material-change offer reconfirmation; complete kind-specific terms, quantity/variant inventory and media workflows.
+- [ ] Implement material-change offer reconfirmation for published edits (the PWA already exposes local published edits and **Publish changes**; offers are refused under holds); complete kind-specific terms, quantity/variant inventory and media workflows.
 - [ ] Implement purchase offers, negotiations, payment claims, settlement evidence and receipts.
 - [ ] Finish barter matching profiles, execution, handover and recovery beyond signed coordination evidence.
 - [ ] Implement private messaging, consent capture/revocation and safe-meetup workflows.

@@ -16,3 +16,4 @@
 - F16: Security architecture — 3 subfeatures
 - F17: Quality engineering — 3 subfeatures
 - F18: Governance and compliance — 2 subfeatures
+- F19: BlindMatch (FUTURE, off; experimental local foundation, runtime disabled) — 2 subfeatures

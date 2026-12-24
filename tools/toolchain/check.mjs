@@ -56,7 +56,7 @@ export function readPins(root = ROOT) {
   const toolchain = tomlTable(read(root, 'sdk/rust/rust-toolchain.toml') ?? '', 'toolchain');
   const channel = tomlString(toolchain.get('channel'));
   const bindgen = tomlString(tomlTable(read(root, 'sdk/rust/wasm/Cargo.toml') ?? '', 'dependencies').get('wasm-bindgen'));
-  const manifest = json(required(root, 'package.json'), 'package.json');
+  const manifest = json(read(root, 'package.json') ?? '{}', 'package.json');
   return {
     rust: channel !== null && EXACT.test(channel) ? channel : null,
     rustExtraKeys: [...toolchain.keys()].filter((key) => key !== 'channel').sort(),

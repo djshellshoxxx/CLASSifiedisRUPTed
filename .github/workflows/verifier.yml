@@ -1,0 +1,127 @@
+name: Offline verifier
+# Checks only what rust-sdk.yml's gate does not: the audit evidence vectors, the no_std builds of
+# classrupted-audit, and that the verifier crates build outside this repository. Release binaries are
+# built on main and on request. Format, clippy and the workspace tests stay in rust-sdk.yml.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'sdk/rust/crates/classrupted-audit/**'
+      - 'sdk/rust/crates/classrupted-verify/**'
+      - 'sdk/rust/crates/classrupted-types/**'
+      - 'sdk/rust/crates/classrupted-codec/**'
+      - 'sdk/rust/crates/classrupted-crypto/**'
+      - 'sdk/rust/Cargo.lock'
+      - 'packages/security/src/authz/authorization/**'
+      - 'packages/security/scripts/**'
+      - 'tools/toolchain/**'
+      - 'tools/supply/**'
+      - 'tools/boundary/**'
+      - '.github/workflows/verifier.yml'
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  RUST_TOOLCHAIN: 1.97.0
+defaults:
+  run:
+    shell: bash
+jobs:
+  verifier:
+    name: Linux verifier checks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.x
+      - run: corepack pnpm install --frozen-lockfile
+      - name: Toolchain pins agree
+        run: corepack pnpm toolchain:check
+      - name: Audit evidence vectors match their generator
+        run: node packages/security/scripts/gen-audit-evidence-vectors.mjs --check
+      - name: Install pinned toolchain and no_std targets
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -t thumbv7em-none-eabi -t wasm32-unknown-unknown
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+      # Dependencies only (never the build tree): sources are keyed on the lock file.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-src-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock', 'sdk/rust/fuzz/Cargo.lock', 'sdk/rust/wasm/Cargo.lock') }}
+          restore-keys: cargo-src-${{ runner.os }}-
+      - name: Build cr-verify
+        working-directory: sdk/rust
+        run: cargo build --release --locked -p classrupted-verify --jobs 4
+      - name: no_std builds of classrupted-audit
+        working-directory: sdk/rust
+        run: |
+          for target in thumbv7em-none-eabi wasm32-unknown-unknown; do
+            cargo build --locked --jobs 4 --target "$target" --no-default-features -p classrupted-audit
+          done
+      - name: Audit and verifier tests
+        working-directory: sdk/rust
+        run: cargo test --locked --jobs 4 -p classrupted-audit -p classrupted-verify
+      - name: Standalone consumption
+        run: node tools/toolchain/standalone-verifier.mjs
+
+  release:
+    name: cr-verify on ${{ matrix.os }}
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-src-${{ runner.os }}-${{ hashFiles('sdk/rust/Cargo.lock', 'sdk/rust/fuzz/Cargo.lock', 'sdk/rust/wasm/Cargo.lock') }}
+          restore-keys: cargo-src-${{ runner.os }}-
+      - name: Build and test cr-verify
+        working-directory: sdk/rust
+        run: |
+          cargo build --release --locked -p classrupted-verify --jobs 3
+          cargo test --locked --jobs 3 -p classrupted-verify
+      - name: Collect the binary and its SHA-256
+        run: |
+          set -euo pipefail
+          exe=cr-verify
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=cr-verify.exe; fi
+          mkdir -p out
+          cp "sdk/rust/target/release/$exe" out/
+          cd out
+          if command -v sha256sum >/dev/null; then sha256sum "$exe" > "$exe.sha256"; else shasum -a 256 "$exe" > "$exe.sha256"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cr-verify-${{ runner.os }}-${{ runner.arch }}
+          path: out/
+          if-no-files-found: error

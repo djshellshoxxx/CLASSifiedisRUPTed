@@ -62,6 +62,48 @@ per-user submit route yet. See [`apps/relay/README.md`](../../apps/relay/README.
 
 ## Using the package
 
+### Building statements the relay accepts
+
+`classrupted-wasm/builders` turns your records into unsigned envelopes for `signEnvelope`. It covers the public
+listing (sell, want, giveaway), the profile and the tombstone, and checks what the relay checks, so an envelope
+is not refused for an avoidable reason.
+
+Publish a profile, then withdraw a listing:
+
+```js
+import { buildProfile, buildTombstone } from 'classrupted-wasm/builders';
+
+const profile = buildProfile({
+  author,
+  previous, // null for the author's first envelope, else { seq, cid } of the last one
+  profile: { displayPseudonym: 'Sam', regionCell: 'u33d', federationOptIn: true },
+});
+if (!profile.ok) throw new Error(profile.error.message); // profile.error.issues lists every problem
+const signed = sdk.signEnvelope(profile.value, authorSeed);
+if (!signed.ok) throw new Error(signed.error.message);
+
+previous = { seq: profile.value.seq, cid: signed.value.cid };
+const gone = buildTombstone({ author, previous, target: 'listing-1', reason: 'sold' });
+```
+
+`buildListing` is used the same way, see [`wasm/examples/relay-quickstart.mjs`](wasm/examples/relay-quickstart.mjs).
+
+- **One chain per author.** All three types share it. Keep `{ seq, cid }` of the last envelope you signed;
+  reusing a `seq` is a fork, and the relay quarantines it.
+- **Times** (`createdAt`, `publishedAt`, `expiresAt`, `neededBy`, `closesAt`) are on the hour. `publicHour(time)`
+  rounds down. `createdAt` defaults to the current hour.
+- **Location** is a geohash cell of 4 or 5 characters (L2). Finer cells and coordinates are refused, not cut.
+- **Consent** is `federationOptIn: true` on the record. The builders never add it for you.
+- **Signing key.** The author's own key signs. The relay quarantines device keys, because it holds no delegations.
+- **Tombstones** name a cid or a record key (`listingId`, or the author's did for the profile).
+- Nothing is rounded or dropped for you, and unknown fields are refused. A want budget is public, so it needs
+  `budgetVisible: true`.
+
+Field types are in [`wasm/js/builders.d.mts`](wasm/js/builders.d.mts). There are no Rust builders: the Rust types
+crate holds no payload types.
+
+### Sending
+
 Build and send:
 
 ```js

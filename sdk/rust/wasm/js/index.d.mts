@@ -368,12 +368,15 @@ export interface TombstoneInput {
   signerAuthorized?: boolean;
   signerIsRelay?: boolean;
   targetAuthor?: string | null;
+  /** Tombstones already held for unseen targets. Required, with `tenantPending`, when the target is unseen. */
+  issuerPending?: number;
+  tenantPending?: number;
   receiver: 'issuing_relay' | 'peer_relay' | 'vault';
 }
 
 export type TombstoneResult =
   | { effect: 'delete' | 'pending_target' | 'remove_from_index' | 'advisory' }
-  | { error: 'FEDERATION_TOMBSTONE_UNAUTHORIZED' | 'VALIDATION_FAILED' };
+  | { error: 'FEDERATION_TOMBSTONE_UNAUTHORIZED' | 'VALIDATION_FAILED' | 'RATE_LIMITED' };
 
 export interface RecordTimeInput {
   createdAtMs: number;

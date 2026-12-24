@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ClassRupted SDK for JavaScript: WASM bindings, typed wrapper and relay inbox client.",
+  "description": "ClassRupted SDK for JavaScript: WASM bindings, typed wrapper, statement builders and relay inbox client.",
   "engines": {
     "node": ">=22.18.0"
   },
@@ -16,6 +16,10 @@
       "types": "./relay.d.mts",
       "default": "./relay.mjs"
     },
+    "./builders": {
+      "types": "./builders.d.mts",
+      "default": "./builders.mjs"
+    },
     "./web": {
       "types": "./dist/web/classrupted_wasm.d.ts",
       "default": "./dist/web/classrupted_wasm.js"
@@ -27,6 +31,8 @@
     "index.d.mts",
     "relay.mjs",
     "relay.d.mts",
+    "builders.mjs",
+    "builders.d.mts",
     "dist/node",
     "dist/web"
   ],

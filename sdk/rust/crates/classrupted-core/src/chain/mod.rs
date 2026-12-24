@@ -33,8 +33,8 @@ pub use order::{
 };
 pub use record::{
     check_record_time, pending_tombstone_admissible, stub_retention_until_ms, supersedes,
-    tombstone_effect, Receiver, RecordTimeError, RecordVersion, TombstoneEffect, TombstoneError,
-    TombstoneStatement, MAX_FUTURE_SKEW_MS, MAX_PENDING_TOMBSTONES_PER_ISSUER,
+    tombstone_effect, PendingTombstones, Receiver, RecordTimeError, RecordVersion, TombstoneEffect,
+    TombstoneError, TombstoneStatement, MAX_FUTURE_SKEW_MS, MAX_PENDING_TOMBSTONES_PER_ISSUER,
     MAX_PENDING_TOMBSTONES_PER_TENANT, MIN_STUB_RETENTION_MS, RELAY_REMOVAL_TYPE, TOMBSTONE_TYPE,
 };
 

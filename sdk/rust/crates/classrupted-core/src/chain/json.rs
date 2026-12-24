@@ -7,8 +7,8 @@
 use super::{
     check_record_time, decide, drain, expired, supersedes, tombstone_effect, verify_chain,
     BufferedEntry, ChainError, ChainHead, ChainKey, ChainLink, ChainView, ContinuityStub,
-    DecideContext, Decision, ExpiredOptions, ForkNotice, OpenForks, Receiver, RecordVersion,
-    TombstoneStatement,
+    DecideContext, Decision, ExpiredOptions, ForkNotice, OpenForks, PendingTombstones, Receiver,
+    RecordVersion, TombstoneEffect, TombstoneStatement,
 };
 use crate::created_at::format_instant;
 use alloc::string::{String, ToString};
@@ -471,7 +471,9 @@ pub fn verify_chain_value(input: &Value) -> R<Value> {
 }
 
 /// [`tombstone_effect`] on `{type, author, signerKey, signerAuthorized?, signerIsRelay?,
-/// targetAuthor?, receiver}` of a verified statement; returns `{effect}` or `{error}`.
+/// targetAuthor?, issuerPending?, tenantPending?, receiver}` of a verified statement; returns
+/// `{effect}` or `{error}`. The two counts are required when the tombstone would be held for an
+/// unseen target, so that the V17 cap cannot be skipped by leaving them out.
 pub fn tombstone_value(input: &Value) -> R<Value> {
     let receiver = match text(input, "receiver")?.as_str() {
         "issuing_relay" => Receiver::IssuingRelay,
@@ -492,12 +494,19 @@ pub fn tombstone_value(input: &Value) -> R<Value> {
         signer_is_relay: flag(input, "signerIsRelay")?,
     };
     let target = opt_text(input, "targetAuthor")?;
-    Ok(
-        match tombstone_effect(&statement, target.as_deref(), receiver) {
-            Ok(effect) => obj(alloc::vec![("effect", s(effect.as_str()))]),
-            Err(e) => obj(alloc::vec![("error", s(e.code()))]),
-        },
-    )
+    let run = |pending| tombstone_effect(&statement, target.as_deref(), receiver, pending);
+    let mut outcome = run(PendingTombstones::default());
+    if outcome == Ok(TombstoneEffect::PendingTarget) {
+        let count = |name| uint(input, name).map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+        outcome = run(PendingTombstones {
+            issuer: count("issuerPending")?,
+            tenant: count("tenantPending")?,
+        });
+    }
+    Ok(match outcome {
+        Ok(effect) => obj(alloc::vec![("effect", s(effect.as_str()))]),
+        Err(e) => obj(alloc::vec![("error", s(e.code()))]),
+    })
 }
 
 /// [`check_record_time`] on `{createdAtMs, nowMs, maxAgeMs?, ownImport?}`; returns `{valid,

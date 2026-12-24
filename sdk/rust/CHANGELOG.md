@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Statement builders:** `classrupted-wasm/builders` (`buildListing`, `buildProfile`, `buildTombstone`, `publicHour`) builds the public payloads a relay accepts and reports every reason it would refuse them.
+
+- **Pending tombstone cap (breaking):** `tombstone_effect` takes `PendingTombstones` counts and refuses, with `TombstoneError::PendingLimit` (`RATE_LIMITED`), to hold a tombstone for an unseen target over 50 per issuer or 1000 per tenant. The JSON and WASM input takes `issuerPending` and `tenantPending`, required when the target is unseen.
+
 - **Relay client and JavaScript package:** `sdk/rust/wasm/js` is now the installable package `classrupted-wasm` (unpublished) with exports `.`, `./relay` and `./web`, and a `build` script that writes `dist/node` and `dist/web`. `sendRelayBatch` (`./relay`) posts a built batch to a relay inbox and returns a typed result, with injectable `fetch`, per-attempt timeout and bounded retry of repeatable failures. Quickstart in [`README.md`](README.md). The type declarations moved from `index.d.ts` to `index.d.mts`, and `loadNodeWasm()` defaults to `dist/node`.
 
 - **Relay inbox batches:** `classrupted_core::request::sign_relay_batch` (`RelayBatch`, `SignedRelayBatch`, `RelayBatchError`) builds the canonical `{batchId, envelopes}` body and signs it with the RFC 9421 relay profile and `nonce = batchId`. WASM export `build_relay_batch`. The `ProtocolPort` adapters expose it, with the chain operations, as `ExtendedProtocolPort`.

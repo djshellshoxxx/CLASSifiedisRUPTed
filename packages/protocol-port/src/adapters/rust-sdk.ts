@@ -615,6 +615,7 @@ function parseVerifiedObject(canonicalJson: unknown): SignedEnvelope | null {
 const TOMBSTONE_REFUSALS: Readonly<Record<string, TombstoneEffectOutcome['effect']>> = Object.freeze({
   FEDERATION_TOMBSTONE_UNAUTHORIZED: 'refused_unauthorized',
   VALIDATION_FAILED: 'refused_invalid',
+  RATE_LIMITED: 'refused_pending_limit',
 });
 
 function mapChainError(error: RustSdkError, operation: ChainOperation): ExtensionErrorCode {

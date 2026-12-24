@@ -15,6 +15,8 @@
 //!   TypeScript verifier accepts, including a leading UTF-8 BOM) or `Portable` (spec-strict).
 //!   **New integrators SHOULD choose `Portable`**; `Compat` exists for parity with the legacy
 //!   TypeScript application.
+//! * [`chain`] -- chain, dedup and record rules (CRP-ENV-070..073): pure decisions with
+//!   injected time.
 //! * [`request`] -- RFC 9421 request signatures with an injected nonce store and key resolver.
 //!
 //! The crate is `no_std` + `alloc`, contains no `unsafe`, reads no clock and no entropy: time and
@@ -37,6 +39,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod chain;
 pub mod created_at;
 mod envelope;
 mod error;

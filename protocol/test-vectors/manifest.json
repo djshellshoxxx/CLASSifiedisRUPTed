@@ -265,6 +265,31 @@
       ]
     },
     {
+      "path": "federation/chain-order.json",
+      "suite": "chain-order",
+      "kind": "oracle-derived",
+      "synthetic": true,
+      "sha256": "44e8e524b6205b2a67ebb48e861cb2d37367a8570a30fff5a1ba734d1e03d017",
+      "bytes": 52539,
+      "caseCount": 46,
+      "caseCountBasis": "cases.length",
+      "specRefs": [
+        "CRP-ENV-006",
+        "CRP-ENV-007",
+        "CRP-ENV-014",
+        "CRP-ENV-043"
+      ],
+      "generator": [
+        "protocol/test-vectors/federation/gen/gen-chain-order.mjs"
+      ],
+      "oracle": "packages/federation/src/relay_sync/dedup (decide, drain, expired, verifyChain); envelopes signed by signProtocolEnvelope",
+      "oracleFiles": [
+        "packages/federation/src/protocol/signatures/envelope.ts",
+        "packages/federation/src/relay_sync/dedup/constants.ts",
+        "packages/federation/src/relay_sync/dedup/decide.ts"
+      ]
+    },
+    {
       "path": "federation/created-at-differential.json",
       "suite": "created-at-differential",
       "kind": "oracle-derived",

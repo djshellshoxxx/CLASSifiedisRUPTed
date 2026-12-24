@@ -307,6 +307,20 @@ the four common codes `VALIDATION_FAILED`, `PAYLOAD_TOO_LARGE`, `CONFLICT_REVISI
 An implementation that does not expose such an introspection API can still implement the two
 operations in its adapter from the constants it hard-codes.
 
+### 4.8 Chain rules (advisory suite `chain-order`; CR-PROTO-0003 CRP-ENV-070/071)
+
+| op | input | result |
+| --- | --- | --- |
+| `chain.decide` | `envelope` (JSON text); `view`; `source`; `nowMs` | the decision object `{kind, ...}`; the envelope is verified under profile `portable` first |
+| `chain.drain` | `head`; `bufferedEntries` | `{accepted, skippedDuplicates, forks, remaining, head}` (rows by `id`) |
+| `chain.expired` | `bufferedEntries`; `nowMs`; optional `headSeq`, `headSeqByChain`, `lastObservedNowMs`, `heldOnForkIds` | `{released, remaining, fetch, fetchByChain, nextObservedNowMs}` |
+| `chain.verify_chain` | `links` | `{segments, gaps, forks}` |
+
+The whole result is compared, or for a rejection the whole `error` object
+`{code, reason?, cap?, fields?}`. A vector case with a `rust` member is a documented divergence from
+the TypeScript reference (`divergence` says why): either verdict passes, except that the in-process
+SDK must give `rust`.
+
 ## 5. Translating vector cases
 
 The runner does the translation, an adapter only sees the request. For a second runner or for
@@ -390,6 +404,7 @@ field cites those rules passes"); the normative text is the specification.
 The suite `envelope-reasons` is **advisory**: it checks the *Proposed* diagnostic slugs of
 CR-PROTO-0002 section 7. It is not part of any class, is excluded from the default selection and
 runs only with `--suite envelope-reasons` or `--suite all`.
+The suite `chain-order` is advisory in the same way, while CRP-ENV-070/071 are Spec-only.
 
 Example, a Go implementation claiming CC-3 under the portable profile:
 

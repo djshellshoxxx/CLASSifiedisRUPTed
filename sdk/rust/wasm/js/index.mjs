@@ -97,6 +97,12 @@ function callJson(fn) {
   }
 }
 
+function callWithInput(exported, input) {
+  const inputJson = toJsonString(input, 'input');
+  if (!inputJson.ok) return inputJson;
+  return callJson(() => exported(inputJson.value));
+}
+
 /**
  * Wraps a raw `wasm-bindgen` bindings module into a typed, Result-returning SDK facade.
  *
@@ -305,6 +311,24 @@ export function createClassRuptedWasm(raw) {
       if (!inputJson.ok) return inputJson;
       return callJson(() => raw.match_local_candidates(inputJson.value));
     },
+
+    chainDecide(envelopeText, input, options) {
+      if (typeof envelopeText !== 'string') {
+        return invalidArgument('envelopeText must be a string');
+      }
+      const inputJson = toJsonString(input, 'input');
+      if (!inputJson.ok) return inputJson;
+      const optsJson = toJsonString(options, 'options');
+      if (!optsJson.ok) return optsJson;
+      return callJson(() => raw.chain_decide(envelopeText, inputJson.value, optsJson.value));
+    },
+
+    chainDrain: (input) => callWithInput(raw.chain_drain, input),
+    chainExpired: (input) => callWithInput(raw.chain_expired, input),
+    chainVerify: (input) => callWithInput(raw.chain_verify, input),
+    tombstoneEffect: (input) => callWithInput(raw.tombstone_effect, input),
+    checkRecordTime: (input) => callWithInput(raw.check_record_time, input),
+    recordSupersedes: (input) => callWithInput(raw.record_supersedes, input),
   });
 }
 

@@ -5,6 +5,7 @@
 //! * `{"ok":true,"value":...}`
 //! * `{"ok":false,"error":{"code":"...","reason":...,"message":"..."}}`
 
+use classrupted_sdk::chain::{self, json as chain_json, ChainError};
 use classrupted_sdk::codec::{
     base64url, canonicalize, parse_strict, parse_strict_bytes, BomPolicy, CanonOptions, CodecError,
     ParseOptions, Value,
@@ -59,6 +60,8 @@ struct ErrBody<'a> {
     outcome: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     fields: Option<Vec<FieldIssueJson<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cap: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -85,6 +88,7 @@ fn err_simple(code: &str, reason: Option<&str>, message: impl Into<String>) -> S
             step: None,
             outcome: None,
             fields: None,
+            cap: None,
         },
     })
 }
@@ -119,6 +123,7 @@ fn err_envelope(e: &EnvelopeError) -> String {
             step: e.step().map(|s| s.as_str()),
             outcome: None,
             fields: (!fields.is_empty()).then_some(fields),
+            cap: None,
         },
     })
 }
@@ -133,6 +138,7 @@ fn err_request(e: &RequestError) -> String {
             step: None,
             outcome: Some(e.outcome().as_str()),
             fields: None,
+            cap: None,
         },
     })
 }
@@ -651,21 +657,26 @@ fn verified_to_json(v: VerifiedEnvelope, canonical: String) -> String {
     })
 }
 
+fn err_reserved_proto() -> String {
+    to_json_safe(&ErrEnvelope {
+        ok: false,
+        error: ErrBody {
+            code: ErrorCode::FederationEnvelopeNotCanonicalizable.as_str(),
+            reason: Some("reserved_member"),
+            message: String::from(
+                "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE at vs03_reserved_member (reserved_member) [__proto__]",
+            ),
+            step: Some("vs03_reserved_member"),
+            outcome: None,
+            fields: None,
+            cap: None,
+        },
+    })
+}
+
 fn verify_parsed_envelope(env: &Envelope, parsed: &ParsedVerifyOptions) -> String {
     if parsed.reject_reserved_proto && env.as_object().contains_key("__proto__") {
-        return to_json_safe(&ErrEnvelope {
-            ok: false,
-            error: ErrBody {
-                code: ErrorCode::FederationEnvelopeNotCanonicalizable.as_str(),
-                reason: Some("reserved_member"),
-                message: String::from(
-                    "FEDERATION_ENVELOPE_NOT_CANONICALIZABLE at vs03_reserved_member (reserved_member) [__proto__]",
-                ),
-                step: Some("vs03_reserved_member"),
-                outcome: None,
-                fields: None,
-            },
-        });
+        return err_reserved_proto();
     }
     let verified = match sdk_verify_envelope(env, &parsed.opts, &Ed25519Verifier) {
         Ok(v) => v,
@@ -1139,4 +1150,111 @@ pub fn match_local_candidates(input_json: &str) -> String {
         }
         Err(e) => err_local_match(e),
     }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Chain, dedup and record rules (CR-PROTO-0003 CRP-ENV-070..073)
+// ------------------------------------------------------------------------------------------------
+
+fn err_chain(e: &ChainError) -> String {
+    let (reason, cap, fields) = match e {
+        ChainError::Envelope(inner) => return err_envelope(inner),
+        ChainError::Invalid(issues) => (
+            None,
+            None,
+            Some(
+                issues
+                    .iter()
+                    .map(|f| FieldIssueJson {
+                        path: f.path,
+                        code: f.code,
+                    })
+                    .collect(),
+            ),
+        ),
+        ChainError::BufferFull { reason, cap } => (Some(reason.as_str()), Some(*cap), None),
+        _ => (None, None, None),
+    };
+    to_json_safe(&ErrEnvelope {
+        ok: false,
+        error: ErrBody {
+            code: e.code(),
+            reason,
+            message: e.to_string(),
+            step: None,
+            outcome: None,
+            fields,
+            cap,
+        },
+    })
+}
+
+fn chain_result(result: Result<Value, ChainError>) -> String {
+    match result {
+        Ok(v) => match canonicalize(&v, &CanonOptions::default()) {
+            Ok(value) => format!(r#"{{"ok":true,"value":{value}}}"#),
+            Err(e) => err_codec(e),
+        },
+        Err(e) => err_chain(&e),
+    }
+}
+
+fn chain_call(input_json: &str, f: fn(&Value) -> Result<Value, ChainError>) -> String {
+    match parse_strict(input_json, &ParseOptions::default()) {
+        Ok(input) => chain_result(f(&input)),
+        Err(e) => err_codec(e),
+    }
+}
+
+/// Verifies `envelope_text` (VS01..VS12) and places it in its chain (`{view, source, nowMs}`).
+pub fn chain_decide(envelope_text: &str, input_json: &str, options_json: &str) -> String {
+    let parsed = match build_verify_options(options_json) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    let input = match parse_strict(input_json, &ParseOptions::default()) {
+        Ok(v) => v,
+        Err(e) => return err_codec(e),
+    };
+    let env = match Envelope::parse_text(envelope_text, &parsed.opts) {
+        Ok(e) => e,
+        Err(e) => return err_envelope(&e),
+    };
+    if parsed.reject_reserved_proto && env.as_object().contains_key("__proto__") {
+        return err_reserved_proto();
+    }
+    chain_result(
+        chain::verify_chain_envelope(&env, &parsed.opts, &Ed25519Verifier)
+            .and_then(|(link, _)| chain_json::decide_value(&link, &input)),
+    )
+}
+
+/// Releases the buffered rows of one chain that follow its head (`{head, bufferedEntries}`).
+pub fn chain_drain(input_json: &str) -> String {
+    chain_call(input_json, chain_json::drain_value)
+}
+
+/// Releases buffered rows whose window passed, with `chainGap`.
+pub fn chain_expired(input_json: &str) -> String {
+    chain_call(input_json, chain_json::expired_value)
+}
+
+/// Audits the stored envelopes of one chain (`{links}`).
+pub fn chain_verify(input_json: &str) -> String {
+    chain_call(input_json, chain_json::verify_chain_value)
+}
+
+/// Effect of a verified tombstone or relay removal.
+pub fn tombstone_effect(input_json: &str) -> String {
+    chain_call(input_json, chain_json::tombstone_value)
+}
+
+/// Checks `createdAt` against the clock and the type's `maxAge`.
+pub fn check_record_time(input_json: &str) -> String {
+    chain_call(input_json, chain_json::record_time_value)
+}
+
+/// Whether one version of a record supersedes another.
+pub fn record_supersedes(input_json: &str) -> String {
+    chain_call(input_json, chain_json::supersedes_value)
 }

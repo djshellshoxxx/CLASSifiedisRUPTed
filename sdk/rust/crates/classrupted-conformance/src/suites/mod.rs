@@ -8,6 +8,7 @@
 //! `protocol/conformance/ADAPTER-PROTOCOL.md`; the functions here implement that text.
 
 mod catalog;
+mod chain;
 mod codec;
 mod constants;
 mod crypto;
@@ -367,6 +368,15 @@ pub const SUITES: &[SuiteDef] = &[
         true,
         true,
         envelope::reasons
+    ),
+    suite!(
+        "chain-order",
+        ["federation/chain-order.json"],
+        ["CR-PROTO-0003"],
+        "CC-3",
+        false,
+        true,
+        chain::chain_order
     ),
 ];
 

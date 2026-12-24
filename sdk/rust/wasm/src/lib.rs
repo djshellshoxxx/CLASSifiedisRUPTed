@@ -144,3 +144,45 @@ pub fn discover_cycles(input_json: &str) -> String {
 pub fn match_local_candidates(input_json: &str) -> String {
     api::match_local_candidates(input_json)
 }
+
+/// Verifies an envelope and places it in its chain (CR-PROTO-0003 CRP-ENV-070/071).
+#[wasm_bindgen]
+pub fn chain_decide(envelope_text: &str, input_json: &str, options_json: &str) -> String {
+    api::chain_decide(envelope_text, input_json, options_json)
+}
+
+/// Releases the buffered rows of one chain that follow its head.
+#[wasm_bindgen]
+pub fn chain_drain(input_json: &str) -> String {
+    api::chain_drain(input_json)
+}
+
+/// Releases buffered rows whose 24 h window passed, with `chainGap`.
+#[wasm_bindgen]
+pub fn chain_expired(input_json: &str) -> String {
+    api::chain_expired(input_json)
+}
+
+/// Audits the stored envelopes of one chain: segments, gaps and forks.
+#[wasm_bindgen]
+pub fn chain_verify(input_json: &str) -> String {
+    api::chain_verify(input_json)
+}
+
+/// Effect of a verified tombstone or relay removal (CRP-ENV-072).
+#[wasm_bindgen]
+pub fn tombstone_effect(input_json: &str) -> String {
+    api::tombstone_effect(input_json)
+}
+
+/// Checks `createdAt` against the clock and the type's `maxAge` (CRP-ENV-073).
+#[wasm_bindgen]
+pub fn check_record_time(input_json: &str) -> String {
+    api::check_record_time(input_json)
+}
+
+/// Whether one version of a record supersedes another (CRP-ENV-073).
+#[wasm_bindgen]
+pub fn record_supersedes(input_json: &str) -> String {
+    api::record_supersedes(input_json)
+}

@@ -20,30 +20,30 @@ export function offerDealTerms(offer: Offer, amount: Offer['amount'] = offer.amo
 const byDid = (parties: readonly DealParty[]) => canonicalJson([...parties].sort((a, b) => a.did.localeCompare(b.did)));
 
 /**
- * F09.S01.M01 ContextTermsPort for context type offer. The commerce port passes no transaction, so the caller binds one
- * with `within` around the synchronous Deal call; outside it every context is unknown (fails closed).
+ * F09.S01.M01 ContextTermsPort for context type offer. Commerce passes its transaction; a caller without one binds it
+ * with `within`. With neither, every context is unknown (fails closed).
  */
 export function createOfferContextTerms() {
   let scope: ReadScope | undefined;
   let negotiation: NegotiationTermsPort | undefined;
-  function resolve(ref: DealContextRef, contextCid: string) {
-    if (ref.type !== 'offer' || !scope) return undefined;
-    const offer = scope.repo(offerRepo).get(ref.id)?.data;
+  function resolve(ref: DealContextRef, contextCid: string, tx: ReadScope | undefined = scope) {
+    if (ref.type !== 'offer' || !tx) return undefined;
+    const offer = tx.repo(offerRepo).get(ref.id)?.data;
     if (!offer) return undefined;
     if (contextCid === offer.offerCid) return { offer, amount: offer.amount, agreeable: ['made', 'accepted', 'frozen'].includes(offer.status) };
-    const round = negotiation?.terms(scope, ref.id, contextCid);
+    const round = negotiation?.terms(tx, ref.id, contextCid);
     return round ? { offer, ...round } : undefined;
   }
   const port: ContextTermsPort = {
     registeredTypes: () => ['offer'],
     openerRole: () => 'listing_author',
     ownerRole: () => 'listing_author',
-    resolveContext(ref, contextCid) {
-      const found = resolve(ref, contextCid);
+    resolveContext(ref, contextCid, tx) {
+      const found = resolve(ref, contextCid, tx);
       return found ? ok({ openerDid: found.offer.sellerId, ownerDid: found.offer.sellerId }) : err(appError('NOT_FOUND'));
     },
-    verify(ref, contextCid, parties, obligations) {
-      const found = resolve(ref, contextCid);
+    verify(ref, contextCid, parties, obligations, tx) {
+      const found = resolve(ref, contextCid, tx);
       // Identity (resolveContext) outlives the negotiation; only opening terms require a live agreement.
       if (!found?.agreeable) return err(appError('NOT_FOUND'));
       const expected = offerDealTerms(found.offer, found.amount);

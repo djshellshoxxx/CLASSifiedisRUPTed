@@ -457,7 +457,7 @@ export function ingestStatement(
       return ok({ outcome: 'dropped', reason: 'dropped_silent' });
     }
 
-    const ctxResolved = hooks.options.contextTerms.resolveContext(dp.contextRef, dp.contextCid);
+    const ctxResolved = hooks.options.contextTerms.resolveContext(dp.contextRef, dp.contextCid, ctx.tx);
     if (!ctxResolved.ok) {
       if (ctxResolved.error.code === 'DEPENDENCY_UNAVAILABLE') {
         return ok(bufferStatement(hooks, env, dp.id, 'context_unavailable', nowMs));
@@ -485,7 +485,7 @@ export function ingestStatement(
     }
 
     // V12 ContextTermsPort verify
-    const verified = hooks.options.contextTerms.verify(dp.contextRef, dp.contextCid, dp.parties, dp.obligations);
+    const verified = hooks.options.contextTerms.verify(dp.contextRef, dp.contextCid, dp.parties, dp.obligations, ctx.tx);
     if (!verified.ok) {
       return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_DEAL_CONTEXT_CONFLICT', knownParty));
     }
@@ -871,7 +871,7 @@ export function ingestStatement(
     if (!pRes.success) return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', true));
     const cp = pRes.data;
     if (cp.mode === 'unilateral') {
-      const ctxInfo = hooks.options.contextTerms.resolveContext(deal.contextRef, deal.contextCid);
+      const ctxInfo = hooks.options.contextTerms.resolveContext(deal.contextRef, deal.contextCid, ctx.tx);
       if (!ctxInfo.ok || ctxInfo.value.ownerDid !== env.author) {
         return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', true));
       }

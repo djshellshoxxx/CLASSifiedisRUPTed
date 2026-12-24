@@ -699,7 +699,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     if (!isContextTypeSupported(input.contextRef.type, options)) {
       return err(noncustodialErrors.make('COMMERCE_CONTEXT_UNKNOWN'));
     }
-    const resolvedCtx = options.contextTerms.resolveContext(input.contextRef, input.contextCid);
+    const resolvedCtx = options.contextTerms.resolveContext(input.contextRef, input.contextCid, ctx.tx);
     if (!resolvedCtx.ok) {
       return err(noncustodialErrors.make('COMMERCE_CONTEXT_UNKNOWN'));
     }
@@ -714,7 +714,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     const curCheck = validateObligationCurrencies(ctx.tx, input.obligations);
     if (!curCheck.ok) return err(noncustodialErrors.make('COMMERCE_CURRENCY_MISMATCH'));
 
-    const verifyCtx = options.contextTerms.verify(input.contextRef, input.contextCid, input.parties, input.obligations);
+    const verifyCtx = options.contextTerms.verify(input.contextRef, input.contextCid, input.parties, input.obligations, ctx.tx);
     if (!verifyCtx.ok) return err(noncustodialErrors.make('COMMERCE_DEAL_CONTEXT_CONFLICT'));
 
     // N7 / N7a block check
@@ -825,7 +825,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     const nowIso = ctx.clock.iso();
 
     if (input.mode === 'unilateral') {
-      const ctxRes = options.contextTerms.resolveContext(deal.contextRef, deal.contextCid);
+      const ctxRes = options.contextTerms.resolveContext(deal.contextRef, deal.contextCid, ctx.tx);
       if (!ctxRes.ok || ctxRes.value.ownerDid !== actorId) {
         return err(appError('FORBIDDEN'));
       }
@@ -1703,7 +1703,7 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
       if (!rec) return err(appError('NOT_FOUND'));
       const d = rec.data;
       if (!d.parties.some((p) => p.did === actorId)) return err(appError('FORBIDDEN'));
-      const ctxRes = options.contextTerms.resolveContext(d.contextRef, d.contextCid);
+      const ctxRes = options.contextTerms.resolveContext(d.contextRef, d.contextCid, ctx.tx);
       if (!ctxRes.ok || ctxRes.value.ownerDid !== actorId) return err(appError('FORBIDDEN'));
       if (!d.frozen) return ok({ dealId: d.id, unfrozen: false, dealStatus: d.status });
       const { frozen: _drop, ...rest } = d;

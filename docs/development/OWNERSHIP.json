@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "areas": [
+    {
+      "name": "verification",
+      "status": "active",
+      "contact": "verification maintainer",
+      "paths": [
+        "packages/security/src/authz/authorization/audit*.ts",
+        {"glob": "packages/security/src/authz/authorization/evidence*.ts", "pending": true},
+        {"glob": "sdk/rust/crates/classrupted-audit/**", "pending": true},
+        {"glob": "sdk/rust/crates/classrupted-verify/**", "pending": true}
+      ]
+    },
+    {
+      "name": "developer-infrastructure",
+      "status": "active",
+      "contact": "developer infrastructure maintainer",
+      "paths": [
+        "tools/inventory/**",
+        "tools/ci/**",
+        {"glob": "tools/toolchain/**", "pending": true},
+        {"glob": "tools/supply/**", "pending": true},
+        {"glob": "tools/boundary/**", "pending": true},
+        {"glob": ".github/workflows/verifier*.yml", "pending": true},
+        "tests/tooling/inventory-*.test.mjs",
+        "tests/tooling/ci-plan.test.mjs",
+        {"glob": "tests/tooling/toolchain-*.test.mjs", "pending": true},
+        {"glob": "tests/tooling/supply-*.test.mjs", "pending": true},
+        {"glob": "tests/tooling/boundary-*.test.mjs", "pending": true},
+        "docs/development/OWNERSHIP.json",
+        "docs/development/ENGINEERING_TOOLS.md"
+      ]
+    },
+    {
+      "name": "matching",
+      "status": "external",
+      "contact": "matching maintainer",
+      "paths": [
+        "packages/blindmatch/**",
+        "packages/mutiny/**",
+        "sdk/rust/crates/classrupted-matching/**"
+      ]
+    },
+    {
+      "name": "parsing",
+      "status": "external",
+      "contact": "parser maintainer",
+      "paths": [
+        "sdk/rust/crates/classrupted-parser-api/**"
+      ]
+    },
+    {
+      "name": "rust-core",
+      "status": "external",
+      "contact": "Rust SDK maintainer",
+      "paths": [
+        "sdk/rust/crates/classrupted-types/**",
+        "sdk/rust/crates/classrupted-codec/**",
+        "sdk/rust/crates/classrupted-crypto/**",
+        "sdk/rust/crates/classrupted-core/**",
+        "sdk/rust/crates/classrupted-sdk/**",
+        "sdk/rust/crates/classrupted-conformance/**",
+        "sdk/rust/crates/classrupted-bench/**",
+        ".github/workflows/rust-sdk.yml"
+      ]
+    },
+    {
+      "name": "application",
+      "status": "external",
+      "contact": "application maintainer",
+      "paths": [
+        "apps/pwa/**",
+        "apps/demo/**"
+      ]
+    },
+    {
+      "name": "marketplace",
+      "status": "external",
+      "contact": "marketplace maintainer",
+      "paths": [
+        "packages/bazaar/**",
+        "packages/auctions/**",
+        "packages/rentals/**",
+        "packages/services/**",
+        "packages/commerce/**",
+        "packages/discovery/**"
+      ]
+    },
+    {
+      "name": "protocol-spec",
+      "status": "external",
+      "contact": "protocol specification owner",
+      "paths": [
+        "protocol/**",
+        "docs/protocol/**",
+        ".github/workflows/protocol-compliance.yml"
+      ]
+    },
+    {
+      "name": "relay",
+      "status": "external",
+      "contact": "relay maintainer",
+      "paths": [
+        "packages/federation/**",
+        {"glob": "apps/relay/**", "pending": true}
+      ]
+    }
+  ]
+}

@@ -398,7 +398,7 @@ fn ts_reference_adapter_conforms_across_compat_classes() {
     }
     let mut a = ProcessAdapter::new(ts_adapter(&root), Duration::from_secs(60)).unwrap();
     let sel = Selection {
-        suites: Vec::new(), // all 15 non-advisory suites (CC-1..CC-5, CC-6a, CC-6b)
+        suites: Vec::new(), // all 16 non-advisory suites (CC-1..CC-5, CC-6a, CC-6b)
         profile: Some(classrupted_conformance::Profile::Compat),
     };
     let summary = run(&context(), &mut a, &sel, "adapter").unwrap();
@@ -407,7 +407,7 @@ fn ts_reference_adapter_conforms_across_compat_classes() {
         summary.implementation.as_deref(),
         Some("ts-reference 0.1.0")
     );
-    assert_eq!(summary.reports.len(), 15);
+    assert_eq!(summary.reports.len(), 16);
     for r in &summary.reports {
         assert!(r.ok(), "{}: {}", r.suite, summary.to_text());
         assert_eq!((r.failed, r.unsupported), (0, 0), "{}", r.suite);

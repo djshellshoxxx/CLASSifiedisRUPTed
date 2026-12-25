@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 ///
 /// | operation | 8 MiB (main thread) | 2 MiB thread | 256 KiB thread |
 /// |---|---|---|---|
-/// | drop | about 133,000 | about 33,000 | about 4,000 |
+/// | drop (arrays / objects) | about 85,000 / 133,000 | about 21,500 / 33,000 | about 2,700 / 4,000 |
 /// | `clone` | about 48,000 | about 12,000 | about 1,500 |
 /// | `==` (arrays / objects) | about 266,000 / 180,000 | about 65,000 / 44,000 | about 8,000 / 5,000 |
 /// | `{:?}` (arrays / objects) | about 25,000 / 11,000 | about 6,400 / 2,800 | about 1,000 |

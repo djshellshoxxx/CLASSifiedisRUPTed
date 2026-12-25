@@ -56,7 +56,7 @@ BOM / top-level `__proto__`):
 
 ```sh
 cd sdk/rust/fuzz
-cargo test --locked --no-default-features --release     # ~1.5–4 s over 5,635 inputs (8 tests)
+cargo test --locked --no-default-features --release     # ~1.5–4 s over 5,638 inputs (9 tests)
 cargo test --locked --no-default-features               # debug profile: slower, same coverage
 ```
 
@@ -247,6 +247,8 @@ Re-verified on 2026-12-17 (`rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo test -
   6. `codec_surrogates_bom_depth_dup_keys_and_kd04_raw_limit` (lone high/low/reversed surrogates, valid surrogate pair, UTF-8 BOM rejection/strip, depth 32 / `ABSOLUTE_MAX_DEPTH = 256` / 10,000 iterative stack-safety, duplicate keys including escaped forms, KD-04 byte vs UTF-16 raw limit)
   7. `request_verify_replay_uri_binding_and_fail_closed_store` (cross-URI replay rejected without burning nonce, duplicate `Signature-Input` rejected, failing nonce store returns `DependencyUnavailable`, replay rejected with `RequestReason::Replay`)
   8. `envelope_depth_bom_and_proto_security_invariants` (BOM accepted in `Compat` / rejected in `Portable`, nesting depth 33 rejected, top-level `__proto__` ordinary-member behavior pinned per `OD-34` / `IR-014`)
+
+**Phase 6 follow-up tree (measured in the documentation pass, `x86_64`, `rustc 1.97.0`, `cargo test --locked --offline --no-default-features --release -- --nocapture`):** 9 passed, 0 failed, 0 ignored in 1.61 s; `corpus_and_regressions_replay` printed `replayed 5638 inputs` (5,633 corpus files + 5 regression files: the two above plus the three `sleeper-*` inputs). The ninth test is `sleeper_oracle_depth_and_node_branches_are_replayed`. The 8-test, 5,635-input figures above are the earlier tree.
 
 Unit of work caveat: `envelope_verify`, `request_verify`, `cycle_discover` and `ed25519_verify` do
 heavy work per input (Ed25519 verification, both profiles, graph search), so low exec/s is

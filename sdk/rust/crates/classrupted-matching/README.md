@@ -58,7 +58,7 @@ Clock protocol (matters for injected test clocks and is part of the vectors): on
 * search: depth-first, stack at most `lmax` deep, at most `expansion_budget` (<= 100 000) edge examinations, at most 500 retained candidates (`Truncation::Results`), time via the injected clock (`Truncation::Time`), `Truncation::Expansions`. Memory `O(edges + nodes + 500 * lmax)`; time `O(edges log edges)` for sort and hashing plus the bounded search. Truncation never hangs and never returns an error; the partial candidate set is ranked as usual.
 * no SCC pruning and no reverse-BFS depth pruning (the specification describes them, the reference code has neither; code wins).
 
-Tests: 804 differential vectors (`tests/cycle_vectors.rs`), a brute-force permutation oracle plus proptest on random graphs of up to 7 parties (`tests/oracle.rs`), budget/size/5 000-edge tests (`tests/resources.rs`).
+Tests: the differential vectors of `cycle-discovery.json` (806 cases in `manifest.json`; `tests/cycle_vectors.rs`), a brute-force permutation oracle plus proptest on random graphs of up to 7 parties (`tests/oracle.rs`), budget/size/5 000-edge tests (`tests/resources.rs`).
 
 ### Quirks preserved from the reference (do not "fix" without a protocol decision)
 

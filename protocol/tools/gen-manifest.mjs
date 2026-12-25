@@ -52,6 +52,13 @@ const PINNED = {
 /**
  * Rule references for files whose cases carry no rule id in `covers`. `PREFIX-*` means every
  * rule of that prefix defined in the specifications; `A..B` is an inclusive range of one prefix.
+ *
+ * These references are **by file**, not by case: they name the rules the file as a whole is meant
+ * to exercise, and no case is required to cite each of them. In `specRefs` they therefore overstate
+ * per-rule coverage (a file can list a rule that none of its cases pins), and they omit rules the
+ * file exercises but that are not in the list (for example `rfc9421` lists CRP-SIG-040..048 although
+ * the CC-5 class also rests on CRP-SIG-049..064 and 071..073). Per-case `covers` ids are the
+ * precise statement; where a file has them (`coverIds`), they are unioned in on top.
  */
 const STATIC_REFS = {
   'codec-differential': ['CRP-SER-001..052'],
@@ -278,7 +285,8 @@ function render(vectors) {
       sha256: 'lower-case hex SHA-256 of the file bytes',
       bytes: 'file size in bytes',
       caseCount: 'number of cases by caseCountBasis',
-      specRefs: 'rule ids of CR-PROTO-0002..0008 the file exercises (per-case `covers` ids plus class-level references)',
+      specRefs:
+        'rule ids of CR-PROTO-0002..0008 the file exercises: the union of the per-case `covers` ids and, for a suite listed in STATIC_REFS of gen-manifest.mjs, a static list that applies to the file as a whole (BY FILE, not by case: it says which rules the file is meant to exercise, not that every listed rule has a case that pins it, so it can overstate per-rule coverage and can omit a rule the file exercises)',
       generator: 'repository paths of the scripts that regenerate the file ([] for pinned files)',
       oracle: 'free-text description of the oracle',
       oracleFiles: 'repository paths of the oracle sources recorded by the generator',

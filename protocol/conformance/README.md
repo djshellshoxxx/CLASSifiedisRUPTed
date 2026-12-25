@@ -159,7 +159,7 @@ cr-conformance run --adapter --class CC-6a --class CC-6b \
 
 TZ=UTC cr-conformance run --adapter --profile compat \
   -- node protocol/conformance/adapter-examples/ts-reference/adapter.mjs
-# 15/15 non-advisory suites OK (18554 pass, 201 annotated, 2 excluded)   RESULT PASS   (exit 0)
+# 16/16 non-advisory suites OK (18555 pass, 201 annotated, 2 excluded)   RESULT PASS   (exit 0)
 ```
 
 `cargo test -p classrupted-conformance --test adapter_process` runs both reference adapters end to end

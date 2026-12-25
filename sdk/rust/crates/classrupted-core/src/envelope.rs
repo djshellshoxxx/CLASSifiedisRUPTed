@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use classrupted_codec::{
     base64url, canonicalize, canonicalize_bytes, parse_strict, parse_strict_bytes, CanonOptions,
-    Object, ParseOptions, Value,
+    CodecError, Object, ParseOptions, Value,
 };
 use classrupted_crypto::sha256;
 use classrupted_types::limits::CID_PREFIX;
@@ -163,9 +163,13 @@ pub(crate) fn canon_options(limits: &Limits) -> CanonOptions {
 /// that is an `INTERNAL` programming error, whatever the value looks like. The check is the
 /// codec's own option validation, run on a constant: `O(1)`, no recursion, no clone of the value.
 pub(crate) fn check_limits(limits: &Limits, step: VerifyStep) -> Result<(), EnvelopeError> {
-    canonicalize(&Value::Null, &canon_options(limits))
-        .map(|_| ())
-        .map_err(|e| EnvelopeError::from_codec(e, step))
+    match canonicalize(&Value::Null, &canon_options(limits)) {
+        Ok(_) => Ok(()),
+        // The probe emits 4 bytes (`null`); a valid `max_envelope_bytes` of 1..=3 refuses that at
+        // the emit stage, after the options were accepted. Only the options are being checked here.
+        Err(CodecError::CanonicalTooLarge) => Ok(()),
+        Err(e) => Err(EnvelopeError::from_codec(e, step)),
+    }
 }
 
 /// `obj` without the named members, as a `Value`.

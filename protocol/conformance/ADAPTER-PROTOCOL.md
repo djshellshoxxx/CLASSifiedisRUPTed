@@ -154,7 +154,7 @@ grouped by suite family; an adapter implements the operations of the classes it 
 
 | op | input | result | compared |
 | --- | --- | --- | --- |
-| `json.parse_strict` | `input_hex` H; optional `options` `{maxBytes, maxDepth, maxRawBytes, rejectFloats}` | `{canonical}`: the RFC 8785 text of the parsed value | accept: `canonical`; reject: any `ok:false` (the builtin adapter uses code `CODEC_REJECTED` with `reason`) |
+| `json.parse_strict` | `input_hex` H; optional `options` `{maxBytes, maxDepth, maxRawBytes, rejectFloats}` (`maxRawBytes` is counted in **UTF-16 code units** on the text entry and in **bytes** on the byte entry, see below) | `{canonical}`: the RFC 8785 text of the parsed value | accept: `canonical`; reject: any `ok:false` (the builtin adapter uses code `CODEC_REJECTED` with `reason`) |
 | `jcs.number` | `bits_hex` (16 hex digits, the IEEE 754 bits) | `{text}`: the canonical number text | `text` |
 | `base64url.encode` / `base64.encode` | `bytes_hex` | `{text}` | `text` |
 | `base64url.decode` / `base64.decode` | `text`; `max_bytes` | `{bytes_hex}` | accept: `bytes_hex`; reject: any `ok:false` |

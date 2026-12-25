@@ -159,7 +159,7 @@ impl<'a> MatchOptions<'a> {
     /// **not** clamped to the [`MatchLimits`] the call runs under. A host that tightens a limit
     /// below its default (for example `max_lmax` of 3, or `max_time_budget_ms` of 100) therefore
     /// gets the matching `Invalid*` error ([`MatchError::InvalidLmax`], `InvalidTimeBudget`, ...)
-    /// from `MatchOptions::new(now)` itself: fail closed, never a silent clamp. Set the option
+    /// when a call is made with options built from `MatchOptions::new(now)` (the constructor itself cannot fail): fail closed, never a silent clamp. Set the option
     /// explicitly (`lmax: Some(3)`) when you tighten the limit.
     pub const fn new(now: i64) -> Self {
         Self {

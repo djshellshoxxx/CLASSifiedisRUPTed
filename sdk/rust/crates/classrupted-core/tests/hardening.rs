@@ -242,6 +242,38 @@ fn invalid_limits_outrank_hostile_nesting_in_verify_envelope() {
     }
 }
 
+/// The options probe of the entry points must reject only options the codec refuses: a valid
+/// `max_envelope_bytes` of 2 or 3 (below the 4 bytes of the probe value `null`) is still usable for
+/// the empty object, `{}`, which is 2 bytes.
+#[test]
+fn tiny_valid_envelope_byte_limits_are_not_rejected_by_the_options_check() {
+    for max in [2_usize, 3, 4] {
+        let mut limits = Limits::PROTOCOL_DEFAULT;
+        limits.max_envelope_bytes = max;
+        let e = Envelope::from_object(Object::new());
+        assert_eq!(
+            e.to_canonical_json(&limits).as_deref(),
+            Ok("{}"),
+            "max {max}"
+        );
+        assert!(
+            signing_bytes(&e, &limits).is_ok(),
+            "signing_bytes max {max}"
+        );
+        assert!(cid_of(&e, &limits).is_ok(), "cid_of max {max}");
+    }
+    // one byte is below the 2 bytes of `{}`: the size limit, not the options, refuses it
+    let mut one = Limits::PROTOCOL_DEFAULT;
+    one.max_envelope_bytes = 1;
+    let e = Envelope::from_object(Object::new());
+    let err = e.to_canonical_json(&one).unwrap_err();
+    assert_ne!(
+        err.code(),
+        ErrorCode::Internal,
+        "a valid limit is not an invalid option"
+    );
+}
+
 #[test]
 fn invalid_limits_outrank_hostile_nesting_in_to_canonical_json() {
     for (limits_name, limits) in invalid_limits() {

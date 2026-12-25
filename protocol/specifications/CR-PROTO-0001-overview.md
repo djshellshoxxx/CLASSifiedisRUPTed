@@ -134,7 +134,7 @@ Structured HTTP error responses use RFC 9457 `application/problem+json` (`protoc
 | CR-PROTO-0007 | Security and privacy | CRP-SEC-001..099 |
 | CR-PROTO-0008 | Request signatures | CRP-SIG-040..075 |
 | IP-BOUNDARY | Proprietary-component boundary | CRP-IP-001..012 |
-| OWNER-DECISIONS | Open owner decisions OD-01..34 | - |
+| OWNER-DECISIONS | Open owner decisions OD-01..37 | - |
 
 Companions: `protocol/schemas/` (`envelope`, `did-key`, `request-signature`, `error-response`, `match-edge`, `cycle-discovery-input`, `cycle-discovery-output`, `local-match-input`, `local-match-output` `*.schema.json`, plus `error-codes.json` and `third-party-inventory.json`), `protocol/diagrams/*.mmd` (`envelope-sign-verify-sequence`, `envelope-verification-flowchart`, `request-signature-sequence`, `error-recovery-flowchart`, `trust-boundaries`, `sdk-integration`, `sdk-module-dependencies`, `matching-flowchart`, `matching-data-flow`, `blindmatch-intent-state`, `mutiny-proposal-state`), `protocol/state-machines/` (`blindmatch-intent.json`, `mutiny-proposal.json`, `check_state_machine.py`, `check_intent_trace.py`), `protocol/test-vectors/` and `protocol/conformance/` (including `reference-python/`, the clean-room Python references, and `blind/`, the spec-only reimplementations). Tests and vectors cite rules in a `covers` field using these IDs. IDs are never renumbered or reused; a withdrawn rule is marked `WITHDRAWN`. The ranges of this table are allocations (upper bounds), not claims that every id in the range is defined (section 7).
 

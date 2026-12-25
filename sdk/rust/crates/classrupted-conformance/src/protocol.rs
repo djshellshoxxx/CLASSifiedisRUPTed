@@ -19,7 +19,7 @@ pub const ERR_INTERNAL: &str = "ADAPTER_INTERNAL";
 /// Prefix reserved for adapter-level (non-protocol) errors.
 pub const ERR_PREFIX: &str = "ADAPTER_";
 
-/// Behavioural profile of a suite (CR-PROTO-0006: `compat` follows the TypeScript reference,
+/// Behavioural profile of a suite (CR-PROTO-0003 CRP-PRF-001..003: `compat` follows the TypeScript reference,
 /// `portable` is the spec-strict reading).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Profile {

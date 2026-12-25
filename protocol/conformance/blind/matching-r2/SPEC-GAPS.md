@@ -4,6 +4,10 @@ Scope of this round: can the UPDATED text of CR-PROTO-0004 (sections 11 and 15, 
 
 Run: `python3 -B -I run_vectors.py` (about 4 s). Extra probes: `spec_claims.py` (46 checks of worked examples and "verified" statements of the spec, no vector file), `probe_pinning.py` (which wrong readings the committed vectors cannot detect).
 
+## Count note (added in the Phase 6 documentation pass)
+
+The figures in this file (804 cases, 804/804, 678/720/19, the SG-R2-03 statement that a UTF-8-byte id counter passes every vector) are the historical result of the blind run against the vector file as it was then. The committed `cycle-discovery.json` now has **806** cases (752 `discover`, 34 `canonicalRing`, 20 `cycleKey`): two accept-side id-bound vectors, `id-512-units-accept` and `id-256-astral-accept`, were added by the commit "mutant-killing vectors" that is already in `main`. Re-run on the current tree: `run_vectors.py` 806/806 (stage 1: 680/680 `inputHash`, 722/722 `cycleKey` of expected legs, 19/19 `cycleKey` op), `spec_claims.py` 46 checks 0 failed, and `probe_pinning.py` reports the limit-511 variant killed by `id-512-units-accept`, `id-256-astral-accept`, `id-long-listingCid-ok`, `lp-512`, the code-point counter killed by `id-256-astral` and `id-257-astral`, and the **UTF-8-byte counter killed by `id-256-astral-accept`**. So SG-R2-03's claim "no accepted non-ASCII id near the bound; a UTF-8 counter passes every committed vector" is true only for the earlier file; CR-PROTO-0004 CRP-CYC-011 carries the same sentence and has not been changed to match (the specifications are not edited by this pass).
+
 ## Result
 
 | Stage | Cases | Agree |

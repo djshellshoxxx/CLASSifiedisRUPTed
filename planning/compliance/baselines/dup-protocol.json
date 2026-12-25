@@ -94,11 +94,6 @@
       "symbol": "hexToBase64url"
     },
     {
-      "file": "packages/privacy/src/security_boundaries/metadata/image.ts",
-      "kind": "sha256-helper",
-      "symbol": "sha256Hex"
-    },
-    {
       "file": "packages/protocol-port/src/adapters/legacy-ts.ts",
       "kind": "base64url-codec",
       "symbol": "sha256Base64url"

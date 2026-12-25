@@ -1,6 +1,6 @@
 // F15.S04.M01 pure rules: registry construction and validation (V01-V04, V07-V09), graph ordering,
 // content digests and the read-only registry queries (V06). No I/O; generate.ts runs the pipeline.
-import { appError, canonicalJson, defineErrors, err, ok, sha256Hex, type AppError, type FieldIssue, type Result } from '@classrup/kernel';
+import { appError, bytesToBase64url, canonicalJson, deepFreeze, defineErrors, digestBytes, err, ok, type AppError, type FieldIssue, type Result } from '@classrup/kernel';
 import {
   CONTRACT_ID_RE,
   CORE_FEATURES,
@@ -28,29 +28,17 @@ export const featureErrors = defineErrors({
   PLATFORM_FEATURE_SPEC_MISSING: { status: 422, retryable: false },
 });
 
-const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-
 /** Unpadded base64url of the bytes given as lowercase hex (encoding only, no cryptography). */
 export function hexToBase64url(hex: string): string {
   if (!/^(?:[0-9a-f]{2})*$/.test(hex)) throw new Error('Invalid lowercase hex');
-  const bytes: number[] = [];
-  for (let i = 0; i + 1 < hex.length; i += 2) bytes.push(Number.parseInt(hex.slice(i, i + 2), 16));
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes[i] ?? 0;
-    const b1 = bytes[i + 1];
-    const b2 = bytes[i + 2];
-    out += B64URL[b0 >> 2];
-    out += B64URL[((b0 & 3) << 4) | ((b1 ?? 0) >> 4)];
-    if (b1 !== undefined) out += B64URL[((b1 & 15) << 2) | ((b2 ?? 0) >> 6)];
-    if (b2 !== undefined) out += B64URL[b2 & 63];
-  }
-  return out;
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return bytesToBase64url(bytes);
 }
 
 /** `sha256-` + base64url(SHA-256(text as UTF-8)). */
 export async function textDigest(text: string): Promise<string> {
-  return `sha256-${hexToBase64url(await sha256Hex(text))}`;
+  return `sha256-${bytesToBase64url(await digestBytes(text))}`;
 }
 
 /** Content digest over RFC 8785 canonical JSON of a JSON value. */
@@ -405,15 +393,4 @@ export function registryManifestEntry(registry: Registry): { readonly version: n
   return { version: registry.version, hash: registry.hash };
 }
 
-/** Recursively freezes generated data so that no runtime path can mutate the compiled-in registry. */
-export function deepFreeze<T>(value: T): T {
-  const seen = new WeakSet<object>();
-  const visit = (current: unknown): void => {
-    if (typeof current !== 'object' || current === null || seen.has(current)) return;
-    seen.add(current);
-    for (const child of Object.values(current)) visit(child);
-    Object.freeze(current);
-  };
-  visit(value);
-  return value;
-}
+export { deepFreeze };

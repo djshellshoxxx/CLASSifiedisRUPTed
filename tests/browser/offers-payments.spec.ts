@@ -11,7 +11,12 @@ async function open(page: Page, name: string, button: 'Create a new vault' | 'Un
   await expect(page.locator('#status')).toHaveText(/Vault unlocked/);
 }
 async function downloaded(page: Page, trigger: () => Promise<unknown>): Promise<Buffer> {
-  const [download] = await Promise.all([page.waitForEvent('download'), trigger()]) as [Download, unknown];
+  // On a timeout, say what the app showed: a refused action and a lost download need different fixes.
+  const pending = page.waitForEvent('download').catch(async (error: Error) => {
+    const shown = await page.locator('#status, #error').allTextContents().catch(() => []);
+    throw new Error(`${error.message}\nApp showed: ${JSON.stringify(shown)}`);
+  });
+  const [download] = await Promise.all([pending, trigger()]) as [Download, unknown];
   return readFile((await download.path())!);
 }
 const file = (buffer: Buffer) => ({ name: 'exchange.json', mimeType: 'application/json', buffer });

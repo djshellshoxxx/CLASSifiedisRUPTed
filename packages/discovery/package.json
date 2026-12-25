@@ -11,11 +11,6 @@
   },
   "dependencies": {
     "@classrup/kernel": "workspace:*",
-    "zod": "4.6.7",
-    "@classrup/security": "workspace:*",
-    "@classrup/privacy": "workspace:*",
-    "@classrup/platform": "workspace:*",
-    "@classrup/i18n": "workspace:*",
-    "@classrup/governance": "workspace:*"
+    "@classrup/privacy": "workspace:*"
   }
 }

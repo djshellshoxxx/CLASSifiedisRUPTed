@@ -1,9 +1,9 @@
-import { appError, boundedString, canonicalJson, defineCommand, defineEvent, defineQuery, defineRepo, err, money, ok, timestamp, uuidv7, z, type ReadRepo, type SignedEnvelope } from '@classrup/kernel';
+import { appError, boundedString, canonicalJson, defineCommand, defineEvent, defineQuery, defineRepo, err, money, ok, timestamp, uuidv7, z, type ReadRepo, type SignedEnvelope, decodableDid, intakeQuarantineSchema, quarantiningIntake } from '@classrup/kernel';
 import { localSearchOptionsSchema, localSearchPredicate, rankRetainedListings } from './local-options.ts';
 
 const cleanText = (min: number, max: number) => boundedString({ min, max }).refine(v => v === v.normalize('NFC') && !/[\p{Cc}\p{Cf}]/u.test(v));
 export const publicListingSchema = z.strictObject({
-  listingId: uuidv7(), ownerId: z.string().startsWith('did:key:').max(128), revision: z.int().min(1),
+  listingId: uuidv7(), ownerId: decodableDid(), revision: z.int().min(1),
   kind: z.enum(['sell', 'wanted', 'giveaway']), title: cleanText(3, 120), description: boundedString({ min: 10, max: 5000 }),
   categoryId: uuidv7(), condition: z.enum(['new', 'like_new', 'good', 'fair', 'poor', 'for_parts']).optional(),
   tags: z.array(cleanText(2, 30)).max(10), locale: z.string().min(2).max(35),
@@ -12,7 +12,7 @@ export const publicListingSchema = z.strictObject({
 }).refine(v => v.kind === 'wanted' || v.condition !== undefined)
   .refine(v => v.kind !== 'sell' || v.value !== undefined);
 export type PublicListingProjection = z.output<typeof publicListingSchema>;
-export const tombstoneSchema = z.strictObject({ listingId: uuidv7(), ownerId: z.string().startsWith('did:key:').max(128), revision: z.int().min(1), target: z.string().min(1).max(200), reason: z.enum(['owner', 'policy_changed', 'closed', 'archived', 'account_deleted']) });
+export const tombstoneSchema = z.strictObject({ listingId: uuidv7(), ownerId: decodableDid(), revision: z.int().min(1), target: z.string().min(1).max(200), reason: z.enum(['owner', 'policy_changed', 'closed', 'archived', 'account_deleted']) });
 export interface VerifiedStatement { readonly author: string; readonly type: string; readonly payload: unknown; readonly cid: string; readonly seq: number; }
 export interface DiscoveryOptions { readonly verifyEnvelope: (input: unknown) => Promise<VerifiedStatement>; }
 
@@ -33,8 +33,8 @@ export function validatePublicListingStatement(envelope: VerifiedStatement, now:
   return ok({ isTombstone: false as const, data: parsed.data, projection: parsed.data });
 }
 const retainedSchema = z.strictObject({
-  ownerId: z.string(), listingId: z.string(), remoteRevision: z.int().positive(), cid: z.string(),
-  envelopes: z.array(z.unknown()).min(1).max(2), projection: publicListingSchema.nullable(), observedAt: timestamp(), conflicted: z.boolean(), evidenceCids: z.array(z.string()).max(2),
+  ownerId: z.string().max(512), listingId: z.string().max(512), remoteRevision: z.int().positive(), cid: z.string().max(512),
+  envelopes: z.array(z.unknown()).min(1).max(2), projection: publicListingSchema.nullable(), observedAt: timestamp(), conflicted: z.boolean(), evidenceCids: z.array(z.string().max(512)).max(2),
 });
 export type RetainedListing = z.output<typeof retainedSchema>;
 export const retainedListingRepo = defineRepo({ type: 'discovery.retained_listing', schema: retainedSchema, indexes: { owner: d => d.ownerId } });
@@ -42,8 +42,9 @@ export const retainedListingRepo = defineRepo({ type: 'discovery.retained_listin
 export function retainedListingId(ownerId: string, listingId: string): string {
   return `${ownerId}/${listingId}`;
 }
-const retained = defineEvent('discovery.listing.retained', 1, 'P2', z.strictObject({ listingId: z.string(), conflicted: z.boolean() }));
+const retained = defineEvent('discovery.listing.retained', 1, 'P2', z.strictObject({ listingId: z.string().max(512), conflicted: z.boolean() }));
 export const MAX_RETAINED_LISTINGS = 2000;
+export const listingQuarantineRepo = defineRepo({ type: 'discovery.intake_quarantine', schema: intakeQuarantineSchema, indexes: { at: (d) => d.refusedAt } });
 function allRetained(repo: ReadRepo<RetainedListing, 'owner'>): RetainedListing[] {
   const items: RetainedListing[] = [];
   let cursor: string | undefined;
@@ -60,7 +61,7 @@ export function discoveryDefinitions(options: DiscoveryOptions) {
   const retain = defineCommand({
     name: 'discovery.listing.retain', module: 'F06.S01.M01', capability: 'discovery.listing.retain', idempotent: true,
     input: z.strictObject({ envelope: z.unknown() }),
-    async handler(ctx, input) {
+    handler: quarantiningIntake(listingQuarantineRepo, 'discovery.listing.retain', ['VALIDATION_FAILED', 'PRECONDITION_FAILED', 'CONFLICT_REVISION'], async (ctx, input: { envelope?: unknown }) => {
       let envelope: VerifiedStatement;
       let snapshot: unknown;
       try { snapshot = structuredClone(input.envelope); envelope = await options.verifyEnvelope(snapshot); } catch { return err(appError('VALIDATION_FAILED')); }
@@ -70,9 +71,9 @@ export function discoveryDefinitions(options: DiscoveryOptions) {
       const repo = ctx.tx.repo(retainedListingRepo);
       const key = retainedListingId(data.ownerId, data.listingId);
       const previous = repo.get(key);
-      if (isTombstone && previous && previous.data.cid !== envelope.cid && tombstoneSchema.parse(envelope.payload).target !== previous.data.cid) return err(appError('CONFLICT_REVISION'));
+      if (isTombstone && previous && previous.data.cid !== envelope.cid && tombstoneSchema.parse(envelope.payload).target !== previous.data.cid) return err(appError('CONFLICT_REVISION', { params: { currentRevision: previous.data.remoteRevision } }));
       if (previous?.data.cid === envelope.cid) return ok({ state: previous.data.conflicted ? 'conflicted' : 'retained', cid: envelope.cid });
-      if (previous && (previous.data.conflicted || data.revision < previous.data.remoteRevision)) return err(appError('CONFLICT_REVISION'));
+      if (previous && (previous.data.conflicted || data.revision < previous.data.remoteRevision)) return err(appError('CONFLICT_REVISION', { params: { currentRevision: previous.data.remoteRevision } }));
       const conflicted = previous !== undefined && data.revision === previous.data.remoteRevision;
       if (!previous && allRetained(repo).length >= MAX_RETAINED_LISTINGS) return err(appError('PRECONDITION_FAILED'));
       const next: RetainedListing = conflicted ? {
@@ -85,7 +86,7 @@ export function discoveryDefinitions(options: DiscoveryOptions) {
       if (!put.ok) return put;
       ctx.emit(retained, { aggregate: { type: 'listing', id: data.listingId }, revision: put.value.revision, payload: { listingId: data.listingId, conflicted } });
       return ok({ state: conflicted ? 'conflicted' : 'retained', cid: envelope.cid });
-    },
+    }),
   });
   const search = defineQuery({
     name: 'discovery.listing.search', module: 'F06.S01.M02', capability: 'discovery.listing.search',

@@ -18,11 +18,12 @@ function mount() {
   const query = vi.fn(async (_name: string, _input: unknown): Promise<unknown> => undefined);
   const synchronize = vi.fn(async () => undefined);
   const message = vi.fn();
+  const confirm = vi.fn(async (_request: unknown) => true);
   const container = new NodeStub('section');
-  const inbox = mountNotifications({ container: container as unknown as HTMLElement, command, query, synchronize, message,
+  const inbox = mountNotifications({ container: container as unknown as HTMLElement, command, query, synchronize, message, confirm,
     action(fn) { const task = queue(fn); tasks.push(task); return task; },
   });
-  return { inbox, nodes, queue, tasks, command, query, synchronize, message, container };
+  return { inbox, nodes, queue, tasks, command, query, synchronize, message, confirm, container };
 }
 
 for (const control of ['button', 'preferences', 'filter'] as const) {
@@ -80,7 +81,8 @@ async function preferencesFixture() {
   return { ...f, dispatch, read: query, cycles, principal: actor.id,
     edit(enabled: boolean) { cycles.checked = enabled; cycles.fire('change'); },
     submit() { f.nodes.find(node => node.tag === 'form')!.fire('submit'); },
-    flush: () => Promise.all(f.tasks.splice(0)),
+    // A confirmed reset is queued one microtask after the dialog answers.
+    async flush() { await Promise.resolve(); return Promise.all(f.tasks.splice(0)); },
     async close() { f.inbox.destroy(); await k.storage.close(); },
   };
 }
@@ -151,12 +153,12 @@ it('serializes captured notification preferences against their latest committed 
 
 it('preserves a cancelled reset draft and applies a confirmed reset without newer edits', async () => {
   const f = await preferencesFixture();
-  const confirm = vi.fn(() => false); vi.stubGlobal('confirm', confirm);
+  f.confirm.mockResolvedValueOnce(false);
   const reset = f.nodes.find(node => node.textContent === 'Reset notification preferences to defaults')!;
   try {
     f.edit(false); reset.click(); await f.flush();
     expect(f.cycles.checked).toBe(false); expect(f.command).not.toHaveBeenCalled();
-    confirm.mockReturnValue(true); reset.click(); await f.flush();
+    reset.click(); await f.flush();
     expect(f.cycles.checked).toBe(true);
     expect(f.command).toHaveBeenCalledExactlyOnceWith('notify.preference.reset', { confirm: true });
   } finally { await f.close(); }
@@ -166,7 +168,6 @@ it('preserves newer changes during a confirmed reset and saves them at its commi
   const f = await preferencesFixture();
   let release!: () => void;
   const wait = new Promise<void>(resolve => { release = resolve; });
-  vi.stubGlobal('confirm', () => true);
   try {
     f.edit(false); f.submit(); await f.flush();
     let committed = false;
@@ -207,7 +208,7 @@ it('keeps the committed preference revision when the following inbox refresh fai
 });
 
 it('shows the committed reset value even when its following inbox refresh fails', async () => {
-  const f = await preferencesFixture(); vi.stubGlobal('confirm', () => true);
+  const f = await preferencesFixture();
   try {
     f.edit(false); f.submit(); await f.flush();
     f.query.mockRejectedValueOnce(new Error('Inbox unavailable'));

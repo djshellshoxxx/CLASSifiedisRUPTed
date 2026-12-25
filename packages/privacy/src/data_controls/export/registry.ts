@@ -1,0 +1,184 @@
+// F10.S01.M03 section registry (CTR-IOX-001 IOX-5). Modules own their sections and register them when loaded;
+// userExportSections is the one call that returns all of them. It fails closed: a module that was not loaded, or a
+// populated record type that no section covers or excludes, means no export at all.
+import { canonicalJson, err, ok, type AppError, type Result, type Storage, type Tx } from '@classrup/kernel';
+import { fieldPathsOfZod, lookup, redactForExport, type ClassificationMap, type PrivacyClass } from '../../security_boundaries/model/index.ts';
+import { exportErrors, type ExportSectionPort } from './index.ts';
+
+/** How one record type is exported. Plain data, so layer-1 modules can declare it without importing this package. */
+export interface ExportRecordSpec {
+  readonly repo: { readonly type: string; readonly schema: unknown };
+  /** Schema id of the emitted lines. */
+  readonly schema: string;
+  /** Data class of every field (from the module spec) unless `classes` says otherwise. */
+  readonly class: PrivacyClass;
+  /** Overrides by field path, applying to the whole subtree. P4 fields are never exported. */
+  readonly classes?: Readonly<Record<string, PrivacyClass>>;
+  /** Fields whose zod schema does not list every key (loose objects); classified as one value. */
+  readonly opaque?: readonly string[];
+  /** The line is the stored data itself (it carries its own id), as the module's import port reads it. */
+  readonly bare?: boolean;
+  /** False leaves out a row that is another user's data. */
+  readonly mine?: (data: Record<string, unknown>, ctx: ExportRecordContext) => boolean;
+  /** Removes another user's private parts from a row the owner may otherwise export. */
+  readonly project?: (data: Record<string, unknown>, ctx: ExportRecordContext) => Record<string, unknown>;
+}
+export interface ExportRecordContext {
+  readonly ownerDid: string;
+  /** Another record of the same vault, for ownership decided by a parent record. */
+  get(type: string, id: string): Record<string, unknown> | undefined;
+}
+
+export interface ExportSectionDefinition {
+  readonly name: string;
+  readonly moduleId: string;
+  /** Record types the port exports. */
+  readonly recordTypes: readonly string[];
+  /** Record types of the module that are never exported, with the reason. */
+  readonly excluded?: Readonly<Record<string, string>>;
+  /** Absent for a definition that only excludes. */
+  port?(storage: Storage): ExportSectionPort;
+}
+
+/** Sections a complete export must contain. A module package that was not imported is an error, not an omission. */
+export const REQUIRED_EXPORT_SECTIONS = [
+  'bazaar.archive_records', 'bazaar.inventory_holds', 'bazaar.listing_revisions', 'bazaar.listings',
+  'bazaar.negotiation_rounds', 'bazaar.negotiations', 'bazaar.offers', 'bazaar.publications', 'blindmatch.intents',
+  'commerce.crypto', 'commerce.currencies', 'commerce.deals', 'commerce.disputes', 'commerce.fx_quotes',
+  'commerce.receipts', 'comms.consents', 'comms.safe_spots', 'discovery.location_setting', 'discovery.peer_listings',
+  'governance.policy', 'governance.profile_selection', 'identity.device_keys', 'moderation.folded',
+  'moderation.limits', 'moderation.risk', 'moderation.signals', 'mutiny.proposals', 'mutiny.wants',
+  'notify.channel_consents', 'notify.notifications', 'notify.preferences', 'platform.flags',
+] as const;
+
+/** Record types of layers that cannot register here and that hold no user-authored data. */
+const BASE_EXCLUDED: Readonly<Record<string, string>> = {
+  'platform.access_token': 'secret access material',
+  'platform.flag_mirror': 'relay-side mirror',
+  'security.audit_entry': 'relay operator audit log',
+  'security.audit_anchor': 'audit integrity data',
+  'security.audit_tail': 'audit integrity data',
+  'security.audit_purge_boundary': 'audit integrity data',
+  'security.legal_hold': 'relay operator record',
+  'security.role_assignment': 'relay operator record',
+  'security.role_idempotency': 'operational replay guard',
+  'security.key_status': 'cached public key status',
+};
+
+const registry = new Map<string, ExportSectionDefinition>();
+
+export function registerExportSection(definition: ExportSectionDefinition): void {
+  const known = registry.get(definition.name);
+  if (known && known.moduleId !== definition.moduleId) throw new Error(`export section ${definition.name} is already registered`);
+  registry.set(definition.name, definition);
+}
+
+const within = (path: string, key: string): boolean => path === key || path.startsWith(`${key}.`) || path.startsWith(`${key}[]`);
+
+function fieldsOf(spec: ExportRecordSpec): ClassificationMap['fields'] {
+  const paths = fieldPathsOfZod(spec.repo.schema).map((path) => spec.opaque?.find((key) => within(path, key)) ?? path);
+  return Object.fromEntries([...(spec.bare ? [] : ['recordId']), ...paths].map((path) => {
+    const key = Object.keys(spec.classes ?? {}).find((candidate) => within(path, candidate));
+    return [path, { class: key === undefined ? spec.class : spec.classes![key]! }];
+  }));
+}
+
+/**
+ * Maps keyed by DIDs or other non-field names become `{ $entries: [{ key, value }] }`, which redaction carries without
+ * loss and an import can reverse.
+ */
+function portable(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(portable);
+  if (value === null || typeof value !== 'object') return value;
+  const entries = Object.entries(value).filter(([, item]) => item !== undefined);
+  return entries.every(([key]) => /^[A-Za-z0-9_$-]+$/.test(key) && key !== '__proto__')
+    ? Object.fromEntries(entries.map(([key, item]) => [key, portable(item)]))
+    : { $entries: entries.map(([key, item]) => ({ key, value: portable(item) })) };
+}
+
+/** Container paths get an entry too, so a null where the schema allows an object is kept. */
+function withContainers(fields: ClassificationMap['fields']): ClassificationMap['fields'] {
+  const out: Record<string, ClassificationMap['fields'][string]> = { ...fields };
+  for (const [path, field] of Object.entries(fields)) {
+    for (let parent = path; (parent = parent.replace(/(\[\]|\.[^.[\]]+|^[^.[\]]+)$/, '')) !== '';) {
+      const known = out[parent];
+      if (!Object.hasOwn(fields, parent) && (!known || field.class > known.class)) out[parent] = { class: field.class };
+    }
+  }
+  return out;
+}
+
+/** A port whose lines lose nothing silently: redaction may remove P4 fields only, anything else fails the section. */
+function guarded(port: ExportSectionPort): ExportSectionPort {
+  const info = port.section();
+  const classifications = Object.fromEntries(Object.entries(info.classifications).map(([schema, fields]) => [schema, withContainers(fields)]));
+  return {
+    section: () => ({ ...info, classifications }),
+    async *lines(snapshot, ctx) {
+      for await (const line of port.lines(snapshot, ctx)) {
+        const map = { schema: line.schema, fields: Object.hasOwn(classifications, line.schema) ? classifications[line.schema]! : {} };
+        const record = portable(line.record);
+        const safe = redactForExport(record, map, { owner: true });
+        if (safe.refused || safe.dropped.some((path) => lookup(map, path)?.class !== 'P4')) throw new Error('export record has unclassified fields');
+        yield { schema: line.schema, record };
+      }
+    },
+  };
+}
+
+function rows(tx: Tx, tenant: string, type: string): { id: string; data: Record<string, unknown> }[] {
+  const out: { id: string; data: Record<string, unknown> }[] = [];
+  let after: { value: null; id: string } | undefined;
+  for (;;) {
+    const page = tx.records.query<Record<string, unknown>>({ tenant, type, filters: [], orderSlot: 0, dir: 'asc', limit: 500, ...(after ? { after } : {}) });
+    out.push(...page);
+    if (page.length < 500) return out;
+    after = { value: null, id: page[page.length - 1]!.id };
+  }
+}
+
+/** A section read straight from a module's record types. */
+export function recordSection(input: {
+  readonly name: string; readonly moduleId: string; readonly records: readonly ExportRecordSpec[];
+  readonly excluded?: Readonly<Record<string, string>>;
+}): ExportSectionDefinition {
+  const classifications = Object.fromEntries(input.records.map((spec) => [spec.schema, fieldsOf(spec)]));
+  return {
+    name: input.name, moduleId: input.moduleId, recordTypes: input.records.map((spec) => spec.repo.type),
+    ...(input.excluded ? { excluded: input.excluded } : {}),
+    port: (storage) => ({
+      section: () => ({ name: input.name, moduleId: input.moduleId, schemas: input.records.map((spec) => spec.schema), media: false, classifications }),
+      async *lines(snapshot, ctx) {
+        const lines = await storage.read((tx) => {
+          const context: ExportRecordContext = { ownerDid: ctx.ownerDid, get: (type, id) => tx.records.get<Record<string, unknown>>(snapshot.tenantId, type, id)?.data };
+          return input.records.flatMap((spec) => rows(tx, snapshot.tenantId, spec.repo.type)
+            .filter((row) => spec.mine?.(row.data, context) ?? true)
+            .map((row) => {
+              const data = spec.project?.(row.data, context) ?? row.data;
+              return { schema: spec.schema, record: spec.bare ? data : { recordId: row.id, ...data } };
+            }));
+        });
+        // Stable order so the same vault gives the same section hash.
+        yield* lines.sort((a, b) => { const x = canonicalJson(a), y = canonicalJson(b); return x < y ? -1 : x > y ? 1 : 0; });
+      },
+    }),
+  };
+}
+
+/**
+ * Every registered section for one vault, ready for buildExportBundle. `additional` carries sections or exclusions of
+ * code that cannot register here (the app's own record types, the auctions extension port).
+ */
+export async function userExportSections(options: {
+  readonly storage: Storage; readonly tenantId: string; readonly additional?: readonly ExportSectionDefinition[];
+}): Promise<Result<readonly ExportSectionPort[], AppError>> {
+  const fail = (params: Record<string, string>): Result<never, AppError> => err(exportErrors.make('PRIVACY_EXPORT_SECTION_FAILED', { params }));
+  const missing = REQUIRED_EXPORT_SECTIONS.find((name) => !registry.has(name));
+  if (missing) return fail({ reason: 'section_missing', section: missing });
+  const definitions = [...registry.values(), ...(options.additional ?? [])];
+  const known = new Set([...Object.keys(BASE_EXCLUDED), ...definitions.flatMap((d) => [...d.recordTypes, ...Object.keys(d.excluded ?? {})])]);
+  const populated = await options.storage.read((tx) => tx.records.listTypes(options.tenantId, 10_000));
+  const uncovered = populated.find(({ type }) => !known.has(type));
+  if (uncovered) return fail({ reason: 'uncovered_record_type', recordType: uncovered.type });
+  return ok(definitions.flatMap((d) => (d.port ? [guarded(d.port(options.storage))] : [])));
+}

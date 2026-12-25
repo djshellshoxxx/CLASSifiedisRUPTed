@@ -40,15 +40,18 @@ export interface ContextTermsPort {
   registeredTypes?(): readonly string[];
   openerRole?(contextType: string): string;
   ownerRole?(contextType: string): string;
+  /** `tx` is the caller's transaction, so a module that stores its contexts can resolve them. */
   resolveContext(
     contextRef: DealContextRef,
     contextCid: string,
+    tx?: ReadScope,
   ): Result<{ readonly openerDid: string; readonly ownerDid: string }, AppError>;
   verify(
     contextRef: DealContextRef,
     contextCid: string,
     parties: readonly DealParty[],
     obligations: readonly DealObligation[],
+    tx?: ReadScope,
   ): Result<void, AppError>;
   blockExempt?(contextRef: DealContextRef, contextCid: string, blockedDid: string): boolean;
 }
@@ -62,6 +65,9 @@ export interface MethodCheckInput {
   readonly note?: string;
   readonly cryptoRequestId?: string;
   readonly txidAttested?: boolean;
+  /** The claim command's own transaction and clock, so a rule can read this vault's records. */
+  readonly tx?: ReadScope;
+  readonly nowMs?: number;
 }
 
 export type MethodCheckDecision =

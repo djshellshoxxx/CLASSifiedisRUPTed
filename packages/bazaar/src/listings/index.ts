@@ -1,7 +1,7 @@
 import { archiveDefinitions } from './archive.ts';
 import { listingLifecycleDefinitions } from './lifecycle.ts';
 export { archiveRecordRepo, archiveRecordSchema, RESTORE_WINDOW_MS, AUTO_ARCHIVE_AFTER_MS } from './archive.ts';
-import { appError, canonicalJson, defineCommand, defineEvent, defineQuery, err, ok, timestamp, uuidv7, z, type CommandContext, type QueryContext, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
+import { appError, canonicalJson, defineCommand, defineEvent, defineQuery, err, ok, timestamp, uuidv7, z, type AppError, type CommandContext, type QueryContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
 import { publicListingSchema, tombstoneSchema, type PublicListingProjection, type VerifiedStatement } from '@classrup/discovery';
 
 import { fields, listingSchema, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
@@ -11,8 +11,8 @@ import { listingHistoryDefinitions, recordListingRevision, changedPublicFields, 
 export { unsentPublicFields } from './history.ts';
 export { listingRevisionRepo, listingRevisionSchema, listingRevisionId, validateListingRevision, type ListingRevision } from './history.ts';
 
-const holdChanged = defineEvent('bazaar.inventory.changed', 1, 'P2', z.strictObject({ listingId: z.string(), state: z.enum(['active', 'released']) }));
-const changed = defineEvent('bazaar.listing.changed', 1, 'P3', z.strictObject({ listingId: z.string(), action: z.string() }));
+const holdChanged = defineEvent('bazaar.inventory.changed', 1, 'P2', z.strictObject({ listingId: z.string().max(512), state: z.enum(['active', 'released']) }));
+const changed = defineEvent('bazaar.listing.changed', 1, 'P3', z.strictObject({ listingId: z.string().max(512), action: z.string().max(256) }));
 export interface BazaarOptions {
   /** Resolve a category against an explicit local policy pack; there is deliberately no allow-all default. */
   readonly categoryAllowed: (categoryId: string) => boolean;
@@ -70,7 +70,8 @@ export function bazaarDefinitions(options: BazaarOptions) {
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const status = found.value.data.status;
-      // Holds bind a reviewed revision; changing it under a hold needs offer reconfirmation, which is not implemented.
+      // A hold binds the revision an agreed Deal or proposal reviewed, so the listing stays unchanged under it.
+      // Open offers without a hold are flagged and reconfirmed by the buyer instead (pricing/offers).
       if ((status !== 'draft' && status !== 'unpublished' && status !== 'published') || held(ctx, input.listingId)) return err(appError('CONFLICT_STATE'));
       // PS-003-02: edits are vault-local and never sign; the signed projection and publicationCid stay as published.
       // A published row past its expiry awaits the expiry command, so every edit to it fails closed, private-only included.
@@ -96,7 +97,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const record = found.value;
-      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       const isRepublish = record.data.status === 'published';
       if (record.data.status !== 'draft' && record.data.status !== 'unpublished' && !isRepublish) return err(appError('CONFLICT_STATE'));
       if (isRepublish) {
@@ -141,7 +142,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const record = found.value;
-      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       if (record.data.status !== 'published' || held(ctx, record.id)) return err(appError('CONFLICT_STATE'));
       const payload = { target: record.data.publicationCid, reason: 'owner', listingId: record.id, ownerId: record.data.ownerId, revision: record.revision + 1 };
       const signed = await sign('classrup.alpha.tombstone/v1', payload, nextSeq(ctx, record.data.publicationCid), record.data.ownerId, record.data.publicationCid ?? null); if (!signed.ok) return signed;
@@ -182,7 +183,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const r = found.value;
-      if (r.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (r.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: r.revision } }));
       const expiry = Date.parse(input.expiresAt);
       if (r.data.status !== 'published' || !r.data.barterOptIn || r.data.onHand !== 1 || expiry <= ctx.clock.now() || expiry > ctx.clock.now() + 30 * 86400000 || expiry > Date.parse(r.data.expiresAt ?? '') || held(ctx, r.id)) return err(appError('CONFLICT_STATE'));
       // A hold must not promise terms the signed projection no longer states; unsent local edits wait for re-publication.
@@ -204,7 +205,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
       const repo = ctx.tx.repo(inventoryHoldRepo); const hold = repo.get(input.holdId);
       if (!hold || ctx.actor.kind !== 'user' || hold.data.ownerId !== ctx.actor.id) return err(appError('NOT_FOUND'));
       if (hold.data.state !== 'active') return err(appError('CONFLICT_STATE'));
-      if (hold.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (hold.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: hold.revision } }));
       const payload = { subjectId: hold.data.subjectId, revisionHash: hold.data.revisionHash, giverId: hold.data.ownerId, itemId: hold.data.listingId, holdId: hold.id, reason: input.reason };
       const signed = await sign('classrup.alpha.reservation_release/v1', payload, 1, hold.data.ownerId, null);
       if (!signed.ok) return signed;
@@ -240,6 +241,85 @@ export function bazaarDefinitions(options: BazaarOptions) {
     all: [create, edit, publish, unpublish, get, list, publication, unsentChanges, reserve, release, ...endings.all, ...history.all, ...lifecycle.all] as const };
 }
 
+/**
+ * Deal-linked hold on a published sell listing, placed inside the caller's acceptance transaction (F01.S03.M01).
+ * Release it with releaseSubjectReservations. Statements for the hold are the caller's to publish.
+ */
+export function placeSaleHold(ctx: CommandContext, input: { readonly listingId: string; readonly holdId: string; readonly subjectId: string; readonly revisionHash: string; readonly expiresAt: string }) {
+  const found = owned(ctx, input.listingId); if (!found.ok) return found;
+  const listing = found.value;
+  if (listing.data.status !== 'published' || listing.data.kind !== 'sell' || listing.data.onHand !== 1 || !(Date.parse(input.expiresAt) > ctx.clock.now()) || held(ctx, listing.id)) return err(appError('CONFLICT_STATE'));
+  const saved = ctx.tx.repo(inventoryHoldRepo).put(input.holdId, { listingId: listing.id, ownerId: listing.data.ownerId, subjectId: input.subjectId, revisionHash: input.revisionHash, expiresAt: input.expiresAt, state: 'active' }, { expectedRevision: 0 });
+  if (!saved.ok) return saved;
+  ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: input.holdId }, revision: saved.value.revision, payload: { listingId: listing.id, state: 'active' } });
+  return saved;
+}
+
+/** A Deal-linked sale hold gets a new lease once less than this is left, of at most the first lease's length. */
+const RENEW_WINDOW_MS = 86_400_000;
+const RENEW_STEP_MS = 7 * 86_400_000;
+
+/**
+ * PS-008-03.R05: the holds of a subject that are due for a new lease while its Deal lives (`liveUntil`), each with its new
+ * end. Only active holds, so a converted or released one never changes. A hold that lapsed while the app was closed comes
+ * back, unless the item has since been sold or is held for someone else.
+ */
+export function dueSaleHoldRenewals(tx: ReadScope, subjectId: string, liveUntil: number, now: number) {
+  const holds = tx.repo(inventoryHoldRepo);
+  const page = holds.query({ where: { subject: subjectId, state: 'active' }, limit: 500 });
+  if (!page.ok) throw new Error('invalid hold query');
+  const next = Math.min(now + RENEW_STEP_MS, liveUntil);
+  return page.value.items.flatMap((hold) => {
+    const ends = Date.parse(hold.data.expiresAt);
+    if (ends - now >= RENEW_WINDOW_MS || next <= ends || next <= now) return [];
+    if (tx.repo(listingRepo).get(hold.data.listingId)?.data.onHand !== 1) return [];
+    if (ends <= now) {
+      const live = holds.query({ where: { listing: hold.data.listingId, state: 'active', expiry: { gt: new Date(now).toISOString() } }, limit: 500 });
+      if (!live.ok || live.value.items.some((other) => other.data.subjectId !== subjectId)) return [];
+    }
+    return [{ hold, expiresAt: new Date(next).toISOString() }];
+  });
+}
+
+/** Extends what dueSaleHoldRenewals names, inside the caller's sweep. The signed reservation is not re-issued. */
+export function renewSaleHolds(ctx: CommandContext, subjectId: string, liveUntil: number): Result<number, AppError> {
+  if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
+  const due = dueSaleHoldRenewals(ctx.tx, subjectId, liveUntil, ctx.clock.now());
+  for (const { hold, expiresAt } of due) {
+    if (hold.data.ownerId !== ctx.actor.id) return err(appError('FORBIDDEN'));
+    const saved = ctx.tx.repo(inventoryHoldRepo).put(hold.id, { ...hold.data, expiresAt }, { expectedRevision: hold.revision });
+    if (!saved.ok) return saved;
+    ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: hold.id }, revision: saved.value.revision, payload: { listingId: hold.data.listingId, state: 'active' } });
+  }
+  return ok(due.length);
+}
+
+/**
+ * The Deal behind a sale hold has completed (PS-008-03.R05): the hold converts and the single item leaves stock, so it
+ * cannot be offered or held again. Stock is taken even when the hold has already lapsed or was released.
+ */
+export function completeSale(ctx: CommandContext, input: { readonly listingId: string; readonly subjectId: string }): Result<void, AppError> {
+  if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
+  const holds = ctx.tx.repo(inventoryHoldRepo);
+  const page = holds.query({ where: { subject: input.subjectId, state: 'active' }, limit: 500 });
+  if (!page.ok) return page;
+  if (page.value.nextCursor) return err(appError('PRECONDITION_FAILED'));
+  for (const hold of page.value.items) {
+    if (hold.data.ownerId !== ctx.actor.id) return err(appError('FORBIDDEN'));
+    const saved = holds.put(hold.id, { ...hold.data, state: 'converted' }, { expectedRevision: hold.revision });
+    if (!saved.ok) return saved;
+    // The inventory event only says whether a hold is still live; a converted one is not.
+    ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: hold.id }, revision: saved.value.revision, payload: { listingId: hold.data.listingId, state: 'released' } });
+  }
+  const listing = owned(ctx, input.listingId);
+  // A listing that no longer exists has no stock left to take.
+  if (!listing.ok || listing.value.data.onHand === 0) return ok(undefined);
+  const saved = ctx.tx.repo(listingRepo).put(listing.value.id, { ...listing.value.data, onHand: 0 }, { expectedRevision: listing.value.revision });
+  if (!saved.ok) return saved;
+  emitChange(ctx, saved.value, 'sold');
+  return ok(undefined);
+}
+
 /** Local single-item promise only; never implies a remote/global inventory lock. */
 export function ownReservationExists(ctx: CommandContext, subjectId: string, revisionHash: string, itemId: string, requiredExpiry: number): boolean {
   if (ctx.actor.kind !== 'user') return false;
@@ -259,10 +339,10 @@ export async function validatePublicationRecord(input: unknown, verify: BazaarOp
     const p = tombstoneSchema.parse(envelope.payload);
     if (p.ownerId !== envelope.author || p.listingId !== data.listingId) throw new Error('Tombstone author or subject mismatch');
   } else if (envelope.type === 'classrup.alpha.reservation/v1') {
-    const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string(), itemId: uuidv7(), expiresAt: timestamp(), holdId: uuidv7() }).parse(envelope.payload);
+    const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string().max(512), itemId: uuidv7(), expiresAt: timestamp(), holdId: uuidv7() }).parse(envelope.payload);
     if (p.giverId !== envelope.author || p.itemId !== data.listingId) throw new Error('Reservation author or subject mismatch');
   } else if (envelope.type === 'classrup.alpha.reservation_release/v1') {
-    const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string(), itemId: uuidv7(), holdId: uuidv7(), reason: z.enum(['released', 'withdrawn', 'expired']) }).parse(envelope.payload);
+    const p = z.strictObject({ subjectId: uuidv7(), revisionHash: z.string().min(16).max(200), giverId: z.string().max(512), itemId: uuidv7(), holdId: uuidv7(), reason: z.enum(['released', 'withdrawn', 'expired']) }).parse(envelope.payload);
     if (p.giverId !== envelope.author || p.itemId !== data.listingId) throw new Error('Reservation release author or subject mismatch');
   } else throw new Error('Unsupported publication type');
 }

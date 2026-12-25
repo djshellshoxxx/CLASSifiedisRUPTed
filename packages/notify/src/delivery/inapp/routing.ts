@@ -29,12 +29,12 @@ const offer = (idField = 'offerId'): Route['ref'] => ({ type: 'offer', idField }
 
 export const ROUTES: readonly Route[] = [
   r('mutiny.coordination.observed', 'cycles', 'coordination_updated', ['participantIds'], 'subjectId', { actor: 'actorId', ref: { type: 'cycle', idField: 'subjectId' } }),
-  r('bazaar.offer.made', 'offers', 'made', ['sellerId'], 'offerListingId', { actor: 'buyerId', ref: offer() }),
+  r('bazaar.offer.made', 'offers', 'made', ['sellerId'], 'listingId', { actor: 'buyerId', ref: offer() }),
   r('bazaar.offer.accepted', 'offers', 'accepted', ['buyerId'], 'offerId', { actor: 'sellerId', ref: offer() }),
   r('bazaar.offer.rejected', 'offers', 'rejected', ['buyerId'], 'offerId', { actor: 'sellerId', ref: offer() }),
   r('bazaar.offer.expired', 'offers', 'expired', ['buyerId', 'sellerId'], 'offerId', { ref: offer() }),
-  r('bazaar.negotiation.countered', 'offers', 'countered', ['partyIds'], 'negotiationId', { actor: 'actorId', ref: offer() }),
-  r('commerce.deal.opened', 'offers', 'deal_opened', ['counterpartyId'], 'dealId', { actor: 'openedById', ref: { type: 'deal', idField: 'dealId' } }),
+  r('bazaar.negotiation.countered', 'offers', 'countered', ['recipientId'], 'negotiationId', { actor: 'proposerId', ref: offer('rootOfferId') }),
+  r('commerce.deal.opened', 'offers', 'deal_opened', ['parties'], 'dealId', { actor: 'openedById', ref: { type: 'deal', idField: 'dealId' } }),
   r('commerce.payment.claimed', 'offers', 'payment_claimed', ['payeeId'], 'dealId', { actor: 'payerId', ref: { type: 'deal', idField: 'dealId' } }),
   r('commerce.payment.acknowledged', 'offers', 'payment_acknowledged', ['payerId'], 'dealId', { actor: 'payeeId', ref: { type: 'deal', idField: 'dealId' } }),
   r('commerce.payment.disputed', 'offers', 'payment_disputed', ['partyIds'], 'dealId', { actor: 'actorId', ref: { type: 'deal', idField: 'dealId' } }),

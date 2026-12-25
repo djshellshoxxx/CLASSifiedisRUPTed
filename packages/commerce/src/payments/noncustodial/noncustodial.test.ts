@@ -38,6 +38,9 @@ import {
   DEAL_SCHEMA,
   PAYMENT_ACK_SCHEMA,
   PAYMENT_CLAIM_CLASSIFICATION_MAP,
+  claimMayMove,
+  paymentClaimContractSchema,
+  toContractClaim,
   PAYMENT_CLAIM_SCHEMA,
   PAYMENT_DISPUTE_SCHEMA,
   computeCompletionCid,
@@ -66,7 +69,9 @@ import {
   type PaymentClaim,
   type StatementHandlerPort,
   type StatementPublisherPort,
+  chainCheckRequestForClaim,
 } from './index.ts';
+import { checkChainPayment, createMockChainVerifier, type ChainCheck, type ChainVerifierPort } from '../crypto/index.ts';
 
 type Res = { ok: boolean; value?: unknown; error?: { code: string; params?: Record<string, unknown> } };
 const val = <T>(r: Res): T => {
@@ -436,6 +441,14 @@ async function createVaultHarness(opts: {
       idempotent: false,
       input: z.strictObject({ claimId: z.string() }),
       handler: (ctx, input) => defs.methodCallbacks.discard(ctx, input.claimId),
+    }),
+    defineCommand({
+      name: 'test.chain.apply',
+      module: 'F09.S01.M01',
+      capability: 'commerce.payment.claim',
+      idempotent: false,
+      input: z.strictObject({ claimId: z.string(), check: z.record(z.string(), z.unknown()) }),
+      handler: (ctx, input) => defs.applyChainCheck(ctx, input.claimId, input.check as unknown as ChainCheck),
     }),
     defineCommand({
       name: 'test.deal.sweep',
@@ -926,6 +939,64 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     expect(afterFinal.deal.status).toBe('completed');
   });
 
+  it('CTR-COM-001:COM-5 CTR-COM-001:COM-8 payee chain verifier drives a crypto claim to final and signs a chain ack; errors change nothing', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode('chain-check'))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did, '4500000', 'USDC', ['crypto'], {
+      code: 'USDC', kind: 'crypto', decimals: 6, chainId: 'ethereum-mainnet', contract: CONTRACT_USDC,
+    });
+    for (const v of [seller, buyer]) {
+      v.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    }
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    await buyer.deliverNewMail(relay);
+    const c = val<{ claimId: string }>(await buyer.cmd('commerce.payment.claim', {
+      dealId: d.dealId, obligationId: 'o1', method: 'crypto', amount: { amount: '4500000', currency: 'USDC' },
+      cryptoRequestId: buyer.k.ids.next(), txRef: `0x${'ab'.repeat(32)}`,
+    }));
+    await seller.deliverNewMail(relay);
+    const view = async () => val<{ deal: Deal; claims: PaymentClaim[] }>(await seller.ask('commerce.deal.get', { dealId: d.dealId }));
+
+    const payTo = `0x${'11'.repeat(20)}`;
+    const request = chainCheckRequestForClaim((await view()).claims[0]!, { address: payTo, chainTipAtCreation: 99 })!;
+    let finalizedHeight = 90;
+    let down = false;
+    const verifier: ChainVerifierPort = {
+      ...createMockChainVerifier({
+        verifierId: 'evm-jsonrpc@1',
+        tips: { 'ethereum-mainnet': { height: 110, hash: '0x1' } },
+        txs: {
+          [`ethereum-mainnet:${request.txid}`]: {
+            found: true, blockHeight: 100, blockHash: '0x2',
+            outputs: [{ address: payTo, amount: '4500000', contract: CONTRACT_USDC }],
+          },
+        },
+      }),
+      finalized: async () => (down ? err(appError('DEPENDENCY_UNAVAILABLE')) : { ok: true, value: { height: finalizedHeight, hash: '0x3' } }),
+    };
+    const apply = async () => {
+      const check = await checkChainPayment(verifier, request);
+      if (check.ok) val(await seller.cmd('test.chain.apply', { claimId: c.claimId, check: check.value }));
+      return check.ok;
+    };
+
+    down = true;
+    expect(await apply()).toBe(false);
+    expect((await view()).claims[0]!.status).toBe('claimed');
+    down = false;
+    expect(await apply()).toBe(true);
+    expect((await view()).claims[0]!.status).toBe('confirmed');
+    finalizedHeight = 105;
+    await apply();
+    const after = await view();
+    expect(after.claims[0]).toMatchObject({ status: 'final', verification: { source: 'chain', verifierVersion: 'evm-jsonrpc@1' } });
+    expect(after.claims[0]!.ackCid).toBeDefined();
+    expect(after.deal.status).toBe('completed');
+  });
+
   it('TEST-PS-069-09.T10 quarantines forged, wrong-role, and inactive-key statements and returns NOT_FOUND to non-parties', async () => {
     const relay = createSharedRelayDouble();
     const seller = await createVaultHarness({ seedByte: 11, relay });
@@ -967,6 +1038,33 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     // Non-party outsider vault receives NOT_FOUND
     const outsiderVault = await createVaultHarness({ seedByte: 99, relay });
     expect(errCode(await outsiderVault.ask('commerce.deal.get', { dealId: d.dealId }))).toBe('NOT_FOUND');
+  });
+
+  it('refuses an acknowledgement in the payee\'s name that the payer signed (signer must be the author)', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode('signer'))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+    for (const v of [seller, buyer]) v.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    const seen = new Set<string>();
+    await buyer.deliverNewMail(relay, seen);
+    const claim = val<{ claimId: string }>(await buyer.cmd('commerce.payment.claim', { dealId: d.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '4500', currency: 'EUR' } }));
+    await seller.deliverNewMail(relay, seen);
+    val(await seller.cmd('commerce.payment.acknowledge', { claimId: claim.claimId, expectedRevision: 1 }));
+    const genuine = relay.traffic.find((entry) => entry.type === 'classrup.commerce.payment_ack/v1')!.envelope;
+
+    const { cid: _cid, sig: _sig, ...body } = genuine;
+    const other = { ...body, ext: { ...(body['ext'] as object), signerKey: buyer.id.did } };
+    const cid = `sha256-${sha256Base64url(canonicalizeBytes(other))}`;
+    const forged = { ...other, cid, sig: encodeBase64url(buyer.id.sign(canonicalizeBytes({ ...other, cid }))) };
+    const claimStatus = async () => val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d.dealId })).claims[0]!.status;
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: forged })).outcome).toBe('quarantined');
+    expect(await claimStatus()).toBe('claimed');
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: genuine })).outcome).toBe('applied');
+    expect(await claimStatus()).toBe('acknowledged');
   });
 
   it('TEST-PS-069-09.T11 inspects relay double traffic showing only ciphertext and routing metadata', async () => {
@@ -1658,6 +1756,27 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     }))).toBe('COMMERCE_CLAIM_METHOD_RULE');
   });
 
+  it('TEST-PS-069-09.T28 the sweep discards a held claim after 24 h, not after the 14 day claim expiry', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay, heldTxids: new Set(['0xtypo']) });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode('t28-ttl'))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+    for (const vault of [seller, buyer]) vault.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    await buyer.deliverNewMail(relay);
+    // CTR-EVT-001:EVT-9: the mirrored Deal is the seller's act, not the buyer's own.
+    expect(buyer.k.events.find(x => x.type === 'commerce.deal.opened')).toMatchObject({ actor: { kind: 'federated', id: seller.id.did }, provenance: { sig: expect.stringMatching(/./) } });
+    expect(seller.k.events.find(x => x.type === 'commerce.deal.opened')).toMatchObject({ actor: { kind: 'user' }, provenance: { sig: null } });
+    val(await buyer.cmd('commerce.payment.claim', { dealId: d.dealId, obligationId: 'o1', method: 'crypto', amount: { amount: '4500', currency: 'EUR' }, cryptoRequestId: buyer.k.ids.next(), txRef: '0xtypo' }));
+    buyer.k.clock.advance(23 * 3_600_000);
+    expect(val<{ discardedHeld: number }>(await buyer.cmd('test.deal.sweep', {})).discardedHeld).toBe(0);
+    buyer.k.clock.advance(2 * 3_600_000);
+    expect(val<{ discardedHeld: number }>(await buyer.cmd('test.deal.sweep', {})).discardedHeld).toBe(1);
+    expect(val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d.dealId })).claims).toEqual([]);
+  });
+
   it('TEST-PS-069-09.T29 executes listing_fee Deals via promotion.operatorDid in operator vault and rejects moderator/other-relay actors', async () => {
     const relay = createSharedRelayDouble();
     const operatorId = makeIdentity(55);
@@ -2089,5 +2208,66 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     const failOpen = await overSeller.cmd('commerce.deal.open', overTerms);
     expect(failOpen.ok).toBe(false);
     expect(errCode(await overSeller.ask('commerce.deal.get', { dealId: deriveDealId(overTerms.contextRef, overTerms.contextCid) }))).toBe('NOT_FOUND');
+  });
+});
+
+describe('CTR-COM-001 non-custodial claims', () => {
+  async function cryptoDeal(tag: string) {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode(tag))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+    seller.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    buyer.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    await buyer.deliverNewMail(relay);
+    const claim = (txRef: string) => buyer.cmd('commerce.payment.claim', {
+      dealId: d.dealId, obligationId: 'o1', method: 'crypto', amount: { amount: '1000', currency: 'EUR' }, cryptoRequestId: buyer.k.ids.next(), txRef,
+    });
+    const claims = async () => val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d.dealId })).claims;
+    return { seller, buyer, dealId: d.dealId, claim, claims };
+  }
+
+  it('CTR-COM-001:COM-1 refuses a private key offered as a crypto txid before anything is stored or sent', async () => {
+    const t = await cryptoDeal('com1');
+    const xprv = `xprv${'9'.repeat(60)}`;
+    const refused = await t.claim(xprv);
+    expect(errCode(refused)).toBe('COMMERCE_CLAIM_METHOD_RULE');
+    expect(await t.claims()).toEqual([]);
+    expect(t.buyer.publishedEnvelopes).toHaveLength(0);
+  });
+
+  it('CTR-COM-001:COM-2 reads a stored claim in the contracted shape with tenantId, contextRef and no paid flag', async () => {
+    const t = await cryptoDeal('com2');
+    val(await t.claim('0x1'));
+    const stored = (await t.claims())[0]!;
+    const contract = toContractClaim(stored);
+    const got = val<{ paymentClaims: unknown[] }>(await t.buyer.ask('commerce.deal.get', { dealId: stored.dealId }));
+    expect(got.paymentClaims).toEqual([contract]); // CTR-COM-001:COM-2: the query a host calls emits the contract shape
+    expect(val<{ paymentClaims: unknown[] }>(await t.buyer.ask('commerce.payment.list_for_deal', { dealId: stored.dealId })).paymentClaims).toEqual([contract]);
+    expect(Object.keys(contract).sort()).toEqual(
+      ['amount', 'claimedAt', 'contextRef', 'id', 'method', 'payeeId', 'payerId', 'status', 'tenantId', 'txRef', 'verification'],
+    );
+    expect(contract.tenantId).toBe(stored.vaultId);
+    expect(paymentClaimContractSchema.safeParse({ ...contract, paid: true }).success).toBe(false);
+  });
+
+  it('CTR-COM-001:COM-3 PS-069-03.R01 a late payee acknowledgement never re-activates a failed claim', async () => {
+    const t = await cryptoDeal('com3');
+    const c = val<{ claimId: string }>(await t.claim('0x1'));
+    await t.buyer.deliverEvent('commerce.payment.failed', { claimId: c.claimId, reason: 'underpaid' });
+    const dealCid = t.seller.publishedEnvelopes[0]!['cid'] as string;
+    const ack = makeSignedEnvelope(t.seller.id, PAYMENT_ACK_SCHEMA, deriveDealStream(t.dealId), 2, dealCid, {
+      claimId: c.claimId, dealId: t.dealId, method: 'crypto', verificationSource: 'chain',
+    });
+    expect(val<{ outcome: string }>(await t.buyer.cmd('commerce.statement.ingest', { envelope: ack })).outcome).toBe('applied');
+    const after = (await t.claims())[0]!;
+    expect(after.status).toBe('failed');
+    expect(after.ackCid).toBe(ack.cid);
+    expect(claimMayMove('failed', 'final')).toBe(false);
+    expect(claimMayMove('claimed', 'confirmed')).toBe(false);
+    expect(claimMayMove('reorged', 'pending_confirmation')).toBe(true);
   });
 });

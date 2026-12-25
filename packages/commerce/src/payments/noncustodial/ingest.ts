@@ -1,4 +1,4 @@
-import { appError, err, ok, uuidv7, z, type AppError, type CommandContext, type Gauge, type Counter, type Id, type ReadScope, type Result, type WriteScope } from '@classrup/kernel';
+import { appError, err, ok, uuidv7, z, type AppError, type CommandContext, type Gauge, type Counter, type Id, type ReadScope, type Result, type WriteScope, receivedFrom } from '@classrup/kernel';
 import { resolveCurrency, type CurrencyDef } from '../../valuation/currency/index.ts';
 import {
   CORE_CONTEXT_TYPES,
@@ -225,7 +225,7 @@ export interface IngestHooks {
     ctx: Pick<CommandContext, 'tx' | 'clock' | 'ids' | 'emit' | 'log'>,
     deal: Deal,
   ) => Result<Deal, AppError>;
-  readonly emitDealOpened: (ctx: Pick<CommandContext, 'emit'>, deal: Deal) => void;
+  readonly emitDealOpened: (ctx: Pick<CommandContext, 'emit'>, deal: Deal, openedById: string) => void;
   readonly emitDealCancelled: (ctx: Pick<CommandContext, 'emit'>, deal: Deal) => void;
   readonly emitClaimed: (ctx: Pick<CommandContext, 'emit'>, claim: PaymentClaim, deal: Deal) => void;
   readonly emitAcknowledged: (ctx: Pick<CommandContext, 'emit'>, claim: PaymentClaim, deal: Deal, acknowledgedBy: string, source: 'counterparty' | 'chain') => void;
@@ -280,8 +280,8 @@ const ackPayloadSchema = z.strictObject({
     confirmations: z.int().min(0).optional(),
     requiredConfirmations: z.int().min(1).optional(),
     finalityPolicy: z.string().min(1).max(64).optional(),
-    checkedAt: z.string().optional(),
-    verifierVersion: z.string().optional(),
+    checkedAt: z.string().max(64).optional(),
+    verifierVersion: z.string().max(256).optional(),
   }).optional(),
   note: z.string().max(1120).optional(),
 });
@@ -421,6 +421,8 @@ export function ingestStatement(
   if (!keyActive) {
     return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', knownParty));
   }
+  // EVT-9: from here on the statement is verified, and what it changes is the sender's doing.
+  ctx = receivedFrom(ctx, env, hooks.options.localPrincipal());
 
   // Handle Deal creation/mirroring statements
   if (env.type === DEAL_SCHEMA) {
@@ -457,7 +459,7 @@ export function ingestStatement(
       return ok({ outcome: 'dropped', reason: 'dropped_silent' });
     }
 
-    const ctxResolved = hooks.options.contextTerms.resolveContext(dp.contextRef, dp.contextCid);
+    const ctxResolved = hooks.options.contextTerms.resolveContext(dp.contextRef, dp.contextCid, ctx.tx);
     if (!ctxResolved.ok) {
       if (ctxResolved.error.code === 'DEPENDENCY_UNAVAILABLE') {
         return ok(bufferStatement(hooks, env, dp.id, 'context_unavailable', nowMs));
@@ -485,7 +487,7 @@ export function ingestStatement(
     }
 
     // V12 ContextTermsPort verify
-    const verified = hooks.options.contextTerms.verify(dp.contextRef, dp.contextCid, dp.parties, dp.obligations);
+    const verified = hooks.options.contextTerms.verify(dp.contextRef, dp.contextCid, dp.parties, dp.obligations, ctx.tx);
     if (!verified.ok) {
       return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_DEAL_CONTEXT_CONFLICT', knownParty));
     }
@@ -502,7 +504,7 @@ export function ingestStatement(
     const extRecipients = Array.isArray(dp.recipients) && dp.recipients.length > 0
       ? dp.recipients
       : Array.isArray(env.ext?.['recipients'])
-        ? z.array(dealRecipientSchema).parse(env.ext?.['recipients'])
+        ? z.array(dealRecipientSchema).max(100000).parse(env.ext?.['recipients'])
         : dp.parties.filter((p) => p.did !== localDid).map((p) => ({ did: p.did, mailboxId: `mb-${p.did.slice(-8)}` }));
 
     const peerSync: Record<string, PeerSyncState> = {};
@@ -536,7 +538,7 @@ export function ingestStatement(
     const saved = hooks.putDeal(ctx.tx, deal, 0);
     if (!saved.ok) return saved;
     recordChainPosition(hooks.qState, env, deriveDealStream(deal.id));
-    hooks.emitDealOpened(ctx, deal);
+    hooks.emitDealOpened(ctx, deal, env.author);
     hooks.metrics.dealsCounter?.inc({ module: NONCUSTODIAL_MODULE, outcome: 'opened' });
     hooks.metrics.statementsCounter?.inc({ module: NONCUSTODIAL_MODULE, outcome: 'applied' });
     drainBufferedForDeal(ctx, hooks, deal.id);
@@ -788,8 +790,8 @@ export function ingestStatement(
       return ok({ outcome: 'duplicate' });
     }
 
-    // Late ack after local expiry: keep as late evidence, do not re-activate expired claim
-    if (c.status === 'expired') {
+    // Late ack on a claim this vault already expired or failed: keep it as evidence, never re-activate.
+    if (c.status === 'expired' || c.status === 'failed') {
       const updated = hooks.putClaim(ctx.tx, {
         ...c,
         ackCid: env.cid,
@@ -871,7 +873,7 @@ export function ingestStatement(
     if (!pRes.success) return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', true));
     const cp = pRes.data;
     if (cp.mode === 'unilateral') {
-      const ctxInfo = hooks.options.contextTerms.resolveContext(deal.contextRef, deal.contextCid);
+      const ctxInfo = hooks.options.contextTerms.resolveContext(deal.contextRef, deal.contextCid, ctx.tx);
       if (!ctxInfo.ok || ctxInfo.value.ownerDid !== env.author) {
         return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', true));
       }

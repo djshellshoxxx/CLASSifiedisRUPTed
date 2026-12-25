@@ -8,11 +8,16 @@ export function createActionQueue() {
   };
 }
 
+export interface ActionOptions {
+  /** The action only reads or repeats safely, so a failure may offer a Retry control. */
+  readonly retry?: boolean;
+}
+
 /** A queued workspace action belongs only to the exact unlocked session that accepted it. */
-export function bindActionsToSession<T>(enqueue: (action: () => Promise<void>) => Promise<void>, current: () => T | undefined) {
-  return (action: () => Promise<void>): Promise<void> => {
+export function bindActionsToSession<T>(enqueue: (action: () => Promise<void>, options?: ActionOptions) => Promise<void>, current: () => T | undefined) {
+  return (action: () => Promise<void>, options?: ActionOptions): Promise<void> => {
     const session = current();
     if (session === undefined) return Promise.resolve();
-    return enqueue(async () => { if (current() === session) await action(); });
+    return enqueue(async () => { if (current() === session) await action(); }, options);
   };
 }

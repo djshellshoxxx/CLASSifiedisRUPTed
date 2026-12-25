@@ -123,6 +123,23 @@ describe('listing close and scheduled lifecycle', () => {
     expect((await listing(listingId)).data.status).toBe('expired');
   });
 
+  it('PS-008-03.R05: a live hold keeps its own listing without stopping the sweep of the others', async () => {
+    const { k, cmd, publish, listing } = setup(); const held = await publish(); const free = await publish();
+    const holdId = k.ids.next();
+    expect((await cmd('bazaar.inventory.reserve', { listingId: held.listingId, expectedRevision: 2, holdId, subjectId: k.ids.next(), revisionHash: 'immutable-proposal-hash', expiresAt: new Date(k.clock.now() + 86400000).toISOString() })).ok).toBe(true);
+    // A renewed lease can outlast the listing.
+    await k.storage.transaction(async (tx) => {
+      const row = tx.records.get<Record<string, unknown>>(k.tenantId, inventoryHoldRepo.type, holdId)!;
+      return tx.records.put({ tenant: k.tenantId, type: inventoryHoldRepo.type, id: holdId, data: { ...row.data, expiresAt: new Date(k.clock.now() + 3 * 86400000).toISOString() },
+        idx: [held.listingId, 'active', new Date(k.clock.now() + 3 * 86400000).toISOString(), row.data['subjectId'] as string], expectedRevision: row.revision, now: k.clock.now() });
+    });
+    k.clock.advance(2 * 86400000);
+    const swept = await cmd('bazaar.listing.sweep', {});
+    expect(swept.ok && swept.value.value).toMatchObject({ expired: 1 });
+    expect((await listing(held.listingId)).data.status).toBe('published');
+    expect((await listing(free.listingId)).data.status).toBe('expired');
+  });
+
   it('rolls back the entire sweep if an overdue publication cannot be signed', async () => {
     const { k, cmd, publish, listing, disableSigning } = setup(); const { listingId } = await publish();
     k.clock.advance(86400000); const events = [...k.events]; disableSigning();

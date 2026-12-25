@@ -63,6 +63,8 @@ async function createVaultByKeyboard(page: Page, name: string, passphrase: strin
   await expect(password).toBeFocused();
   await password.fill(passphrase);
   await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Show passphrase', exact: true }).first()).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Create a new vault', exact: true })).toBeFocused();

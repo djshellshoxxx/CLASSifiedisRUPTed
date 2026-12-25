@@ -1,4 +1,4 @@
-import { appError, defineErrors, err, ok, timestamp, z, type AppError, type Result } from '@classrup/kernel';
+import { appError, defineErrors, err, isDecodableDid, ok, timestamp, z, type AppError, type Result } from '@classrup/kernel';
 import {
   decodeBase64url,
   ed25519VerifyStrict,
@@ -30,6 +30,8 @@ export const REQUEST_CLOCK_WINDOW_MS = 300_000;
 export const NONCE_REPLAY_WINDOW_MS = 600_000;
 export const MAX_PENDING_REQUESTS_PER_DID = 5;
 export const MAX_PENDING_REQUESTS_TOTAL = 100;
+/** base64url length of the largest envelope; the byte limits above are enforced with their own codes. */
+const MAX_CIPHERTEXT_CHARS = Math.ceil(DEFAULT_MAX_ENVELOPE_BYTES / 3) * 4;
 
 export const privateMessageErrors = defineErrors({
   COMMS_MESSAGE_SIGNATURE_INVALID: { status: 422, retryable: false },
@@ -64,18 +66,21 @@ export const wrappedKeySchema = z.strictObject({
 });
 export type WrappedKey = z.output<typeof wrappedKeySchema>;
 
+/** DIV-06: statement DIDs are checked by the authoritative decoder, not only by prefix. */
+const verifiedDid = z.string().max(128).refine(isDecodableDid, { params: { code: 'INVALID_DID_KEY' } });
+
 export const messageEnvelopeUnsignedSchema = z.strictObject({
   v: z.literal(1),
   type: z.literal(MESSAGE_TYPE),
   id: z.string().min(1).max(128),
   threadId: z.string().min(1).max(128),
-  senderDid: z.string().startsWith('did:key:').max(128),
+  senderDid: verifiedDid,
   senderDeviceId: z.string().min(1).max(128),
   seq: z.int().min(1),
   prev: z.string().regex(CID_RE).nullable(),
   alg: z.literal('xchacha20poly1305-x25519-v1'),
   nonce: z.string().regex(B64URL_24_RE),
-  ciphertext: z.string().regex(B64URL_RE),
+  ciphertext: z.string().max(MAX_CIPHERTEXT_CHARS).regex(B64URL_RE),
   keyCommitment: z.string().regex(B64URL_32_RE),
   wrappedKeys: z.array(wrappedKeySchema).min(1).max(MAX_WRAPPED_KEYS),
   replyToId: z.string().min(1).max(128).optional(),
@@ -95,7 +100,7 @@ export type MessageEnvelope = z.output<typeof messageEnvelopeSchema>;
 export const sealedWrapperSchema = z.strictObject({
   v: z.literal(1),
   mailboxId: z.string().regex(B64URL_16_RE),
-  ciphertext: z.string().regex(B64URL_RE),
+  ciphertext: z.string().max(MAX_CIPHERTEXT_CHARS).regex(B64URL_RE),
   size: z.int().min(WRAPPER_BUCKET_BYTES),
   sentAt: timestamp(),
 });
@@ -104,7 +109,7 @@ export type SealedWrapper = z.output<typeof sealedWrapperSchema>;
 export const messageReceiptPayloadSchema = z.strictObject({
   messageId: z.string().min(1).max(128),
   messageCid: z.string().regex(CID_RE),
-  recipientDid: z.string().startsWith('did:key:').max(128),
+  recipientDid: verifiedDid,
   recipientDeviceId: z.string().min(1).max(128),
   kind: z.enum(['delivered', 'read']),
   signedAt: timestamp(),
@@ -114,7 +119,7 @@ export type MessageReceiptPayload = z.output<typeof messageReceiptPayloadSchema>
 export const messageReceiptSchema = z.strictObject({
   v: z.literal(1),
   type: z.literal(MESSAGE_RECEIPT_TYPE),
-  author: z.string().startsWith('did:key:').max(128),
+  author: verifiedDid,
   payload: messageReceiptPayloadSchema,
   cid: z.string().regex(CID_RE),
   sig: z.string().regex(B64URL_64_RE),

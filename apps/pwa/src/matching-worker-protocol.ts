@@ -1,6 +1,6 @@
 import { z } from '../../../packages/kernel/src/index.ts';
 import { strictCanonicalJson, MAX_ENVELOPE_BYTES } from '../../../packages/federation/src/index.ts';
-import { admitSignedGraph, discoverCycles, type AdmissionOptions, type MatchResult } from '../../../packages/mutiny/src/index.ts';
+import { admitSignedGraph, discoverCycles, matchEdgeSchema, type AdmissionOptions, type MatchResult } from '../../../packages/mutiny/src/index.ts';
 
 // Transport bounds are separate from the engine's unchanged 2,000-node / 20,000-edge caps.
 // This is a serialized-input ceiling, not a claim about peak worker memory.
@@ -32,15 +32,10 @@ export interface MatchingInput {
   readonly options: AdmissionOptions;
   readonly search?: z.infer<typeof searchSchema>;
 }
-const edgeSchema = z.strictObject({
-  giverId: id, receiverId: id, inventoryItemId: id, listingCid: id, wantCid: id,
-  receiverOfferingListingCid: id.optional(), valueMinor: z.string().regex(/^(0|[1-9][0-9]{0,29})$/),
-  currency: z.string().regex(/^[A-Z]{3}$/), distanceBucket: integer.max(4), wantCreatedAt: integer,
-});
 const digest = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const outcomeSchema = z.strictObject({
   result: z.strictObject({
-    suggestions: z.array(z.strictObject({ cycleKey: digest, legs: z.array(edgeSchema).min(2).max(8),
+    suggestions: z.array(z.strictObject({ cycleKey: digest, legs: z.array(matchEdgeSchema).min(2).max(8),
       score: z.strictObject({ participants: integer.min(2).max(8), imbalancePermille: integer.max(1000), maxDistanceBucket: integer.max(4), oldestWantAgeDays: integer }),
     })).max(500),
     inputHash: digest,

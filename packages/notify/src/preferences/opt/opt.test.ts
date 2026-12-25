@@ -3,7 +3,7 @@ import fc from 'fast-check';
 import { ANONYMOUS, canonicalJson, createFakeClock, createFixedWindowRateLimiter, defineCommand, defineEvent, defineQuery, ok, sha256Hex, z, type Actor, type SignedEnvelope } from '@classrup/kernel';
 import { createTestKernel, type TestKernel } from '@classrup/kernel/testing';
 import { decodeBase64url, didFromPublicKey, encodeBase64url, publicKeyFromDid } from '@classrup/security';
-import { CHANNEL_CONSENT_STATEMENT, consentRepo, consentStatementSchema, hasActiveConsent, optDefinitions, optedIn, optedOut, type ChannelOptions, type VerifiedStatement } from './index.ts';
+import { CHANNEL_CONSENT_STATEMENT, CHANNEL_IDENTIFIERS_STATEMENT, CHANNEL_PURGE_MAX_INTERVAL_MS, channelIdentifiersSchema, identifierRepo, consentRepo, consentStatementSchema, hasActiveConsent, optDefinitions, optedIn, optedOut, type ChannelOptions, type VerifiedStatement } from './index.ts';
 
 const enc = new TextEncoder();
 interface Ident { did: string; sign(type: string, payload: unknown, seq: number, prev: string | null, at: string): Promise<SignedEnvelope> }
@@ -40,11 +40,15 @@ async function setup(opts: { relayRate?: boolean; privacyOk?: boolean } = {}): P
     localPrincipal: () => ident.did, relayChannels: channelsOf, privacy: opts.privacyOk === false ? { check: () => ({ granted: false }) } : privacy,
     signStatement: (type, payload, seq, prev) => ident.sign(type, payload, seq, prev, k.clock.iso()), verifyStatement: verify,
     isRelaySigner: (relayId, author) => relayId === R && author === relayIdent.did,
+    isVerifiedEmail: address => address === 'member@example.test',
   });
   const relay = createTestKernel({ ...(opts.relayRate ? { rateLimit: createFixedWindowRateLimiter({ limit: 10, windowMs: 60_000, clock: createFakeClock('2026-11-04T10:00:00.000Z') }) } : {}) });
   const vdefs = optDefinitions(base(user, vault));
   const rdefs = optDefinitions({ ...base(relayIdent, relay), relay: { relayId: R, offers: ['push', 'email'], signReceipt: async p => `receipt:${await sha256Hex(canonicalJson(p))}`,
-    randomBytes: n => crypto.getRandomValues(new Uint8Array(n)), returnDestination: did => `vault:${did}` } });
+    randomBytes: n => crypto.getRandomValues(new Uint8Array(n)), returnDestination: did => `vault:${did}`,
+    // Stand-in for the relay storage key: reversible, bound to the consent, and not readable as plaintext.
+    identifierCipher: { seal: async (text, id) => `${id}.${encodeBase64url(enc.encode(text))}`,
+      open: async (sealed, id) => new TextDecoder().decode(decodeBase64url(sealed.slice(id.length + 1))) } } });
   const mintCmd = defineCommand({ name: 'test.token.mint', module: 'F99.S01.M01', capability: 'test.token.mint', idempotent: false, input: z.strictObject({ consentId: z.string() }),
     async handler(ctx, i) { const t = await rdefs.mintUnsubscribeToken(ctx, i.consentId); return t.ok ? ok({ token: t.value }) : t; } });
   const dump = defineQuery({ name: 'test.consent.dump', module: 'F99.S01.M01', capability: 'test.consent.dump', input: z.strictObject({}),
@@ -444,4 +448,93 @@ it.each(['seq', 'prev'] as const)('rejects a verified channel signer with wrong 
   expect(await mineOf(e)).toEqual([]);
   expect(await vaultSync(e)).toEqual([]);
   expect(e.vault.events).toEqual([]);
+});
+
+describe('relay channel identifiers', () => {
+  const address = 'member@example.test';
+  const email = { channel: 'email', address, locale: 'en' } as const;
+  async function consented() {
+    const e = await setup();
+    const consentId = val<Out>(await optIn(e, 'email')).consentId;
+    await pump(e);
+    const share = (identifiers: unknown) => e.vault.cmd('notify.channel.share_identifiers', { consentId, identifiers }, { actor: e.actor });
+    const statements = async () => (await vaultSync(e)).filter(s => s.destination === R && s.envelope['type'] === CHANNEL_IDENTIFIERS_STATEMENT).map(s => s.envelope);
+    const send = async (statement: unknown) => code(await e.relay.cmd('notify.channel.set_identifiers', { statement }, { actor: e.relayActor }));
+    const stored = () => e.relay.storage.read(tx => tx.records.query({ tenant: e.relay.tenantId, type: identifierRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 10 }).map(r => r.data as { sealed?: string }));
+    return { e, consentId, share, statements, send, stored };
+  }
+
+  it('CTR-PRV-001:PRV-10 the vault discloses identifiers only to the consented relay, which seals them and emits nothing', async () => {
+    const c = await consented();
+    expect(code(await c.share({ ...email, address: 'unverified@example.test' }))).toBe('PRECONDITION_FAILED');
+    expect(code(await c.share({ ...email, phone: '0' }))).toBe('VALIDATION_FAILED');
+    expect(code(await c.share(email))).toBe('ok');
+    const [statement] = await c.statements();
+    const forged = await c.e.relayIdent.sign(CHANNEL_IDENTIFIERS_STATEMENT, (statement as unknown as { payload: unknown }).payload, 1, null, c.e.vault.clock.iso());
+    expect(await c.send(forged)).toBe('VALIDATION_FAILED');
+    expect(await c.send(statement)).toBe('ok');
+    const [row] = await c.stored();
+    expect(row?.sealed).toBeDefined();
+    expect(JSON.stringify([row, c.e.vault.events, c.e.relay.events, c.e.relay.logs.records(), c.e.relay.audit])).not.toContain(address);
+  });
+
+  it('CTR-PRV-001:PRV-10 accepts only the Web Push identifiers of the contract, with exact key sizes', () => {
+    const bytes = (n: number) => encodeBase64url(new Uint8Array(n).fill(1));
+    const push = { channel: 'push', endpoint: 'https://push.example.test/s/1', p256dh: bytes(65), auth: bytes(16), topicKey: bytes(32) };
+    expect(channelIdentifiersSchema.safeParse(push).success).toBe(true);
+    for (const change of [{ endpoint: 'http://push.example.test/s/1' }, { p256dh: bytes(64) }, { auth: bytes(15) }, { userAgent: 'x' }]) {
+      expect(channelIdentifiersSchema.safeParse({ ...push, ...change }).success).toBe(false);
+    }
+  });
+
+  it('CTR-PRV-001:PRV-10 a removal from a vault clock slightly ahead of the relay is accepted, a far-future one is not', async () => {
+    const c = await consented();
+    await c.share(email);
+    expect(await c.send((await c.statements())[0])).toBe('ok');
+    c.e.vault.clock.advance(2_000);
+    await c.share(null);
+    expect(await c.send((await c.statements())[1])).toBe('ok');
+    expect((await c.stored())[0]?.sealed).toBeUndefined();
+    c.e.vault.clock.advance(10 * 60_000);
+    await c.share(email);
+    expect(await c.send((await c.statements())[2])).toBe('VALIDATION_FAILED');
+  });
+
+  it('CTR-PRV-001:PRV-10 withdrawal and channel removal delete identifiers and an older statement cannot restore them', async () => {
+    const c = await consented();
+    await c.share(email);
+    const [first] = await c.statements();
+    await c.send(first);
+    c.e.vault.clock.advance(1_000); c.e.relay.clock.advance(1_000);
+    await c.share(null);
+    expect(await c.send((await c.statements())[1])).toBe('ok');
+    expect((await c.stored())[0]?.sealed).toBeUndefined();
+    expect(await c.send(first)).toBe('ok');
+    expect((await c.stored())[0]?.sealed).toBeUndefined();
+    c.e.vault.clock.advance(1_000); c.e.relay.clock.advance(1_000);
+    await c.share(email);
+    await c.send((await c.statements())[2]);
+    expect((await c.stored())[0]?.sealed).toBeDefined();
+    const [mine] = await mineOf(c.e);
+    await c.e.vault.cmd('notify.channel.opt_out', { consentId: c.consentId, expectedRevision: mine!.revision }, { actor: c.e.actor });
+    await pump(c.e);
+    expect(await c.stored()).toEqual([]);
+    expect(await c.send(first)).toBe('PRECONDITION_FAILED');
+    expect(await c.stored()).toEqual([]);
+  });
+
+  it('CTR-PRV-001:PRV-10 the purge job removes identifiers of a consent that ended without a withdrawal', async () => {
+    const c = await consented();
+    await c.share(email);
+    await c.send((await c.statements())[0]);
+    const purge = defineCommand({ name: 'test.identifiers.purge', module: 'F99.S01.M01', capability: 'test.identifiers.purge', idempotent: false, input: z.strictObject({}),
+      handler: async ctx => ok({ purged: c.e.rdefs.purgeChannelIdentifiers(ctx), usable: (await c.e.rdefs.identifiersForSend(ctx.tx, c.consentId, ctx.clock.now())) !== undefined }) });
+    c.e.relay.registry.add(purge);
+    const run = async () => val<{ purged: number; usable: boolean }>(await c.e.relay.cmd('test.identifiers.purge', {}, { actor: c.e.relayActor }));
+    expect(await run()).toEqual({ purged: 0, usable: true });
+    c.e.relay.clock.advance(366 * 86_400_000);
+    expect(await run()).toEqual({ purged: 1, usable: false });
+    expect(await c.stored()).toEqual([]);
+    expect(CHANNEL_PURGE_MAX_INTERVAL_MS).toBe(86_400_000);
+  });
 });

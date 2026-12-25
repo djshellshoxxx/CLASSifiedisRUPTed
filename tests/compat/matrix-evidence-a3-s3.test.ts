@@ -135,7 +135,7 @@ describe('CTR-CAP-001 owner-only P3 rights, relay suspension, two-layer authz, a
   const bob = makeEd25519Identity(0x22, 'kid-bob');
 
   const listingCap: CapabilityDefinitionEntry = {
-    name: 'bazaar.listing.publish',
+    name: 'bazaar.listing.relay_publish',
     module: 'F01.S01.M01',
     surface: 'relay',
     minRole: 'member',
@@ -202,7 +202,7 @@ describe('CTR-CAP-001 owner-only P3 rights, relay suspension, two-layer authz, a
 
     // Non-exempt member action and other-user export denied with reason="suspended"
     expect(
-      await relayAuthz.authorize(member, 'bazaar.listing.publish', { type: 'listing', id: 'l-1' }, relayCtx('relay-a')),
+      await relayAuthz.authorize(member, 'bazaar.listing.relay_publish', { type: 'listing', id: 'l-1' }, relayCtx('relay-a')),
     ).toEqual({ allow: false, code: 'FORBIDDEN', params: { reason: 'suspended' } });
     expect(await relayAuthz.authorize(member, 'privacy.export.read', otherExport, relayCtx('relay-a'))).toEqual({
       allow: false,
@@ -213,7 +213,7 @@ describe('CTR-CAP-001 owner-only P3 rights, relay suspension, two-layer authz, a
     // Anti-spoofing: caller-injected suspended: false cannot bypass suspensionResolver
     const spoofedCtx = Object.assign(relayCtx('relay-a'), { suspended: false });
     expect(
-      await relayAuthz.authorize(member, 'bazaar.listing.publish', { type: 'listing', id: 'l-1' }, spoofedCtx),
+      await relayAuthz.authorize(member, 'bazaar.listing.relay_publish', { type: 'listing', id: 'l-1' }, spoofedCtx),
     ).toEqual({ allow: false, code: 'FORBIDDEN', params: { reason: 'suspended' } });
 
     // Fail-closed when suspensionResolver throws
@@ -223,7 +223,7 @@ describe('CTR-CAP-001 owner-only P3 rights, relay suspension, two-layer authz, a
       suspensionResolver: { isSuspended: async () => { throw new Error('store unreachable'); } },
     });
     expect(
-      await failingAuthz.authorize(member, 'bazaar.listing.publish', { type: 'listing', id: 'l-1' }, relayCtx('relay-a')),
+      await failingAuthz.authorize(member, 'bazaar.listing.relay_publish', { type: 'listing', id: 'l-1' }, relayCtx('relay-a')),
     ).toEqual({ allow: false, code: 'FORBIDDEN', params: { reason: 'suspension_check_failed' } });
   });
 
@@ -288,10 +288,10 @@ describe('CTR-CAP-001 owner-only P3 rights, relay suspension, two-layer authz, a
 
     // Suspended on relay-a, unaffected on relay-b
     expect(
-      await relayAuthz.authorize(member, 'bazaar.listing.publish', { type: 'listing', id: 'l-1' }, relayCtx('relay-a')),
+      await relayAuthz.authorize(member, 'bazaar.listing.relay_publish', { type: 'listing', id: 'l-1' }, relayCtx('relay-a')),
     ).toEqual({ allow: false, code: 'FORBIDDEN', params: { reason: 'suspended' } });
     expect(
-      await relayAuthz.authorize(member, 'bazaar.listing.publish', { type: 'listing', id: 'l-1' }, relayCtx('relay-b')),
+      await relayAuthz.authorize(member, 'bazaar.listing.relay_publish', { type: 'listing', id: 'l-1' }, relayCtx('relay-b')),
     ).toEqual({ allow: true });
 
     // Local vault remains completely unaffected by relay suspension

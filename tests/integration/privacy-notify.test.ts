@@ -1,3 +1,4 @@
+import { testDid } from '../../packages/kernel/src/testing/did.ts';
 import { describe, expect, it } from 'vitest';
 import { defineCommand, defineEvent, ok, z } from '../../packages/kernel/src/index.ts';
 import { createTestKernel } from '../../packages/kernel/src/testing/harness.ts';
@@ -19,7 +20,7 @@ describe('exported local privacy and notification composition', () => {
     const emit = defineCommand({ name: 'test.offer.emit', module: 'F99.S01.M01', capability: 'test.offer.emit', idempotent: false,
       input: z.strictObject({}), handler(ctx) {
         ctx.emit(defineEvent('bazaar.offer.made', 1, 'P2', z.looseObject({})), { aggregate: { type: 'offer', id: ctx.ids.next() }, revision: 1,
-          payload: { sellerId: principal, buyerId: 'did:key:other', offerId: ctx.ids.next(), offerListingId: ctx.ids.next(), note: 'private free text' } });
+          payload: { sellerId: principal, buyerId: 'did:key:other', offerId: ctx.ids.next(), listingId: ctx.ids.next(), note: 'private free text' } });
         return ok(null);
       } });
     k.registry.add(...defs.all, emit);
@@ -66,7 +67,7 @@ describe('exported local privacy and notification composition', () => {
   it('rejects foreign owner records and security preferences disabled in a backup', async () => {
     const codecs = localNotificationBackupCodecs(backupCodec);
     const codec = codecs.find(c => c.type === preferences.preferenceRepo.type)!;
-    const data = { userDid: 'did:key:other', category: 'offers', inApp: true, push: false, email: false, inAppLocked: false,
+    const data = { userDid: testDid('other'), category: 'offers', inApp: true, push: false, email: false, inAppLocked: false,
       defaultsVersion: 1, mirrorSeq: 0, updatedAtClaim: new Date().toISOString() };
     await expect(codec.restoreData!(data, 'did:key:owner')).rejects.toThrow('another principal');
     expect(() => codec.parse({ ...data, category: 'security', inApp: false, inAppLocked: true })).toThrow();

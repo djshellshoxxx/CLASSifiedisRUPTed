@@ -58,6 +58,8 @@ describe('Explicit signed consent core', () => {
     const newStatement = await e.make(e.bob);
     expect(code(await e.cmd('comms.consent.accept', { statement: newStatement, provenance: {} }))).toBe('COMMS_CONSENT_SIGNATURE_INVALID');
     expect(e.k.events.filter(x => x.type === 'comms.consent.received')).toHaveLength(1);
+    // CTR-EVT-001:EVT-9: a received statement's event is federated and carries the verified signature.
+    expect(e.k.events.find(x => x.type === 'comms.consent.received')).toMatchObject({ actor: { kind: 'federated', id: peer.payload.signerDid }, provenance: { sig: peer.signature } });
     expect(val<{ items: unknown[] }>(await e.ask('comms.consent.list_for_subject', { subjectType: 'bazaar_offer', subjectRef: e.ref })).items).toHaveLength(1);
   });
 
@@ -143,6 +145,14 @@ describe('Explicit signed consent core', () => {
     for (const statement of attempts) expect(code(await e.cmd('comms.consent.accept', { statement, provenance: { via: ['file'] } }))).not.toBe('ok');
     expect(e.k.events).toHaveLength(0);
     expect(val<{ items: unknown[] }>(await e.ask('comms.consent.list_for_subject', { subjectType: 'bazaar_offer', subjectRef: e.ref })).items).toEqual([]);
+  });
+
+  it('refuses a consent naming a participant that someone else signed', async () => {
+    const e = await setup(); const peer = await e.make(e.bob);
+    const signature = encodeBase64url(await e.outsider.sign(consentSigningBytes(peer.payload)));
+    const statement = { payload: peer.payload, signature, cid: `sha256-${await sha256Hex(canonicalJson({ payload: peer.payload, signature }))}` };
+    expect(code(await e.cmd('comms.consent.accept', { statement, provenance: { via: ['file'] } }))).toBe('COMMS_CONSENT_SIGNATURE_INVALID');
+    expect(e.k.events).toHaveLength(0);
   });
 
   it('keeps revocation monotonic and never orders consent, decline or revocation by time claims', async () => {

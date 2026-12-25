@@ -1,5 +1,7 @@
 import { publicLocationCell, snap, type LocationView, type PublicLocationLevel } from '../../../packages/discovery/src/index.ts';
 import { uuidv7, z } from '../../../packages/kernel/src/index.ts';
+import { t } from './ui-text.ts';
+import { UiError } from './ui-error.ts';
 
 type PositionResult = { readonly ok: true; readonly cell5: string } | { readonly ok: false; readonly reason: 'unavailable' | 'cancelled' };
 type PositionProvider = Pick<Geolocation, 'getCurrentPosition'>;
@@ -52,19 +54,20 @@ export function mountLocationPreferences(ports: LocationPorts) {
   let inputGeneration = 0;
   let dirty = false;
   let entryMode: 'map_tile' | 'device_gps_once' = 'map_tile';
+  let everLoaded = false;
   let saved: LocationView = { publicLevel: 'L0' };
   let positionRequest: AbortController | undefined;
-  const heading = node('h2', 'Your approximate area'); heading.id = 'location-preferences-title';
+  const heading = node('h2', t('location.title')); heading.id = 'location-preferences-title';
   ports.container.setAttribute('aria-labelledby', heading.id);
-  const form = node('form'); form.setAttribute('aria-label', 'Location preferences');
-  const cellLabel = node('label', 'Home area tile (5-character geohash)');
+  const form = node('form'); form.setAttribute('aria-label', t('location.form'));
+  const cellLabel = node('label', t('location.cell'));
   const cell = node('input'); cell.id = 'location-home-cell'; cellLabel.htmlFor = cell.id;
   cell.type = 'text'; cell.maxLength = 5; cell.pattern = '[0123456789bcdefghjkmnpqrstuvwxyz]{5}'; cell.autocomplete = 'off'; cell.spellcheck = false;
-  const help = node('p', 'Enter a coarse geohash tile, or use your device position once. Only the approximately 5 km tile is kept; no address or exact coordinates are saved. Tile dimensions vary by latitude.');
+  const help = node('p', t('location.help'));
   help.id = 'location-help'; cell.setAttribute('aria-describedby', help.id);
-  const levelLabel = node('label', 'Area visible when you copy it to a new listing');
+  const levelLabel = node('label', t('location.level'));
   const level = node('select'); level.id = 'location-public-level'; levelLabel.htmlFor = level.id;
-  for (const [value, text] of [['L0', 'Hidden'], ['L1', 'Region (coarser tile)'], ['L2', 'Area (approximately 5 km tile)']]) {
+  for (const [value, text] of [['L0', t('location.hidden')], ['L1', t('location.region')], ['L2', t('location.area')]]) {
     const option = node('option', text); option.value = value!; level.append(option);
   }
   const preview = node('p'); preview.id = 'location-preview'; preview.setAttribute('aria-live', 'polite');
@@ -75,31 +78,31 @@ export function mountLocationPreferences(ports: LocationPorts) {
   }
   function previewInput() {
     const valid = /^[0123456789bcdefghjkmnpqrstuvwxyz]{5}$/.test(cell.value);
-    preview.textContent = level.value === 'L0' ? 'Visible area: hidden.' : !valid ? 'Choose a valid area tile to preview the visible region.'
-      : `Visible area tile: ${cell.value.slice(0, level.value === 'L1' ? 4 : 5)}. This is a region, not an exact position.`;
+    preview.textContent = level.value === 'L0' ? t('location.preview_hidden') : !valid ? t('location.preview_choose')
+      : t('location.preview', { cell: cell.value.slice(0, level.value === 'L1' ? 4 : 5) });
   }
   function edited() {
     inputGeneration++; dirty = true;
     positionRequest?.abort(); positionRequest = undefined;
     updateCopyButtons(); previewInput();
-    status.textContent = 'Unsaved area preferences. Save before copying an area.';
+    status.textContent = t('location.unsaved');
   }
   cell.addEventListener('input', () => { entryMode = 'map_tile'; edited(); });
   level.addEventListener('change', edited);
-  const gps = button('Use device position once', 'location-gps-once', async () => {
+  const gps = button(t('location.gps'), 'location-gps-once', async () => {
     const request = ++generation;
     const inputs = inputGeneration;
     positionRequest?.abort(); const controller = new AbortController(); positionRequest = controller;
-    status.textContent = 'Waiting for a device position. Manual tile entry remains available.';
+    status.textContent = t('location.gps_waiting');
     const result = await requestCoarsePosition(ports.geolocation ?? globalThis.navigator?.geolocation, controller.signal);
     if (!active || request !== generation || inputs !== inputGeneration) return;
     positionRequest = undefined;
-    if (!result.ok) { status.textContent = 'Device location is unavailable. You may have declined permission, or no position was found within 10 seconds. Enter an area tile manually.'; return; }
+    if (!result.ok) { status.textContent = t('location.gps_failed'); return; }
     cell.value = result.cell5; entryMode = 'device_gps_once'; inputGeneration++; dirty = true; updateCopyButtons(); previewInput();
-    status.textContent = 'Device position reduced to an area tile. Choose visibility and save to keep it.';
+    status.textContent = t('location.gps_done');
   });
-  const submit = node('button', 'Save area preferences'); submit.type = 'submit'; submit.id = 'location-save';
-  const clear = node('button', 'Clear saved area'); clear.id = 'location-clear'; clear.type = 'button';
+  const submit = node('button', t('location.save')); submit.type = 'submit'; submit.id = 'location-save';
+  const clear = node('button', t('location.clear')); clear.id = 'location-clear'; clear.type = 'button';
   clear.addEventListener('click', () => {
     const submittedInputs = inputGeneration;
     run(async () => {
@@ -109,14 +112,14 @@ export function mountLocationPreferences(ports: LocationPorts) {
       if (!active) return;
       acceptReceipt(result, before, undefined, 'L0', submittedInputs);
       await refresh(inputGeneration !== submittedInputs);
-      if (active) ports.message('Saved area cleared. Existing signed listings and previous downloads are unchanged.');
+      if (active) ports.message(t('location.cleared'));
     });
   });
-  const useListing = button('Use visible area for new listing', 'location-use-listing', async () => {
-    if (!dirty && saved.publicCell !== undefined) { ports.applyToListing?.(saved.publicCell); ports.message('Visible area copied to the new-listing form. Review before publishing.'); }
+  const useListing = button(t('location.use_listing'), 'location-use-listing', async () => {
+    if (!dirty && saved.publicCell !== undefined) { ports.applyToListing?.(saved.publicCell); ports.message(t('location.used_listing')); }
   });
-  const useSearch = button('Use saved area for regional search', 'location-use-search', async () => {
-    if (!dirty && saved.homeCell5 !== undefined) { ports.applyToSearch?.(saved.homeCell5); ports.message('Saved area copied to the regional search form. Apply the filter to search.'); }
+  const useSearch = button(t('location.use_search'), 'location-use-search', async () => {
+    if (!dirty && saved.homeCell5 !== undefined) { ports.applyToSearch?.(saved.homeCell5); ports.message(t('location.used_search')); }
   });
   function updateCopyButtons() {
     useListing.hidden = dirty || saved.publicCell === undefined || !ports.applyToListing;
@@ -138,11 +141,11 @@ export function mountLocationPreferences(ports: LocationPorts) {
       if (!active) return;
       acceptReceipt(result, before, home || undefined, publicLevel, submittedInputs);
       await refresh(inputGeneration !== submittedInputs);
-      if (active) ports.message('Area preferences saved privately. Existing listings are unchanged; use the copy buttons when needed.');
+      if (active) ports.message(t('location.saved'));
     });
   });
   ports.container.replaceChildren(heading,
-    node('p', 'These preferences stay in your encrypted vault and encrypted backup. Saving does not publish or change any listing. You may change the home tile three times in a rolling 24 hours; hiding and clearing remain available.'),
+    node('p', t('location.note')),
     form, status);
   function displaySaved(preserveDraft: boolean) {
     if (!preserveDraft) {
@@ -150,14 +153,14 @@ export function mountLocationPreferences(ports: LocationPorts) {
     }
     clear.hidden = saved.homeCell5 === undefined;
     updateCopyButtons();
-    previewInput(); status.textContent = dirty ? 'Unsaved area preferences. Save before copying an area.'
-      : saved.homeCell5 ? 'Saved area loaded from this vault.' : 'No home area is saved.';
+    previewInput(); status.textContent = dirty ? t('location.unsaved')
+      : t(saved.homeCell5 ? 'location.loaded' : 'location.none');
   }
   function acceptReceipt(input: unknown, before: LocationView, home: string | undefined, publicLevel: PublicLocationLevel, submittedInputs: number) {
     const invalid = (): never => {
       dirty = true; updateCopyButtons();
-      status.textContent = 'Area update could not be confirmed. Reload this vault before copying an area.';
-      throw new Error('The saved area does not match what you submitted, so it was not confirmed. Reload this vault and check your area before copying it.');
+      status.textContent = t('location.unconfirmed');
+      throw new UiError('location.mismatch');
     };
     const parsed = receiptSchema.safeParse(input);
     if (!parsed.success) return invalid();
@@ -181,9 +184,16 @@ export function mountLocationPreferences(ports: LocationPorts) {
     if (!active) return;
     const request = ++generation;
     const inputs = inputGeneration;
-    const result = await ports.query('discovery.location.get_own', { includeHomeCell: true });
+    // UX-2: say that the first read is in progress; later reads keep what is already shown.
+    if (!everLoaded) status.textContent = t('shell.loading_records');
+    ports.container.setAttribute('aria-busy', 'true');
+    let result: unknown;
+    try { result = await ports.query('discovery.location.get_own', { includeHomeCell: true }); }
+    catch (error) { if (!everLoaded) status.textContent = ''; throw error; }
+    finally { ports.container.setAttribute('aria-busy', 'false'); }
     if (!active || request !== generation) return;
     saved = viewSchema.parse(result);
+    everLoaded = true;
     displaySaved(preserveDraft || inputs !== inputGeneration);
   }
   return { refresh, destroy() { active = false; generation++; positionRequest?.abort(); positionRequest = undefined;

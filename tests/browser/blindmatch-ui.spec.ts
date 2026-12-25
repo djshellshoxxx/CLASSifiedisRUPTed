@@ -390,8 +390,8 @@ test('private local editor preserves exact filters, uses verified references and
   await page.getByRole('button', { name: 'Run local match', exact: true }).click();
   await expect(results).toContainText(first.candidates[1]!.listingId);
   await expect(results).not.toContainText(first.candidates[0]!.listingId);
-  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Erase private intent', exact: true }).click();
+  await page.getByRole('button', { name: 'Erase intent', exact: true }).click();
   await expect(page.locator('#blindmatch-intents > article')).toHaveCount(0);
   await expect(results).toBeEmpty();
   expect((await snapshot(page)).intents).toEqual([]);
@@ -421,8 +421,8 @@ for (const fault of ['refresh', 'receipt'] as const) for (const action of ['eras
     const before = await snapshot(page);
     await page.evaluate(mode => (window as unknown as FixtureWindow).__blindmatchUiTest.failNextWriteBoundary(mode), fault);
     if (action === 'erase') {
-      page.once('dialog', dialog => dialog.accept());
       await page.getByRole('button', { name: 'Erase private intent', exact: true }).click();
+      await page.getByRole('button', { name: 'Erase intent', exact: true }).click();
     } else if (action === 'pause' || action === 'activate') {
       await page.getByRole('button', { name: action === 'pause' ? 'Pause private intent' : 'Run local match', exact: true }).click();
     } else {
@@ -545,8 +545,8 @@ test('confirmed private-intent capacity permits editing and erasure and survives
   await expect(revised).toHaveCount(1);
   await expect(rows).toHaveCount(limit);
   await expect(save).toBeDisabled();
-  page.once('dialog', dialog => dialog.accept());
   await revised.getByRole('button', { name: 'Erase private intent', exact: true }).click();
+  await page.getByRole('button', { name: 'Erase intent', exact: true }).click();
   await expect(rows).toHaveCount(limit - 1);
   await expect(notice).toBeHidden();
   await expect(save).toBeEnabled();

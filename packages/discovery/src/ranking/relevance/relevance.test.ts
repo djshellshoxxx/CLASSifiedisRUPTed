@@ -92,7 +92,7 @@ describe('ranking config publication', () => {
     for (const over of bad) {
       const r = await publish(over);
       expect(r.ok, JSON.stringify(over)).toBe(false);
-      if (!r.ok) expect(r.error.code).toBe('RANKING_CONFIG_INVALID');
+      if (!r.ok) expect(r.error.code).toBe('DISCOVERY_RANKING_CONFIG_INVALID');
     }
     const a = await active(true);
     expect(a.active.origin).toBe('bundled');

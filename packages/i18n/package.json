@@ -12,6 +12,7 @@
   },
   "description": "Locale negotiation, translation and exact currency display for ClassRup.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./shell": "./src/shell.ts"
   }
 }

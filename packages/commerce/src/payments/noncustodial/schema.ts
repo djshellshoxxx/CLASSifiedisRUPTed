@@ -1,4 +1,4 @@
-import { defineErrors, timestamp, uuidv7, z } from '@classrup/kernel';
+import { defineErrors, defineMachine, minorAmountPattern, timestamp, uuidv7, z } from '@classrup/kernel';
 import {
   canonicalizeBytes,
   decodeBase64url,
@@ -47,7 +47,7 @@ export const CORE_CONTEXT_TYPES = [
 ] as const;
 
 const CURRENCY_CODE_RE = /^[A-Z][A-Z0-9]{1,9}$/;
-export const POSITIVE_MONEY_38_RE = /^[1-9][0-9]{0,37}$/;
+export const POSITIVE_MONEY_38_RE = minorAmountPattern({ sign: 'positive', maxDigits: 38 });
 export const UUID_ANY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export const paymentMethodSchema = z.enum(['cash', 'crypto', 'external']);
@@ -83,6 +83,35 @@ export const claimStatusSchema = z.enum([
   'expired',
 ]);
 export type ClaimStatus = z.output<typeof claimStatusSchema>;
+
+/**
+ * CTR-COM-001:COM-3 / PS-069-03.R01: the declared PaymentClaim machine. `payee_chain_ack` is the
+ * payee's signed chain statement arriving in a vault that has not itself reached final (PS-069-03.R06).
+ */
+const OPEN = ['claimed', 'disputed', 'pending_confirmation', 'confirmed', 'reorged'] as const;
+export const claimStatusMachine = defineMachine({
+  initial: 'claimed',
+  terminal: ['acknowledged', 'final', 'failed', 'expired'],
+  transitions: [
+    { from: 'claimed', on: 'acknowledge', to: 'acknowledged' },
+    { from: 'disputed', on: 'acknowledge', to: 'acknowledged' },
+    { from: 'claimed', on: 'dispute', to: 'disputed' },
+    { from: 'claimed', on: 'confirming', to: 'pending_confirmation' },
+    { from: 'disputed', on: 'confirming', to: 'pending_confirmation' },
+    { from: 'reorged', on: 'confirming', to: 'pending_confirmation' },
+    { from: 'pending_confirmation', on: 'confirmed', to: 'confirmed' },
+    { from: 'confirmed', on: 'finalized', to: 'final' },
+    { from: 'pending_confirmation', on: 'reorged', to: 'reorged' },
+    { from: 'confirmed', on: 'reorged', to: 'reorged' },
+    ...OPEN.map((from) => ({ from, on: 'failed' as const, to: 'failed' as const })),
+    ...OPEN.map((from) => ({ from, on: 'expire' as const, to: 'expired' as const })),
+    ...OPEN.map((from) => ({ from, on: 'payee_chain_ack' as const, to: 'final' as const })),
+  ],
+});
+/** Keeping a status (new verification fields, a fork flag) is not a transition. */
+export function claimMayMove(from: ClaimStatus, to: ClaimStatus): boolean {
+  return from === to || claimStatusMachine.transitions.some((t) => t.from === from && t.to === to);
+}
 
 export const failureReasonSchema = z.enum([
   'absent',
@@ -183,9 +212,9 @@ export const storedStatementEnvelopeSchema = z.strictObject({
   author: z.string().min(1).max(200),
   createdAt: timestamp(),
   seq: z.int().min(1),
-  prev: z.string().nullable(),
+  prev: z.string().max(512).nullable(),
   payload: z.unknown(),
-  ext: z.record(z.string(), z.unknown()).optional(),
+  ext: z.record(z.string().max(512), z.unknown()).optional(),
   cid: z.string().min(1).max(200),
   sig: z.string().min(1).max(256),
 });
@@ -224,14 +253,14 @@ export const dealRecordSchema = z.strictObject({
   disputeFlag: z.boolean(),
   expiresAt: timestamp(),
   dealCid: z.string().min(1).max(200),
-  peerSync: z.record(z.string(), peerSyncStateSchema),
+  peerSync: z.record(z.string().max(512), peerSyncStateSchema),
   cancelSigners: z.array(z.string().min(1).max(200)).max(20),
   cancellation: dealCancellationSchema.optional(),
   completion: dealCompletionSchema.optional(),
   frozen: dealFrozenSchema.optional(),
   dealEnvelope: storedStatementEnvelopeSchema.optional(),
-  cancelEnvelopes: z.record(z.string(), storedStatementEnvelopeSchema).optional(),
-  completionEnvelopes: z.record(z.string(), storedStatementEnvelopeSchema).optional(),
+  cancelEnvelopes: z.record(z.string().max(512), storedStatementEnvelopeSchema).optional(),
+  completionEnvelopes: z.record(z.string().max(512), storedStatementEnvelopeSchema).optional(),
   notificationsSuppressed: z.boolean().optional(),
   signatureUnverifiableAfterPseudonymization: z.boolean().optional(),
   lastActivityAt: timestamp(),
@@ -296,6 +325,39 @@ export const paymentClaimRecordSchema = z.strictObject({
 });
 export type PaymentClaim = z.output<typeof paymentClaimRecordSchema>;
 
+/** CTR-COM-001:COM-2, the contracted PaymentClaim. There is no paid flag (COM-1). */
+export const paymentClaimContractSchema = z.strictObject({
+  id: uuidv7(),
+  tenantId: uuidv7(),
+  contextRef: contextRefSchema,
+  method: paymentMethodSchema,
+  amount: moneyWireSchema,
+  payerId: z.string().min(1).max(200),
+  payeeId: z.string().min(1).max(200),
+  claimedAt: timestamp(),
+  txRef: z.string().max(140).optional(),
+  status: claimStatusSchema,
+  verification: claimVerificationSchema,
+});
+export type PaymentClaimContract = z.output<typeof paymentClaimContractSchema>;
+
+/** ADR-0016: the tenant slot of a local record is the vault that holds it, so `vaultId` is `tenantId`. */
+export function toContractClaim(claim: PaymentClaim): PaymentClaimContract {
+  return paymentClaimContractSchema.parse({
+    id: claim.id,
+    tenantId: claim.vaultId,
+    contextRef: claim.contextRef,
+    method: claim.method,
+    amount: claim.amount,
+    payerId: claim.payerId,
+    payeeId: claim.payeeId,
+    claimedAt: claim.claimedAt,
+    ...(claim.txRef !== undefined ? { txRef: claim.txRef } : {}),
+    status: claim.status,
+    verification: claim.verification,
+  });
+}
+
 export const completionExportSchema = z.strictObject({
   format: z.literal(DEAL_COMPLETION_EXPORT_FORMAT),
   completion: z.strictObject({
@@ -359,14 +421,21 @@ export function statementBodyCid(envWithoutCidAndSig: Record<string, unknown>): 
   return `sha256-${sha256Base64url(canonicalizeBytes(envWithoutCidAndSig))}`;
 }
 
-/** Verify FED-2 envelope CID and Ed25519 signature strictly over canonicalizeBytes(withoutSig). */
+/**
+ * True when a statement names no signing key but its author's. Every consumer authorizes on `author`, and no
+ * delegation can be checked here (CR-PROTO-0003 CRP-ENV-015, OD-03), so another `ext.signerKey` proves nothing.
+ */
+export function signerIsAuthor(env: { readonly author: string; readonly ext?: Readonly<Record<string, unknown>> | undefined }): boolean {
+  return !env.ext || !Object.hasOwn(env.ext, 'signerKey') || env.ext['signerKey'] === env.author;
+}
+
+/** Verify FED-2 envelope CID and the author's Ed25519 signature strictly over canonicalizeBytes(withoutSig). */
 export function verifyStatementSignature(env: StoredStatementEnvelope): boolean {
   const { cid, sig, ...body } = env;
   const expectedCid = statementBodyCid(body);
-  if (cid !== expectedCid) return false;
-  const signerDid = typeof env.ext?.['signerKey'] === 'string' ? env.ext['signerKey'] : env.author;
+  if (cid !== expectedCid || !signerIsAuthor(env)) return false;
   try {
-    const pub = publicKeyFromDid(signerDid);
+    const pub = publicKeyFromDid(env.author);
     const sigBytes = decodeBase64url(sig, 64);
     if (sigBytes.length !== 64) return false;
     const withCid = { ...body, cid };

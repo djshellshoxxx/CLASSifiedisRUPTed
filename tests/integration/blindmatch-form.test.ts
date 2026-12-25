@@ -1,3 +1,4 @@
+import { testDid } from '../../packages/kernel/src/testing/did.ts';
 import { describe, expect, it } from 'vitest';
 import { privateIntentFormInput } from '../../apps/pwa/src/blindmatch.ts';
 import { privateIntentSchema } from '../../packages/blindmatch/src/index.ts';
@@ -17,7 +18,7 @@ describe('private local intent form', () => {
 
   it('round-trips all available filters and preserves unchanged expiry precision', () => {
     const previous = privateIntentSchema.parse({
-      intentId: '12345678-1234-4234-8234-123456789012', ownerId: 'did:key:owner', state: 'active',
+      intentId: '12345678-1234-4234-8234-123456789012', ownerId: testDid('owner'), state: 'active',
       expiresAt: '2026-12-31T12:34:56.789Z',
       criteria: { query: 'guitar', categoryId: '0195aaaa-0000-7000-8000-000000000001', kind: 'sell', condition: 'good',
         regionCell: 'c2b2', price: { currency: 'CAD', min: '0', max: '20000' } },
@@ -30,7 +31,7 @@ describe('private local intent form', () => {
 
   it('preserves unchanged subsecond expiry when a native datetime input omits zero seconds', () => {
     const previous = privateIntentSchema.parse({
-      intentId: '12345678-1234-4234-8234-123456789012', ownerId: 'did:key:owner', state: 'draft',
+      intentId: '12345678-1234-4234-8234-123456789012', ownerId: testDid('owner'), state: 'draft',
       expiresAt: '2026-12-31T12:34:00.789Z', criteria: { query: 'guitar' },
     });
     expect(privateIntentFormInput(form({ expires: '2026-12-31T12:34' }), previous).expiresAt)

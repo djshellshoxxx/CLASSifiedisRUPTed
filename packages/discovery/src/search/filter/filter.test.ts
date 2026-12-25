@@ -22,21 +22,21 @@ const good = (input: unknown, p: FilterPorts = ports()): ValidatedFilter => { co
 const bad = (input: unknown, p: FilterPorts = ports()): AppError => { const r = validateFilter(input, p); if (r.ok) throw new Error('expected error'); return r.error; };
 const compiled = (v: ValidatedFilter, now = NOW) => { const r = compileFilter(v, now); if (!r.ok) throw new Error(JSON.stringify(r.error)); return r.value; };
 
-const FULL: Filter = { categoryIds: [cat(1)], listingKinds: ['sell', 'auction'], price: { currency: 'EUR', min: 100, max: 30000 }, conditions: ['good', 'new'], distanceKm: 10, centerCell: 'u4pru', barterAcceptable: true, postedWithin: '7d' };
+const FULL: Filter = { categoryIds: [cat(1)], listingKinds: ['sell', 'auction'], price: { currency: 'EUR', min: '100', max: '30000' }, conditions: ['good', 'new'], distanceKm: 10, centerCell: 'u4pru', barterAcceptable: true, postedWithin: '7d' };
 
 describe('PS-044 search filters', () => {
   it('TEST-PS-044-09.T01 a filter with every key valid validates and its canonical form equals the golden', () => {
     const v = good(FULL);
     expect(v.filter).toEqual({
       barterAcceptable: true, categoryIds: [cat(1)], centerCell: 'u4pru', conditions: ['good', 'new'], distanceKm: 10,
-      listingKinds: ['auction', 'sell'], postedWithin: '7d', price: { currency: 'EUR', min: 100, max: 30000 },
+      listingKinds: ['auction', 'sell'], postedWithin: '7d', price: { currency: 'EUR', min: '100', max: '30000' },
     });
     expect(Object.keys(v.filter)).toEqual(['barterAcceptable', 'categoryIds', 'centerCell', 'conditions', 'distanceKm', 'listingKinds', 'postedWithin', 'price']);
-    expect(filterCacheKey(FULL)).toBe('{"barterAcceptable":true,"categoryIds":["00000000-0000-7000-8000-000000000001"],"centerCell":"u4pru","conditions":["good","new"],"distanceKm":10,"listingKinds":["auction","sell"],"postedWithin":"7d","price":{"currency":"EUR","max":30000,"min":100}}');
+    expect(filterCacheKey(FULL)).toBe('{"barterAcceptable":true,"categoryIds":["00000000-0000-7000-8000-000000000001"],"centerCell":"u4pru","conditions":["good","new"],"distanceKm":10,"listingKinds":["auction","sell"],"postedWithin":"7d","price":{"currency":"EUR","max":"30000","min":"100"}}');
     expect(v.categoryIds).toEqual([cat(1), cat(4)]); // descendants expanded, sorted
     expect(v.hints.categoriesMayBeOutOfDate).toBe(false);
     expect(good({}).filter).toEqual({});
-    expect(good({ price: { currency: 'USD', min: '5', max: '10' } }).filter.price).toEqual({ currency: 'USD', min: 5, max: 10 });
+    expect(good({ price: { currency: 'USD', min: '5', max: '10' } }).filter.price).toEqual({ currency: 'USD', min: '5', max: '10' });
   });
 
   it('TEST-PS-044-09.T02 price without currency, min above max, distance without center and distance 3 km give the documented code and path', () => {
@@ -82,10 +82,10 @@ describe('PS-044 search filters', () => {
     fc.assert(fc.property(fc.integer({ min: 1, max: 50 }), fc.constantFrom(...mod.LISTING_KINDS), fc.constantFrom(...mod.CONDITIONS), fc.boolean(), (seed, kind, cond, dup) => {
       const a = { listingKinds: dup ? [kind, kind] : [kind], conditions: [cond, 'new'], price: { currency: 'EUR', max: 500, min: 10 }, barterAcceptable: false, postedWithin: '24h' };
       const b = shuffleKeys({ ...a, listingKinds: [kind], conditions: ['new', cond], price: shuffleKeys({ min: '10', max: 500, currency: 'EUR' }, seed) }, seed);
-      expect(JSON.stringify(canonicalize(a as Filter))).toBe(JSON.stringify(canonicalize(b as unknown as Filter)));
-      expect(filterCacheKey(a as Filter)).toBe(filterCacheKey(b as unknown as Filter));
+      expect(JSON.stringify(canonicalize(a as unknown as Filter))).toBe(JSON.stringify(canonicalize(b as unknown as Filter)));
+      expect(filterCacheKey(a as unknown as Filter)).toBe(filterCacheKey(b as unknown as Filter));
       expect(JSON.stringify(good(a).filter)).toBe(JSON.stringify(good(b).filter));
-      expect(JSON.stringify(canonicalize(canonicalize(a as Filter)))).toBe(JSON.stringify(canonicalize(a as Filter)));
+      expect(JSON.stringify(canonicalize(canonicalize(a as unknown as Filter)))).toBe(JSON.stringify(canonicalize(a as unknown as Filter)));
     }), { numRuns: 200 });
     expect(filterCacheKey({ listingKinds: ['sell'] })).not.toBe(filterCacheKey({ listingKinds: ['wanted'] }));
   });
@@ -96,8 +96,8 @@ describe('PS-044 search filters', () => {
       [{ categoryIds: [cat(1)] }, 'd.category_id IN (?,?)', [cat(1), cat(4)]],
       [{ listingKinds: ['sell'] }, 'd.listing_kind IN (?)', ['sell']],
       [{ price: { currency: 'EUR' } }, 'd.currency = ?', ['EUR']],
-      [{ price: { currency: 'EUR', min: 5 } }, 'd.currency = ? AND d.price_minor >= ?', ['EUR', 5]],
-      [{ price: { currency: 'EUR', max: 30000 } }, 'd.currency = ? AND d.price_minor <= ?', ['EUR', 30000]],
+      [{ price: { currency: 'EUR', min: '5' } }, 'd.currency = ? AND d.price_minor >= ?', ['EUR', 5]],
+      [{ price: { currency: 'EUR', max: '30000' } }, 'd.currency = ? AND d.price_minor <= ?', ['EUR', 30000]],
       [{ conditions: ['new', 'good'] }, 'd.condition IN (?,?)', ['good', 'new']],
       [{ barterAcceptable: true }, 'd.barter = ?', [1]],
       [{ barterAcceptable: false }, 'd.barter = ?', [0]],
@@ -163,8 +163,8 @@ describe('PS-044 search filters', () => {
       if (f.listingKinds && !f.listingKinds.includes(d.listing_kind as never)) return false;
       if (f.price) {
         if (d.currency !== f.price.currency || d.price_minor === null) return false;
-        if (f.price.min !== undefined && d.price_minor < f.price.min) return false;
-        if (f.price.max !== undefined && d.price_minor > f.price.max) return false;
+        if (f.price.min !== undefined && d.price_minor < Number(f.price.min)) return false;
+        if (f.price.max !== undefined && d.price_minor > Number(f.price.max)) return false;
       }
       if (f.conditions && !(d.condition !== null && f.conditions.includes(d.condition as never))) return false;
       if (f.distanceKm !== undefined && !v.cells.some(c => d.geo_cell5.startsWith(c) && d.geo_cell5.length === 5)) return false;
@@ -178,12 +178,12 @@ describe('PS-044 search filters', () => {
     };
 
     it('TEST-PS-044-09.T06 compiled filters over 1000 documents return exactly the brute-force result', () => {
-      const filters: Filter[] = [FULL, { listingKinds: ['sell'], price: { currency: 'EUR', max: 30000 }, distanceKm: 10, centerCell: 'u4pru', postedWithin: '7d' }, { categoryIds: [cat(0)] },
-        { distanceKm: 50, centerCell: 'u4pru' }, { distanceKm: 100, centerCell: 'ezs42', barterAcceptable: false }, { conditions: ['new', 'fair'], price: { currency: 'USD', min: 100 } }, { postedWithin: '24h' }, {}];
+      const filters: Filter[] = [FULL, { listingKinds: ['sell'], price: { currency: 'EUR', max: '30000' }, distanceKm: 10, centerCell: 'u4pru', postedWithin: '7d' }, { categoryIds: [cat(0)] },
+        { distanceKm: 50, centerCell: 'u4pru' }, { distanceKm: 100, centerCell: 'ezs42', barterAcceptable: false }, { conditions: ['new', 'fair'], price: { currency: 'USD', min: '100' } }, { postedWithin: '24h' }, {}];
       for (let i = 0; i < 150; i++) {
         filters.push({
           ...(rnd(2) ? { categoryIds: [cat(rnd(20))] } : {}), ...(rnd(2) ? { listingKinds: [mod.LISTING_KINDS[rnd(6)] as mod.ListingKind] } : {}),
-          ...(rnd(2) ? { price: { currency: CURRENCIES[rnd(3)] as string, ...(rnd(2) ? { min: rnd(30000) } : {}), ...(rnd(2) ? { max: 30000 + rnd(30000) } : {}) } } : {}),
+          ...(rnd(2) ? { price: { currency: CURRENCIES[rnd(3)] as string, ...(rnd(2) ? { min: String(rnd(30000)) } : {}), ...(rnd(2) ? { max: String(30000 + rnd(30000)) } : {}) } } : {}),
           ...(rnd(3) === 0 ? { conditions: [mod.CONDITIONS[rnd(5)] as mod.Condition] } : {}), ...(rnd(2) ? { distanceKm: ([5, 10, 25, 50, 100] as const)[rnd(5)] as 5, centerCell: centres[rnd(centres.length)] as string } : {}),
           ...(rnd(3) === 0 ? { barterAcceptable: rnd(2) === 0 } : {}), ...(rnd(2) ? { postedWithin: (['24h', '7d', '30d'] as const)[rnd(3)] as '7d' } : {}),
         });

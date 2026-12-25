@@ -1,4 +1,4 @@
-import { appError, defineErrors, err, ok, timestamp, z, type AppError, type Result } from '@classrup/kernel';
+import { appError, defineErrors, err, isUuidV7, ok, timestamp, z, type AppError, type Result, decodableDid } from '@classrup/kernel';
 import { metadata } from '@classrup/privacy';
 import {
   decodeBase64url,
@@ -41,7 +41,6 @@ const encoder = new TextEncoder();
 const CID_RE = /^sha256-[A-Za-z0-9_-]{43}$/;
 const B64URL_32_RE = /^[A-Za-z0-9_-]{43}$/;
 const B64URL_64_RE = /^[A-Za-z0-9_-]{86}$/;
-const UUIDV7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export interface RecoveryKitCore {
   readonly kdf: {
@@ -140,7 +139,7 @@ export function assertCanCompleteRecovery(
 }
 
 export const recoveryNoticePayloadSchema = z.strictObject({
-  did: z.string().startsWith('did:key:').max(128),
+  did: decodableDid(),
   newDevicePublicKey: z.string().regex(B64URL_32_RE),
   notBeforeClaim: timestamp(),
   issuedAt: timestamp(),
@@ -149,7 +148,7 @@ export type RecoveryNoticePayload = z.output<typeof recoveryNoticePayloadSchema>
 
 export const recoveryNoticeSchema = z.strictObject({
   prefix: z.literal(RECOVERY_NOTICE_PREFIX),
-  author: z.string().startsWith('did:key:').max(128),
+  author: decodableDid(),
   payload: recoveryNoticePayloadSchema,
   cid: z.string().regex(CID_RE),
   sig: z.string().regex(B64URL_64_RE),
@@ -195,9 +194,9 @@ export async function verifyRecoveryNotice(input: unknown): Promise<Result<Recov
 }
 
 export const recoveryDisputePayloadSchema = z.strictObject({
-  did: z.string().startsWith('did:key:').max(128),
+  did: decodableDid(),
   noticeCid: z.string().regex(CID_RE),
-  signerDid: z.string().startsWith('did:key:').max(128),
+  signerDid: decodableDid(),
   reason: z.string().min(1).max(160),
   issuedAt: timestamp(),
 });
@@ -205,7 +204,7 @@ export type RecoveryDisputePayload = z.output<typeof recoveryDisputePayloadSchem
 
 export const recoveryDisputeSchema = z.strictObject({
   prefix: z.literal(RECOVERY_DISPUTE_PREFIX),
-  author: z.string().startsWith('did:key:').max(128),
+  author: decodableDid(),
   payload: recoveryDisputePayloadSchema,
   cid: z.string().regex(CID_RE),
   sig: z.string().regex(B64URL_64_RE),
@@ -300,7 +299,7 @@ export function createHourlyPublicUuidV7(nowMs: number = Date.now()): string {
 
 /** Verifies CTR-ID-001:ID-8: valid UUIDv7 whose embedded timestamp is floored to an exact UTC hour. */
 export function isHourlyPublicUuidV7(id: string): boolean {
-  if (typeof id !== 'string' || !UUIDV7_RE.test(id)) return false;
+  if (!isUuidV7(id)) return false;
   const ms = Number.parseInt(id.replace(/-/g, '').slice(0, 12), 16);
   return Number.isSafeInteger(ms) && ms >= 0 && ms % HOUR_MS === 0;
 }

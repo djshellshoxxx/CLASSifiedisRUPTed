@@ -56,10 +56,17 @@ export interface ErrorRegistry<C extends string> {
  * Declares a module's error codes (ERR-1). Codes must be UPPER_SNAKE, prefixed by the feature
  * domain and must not shadow a common code; status must be 4xx/5xx.
  */
+/** ERR-1: a module code starts with its module slug. */
+const CODE_PREFIXES = new Set(['AUCTIONS', 'BAZAAR', 'BLINDMATCH', 'COMMERCE', 'COMMS', 'DISCOVERY', 'FEDERATION', 'GOVERNANCE',
+  'I18N', 'IDENTITY', 'MODERATION', 'MUTINY', 'NOTIFY', 'PLATFORM', 'PRIVACY', 'SECURITY', 'VAULT']);
+/** FED_SIGNATURE_INVALID is mandated by CTR-FED-001; the moderation codes predate the rule. Do not add to this list. */
+const UNPREFIXED = new Set(['FED_SIGNATURE_INVALID', 'ACCOUNT_LIMIT_REACHED', 'RATE_POLICY_FAIL_MODE_LOCKED', 'SIGNALS_DUPLICATE_SOURCE', 'SIGNALS_MANUAL_CAP']);
+
 export function defineErrors<const C extends string>(table: Readonly<Record<C, ErrorSpec>>): ErrorRegistry<C> {
   for (const [code, spec] of Object.entries<ErrorSpec>(table)) {
     if (!CODE_RE.test(code) || !code.includes('_')) throw new Error(`defineErrors: invalid code ${code}`);
     if (code in COMMON_ERRORS) throw new Error(`defineErrors: ${code} shadows a common code`);
+    if (!CODE_PREFIXES.has(code.slice(0, code.indexOf('_'))) && !UNPREFIXED.has(code)) throw new Error(`defineErrors: ${code} has no module slug prefix`);
     if (!Number.isInteger(spec.status) || spec.status < 400 || spec.status > 599) throw new Error(`defineErrors: ${code} status ${spec.status}`);
   }
   return {

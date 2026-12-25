@@ -5,7 +5,7 @@ export {
   type FlowContext, type LocationLevel, type PrivacyClass, type RedactionStrategy, type Sink,
 } from './classes.ts';
 export {
-  checkEventClass, classOf, createClassificationRegistry, defaultClassificationRegistry, fieldPathsOfZod, lintClassification, loadClassification, MAX_MAP_PATHS, parseClassificationMap, registerClassification, validateCoverage,
+  checkEventClass, classOf, createClassificationRegistry, defaultClassificationRegistry, fieldPathsOfZod, lintClassification, loadClassification, lookup, MAX_MAP_PATHS, parseClassificationMap, registerClassification, validateCoverage,
   type ClassificationMap, type ClassificationRegistry, type FieldClassification, type LintEntry, type LintFinding, type LintReport,
 } from './classification.ts';
 export {

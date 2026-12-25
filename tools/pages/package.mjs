@@ -9,6 +9,11 @@ export const PAGES_ASSETS = Object.freeze([...LANDING_ASSETS, ...APP_ASSETS.map(
 export const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'";
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
+/** Code-split chunks are public only when the service worker names them. */
+export function chunkNames(worker) {
+  return [...worker.matchAll(/"\.\/(chunks\/[A-Za-z0-9_-]+\.js)"/g)].map(match => match[1]);
+}
+
 async function directory(name) {
   const stat = await fs.lstat(name);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Pages inputs and output must use real directories.');
@@ -80,6 +85,10 @@ async function packageLocked(root, work) {
   const app = await publicFiles(path.join(root, 'dist'), APP_ASSETS);
   app.set('index.html', Buffer.from(demoHtml(app.get('index.html').toString('utf8'))));
 
+  // Nothing else in dist/ is read.
+  const chunks = chunkNames(app.get('sw.js').toString('utf8'));
+  if (chunks.length) for (const [name, content] of await publicFiles(path.join(root, 'dist/chunks'), chunks.map(name => path.basename(name)))) app.set(`chunks/${name}`, content);
+
   // The public app cache identity must describe the final, hosted HTML as well as its assets.
   const worker = app.get('sw.js').toString('utf8');
   const identity = /const BUILD_ID = '(?:__BUILD_ID__|[0-9a-f]{64})';/g;
@@ -96,6 +105,7 @@ async function packageLocked(root, work) {
   let hadPrevious = false;
   try {
     await fs.mkdir(path.join(stage, 'app'));
+    if (chunks.length) await fs.mkdir(path.join(stage, 'app/chunks'));
     for (const [name, content] of landing) await fs.writeFile(path.join(stage, name), content);
     for (const [name, content] of app) await fs.writeFile(path.join(stage, 'app', name), content);
     await fs.writeFile(path.join(stage, '.nojekyll'), '');
@@ -132,7 +142,7 @@ async function packageLocked(root, work) {
     throw error;
   }
   await fs.rm(stage, { recursive: true, force: true });
-  return { output, buildId, files: [...PAGES_ASSETS] };
+  return { output, buildId, files: [...PAGES_ASSETS, ...chunks.map(name => `app/${name}`)] };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

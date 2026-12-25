@@ -240,8 +240,8 @@ impl FairnessError {
     pub const fn code(self) -> &'static str {
         match self {
             FairnessError::ValidationFailed => "VALIDATION_FAILED",
-            FairnessError::PromotionNotAllowed => "FAIRNESS_PROMOTION_NOT_ALLOWED",
-            FairnessError::InputUnsorted => "FAIRNESS_INPUT_UNSORTED",
+            FairnessError::PromotionNotAllowed => "DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED",
+            FairnessError::InputUnsorted => "DISCOVERY_FAIRNESS_INPUT_UNSORTED",
             FairnessError::PromotedQuotaZero => "PROMOTED_QUOTA_ZERO",
             FairnessError::InvalidWindowPosition => "NOT_A_PAGE_START",
         }

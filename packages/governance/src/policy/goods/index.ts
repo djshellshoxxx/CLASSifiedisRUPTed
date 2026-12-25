@@ -99,7 +99,7 @@ export function goodsDefinitions(options: GoodsOptions) {
       const who = publisherOf(ctx); if (!who.ok) return who;
       const record = ctx.tx.repo(stagedRepo).get(input.categoryId);
       if (!record || record.data.publisherId !== who.value) return err(appError('NOT_FOUND'));
-      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       if (record.data.status === 'retired') return err(appError('CONFLICT_STATE'));
       const restricted = input.restricted ?? record.data.restricted;
       const reason = restricted ? (input.restrictedReasonKey ?? record.data.restrictedReasonKey) : undefined;
@@ -125,7 +125,7 @@ export function goodsDefinitions(options: GoodsOptions) {
       const staged = loadStaged(ctx, who.value);
       const record = staged.get(input.categoryId);
       if (!record) return err(appError('NOT_FOUND'));
-      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       if (record.data.status === 'retired') return err(appError('CONFLICT_STATE'));
       let newDepth = 1;
       if (input.newParentId !== undefined) {
@@ -165,7 +165,7 @@ export function goodsDefinitions(options: GoodsOptions) {
       const staged = loadStaged(ctx, who.value);
       const record = staged.get(input.categoryId);
       if (!record) return err(appError('NOT_FOUND'));
-      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       const event = eventFor(record.data.status, input.to);
       if (!event || !categoryMachine.next(record.data.status, event).ok) return err(appError('CONFLICT_STATE'));
       if (input.to !== 'retired' && input.mergedInto !== undefined) return err(validation('mergedInto', 'ONLY_WHEN_RETIRED'));
@@ -193,7 +193,7 @@ export function goodsDefinitions(options: GoodsOptions) {
     async handler(ctx, input) {
       const who = publisherOf(ctx); if (!who.ok) return who;
       const state = loadPublisherState(ctx, who.value);
-      if (state.data.appliedVersion !== input.expectedPackVersion) return err(appError('CONFLICT_REVISION'));
+      if (state.data.appliedVersion !== input.expectedPackVersion) return err(appError('CONFLICT_REVISION', { params: { currentRevision: state.data.appliedVersion } }));
       if (!state.data.dirty) return err(appError('PRECONDITION_FAILED', { params: { reason: 'no_staged_changes' } }));
       const staged = loadStaged(ctx, who.value);
       const categories = [...staged.entries()].map(([id, r]) => entryOf(id, r.data)).sort((a, b) => a.depth - b.depth || a.sortOrder - b.sortOrder || a.key.localeCompare(b.key));

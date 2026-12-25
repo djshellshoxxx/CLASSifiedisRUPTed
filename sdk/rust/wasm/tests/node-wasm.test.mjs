@@ -555,4 +555,75 @@ test('verifyEnvelope returns canonical JSON and keeps rejectReservedProto opt-in
   assert.equal(optInBytes.error.reason, 'reserved_member');
 });
 
+test('chain-order vectors give the SDK verdict through the WASM boundary', () => {
+  const doc = JSON.parse(
+    readFileSync(resolve(repoRoot, 'protocol/test-vectors/federation/chain-order.json'), 'utf8'),
+  );
+  const expandFill = (view) => {
+    const { fill = [], bufferedEntries = [], ...rest } = view;
+    const bulk = fill.flatMap((f) =>
+      Array.from({ length: f.count }, (_, i) => ({
+        id: `${f.prefix}-${i}`,
+        cid: `sha256-${f.prefix}-${i}`,
+        author: f.author,
+        signerKey: f.author,
+        stream: 'fill',
+        seq: 2 + i,
+        prev: `sha256-${f.prefix}-p${i}`,
+        source: f.source,
+        isFreshAuthor: f.isFreshAuthor,
+        receivedAtMs: f.receivedAtMs + i,
+        bufferedUntilMs: f.receivedAtMs + i + 86_400_000,
+      })),
+    );
+    return { ...rest, bufferedEntries: [...bufferedEntries, ...bulk] };
+  };
+  const run = {
+    decide: (c) =>
+      sdk.chainDecide(
+        JSON.stringify(c.envelope),
+        { ...c.input, view: expandFill(c.input.view) },
+        { profile: 'portable', nowMs: c.input.nowMs },
+      ),
+    drain: (c) => sdk.chainDrain(c.input),
+    expired: (c) => sdk.chainExpired(c.input),
+    verify_chain: (c) => sdk.chainVerify(c.input),
+  };
+  assert.ok(doc.cases.length >= 46);
+  for (const c of doc.cases) {
+    const want = c.rust ?? c.expect;
+    const got = run[c.op](c);
+    if (want.error) {
+      const { message, step, ...error } = got.error ?? {};
+      if (error.reason === null) delete error.reason;
+      assert.deepEqual(error, want.error, c.id);
+    } else {
+      assert.deepEqual(got, { ok: true, value: want }, c.id);
+    }
+  }
+});
 
+test('tombstones, record time and supersession fail closed through the WASM boundary', () => {
+  const statement = {
+    type: 'classrup.federation.tombstone/v1',
+    author: 'did:a',
+    signerKey: 'did:device',
+    targetAuthor: 'did:a',
+    receiver: 'vault',
+  };
+  assert.deepEqual(sdk.tombstoneEffect(statement).value, {
+    error: 'FEDERATION_TOMBSTONE_UNAUTHORIZED',
+  });
+  assert.deepEqual(sdk.tombstoneEffect({ ...statement, signerAuthorized: true }).value, {
+    effect: 'delete',
+  });
+  assert.deepEqual(sdk.checkRecordTime({ createdAtMs: 600_001, nowMs: 0 }).value, {
+    valid: false,
+    reason: 'in_future',
+  });
+  const version = { author: 'did:a', signerKey: 'did:device', stream: 'pub', seq: 1 };
+  assert.deepEqual(
+    sdk.recordSupersedes({ newer: { ...version, seq: 2 }, older: version }).value,
+    { supersedes: true },
+  );
+});

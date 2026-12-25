@@ -12,6 +12,7 @@ import { err, ok, type Result } from '../errors/result.ts';
 import { sha256Hex } from '../hash/canonical.ts';
 import { webCryptoRandom, type RandomFill } from '../ids/uuidv7.ts';
 import { bytesToBase64url } from '../storage/base64url.ts';
+import { timestamp } from '../validation/schemas.ts';
 import { defineRepo } from '../storage/repo.ts';
 import { writeScope, type ReadScope, type WriteScope } from '../storage/scope.ts';
 import { defineCommand } from './define.ts';
@@ -82,7 +83,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const PURGE_PAGE = 500;
 const tokenRepo = defineRepo({
   type: 'platform.access_token',
-  schema: z.strictObject({ principal: z.string(), roles: z.array(z.string()), lastUsedAt: z.string(), absoluteExpiresAt: z.string() }),
+  schema: z.strictObject({ principal: z.string().max(512), roles: z.array(z.string().max(64)).max(64), lastUsedAt: timestamp(), absoluteExpiresAt: timestamp() }),
   indexes: { absoluteExpiresAt: (d) => d.absoluteExpiresAt, lastUsedAt: (d) => d.lastUsedAt },
 });
 

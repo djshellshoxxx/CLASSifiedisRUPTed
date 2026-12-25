@@ -1,9 +1,9 @@
-import { appError, err, ok, timestamp, uuidv7, z, type AppError, type Result } from '@classrup/kernel';
+import { appError, err, ok, timestamp, uuidv7, z, type AppError, type Result, decodableDid } from '@classrup/kernel';
 import { publicListingSchema, type RetainedListing } from '@classrup/discovery';
 import { privateIntentCriteriaSchema } from '../../intents/local/index.ts';
 
 export const MAX_LOCAL_MATCH_CANDIDATES = 128;
-const owner = z.string().min(9).max(128).startsWith('did:key:');
+const owner = decodableDid();
 const cid = z.string().min(1).max(200);
 const metadataSchema = z.strictObject({
   ownerId: owner, listingId: uuidv7(), remoteRevision: z.int().positive(), cid,

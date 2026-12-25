@@ -4,8 +4,8 @@
 import { appError, boundedString, defineErrors, err, ok, timestamp, z, type AppError, type Result } from '@classrup/kernel';
 
 export const fairnessErrors = defineErrors({
-  FAIRNESS_PROMOTION_NOT_ALLOWED: { status: 422, retryable: false },
-  FAIRNESS_INPUT_UNSORTED: { status: 422, retryable: false },
+  DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED: { status: 422, retryable: false },
+  DISCOVERY_FAIRNESS_INPUT_UNSORTED: { status: 422, retryable: false },
 });
 
 /** Code-level constants; changing one needs a decision record and a library version bump (see the golden test). */
@@ -228,8 +228,8 @@ function validateAndParseInput(
     seen.add(p.data.documentId);
     list.push(p.data);
   }
-  if (!options.promotionEnabled && list.some(c => c.promoted)) return err(fairnessErrors.make('FAIRNESS_PROMOTION_NOT_ALLOWED'));
-  for (let i = 1; i < list.length; i++) if (!before(list[i - 1] as FairnessCandidate, list[i] as FairnessCandidate)) return err(fairnessErrors.make('FAIRNESS_INPUT_UNSORTED', { params: { index: i } }));
+  if (!options.promotionEnabled && list.some(c => c.promoted)) return err(fairnessErrors.make('DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED'));
+  for (let i = 1; i < list.length; i++) if (!before(list[i - 1] as FairnessCandidate, list[i] as FairnessCandidate)) return err(fairnessErrors.make('DISCOVERY_FAIRNESS_INPUT_UNSORTED', { params: { index: i } }));
   return ok({ list, pageSize });
 }
 

@@ -5,6 +5,7 @@ import {
   ed25519GetPublicKey,
   ed25519Sign,
   encodeBase64url,
+  jcs,
   type StatementSigner,
 } from '@classrup/security';
 import * as commsApi from '../../index.ts';
@@ -346,6 +347,13 @@ describe('F08.S01.M01 private messaging contracts', () => {
     expect(
       (await verifyMessageReceipt(receipt, { expectedMessageCid: env.cid, expectedRecipientDid: bob.principal })).ok,
     ).toBe(true);
+
+    // Named as bob's, signed by someone else
+    const { sig: _sig, ...signed } = receipt;
+    const foreign = { ...signed, sig: encodeBase64url(await alice.sign(new TextEncoder().encode(jcs(signed)))) };
+    expect(
+      await verifyMessageReceipt(foreign, { expectedMessageCid: env.cid, expectedRecipientDid: bob.principal }),
+    ).toMatchObject({ ok: false, error: { code: 'COMMS_MESSAGE_RECEIPT_MISMATCH' } });
 
     // Mismatched messageCid rejected
     expect(

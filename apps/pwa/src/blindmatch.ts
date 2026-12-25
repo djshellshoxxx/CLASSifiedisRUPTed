@@ -3,8 +3,9 @@ import { mountBlindMatchLanguage, type BlindMatchMessage } from './blindmatch-la
 import { createLocalIntentStore, createLocalMatchSession, privateIntentCriteriaSchema, MAX_LOCAL_INTENTS,
   type LocalIntentStore, type LocalMatchSession, type LocalMatchSessionOptions,
   type LocalMatchSuggestion, type PrivateIntent } from '../../../packages/blindmatch/src/index.ts';
-import { createSystemClock, type Clock, type StoredRecord } from '../../../packages/kernel/src/index.ts';
+import { minorAmountPattern, createSystemClock, type Clock, type StoredRecord } from '../../../packages/kernel/src/index.ts';
 import type { UnlockedVault } from '../../../packages/vault/src/index.ts';
+import { confirmDestructive, dismissConfirmations } from './confirm-dialog.ts';
 
 class PrivateIntentFormError extends Error {
   constructor(key: 'invalidExpiry' | 'needCurrency' | 'invalidFilters') {
@@ -68,6 +69,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   let savedStateKnown = false, savedIntentCount = 0;
   const rowButtons: HTMLButtonElement[] = [];
   let keyboardSave = false;
+  let confirming = false;
   // A pending keyboard action may move focus only until the user navigates or points elsewhere.
   const focusListeners = new AbortController();
   const yieldFocus = () => { if (operation) operation.followFocus = false; };
@@ -112,7 +114,9 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
   const currency = input('currency', 'currency'); currency.maxLength = 10;
   const min = input('min', 'min');
   const max = input('max', 'max');
-  for (const amount of [min, max]) { amount.dir = 'ltr'; amount.inputMode = 'numeric'; amount.maxLength = 78; amount.pattern = '(0|[1-9][0-9]{0,77})'; }
+  // DIV-07: the field's pattern is the kernel grammar without its anchors.
+  const grammar = minorAmountPattern({ sign: 'nonNegative' }).source.slice(1, -1);
+  for (const amount of [min, max]) { amount.dir = 'ltr'; amount.inputMode = 'numeric'; amount.maxLength = 78; amount.pattern = grammar; }
   const expires = input('expires', 'expires'); expires.type = 'datetime-local'; expires.step = '1'; expires.required = true;
   fields.append(node('p', 'formHelp'));
   const formActions = node('div'); formActions.className = 'actions';
@@ -291,16 +295,21 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
         });
       });
       button('erase', () => {
-        if (!ownerWindow?.confirm(translate('confirmErase'))) return;
-        if (!usable()) return;
-        invalidateResults();
-        void perform('write', async (ticket, store) => {
-          const erased = await store.erase({ id: row.id, expectedRevision: row.revision });
-          if (!admitted(ticket)) return;
-          if (!erased.ok) throw erased.error;
-          await refreshRows(ticket, store);
-          if (!admitted(ticket)) return;
-          message(status, 'eraseDone');
+        confirming = true;
+        void confirmDestructive({ doc: ownerDocument, id: 'erase-private-intent', title: translate('erase'), body: translate('confirmErase'),
+          confirmLabel: translate('confirmEraseAction'), cancelLabel: translate('keepIntent'), lang: ports.container.lang, dir: ports.container.dir }).then(confirmed => {
+          confirming = false;
+          // The view may have been revoked or re-rendered while the dialog was open.
+          if (!confirmed || !usable()) return;
+          invalidateResults();
+          void perform('write', async (ticket, store) => {
+            const erased = await store.erase({ id: row.id, expectedRevision: row.revision });
+            if (!admitted(ticket)) return;
+            if (!erased.ok) throw erased.error;
+            await refreshRows(ticket, store);
+            if (!admitted(ticket)) return;
+            message(status, 'eraseDone');
+          });
         });
       });
       card.append(actions); rows.append(card);
@@ -312,6 +321,7 @@ export function mountBlindMatch(ports: BlindMatchPorts) {
 
   function disable(): void {
     keyboardSave = false;
+    if (confirming) dismissConfirmations();
     generation++; enabled = false; operation = undefined; renderVersion++; savedStateKnown = false; savedIntentCount = 0;
     matching?.cancel(); matching = undefined; intents = undefined;
     rowButtons.length = 0; clearForm(); rows.replaceChildren(); results.replaceChildren();

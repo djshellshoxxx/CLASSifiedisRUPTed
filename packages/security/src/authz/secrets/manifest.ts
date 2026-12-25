@@ -161,8 +161,8 @@ export function exportSecretConfig(params: {
 const KNOWN_ENTRY_NAMES = new Set(DEFAULT_SECRET_MANIFEST.entries.map((e) => e.name));
 
 const manifestEntryInputSchema = z.strictObject({
-  name: z.string().regex(SECRET_SHORT_NAME_RE),
-  envName: z.string().regex(SECRET_ENV_NAME_RE),
+  name: z.string().max(4096).regex(SECRET_SHORT_NAME_RE),
+  envName: z.string().max(4096).regex(SECRET_ENV_NAME_RE),
   purpose: z.string().min(3).max(200),
   kind: z.enum(['data-wrapping', 'comparison', 'signing']),
   minLength: z.int().min(16).max(4096),

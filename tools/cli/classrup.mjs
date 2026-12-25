@@ -342,7 +342,11 @@ export async function build(root = ROOT) {
   await fs.mkdir(staging, { recursive: true });
   try {
     const html = await fs.readFile(path.join(source, 'index.html'), 'utf8');
-    await bundle({ entryPoints: { app: path.join(source, 'src/main.ts'), 'matching-worker': path.join(source, 'src/matching-worker.ts') }, outdir: staging, bundle: true, format: 'esm', platform: 'browser', target: ['es2022'], minify: true, sourcemap: false, write: true });
+    const shared = { outdir: staging, bundle: true, format: 'esm', platform: 'browser', target: ['es2022'], minify: true, sourcemap: false, write: true };
+    // CTR-OBS-001 OBS-5: the app is code split. The matching worker stays one self-contained file.
+    await bundle({ ...shared, entryPoints: { app: path.join(source, 'src/main.ts') }, splitting: true, chunkNames: 'chunks/[name]-[hash]' });
+    await bundle({ ...shared, entryPoints: { 'matching-worker': path.join(source, 'src/matching-worker.ts') } });
+    const chunks = (await fs.readdir(path.join(staging, 'chunks')).catch(error => { if (error.code === 'ENOENT') return []; throw error; })).sort();
     await fs.cp(path.join(source, 'public'), staging, { recursive: true }).catch(error => { if (error.code !== 'ENOENT') throw error; });
     // A source may change during copying: check the staged tree before reading or rewriting sw.js.
     await assertSafePublicAssets(staging);
@@ -352,6 +356,7 @@ export async function build(root = ROOT) {
     try { worker = await fs.readFile(workerPath, 'utf8'); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (worker !== undefined) {
+      worker = worker.replace('/*__CHUNKS__*/', chunks.map(name => JSON.stringify(`./chunks/${name}`)).join(', '));
       const hash = createHash('sha256');
       hash.update(worker);
       for (const asset of ['index.html', 'app.js', 'matching-worker.js', 'styles.css', 'manifest.webmanifest', 'icon.svg']) {

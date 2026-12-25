@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { gzipSync } from 'node:zlib';
 const password = 'correct horse local alpha 2026';
 async function create(page: Page, name: string) {
   await page.goto('/');
@@ -28,6 +29,30 @@ async function listing(page: Page, title: string, amount = '12500') {
   await form.getByRole('button', { name: 'Save local draft' }).click();
   await expect(page.locator('#listings').getByRole('heading', { name: title, exact: true })).toBeVisible();
 }
+
+test('CTR-OBS-001:OBS-5 initial JavaScript is within 150 KiB gzip and the first unlock works offline after one visit', async ({ page, context }) => {
+  const scripts: Promise<Buffer>[] = [];
+  page.on('response', response => { if (new URL(response.url()).pathname.endsWith('.js')) scripts.push(response.body()); });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Create a new vault' })).toBeVisible();
+  await page.waitForLoadState('load');
+  const initial = (await Promise.all(scripts)).reduce((total, body) => total + gzipSync(body, { level: 9 }).length, 0);
+  expect(initial).toBeGreaterThan(0);
+  expect(initial).toBeLessThanOrEqual(150 * 1024);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+  });
+  await context.setOffline(true);
+  await page.reload();
+  // The vault, domain modules and views were never requested by the page; they now come from the precache.
+  await page.locator('[name="vault"]').fill('offline-first');
+  await page.locator('[name="passphrase"]').fill(password);
+  await page.getByRole('button', { name: 'Create a new vault' }).click();
+  await expect(page.locator('#status')).toHaveText(/Vault unlocked/);
+  await listing(page, 'Listed while offline');
+  await expect(page.locator('#error')).toBeHidden();
+});
 
 test('backup coverage explains excluded data and clears private counts on lock', async ({ page }) => {
   await create(page, 'coverage');
@@ -296,11 +321,11 @@ test('local notification preferences survive reload, backup and lock without ext
   await expect(page.locator('#status')).toHaveText('Local notification preferences saved.');
   await expect(page.getByLabel('Barter updates', { exact: true })).not.toBeChecked();
   const reset = page.getByRole('button', { name: 'Reset notification preferences to defaults', exact: true });
-  page.once('dialog', dialog => dialog.dismiss());
   await reset.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByLabel('Barter updates', { exact: true })).not.toBeChecked();
-  page.once('dialog', dialog => dialog.accept());
   await reset.click();
+  await page.getByRole('button', { name: 'Reset preferences', exact: true }).click();
   await expect(page.locator('#status')).toHaveText('Local notification preferences reset.');
   await expect(page.getByLabel('Barter updates', { exact: true })).toBeChecked();
   await expect(page.getByLabel('Security notifications (always enabled)')).toBeChecked();
@@ -423,8 +448,10 @@ test('archive signs a withdrawal, survives encrypted backup and restores unpubli
   await create(page, 'archive-source');
   await listing(page, 'Restorable canoe');
   await downloadedAction(page, 'Publish signed file');
-  page.once('dialog', dialog => dialog.accept());
-  const withdrawal = JSON.parse((await downloadedAction(page, 'Archive')).toString());
+  const archiving = page.waitForEvent('download', { timeout: 20000 });
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
+  await page.getByRole('button', { name: 'Archive listing', exact: true }).click();
+  const withdrawal = JSON.parse((await readFile((await (await archiving).path())!)).toString());
   expect(withdrawal.type).toBe('classrup.alpha.tombstone/v1');
   await expect(page.locator('#listings')).toContainText('archived');
   await expect(page.getByRole('button', { name: 'Publish signed file', exact: true })).toHaveCount(0);
@@ -453,11 +480,11 @@ test('archive signs a withdrawal, survives encrypted backup and restores unpubli
 
 test('owner listing pages expose records beyond 50 and reset after locking', async ({ page }) => {
   await create(page, 'listing-pages');
-  page.on('dialog', dialog => dialog.accept());
   for (let index = 0; index < 51; index++) {
     await listing(page, `Archived page item ${index}`);
     const newest = page.locator('#listings > article').first();
     await newest.getByRole('button', { name: 'Archive', exact: true }).click();
+    await page.getByRole('button', { name: 'Archive listing', exact: true }).click();
     await expect(page.locator('#status')).toContainText('Archived locally');
   }
   await expect(page.locator('#listings > article')).toHaveCount(50);
@@ -536,6 +563,7 @@ test(`layout at ${viewport.width}px stays within viewport and exposes visible ke
   await backupPassword.fill('wrong passphrase for backup');
   await expect(backupPassword).toBeFocused();
   // Enter the button through keyboard navigation so the browser establishes keyboard focus modality.
+  await page.keyboard.press('Tab'); // show/hide toggle of the passphrase field
   await page.keyboard.press('Tab');
   const backupButton = page.getByRole('button', { name: 'Download encrypted backup' });
   await expect(backupButton).toBeFocused();

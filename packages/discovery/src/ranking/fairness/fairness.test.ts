@@ -178,10 +178,10 @@ describe('validation and inputs', () => {
     expect(code(rerank(g, { pageSize: 2.5 }, opts))).toBe('VALIDATION_FAILED');
     expect(code(rerank(g, { windowPosition: 3 }, opts))).toBe('VALIDATION_FAILED');
     expect(code(rerank(g, { windowPosition: -1 }, opts))).toBe('VALIDATION_FAILED');
-    expect(code(rerank([g[1], g[0], g[2]], {}, opts))).toBe('FAIRNESS_INPUT_UNSORTED');
+    expect(code(rerank([g[1], g[0], g[2]], {}, opts))).toBe('DISCOVERY_FAIRNESS_INPUT_UNSORTED');
     const tied = [{ ...g[0], score: 0.5, documentId: 'd9' }, { ...g[1], score: 0.5, documentId: 'd1' }];
-    expect(code(rerank(tied, {}, opts))).toBe('FAIRNESS_INPUT_UNSORTED');
-    expect(code(rerank([{ ...g[0], promoted: true }, ...g.slice(1)], {}, { now: NOW, promotionEnabled: false }))).toBe('FAIRNESS_PROMOTION_NOT_ALLOWED');
+    expect(code(rerank(tied, {}, opts))).toBe('DISCOVERY_FAIRNESS_INPUT_UNSORTED');
+    expect(code(rerank([{ ...g[0], promoted: true }, ...g.slice(1)], {}, { now: NOW, promotionEnabled: false }))).toBe('DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED');
     const r = rerank([{ ...g[0], promoted: true }, ...g.slice(1)], {}, { now: NOW, promotionEnabled: false });
     expect(!r.ok && r.error.status).toBe(422);
     expect(rerank(g, {}, opts).ok).toBe(true);
@@ -299,7 +299,7 @@ describe('purity and exports', () => {
       const kind = (value as { kind?: unknown } | null)?.kind;
       expect(['command', 'query', 'subscriber']).not.toContain(kind);
     }
-    expect(Object.keys(fairnessErrors.codes).sort()).toEqual(['FAIRNESS_INPUT_UNSORTED', 'FAIRNESS_PROMOTION_NOT_ALLOWED']);
+    expect(Object.keys(fairnessErrors.codes).sort()).toEqual(['DISCOVERY_FAIRNESS_INPUT_UNSORTED', 'DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED']);
     expect(Object.keys(fairness).filter(k => /Repo$|Definitions$|Event$/.test(k))).toEqual([]);
   });
 

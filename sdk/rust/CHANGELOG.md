@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Statement builders:** `classrupted-wasm/builders` (`buildListing`, `buildProfile`, `buildTombstone`, `publicHour`) builds the public payloads a relay accepts and reports every reason it would refuse them.
+
+- **Pending tombstone cap (breaking):** `tombstone_effect` takes `PendingTombstones` counts and refuses, with `TombstoneError::PendingLimit` (`RATE_LIMITED`), to hold a tombstone for an unseen target over 50 per issuer or 1000 per tenant. The JSON and WASM input takes `issuerPending` and `tenantPending`, required when the target is unseen.
+
+- **Relay client and JavaScript package:** `sdk/rust/wasm/js` is now the installable package `classrupted-wasm` (unpublished) with exports `.`, `./relay` and `./web`, and a `build` script that writes `dist/node` and `dist/web`. `sendRelayBatch` (`./relay`) posts a built batch to a relay inbox and returns a typed result, with injectable `fetch`, per-attempt timeout and bounded retry of repeatable failures. Quickstart in [`README.md`](README.md). The type declarations moved from `index.d.ts` to `index.d.mts`, and `loadNodeWasm()` defaults to `dist/node`.
+
+- **Relay inbox batches:** `classrupted_core::request::sign_relay_batch` (`RelayBatch`, `SignedRelayBatch`, `RelayBatchError`) builds the canonical `{batchId, envelopes}` body and signs it with the RFC 9421 relay profile and `nonce = batchId`. WASM export `build_relay_batch`. The `ProtocolPort` adapters expose it, with the chain operations, as `ExtendedProtocolPort`.
+
+- **Chain and replication rules (`CR-PROTO-0003` `CRP-ENV-070..073`):** `classrupted_core::chain` (facade `classrupted_sdk::chain`): verified chain links, placement (dedup, fork, anchor, next, backfill, reanchor, bounded gap buffer), drain, 24 h expiry with `chainGap`, chain audit, tombstone effects, the `createdAt` window and supersession. Pure and `no_std`, time injected. WASM exports `chain_decide`, `chain_drain`, `chain_expired`, `chain_verify`, `tombstone_effect`, `check_record_time`, `record_supersedes`. Vectors `protocol/test-vectors/federation/chain-order.json` (advisory suite `chain-order`). Delegation of `ext.signerKey` is still not checked (`OD-03`).
+
 - **Workspace crates (`sdk/rust/crates/`, Rust edition 2021, MSRV `1.88`, `#![forbid(unsafe_code)]`, panic lints denied):**
   - `classrupted-types`: protocol limits (`Limits`), version constant (`PROTOCOL_VERSION`), and closed error catalog (`ErrorCode`, `FieldErrorCode`) drift-checked against `protocol/schemas/error-codes.json`.
   - `classrupted-codec`: strict RFC 8259 JSON parser (iterative container stack, duplicate-key rejection, depth bounds up to `ABSOLUTE_MAX_DEPTH = 256`, raw byte/UTF-16 cap checked before UTF-8 scan, `BomPolicy`), RFC 8785 JCS canonicalizer, and canonical unpadded base64url.
@@ -18,16 +28,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - `classrupted-matching`: bounded elementary barter cycle discovery (`CR-PROTO-0004`) and deterministic BlindMatch local candidate matcher (`CR-PROTO-0005`) with committed Unicode 17.0.0 case/ignorable/format tables (`protocol/tools/gen-rust-unicode-tables.mjs --check`) and optional `nfc` feature (`unicode-normalization`).
   - `classrupted-parser-api`: `no_std` trait contracts and synthetic test parser only (`CRP-IP-001`, zero parsing algorithms).
   - `classrupted-sdk`: semver facade crate (`std`, `ed25519`, `matching`, `parser-api`, `nfc` features), CRP-IP-004 host-side strict parser validation bridge (`run_and_validate_parser`, `validate_parse_outcome`, `ParseValidationError`, `ValidatedDocument`), and 4 standalone non-ClassRupted integration examples (`generic_signed_document`, `http_request_auth`, `custom_parser_pipeline`, `resource_exchange_matching`).
-  - `classrupted-conformance`: `cr-conformance` CLI harness covering 21 built-in suites plus external adapter execution (TypeScript, Python, WASM Node).
+  - `classrupted-conformance`: `cr-conformance` CLI harness covering the built-in suites plus external adapter execution (TypeScript, Python, WASM Node).
   - `classrupted-bench`: Criterion benchmarks for codec, crypto, envelope, and matching paths.
 - **Standalone WebAssembly binding (`sdk/rust/wasm/`, `classrupted-wasm`):**
-  - `wasm-bindgen = "=0.2.130"` bindings exporting 21 plain-JSON `Result` functions with zero exported class handles requiring `.free()` and zero throws/panics for protocol failures.
+  - `wasm-bindgen = "=0.2.130"` bindings exporting plain-JSON `Result` functions with zero exported class handles requiring `.free()` and zero throws/panics for protocol failures.
   - Ergonomic ESM wrapper (`sdk/rust/wasm/js/index.mjs`) and Node.js integration test suite (`sdk/rust/wasm/tests/node-wasm.test.mjs`).
 - **Standalone fuzzing crate (`sdk/rust/fuzz/`, `classrupted-fuzz`):**
   - 9 libFuzzer targets plus stable `--no-default-features --release` corpus replay and security regression tests.
 - **API evolution hardening (`AUD-11`):**
   - `#[non_exhaustive]` added to `UnknownErrorCode`, `BomPolicy`, `FieldIssue`, `PayloadPresence`, `ParseValidationError`, `MatchLimits`, `MatchOptions`, `MatchStats`, `MatchResult`, `CycleSuggestion`, `CycleScore`, `Truncation`, `LocalMatchOptions`, `LocalMatchSuggestion`, `Kind`, `Condition`, `Capabilities`, `ParseRequest`, `ParserInfo`, and `ParseLimits` (in addition to previously annotated error, policy, and envelope enums).
   - `Limits`, `ParseOptions`, `CanonOptions`, and `MatchEdge` remain intentionally literal-constructible in `0.1.0` and are tracked for pre-publication `0.2.0` review.
+
+### Verification
+
+- Browser conformance adapter (`protocol/conformance/adapter-examples/wasm-browser/`): the `--target web` build answers 7,780 `cr-conformance` cases and the 59 strict `did:key` vectors inside Chromium, Firefox and WebKit under the PWA CSP plus `'wasm-unsafe-eval'`; CI now also runs the Node WASM conformance vectors.
 
 ### Security
 

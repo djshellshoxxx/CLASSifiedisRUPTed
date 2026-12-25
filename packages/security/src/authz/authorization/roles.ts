@@ -82,8 +82,8 @@ export const keyStatusRepo = defineRepo({
 export const roleIdempotencyRepo = defineRepo({
   type: 'security.role_idempotency',
   schema: z.strictObject({
-    id: z.string().min(1),
-    assignmentId: z.string().min(1),
+    id: z.string().max(512).min(1),
+    assignmentId: z.string().max(512).min(1),
   }),
   indexes: {},
 });
@@ -826,7 +826,7 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
       return err(appError('NOT_FOUND'));
     }
     if (input.expectedRevision !== undefined && got.revision !== input.expectedRevision) {
-      return err(appError('CONFLICT_REVISION', { params: { expected: input.expectedRevision, actual: got.revision } }));
+      return err(appError('CONFLICT_REVISION', { params: { expected: input.expectedRevision, actual: got.revision, currentRevision: got.revision } }));
     }
     const existing = got.data;
     if (existing.status === 'active' && input.idempotencyKey) {
@@ -939,7 +939,7 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
       return err(appError('NOT_FOUND'));
     }
     if (input.expectedRevision !== undefined && got.revision !== input.expectedRevision) {
-      return err(appError('CONFLICT_REVISION', { params: { expected: input.expectedRevision, actual: got.revision } }));
+      return err(appError('CONFLICT_REVISION', { params: { expected: input.expectedRevision, actual: got.revision, currentRevision: got.revision } }));
     }
     const existing = got.data;
     if (existing.status !== 'imported_inactive') {
@@ -1235,7 +1235,7 @@ export function createRoleService(options: RoleServiceOptions): RoleService {
       return err(appError('NOT_FOUND'));
     }
     if (input.expectedRevision !== undefined && got.revision !== input.expectedRevision) {
-      return err(appError('CONFLICT_REVISION', { params: { expected: input.expectedRevision, actual: got.revision } }));
+      return err(appError('CONFLICT_REVISION', { params: { expected: input.expectedRevision, actual: got.revision, currentRevision: got.revision } }));
     }
     const existing = got.data;
     if (existing.status === 'revoked') {

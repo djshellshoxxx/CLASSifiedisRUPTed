@@ -1,5 +1,5 @@
 import { appError, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, err, ok, timestamp, uuidv7, z,
-  type AppError, type CommandContext, type QueryContext, type ReadScope, type Result, type StoredRecord } from '@classrup/kernel';
+  type AppError, type CommandContext, type QueryContext, type ReadScope, type Result, type StoredRecord, receivedFrom } from '@classrup/kernel';
 import { publicKeyFromDid, type StatementSigner } from '@classrup/security';
 import { SUBJECT_TYPES, cidSchema, hashSchema, payloadSchema, statementKeySchema, statementSchema, signConsentStatement, verifyConsentStatement,
   type ConsentPayload, type ConsentStatement, type SubjectType } from './statement.ts';
@@ -22,7 +22,7 @@ export const consentRepo = defineRepo({ type: 'comms.consent', schema: consentRe
   subject: d => subjectKey(d.statement.payload.subjectType, d.statement.payload.subjectRef),
   signerSubject: d => `${d.statement.payload.signerDid}/${subjectKey(d.statement.payload.subjectType, d.statement.payload.subjectRef)}`,
 } });
-const counterRepo = defineRepo({ type: 'comms.consent_counter', schema: z.strictObject({ count: z.int().min(0), startedAt: timestamp() }), indexes: {} });
+export const consentCounterRepo = defineRepo({ type: 'comms.consent_counter', schema: z.strictObject({ count: z.int().min(0), startedAt: timestamp() }), indexes: {} });
 export interface ConsentSubject {
   readonly revision: number;
   readonly currentRevision: number;
@@ -44,10 +44,10 @@ export interface ConsentOptions {
   keyFor?(payload: ConsentPayload, firstSeenAt: string): Promise<Uint8Array | undefined>;
 }
 const subjectInput = { subjectType: z.enum(SUBJECT_TYPES), subjectRef: uuidv7() };
-const eventPayload = z.strictObject({ consentId: cidSchema, signerDid: z.string(), ...subjectInput, subjectRevisionHash: hashSchema, statementKey: statementKeySchema, kind: z.enum(['consent', 'decline', 'revocation']) });
+const eventPayload = z.strictObject({ consentId: cidSchema, signerDid: z.string().max(512), ...subjectInput, subjectRevisionHash: hashSchema, statementKey: statementKeySchema, kind: z.enum(['consent', 'decline', 'revocation']) });
 const signedEvent = defineEvent('comms.consent.signed', 1, 'P2', eventPayload);
 const receivedEvent = defineEvent('comms.consent.received', 1, 'P2', eventPayload);
-const revokedEvent = defineEvent('comms.consent.revoked', 1, 'P2', z.strictObject({ consentId: cidSchema, revocationId: cidSchema, signerDid: z.string(), ...subjectInput }));
+const revokedEvent = defineEvent('comms.consent.revoked', 1, 'P2', z.strictObject({ consentId: cidSchema, revocationId: cidSchema, signerDid: z.string().max(512), ...subjectInput }));
 type Context = CommandContext | QueryContext;
 type Row = StoredRecord<ConsentRecord>;
 function keyMatches(a: ConsentPayload, b: ConsentPayload): boolean {
@@ -97,12 +97,12 @@ export function consentDefinitions(options: ConsentOptions) {
     if (records.length >= 20 || (p.kind !== 'revocation' && records.length + reserved + (p.kind === 'consent' ? 2 : 1) > 20)) return err(appError('RATE_LIMITED'));
     if (localSign && p.kind !== 'revocation') {
       const id = p.signerDid;
-      const count = ctx.tx.repo(counterRepo).get(id);
+      const count = ctx.tx.repo(consentCounterRepo).get(id);
       const now = ctx.clock.now();
       const resets = !count || now - Date.parse(count.data.startedAt) >= HOUR;
       const used = resets ? 0 : count.data.count;
       if (used >= 60) return err(appError('RATE_LIMITED', { retryAfterMs: HOUR }));
-      const saved = ctx.tx.repo(counterRepo).put(id, { count: used + 1, startedAt: resets ? new Date(now).toISOString() : count.data.startedAt }, { expectedRevision: count?.revision ?? 0 });
+      const saved = ctx.tx.repo(consentCounterRepo).put(id, { count: used + 1, startedAt: resets ? new Date(now).toISOString() : count.data.startedAt }, { expectedRevision: count?.revision ?? 0 });
       if (!saved.ok) return saved;
     }
     if (p.kind === 'revocation') {
@@ -143,7 +143,7 @@ export function consentDefinitions(options: ConsentOptions) {
       const p = original.data.statement.payload;
       const subject = access(ctx, p.subjectType, p.subjectRef);
       if (!subject || subject.committed || p.kind !== 'consent' || original.data.status === 'revoked') return err(consentErrors.make('COMMS_CONSENT_NOT_REVOCABLE'));
-      if (original.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (original.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: original.revision } }));
       const payload: ConsentPayload = { ...p, kind: 'revocation', revokes: original.id, signedAtClaim: new Date(ctx.clock.now()).toISOString(), signerKeyId: options.signer.principal };
       let statement: ConsentStatement;
       try { statement = await signConsentStatement(options.signer, payload); await verifyConsentStatement(statement, p => keyFor(p, payload.signedAtClaim)); }
@@ -168,7 +168,7 @@ export function consentDefinitions(options: ConsentOptions) {
       if (existing) return ok({ consentId: existing.id, status: existing.data.status });
       if (statement.payload.kind === 'revocation' && access(ctx, statement.payload.subjectType, statement.payload.subjectRef)?.committed) return err(consentErrors.make('COMMS_CONSENT_NOT_REVOCABLE'));
       const saved = store(ctx, statement, input.provenance, false); if (!saved.ok) return saved;
-      emit(ctx, saved.value, receivedEvent);
+      emit(receivedFrom(ctx, { author: statement.payload.signerDid, sig: statement.signature }, ctx.actor.kind === 'anonymous' ? undefined : ctx.actor.id), saved.value, receivedEvent);
       return ok({ consentId: saved.value.id, status: saved.value.data.status });
     },
   });

@@ -52,6 +52,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("mutiny-cycle-discovery", 806),
     ("blindmatch-local-matcher", 579),
     ("envelope-reasons", 56),
+    ("chain-order", 47),
 ];
 
 fn assert_suite_conforms(id: &str) {
@@ -95,6 +96,7 @@ conformance_tests! {
     mutiny_cycle_discovery => "mutiny-cycle-discovery",
     blindmatch_local_matcher => "blindmatch-local-matcher",
     envelope_reasons_advisory => "envelope-reasons",
+    chain_order_advisory => "chain-order",
 }
 
 #[test]
@@ -137,7 +139,7 @@ fn every_class_names_existing_suites_and_every_suite_belongs_to_a_class() {
 fn manifest_verifies_every_vector_file() {
     let store = VectorStore::open(&vectors_dir(), true).unwrap();
     let n = store.verify_all().expect("every file matches the manifest");
-    assert_eq!(n, 16);
+    assert_eq!(n, 17);
     let manifest = store.manifest().unwrap();
     // every suite's files are in the manifest
     for def in SUITES {

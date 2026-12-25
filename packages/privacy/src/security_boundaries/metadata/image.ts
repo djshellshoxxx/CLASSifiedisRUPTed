@@ -1,5 +1,5 @@
 // stripImage / verifyImageClean pipeline: analyze, optional caller-supplied downscale, rebuild, verify.
-import { appError, err, ok, type AppError, type Result } from '@classrup/kernel';
+import { appError, digestBytes, err, ok, type AppError, type Result } from '@classrup/kernel';
 import { metadataErrors } from './errors.ts';
 import { analyzeImage, MAX_INPUT_BYTES, MAX_SIDE_PX, type Finding, type ImageMime } from './formats.ts';
 
@@ -45,9 +45,8 @@ function reasonError(reason: 'unsupported' | 'too_large' | 'animated' | 'malform
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
   let out = '';
-  for (const b of new Uint8Array(digest)) out += b.toString(16).padStart(2, '0');
+  for (const b of await digestBytes(bytes)) out += b.toString(16).padStart(2, '0');
   return out;
 }
 
@@ -88,4 +87,14 @@ export function verifyImageClean(bytes: Uint8Array): VerifyResult {
   const a = analyzeImage(bytes);
   if (!a.ok) return { clean: false, findings: [{ kind: 'unknown_segment', where: a.reason }] };
   return { clean: a.findings.length === 0, findings: a.findings };
+}
+
+/**
+ * CTR-PRV-001:PRV-7 relay intake: verification only. Returns the very bytes it was given; a relay never strips or
+ * re-encodes, so an image that still carries metadata is refused for the vault to clean and resend.
+ */
+export function acceptRelayImage(bytes: Uint8Array): Result<Uint8Array, AppError> {
+  const analyzed = analyzeImage(bytes);
+  if (!analyzed.ok) return err(reasonError(analyzed.reason));
+  return analyzed.findings.length === 0 ? ok(bytes) : err(metadataErrors.make('PRIVACY_METADATA_GPS_PRESENT'));
 }

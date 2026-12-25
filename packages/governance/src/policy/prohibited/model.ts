@@ -1,5 +1,5 @@
 // Prohibited-item rules (F18.S01.M02): schemas, repos, errors, events, state machine and pure helpers.
-import { canonicalJson, codePointLength, defineErrors, defineEvent, defineMachine, defineRepo, isUuidV7, timestamp, z, type AppError } from '@classrup/kernel';
+import { canonicalJson, codePointLength, defineErrors, defineEvent, defineMachine, defineRepo, timestamp, z, type AppError, uuidv7String, decodableDid } from '@classrup/kernel';
 import { normalizeText } from './normalize.ts';
 
 export const RULES_MODULE = 'F18.S01.M02';
@@ -29,8 +29,8 @@ export const ruleErrors = defineErrors({
 export type RuleErrorCode = keyof typeof ruleErrors.codes;
 export const ruleError = (code: RuleErrorCode): AppError => ruleErrors.make(code);
 
-const uuid = () => z.string().refine((v): boolean => isUuidV7(v), { params: { code: 'INVALID_UUIDV7' } });
-const didKey = z.string().startsWith('did:key:').max(128);
+const uuid = uuidv7String;
+const publisherDid = decodableDid();
 export const ruleKeySchema = z.string().regex(/^[a-z0-9_]{3,40}$/);
 export const reasonKeySchema = z.string().regex(/^[a-z0-9_.]{3,120}$/);
 export const actionSchema = z.enum(['block', 'review', 'allow_with_notice']);
@@ -44,7 +44,7 @@ const hashSchema = z.strictObject({
   hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(MAX_KEYWORDS),
 });
 export type KeywordHashes = z.output<typeof hashSchema>;
-const phrase = z.string().refine((v) => { const n = codePointLength(v); return n >= MIN_PHRASE && n <= MAX_PHRASE; }, { params: { code: 'PHRASE_LENGTH' } });
+const phrase = z.string().max(MAX_PHRASE * 2).refine((v) => { const n = codePointLength(v); return n >= MIN_PHRASE && n <= MAX_PHRASE; }, { params: { code: 'PHRASE_LENGTH' } });
 
 /** Fields of a rule that travel in a pack statement. Sensitive rules carry hashes instead of keywords. */
 export const entryShape = {
@@ -69,8 +69,8 @@ export type RuleEntry = z.output<typeof ruleEntrySchema>;
 export const provenanceSchema = z.strictObject({ originRelay: z.string().max(200).optional(), receivedAt: timestamp(), verifiedAt: timestamp(), packCid: z.string().min(1).max(200) });
 export const ruleSchema = z.strictObject({
   ...entryShape,
-  tenantId: z.string(),
-  publisherId: didKey,
+  tenantId: z.string().max(512),
+  publisherId: publisherDid,
   status: z.enum(['draft', 'active', 'retired']),
   rulesetVersion: z.int().min(1).optional(),
   retirementStaged: z.boolean().optional(),
@@ -82,13 +82,13 @@ export type RuleData = z.output<typeof ruleSchema>;
 export type RuleStatus = RuleData['status'];
 
 export const rulePayloadSchema = z.strictObject({
-  publisherId: didKey,
+  publisherId: publisherDid,
   version: z.int().min(1),
   fullSnapshot: z.boolean(),
   changelogEntry: z.string().max(500),
   releasedAt: timestamp(),
   proposalId: uuid().optional(),
-  rules: z.array(ruleEntrySchema),
+  rules: z.array(ruleEntrySchema).max(100000),
 });
 export type RulePayload = z.output<typeof rulePayloadSchema>;
 
@@ -98,9 +98,9 @@ export const ruleRepo = defineRepo({
   indexes: { ruleKey: (d) => d.ruleKey, status: (d) => d.status, pubkey: (d) => `${d.publisherId}|${d.ruleKey}`, publisher: (d) => d.publisherId },
 });
 const packRecordSchema = z.strictObject({
-  publisherId: didKey,
+  publisherId: publisherDid,
   version: z.int().min(1),
-  envelope: z.looseObject({ cid: z.string(), type: z.string() }),
+  envelope: z.looseObject({ cid: z.string().max(512), type: z.string().max(256) }),
   status: z.enum(['pending', 'applied', 'superseded']),
   receivedAt: timestamp(),
   appliedAt: timestamp().optional(),
@@ -110,7 +110,7 @@ const packRecordSchema = z.strictObject({
   pendingReason: z.string().max(60).optional(),
 });
 export const packRepo = defineRepo({ type: 'governance.rule_pack', schema: packRecordSchema, indexes: { publisher: (d) => d.publisherId, status: (d) => d.status, received: (d) => d.receivedAt } });
-export const trustRepo = defineRepo({ type: 'governance.rule_trust', schema: z.strictObject({ publisherId: didKey, trustedAt: timestamp() }), indexes: {} });
+export const trustRepo = defineRepo({ type: 'governance.rule_trust', schema: z.strictObject({ publisherId: publisherDid, trustedAt: timestamp() }), indexes: {} });
 const stateSchema = z.strictObject({ appliedVersion: z.int().min(0), appliedCid: z.string().max(200).optional(), appliedLog: z.array(timestamp()).max(MAX_APPLIES_PER_DAY) });
 export type RuleState = z.output<typeof stateSchema>;
 export const stateRepo = defineRepo({ type: 'governance.rule_state', schema: stateSchema, indexes: {} });
@@ -122,12 +122,12 @@ export const ruleChanged = defineEvent(
   1,
   'P0',
   z.strictObject({
-    ruleKey: z.string(),
+    ruleKey: z.string().max(512),
     version: z.int().min(1),
     change: z.enum(['activated', 'retired', 'emergency_expired']),
     action: actionSchema,
     rulesetVersion: z.int().min(0),
-    publisherId: z.string(),
+    publisherId: z.string().max(512),
   }),
 );
 

@@ -12,6 +12,7 @@
 
 mod error;
 mod matcher;
+pub mod prepared;
 mod schema;
 mod text;
 mod time;
@@ -21,6 +22,10 @@ pub use error::LocalMatchError;
 pub use matcher::{
     match_local_candidates, match_local_candidates_value, Cancellation, LocalMatchSuggestion,
     NeverCancelled,
+};
+pub use prepared::{
+    match_local_candidates_with_expiry, match_local_candidates_with_expiry_value,
+    LocalMatchSuggestionWithExpiry, PreparedCandidates,
 };
 pub use schema::{
     Condition, Criteria, Kind, LocalMatchOptions, PriceFilter, MAX_BLOCKED_OWNERS,

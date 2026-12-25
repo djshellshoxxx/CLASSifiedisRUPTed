@@ -33,7 +33,7 @@ pub trait TextNormalizer {
 /// (`unicode_normalization::UNICODE_VERSION`), the reference runtime of the protocol is Unicode **17.0**
 /// ([`UNICODE_VERSION`](super::UNICODE_VERSION)). For every single scalar value the two agree. They differ
 /// for sequences containing one of 34 code points that are unassigned in 17.0 and combining marks in 18.0
-/// (`U+05C8`, `U+05C9`, `U+1ADE`, `U+1ADF`, `U+1AEC..=1AF0`, `U+10ECB..=10ECF`, `U+10EF0..=10EF9`,
+/// (`U+05C8`, `U+05C9`, `U+1ADE`, `U+1ADF`, `U+1AEC..1AF0`, `U+10ECB..=10ECF`, `U+10EF0..=10EF9`,
 /// `U+1D127`, `U+1D128`, `U+1D250..=1D252`, `U+1D25B`, `U+1D25C`, `U+1D25F`, `U+1D280`, `U+1D281`): the
 /// oracle treats them as starters, this normalizer reorders them. A host that needs Unicode 17.0 exactly
 /// implements [`TextNormalizer`] itself. The crate's tests pin the dependency's version so that an upgrade
@@ -79,21 +79,21 @@ fn is_case_ignorable(c: char) -> bool {
     in_ranges(CASE_IGNORABLE, c)
 }
 
-/// "Skip case-ignorable characters, then the next one must be cased": one side of the Final_Sigma test.
-/// A character that is both `Cased` and `Case_Ignorable` (for example `U+02B0`) is skipped, exactly as
-/// ICU (and therefore `String.prototype.toLowerCase`) does.
-fn ignorable_then_cased(mut chars: impl Iterator<Item = char>) -> bool {
-    chars.find(|&c| !is_case_ignorable(c)).is_some_and(is_cased)
-}
-
 /// Appends the lowercase mapping of one character that is not `U+03A3`.
 fn push_lowercase(c: char, out: &mut String) {
     if c.is_ascii() {
         out.push(c.to_ascii_lowercase());
+    } else if c == '\u{0130}' {
+        // Unicode 17.0 `LOWER_MULTI` contains only U+0130 -> i + U+0307 (pinned by unit tests).
+        out.push_str("\u{69}\u{307}");
     } else if let Ok(i) = LOWER_SINGLE.binary_search_by_key(&c, |&(from, _)| from) {
         out.push(LOWER_SINGLE.get(i).map_or(c, |&(_, to)| to));
-    } else if let Ok(i) = LOWER_MULTI.binary_search_by_key(&c, |&(from, _)| from) {
-        out.push_str(LOWER_MULTI.get(i).map_or("", |&(_, to)| to));
+    } else if LOWER_MULTI.len() > 1 {
+        if let Ok(i) = LOWER_MULTI.binary_search_by_key(&c, |&(from, _)| from) {
+            out.push_str(LOWER_MULTI.get(i).map_or("", |&(_, to)| to));
+        } else {
+            out.push(c);
+        }
     } else {
         out.push(c);
     }
@@ -106,18 +106,39 @@ fn push_lowercase(c: char, out: &mut String) {
 /// tables of the reference runtime ([`UNICODE_VERSION`](super::UNICODE_VERSION)); this function does NOT
 /// call `str::to_lowercase`, whose tables follow the compiler version (MSRV 1.88: Unicode 16.0) and would
 /// make matching depend on the toolchain.
+///
+/// Complexity: strict `O(s.len())` worst case. `prev_cased` tracks the last non-`Case_Ignorable`
+/// character seen so far. Because `U+03A3` is not `Case_Ignorable` (pinned by unit tests), any
+/// forward lookahead across `Case_Ignorable` characters terminates at or before the next `U+03A3`,
+/// so lookahead ranges never overlap and every byte is scanned at most once.
 pub(crate) fn lowercase(s: &str) -> String {
+    if s.is_ascii() {
+        let mut out = String::from(s);
+        out.make_ascii_lowercase();
+        return out;
+    }
     let mut out = String::with_capacity(s.len());
+    let mut prev_cased = false;
     for (i, c) in s.char_indices() {
         if c == SIGMA {
+            let after = s.get(i + SIGMA.len_utf8()..).unwrap_or_default();
+            let mut fwd_cased = false;
+            for ac in after.chars() {
+                if !is_case_ignorable(ac) {
+                    fwd_cased = is_cased(ac);
+                    break;
+                }
+            }
             // Final_Sigma: preceded by a cased letter (+ case-ignorables) and not followed by one.
-            let before = s.get(..i).unwrap_or_default();
-            let after = s.get(i + c.len_utf8()..).unwrap_or_default();
-            let word_final =
-                ignorable_then_cased(before.chars().rev()) && !ignorable_then_cased(after.chars());
+            let word_final = prev_cased && !fwd_cased;
             out.push(if word_final { FINAL_SIGMA } else { SMALL_SIGMA });
+            // U+03A3 is Cased and not Case_Ignorable (pinned by unit tests).
+            prev_cased = true;
         } else {
             push_lowercase(c, &mut out);
+            if !is_case_ignorable(c) {
+                prev_cased = is_cased(c);
+            }
         }
     }
     out
@@ -129,7 +150,16 @@ const FINAL_SIGMA: char = '\u{3C2}';
 
 /// `/[\p{Cc}\p{Cf}]/u.test(s)` for one character. Cc (control) is `char::is_control` (frozen by the
 /// Unicode stability policy); Cf (format) is the pinned Unicode 17.0 table of the reference runtime.
+#[cfg(test)]
 pub(crate) fn is_control_or_format(c: char) -> bool {
+    if c.is_control() {
+        return true;
+    }
+    in_ranges(CF, c)
+}
+
+#[cfg(not(test))]
+fn is_control_or_format(c: char) -> bool {
     if c.is_control() {
         return true;
     }
@@ -138,17 +168,28 @@ pub(crate) fn is_control_or_format(c: char) -> bool {
 
 /// `/[\p{Cc}\p{Cf}]/u.test(s)`.
 pub(crate) fn contains_control_or_format(s: &str) -> bool {
+    if s.is_ascii() {
+        return s.bytes().any(|b| b < 0x20 || b == 0x7F);
+    }
     s.chars().any(is_control_or_format)
 }
 
 /// JavaScript `string.length`: UTF-16 code units.
 pub(crate) fn utf16_len(s: &str) -> usize {
-    s.chars().map(char::len_utf16).sum()
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().map(char::len_utf16).sum()
+    }
 }
 
 /// Unicode code points (the `codePointLength` of the kernel).
 pub(crate) fn code_points(s: &str) -> usize {
-    s.chars().count()
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().count()
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +330,11 @@ mod tests {
         for &(k, _) in LOWER_MULTI {
             assert!(LOWER_SINGLE.binary_search_by_key(&k, |&(f, _)| f).is_err());
         }
+        // `push_lowercase` fast-paths U+0130 directly; assert no extra entries exist.
+        assert_eq!(LOWER_MULTI, &[('\u{130}', "\u{69}\u{307}")]);
+        // `lowercase` sets `prev_cased = true` directly after U+03A3.
+        assert!(in_ranges(CASED, '\u{3A3}'));
+        assert!(!in_ranges(CASE_IGNORABLE, '\u{3A3}'));
     }
 
     #[test]

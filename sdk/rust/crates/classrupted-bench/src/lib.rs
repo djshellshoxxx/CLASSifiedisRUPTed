@@ -258,6 +258,49 @@ pub fn local_match_fixture(rows: usize) -> (Value, Value, Value) {
     (criteria, candidates, options)
 }
 
+/// Complete digraph on `nodes` parties: worst case for hitting the 500-candidate cap.
+pub fn complete_digraph(nodes: usize) -> Vec<MatchEdge> {
+    let mut out = Vec::with_capacity(nodes.saturating_mul(nodes.saturating_sub(1)));
+    for i in 0..nodes {
+        for j in 0..nodes {
+            if i != j {
+                out.push(edge(&format!("p{i:03}"), &format!("p{j:03}")));
+            }
+        }
+    }
+    out
+}
+
+/// Criteria, candidates and options exercising the adversarial local-matching path:
+/// 128 rows with 5,000-code-point descriptions alternating `Σ` (`U+03A3`) and combining dot above
+/// (`U+0307`), 2,000 blocked owners, and 78-digit decimal prices.
+pub fn local_match_unicode_adversarial_fixture(rows: usize) -> (Value, Value, Value) {
+    let desc = "\u{03A3}\u{0307}".repeat(2500);
+    let max_price = "9".repeat(78);
+    let min_price = format!("1{}", "0".repeat(77));
+    let blocked: Vec<String> = (0..2000)
+        .map(|i| format!("\"did:key:zBlocked{i:04}\""))
+        .collect();
+    let candidates: Vec<String> = (0..rows)
+        .map(|n| {
+            let owner = format!("did:key:zCand{n:04}");
+            let id = format!("0195aaaa-0000-7000-8000-{n:012}");
+            format!(
+                "{{\"ownerId\":\"{owner}\",\"listingId\":\"{id}\",\"remoteRevision\":1,\"cid\":\"cid-{n}\",\"envelopes\":[{{\"synthetic\":true}}],\"projection\":{{\"listingId\":\"{id}\",\"ownerId\":\"{owner}\",\"revision\":1,\"kind\":\"sell\",\"title\":\"Greek Sigma {n}\",\"description\":\"{desc}\",\"categoryId\":\"0195aaaa-0000-7000-8000-000000000384\",\"condition\":\"good\",\"tags\":[\"sigma\"],\"locale\":\"en\",\"regionCell\":\"u4pru\",\"barterOptIn\":false,\"availability\":\"available\",\"value\":{{\"amount\":\"{max_price}\",\"currency\":\"CAD\"}},\"expiresAt\":\"2026-11-26T00:01:00.000Z\"}},\"observedAt\":\"2026-11-25T23:59:59.000Z\",\"conflicted\":false,\"evidenceCids\":[\"cid-{n}\"]}}"
+            )
+        })
+        .collect();
+    let criteria = parse(&format!(
+        "{{\"query\":\"\u{03C3}\u{0307}\",\"kind\":\"sell\",\"regionCell\":\"u4pr\",\"price\":{{\"currency\":\"CAD\",\"min\":\"{min_price}\",\"max\":\"{max_price}\"}}}}"
+    ));
+    let candidates = parse(&format!("[{}]", candidates.join(",")));
+    let options = parse(&format!(
+        "{{\"ownerId\":\"did:key:me\",\"now\":1795651200000,\"blockedOwners\":[{}]}}",
+        blocked.join(",")
+    ));
+    (criteria, candidates, options)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +424,44 @@ mod tests {
         .unwrap();
         // 64 `sell` rows with price 50 + n <= 1000 and a matching query/region.
         assert_eq!(found.len(), 64);
+    }
+
+    #[test]
+    fn large_and_dense_cap_and_unicode_adversarial_fixtures() {
+        let limits = MatchLimits::PROTOCOL_DEFAULT;
+        let opts = MatchOptions {
+            lmax: Some(5),
+            ..MatchOptions::new(MATCH_NOW_MS)
+        };
+        let cap_edges = lcg_edges(2000, 20_000, 99);
+        let cap = discover_cycles(&cap_edges, &opts, &limits, &mut FixedClock(0.0)).unwrap();
+        assert_eq!((cap.stats.nodes, cap.stats.edges), (2000, 20_000));
+        assert_eq!(cap.input_hash.len(), 43);
+
+        let dense_opts = MatchOptions {
+            lmax: Some(8),
+            ..MatchOptions::new(MATCH_NOW_MS)
+        };
+        let dense = discover_cycles(
+            &complete_digraph(12),
+            &dense_opts,
+            &limits,
+            &mut FixedClock(0.0),
+        )
+        .unwrap();
+        assert_eq!(dense.stats.cycles_found, 500);
+        assert_eq!(dense.stats.truncated, Truncation::Results);
+
+        let (criteria, candidates, options) = local_match_unicode_adversarial_fixture(128);
+        assert_eq!(candidates.as_array().unwrap().len(), 128);
+        let found = match_local_candidates_value(
+            &criteria,
+            &candidates,
+            &options,
+            &NeverCancelled,
+            &UnicodeNfc,
+        )
+        .unwrap();
+        assert_eq!(found.len(), 128);
     }
 }

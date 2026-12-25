@@ -25,9 +25,12 @@ mod graph;
 mod hash;
 mod limits;
 mod policy;
+pub mod prepared;
 mod ring;
 mod search;
 mod select;
+pub mod weighted;
+pub mod wire;
 
 pub use clock::{FixedClock, MonotonicClock};
 pub use discover::{discover_cycles, discover_cycles_with, MatchResult, MatchStats};
@@ -40,6 +43,11 @@ pub use limits::{
     MAX_SUGGESTIONS, MAX_TIME_BUDGET_MS, MAX_VALUE_DIGITS, MIN_LMAX,
 };
 pub use policy::{CycleScore, ProtocolRanking, RankedCycle, RankingPolicy};
+pub use prepared::{CancelableMatchResult, CycleCancellation, GraphDelta, PreparedGraph};
 pub use ring::{canonical_ring, cycle_key};
 pub use search::Truncation;
 pub use select::CycleSuggestion;
+pub use wire::{
+    edge_from_value, edge_to_value, error_to_wire_value, result_to_canonical_json, result_to_value,
+    score_to_value, suggestion_to_value,
+};

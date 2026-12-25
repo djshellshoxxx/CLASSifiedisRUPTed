@@ -1,6 +1,6 @@
 # AGENTS.md — ClassRupted AI Engineering Entry Point
 
-Read this file first. Do **not** bulk-load historical archives (`docs/history/`, `docs/reviews/`, `docs/development/cycles/202611*`, `docs/handoffs/CHATGPT_*`, or `docs/status/` except `docs/status/FEATURE_STATUS.md`). Use the discovery CLI and [docs/NAVIGATION.md](docs/NAVIGATION.md).
+Read this file first. Do **not** bulk-load historical archives (`docs/archive/`, `docs/audits/`, `docs/security-planning/`, or `docs/status/` except `docs/status/FEATURE_STATUS.md`). Use the discovery CLI and [docs/NAVIGATION.md](docs/NAVIGATION.md).
 
 ## 1. Current Codebase State
 

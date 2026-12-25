@@ -12,7 +12,7 @@ The continuation implements a reusable private editor/results view in
 `ENABLE_LOCAL_BLINDMATCH_PREVIEW = false` keeps that composition unavailable in
 normal builds. A same-origin native test fixture mounts the actual view under
 the production CSP; that is component acceptance, not runtime activation.
-See the [continuation handoff](../../docs/development/cycles/20261127-blindmatch-view/HANDOFF.md).
+See [historical provenance](../../docs/archive/HISTORICAL_PROVENANCE.md).
 
 ## Ownership and composition
 

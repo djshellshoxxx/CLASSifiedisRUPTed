@@ -3,9 +3,80 @@
 
 use crate::error::ParseError;
 use crate::limits::{ParseClock, ParseContext, ParseLimits};
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use classrupted_types::limits::SHA256_LEN;
+use core::fmt;
+
+/// A validated, lowercase RFC 6838 media-type essence (`type/subtype`, parameters stripped).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MediaType(String);
+
+impl MediaType {
+    /// Parses and normalizes a media type string into its lowercase essence.
+    ///
+    /// Returns `None` if `raw` contains control characters, lacks a single `/`, or violates
+    /// restricted-name token syntax (`[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        normalize_media_type_essence(raw).map(Self)
+    }
+
+    /// The canonical lowercase `type/subtype` essence.
+    pub fn essence(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether `raw` normalizes to the same media-type essence.
+    pub fn matches(&self, raw: &str) -> bool {
+        normalize_media_type_essence(raw).as_deref() == Some(self.0.as_str())
+    }
+}
+
+impl fmt::Display for MediaType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn is_media_name(part: &str) -> bool {
+    let mut bytes = part.bytes();
+    let first_ok = bytes.next().is_some_and(|b| b.is_ascii_alphanumeric());
+    first_ok
+        && part.len() <= 127
+        && bytes.all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#' | b'$' | b'&' | b'^' | b'_' | b'.' | b'+' | b'-'
+                )
+        })
+}
+
+/// Normalizes a media type to its ASCII-lowercase `type/subtype` essence by stripping any `;params`
+/// suffix and trimming HTTP optional whitespace (`' '`, `'\t'`).
+///
+/// Rejects control characters anywhere in `raw`, missing or duplicate `/`, empty parts, and
+/// non-token characters.
+pub fn normalize_media_type_essence(raw: &str) -> Option<String> {
+    if raw.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+        return None;
+    }
+    let essence = raw
+        .split(';')
+        .next()
+        .unwrap_or(raw)
+        .trim_matches(|c| c == ' ' || c == '\t');
+    let (ty, sub) = essence.split_once('/')?;
+    if !is_media_name(ty) || !is_media_name(sub) {
+        return None;
+    }
+    Some(format!(
+        "{}/{}",
+        ty.to_ascii_lowercase(),
+        sub.to_ascii_lowercase()
+    ))
+}
 
 /// What a parser can read. Static data, so a registry can list it without running anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +88,19 @@ pub struct Capabilities {
     /// The parser's own input bound, if smaller than the host's: the effective limit is the minimum
     /// of the two.
     pub max_input_bytes: Option<usize>,
+}
+
+impl Capabilities {
+    /// Returns `true` if `media_type` is well-formed and matches one of
+    /// [`Capabilities::media_types`] by normalized essence (case-insensitive, `;params` ignored).
+    pub fn accepts_media_type(&self, media_type: &str) -> bool {
+        let Some(target) = normalize_media_type_essence(media_type) else {
+            return false;
+        };
+        self.media_types.iter().any(|allowed| {
+            normalize_media_type_essence(allowed).as_deref() == Some(target.as_str())
+        })
+    }
 }
 
 /// The input of one parse: bytes, optional media type, opaque configuration. The result must be a
@@ -134,9 +218,42 @@ pub struct Provenance {
     parser_version: String,
     input_sha256: [u8; SHA256_LEN],
     input_len: usize,
+    config_sha256: [u8; SHA256_LEN],
+    config_len: usize,
+    output_sha256: [u8; SHA256_LEN],
+    output_len: usize,
+    steps_charged: u64,
+    media_type: Option<String>,
 }
 
 impl Provenance {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        parser_id: String,
+        parser_version: String,
+        input_sha256: [u8; SHA256_LEN],
+        input_len: usize,
+        config_sha256: [u8; SHA256_LEN],
+        config_len: usize,
+        output_sha256: [u8; SHA256_LEN],
+        output_len: usize,
+        steps_charged: u64,
+        media_type: Option<String>,
+    ) -> Self {
+        Self {
+            parser_id,
+            parser_version,
+            input_sha256,
+            input_len,
+            config_sha256,
+            config_len,
+            output_sha256,
+            output_len,
+            steps_charged,
+            media_type,
+        }
+    }
+
     /// The parser's id.
     pub fn parser_id(&self) -> &str {
         &self.parser_id
@@ -157,6 +274,36 @@ impl Provenance {
     pub fn input_len(&self) -> usize {
         self.input_len
     }
+
+    /// SHA-256 of the exact configuration bytes (computed by the host before the parser ran).
+    pub fn config_sha256(&self) -> &[u8; SHA256_LEN] {
+        &self.config_sha256
+    }
+
+    /// Length of the configuration bytes.
+    pub fn config_len(&self) -> usize {
+        self.config_len
+    }
+
+    /// SHA-256 of the untrusted document JSON bytes emitted by the parser or final pipeline stage.
+    pub fn output_sha256(&self) -> &[u8; SHA256_LEN] {
+        &self.output_sha256
+    }
+
+    /// Length of the emitted document JSON bytes.
+    pub fn output_len(&self) -> usize {
+        self.output_len
+    }
+
+    /// Total cooperative steps charged across the parse or pipeline.
+    pub fn steps_charged(&self) -> u64 {
+        self.steps_charged
+    }
+
+    /// Normalized lowercase media-type essence from the request, if one was supplied.
+    pub fn media_type(&self) -> Option<&str> {
+        self.media_type.as_deref()
+    }
 }
 
 /// A complete parse result with its provenance.
@@ -167,6 +314,13 @@ pub struct ParseOutcome {
 }
 
 impl ParseOutcome {
+    pub(crate) fn new(document: UntrustedDocument, provenance: Provenance) -> Self {
+        Self {
+            document,
+            provenance,
+        }
+    }
+
     /// The untrusted document.
     pub fn document(&self) -> &UntrustedDocument {
         &self.document
@@ -212,14 +366,15 @@ pub trait Parser {
     ) -> Result<UntrustedDocument, ParseError>;
 }
 
-fn is_label(s: &str, max: usize, extra: &[u8]) -> bool {
+pub(crate) fn is_label(s: &str, max: usize, extra: &[u8]) -> bool {
     !s.is_empty()
         && s.len() <= max
+        && s.bytes().any(|b| b.is_ascii_alphanumeric())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
 }
 
-fn is_parser_id(s: &str) -> bool {
+pub(crate) fn is_parser_id(s: &str) -> bool {
     let starts_ok = s
         .bytes()
         .next()
@@ -231,7 +386,7 @@ fn is_parser_id(s: &str) -> bool {
         })
 }
 
-fn is_version(s: &str) -> bool {
+pub(crate) fn is_version(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
@@ -313,11 +468,11 @@ fn scan_json_bounds(bytes: &[u8], max_depth: usize, max_nodes: usize) -> Result<
 /// Order of checks: parser identity (`id()` and `version()` are each read **once**, and the validated
 /// copies are what [`Provenance`] publishes, so a stateful parser cannot present one identity to the
 /// validation and another to the provenance); media type; input length (`min(limits, capabilities)`);
-/// input digest (computed **before** the parser runs); the parser; output kind label, size
-/// (`limits.max_output_bytes`), and UTF-8; output nesting depth and node count
+/// input and config digests (computed **before** the parser runs); the parser; output kind label,
+/// size (`limits.max_output_bytes`), and UTF-8; output nesting depth and node count
 /// ([`UntrustedDocument::check_json_bounds`], `limits.max_depth` / `limits.max_nodes`); finally the
 /// time budget once more, so a parser that overran its budget without charging it still yields
-/// [`ParseError::TimeBudgetExceeded`] and no result.
+/// [`ParseError::TimeBudgetExceeded`] and no result; then the output digest.
 ///
 /// # What is enforced by the host and what is cooperative
 ///
@@ -377,11 +532,19 @@ where
         return Err(ParseError::InvalidParserIdentity);
     }
     let capabilities = parser.capabilities();
-    if let Some(media_type) = request.media_type {
-        if !capabilities.media_types.contains(&media_type) {
+    let normalized_media = if let Some(media_type) = request.media_type {
+        let Some(essence) = normalize_media_type_essence(media_type) else {
+            return Err(ParseError::UnsupportedMediaType);
+        };
+        if !capabilities.media_types.iter().any(|allowed| {
+            normalize_media_type_essence(allowed).as_deref() == Some(essence.as_str())
+        }) {
             return Err(ParseError::UnsupportedMediaType);
         }
-    }
+        Some(essence)
+    } else {
+        None
+    };
     let input_limit = capabilities
         .max_input_bytes
         .map_or(limits.max_input_bytes, |own| {
@@ -391,6 +554,7 @@ where
         return Err(ParseError::InputTooLarge);
     }
     let input_sha256 = digest(request.bytes);
+    let config_sha256 = digest(request.config);
 
     let mut ctx = ParseContext::new(limits, clock);
     let document = parser.parse(request, &mut ctx)?;
@@ -407,13 +571,22 @@ where
     document.check_json_bounds(limits)?;
     ctx.check_time()?;
 
-    Ok(ParseOutcome {
+    let output_sha256 = digest(document.json());
+    let output_len = document.json().len();
+
+    Ok(ParseOutcome::new(
         document,
-        provenance: Provenance {
+        Provenance::new(
             parser_id,
             parser_version,
             input_sha256,
-            input_len: request.bytes.len(),
-        },
-    })
+            request.bytes.len(),
+            config_sha256,
+            request.config.len(),
+            output_sha256,
+            output_len,
+            ctx.steps(),
+            normalized_media,
+        ),
+    ))
 }

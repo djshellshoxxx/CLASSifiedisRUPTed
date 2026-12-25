@@ -9,7 +9,7 @@
 //! `cargo run -p classrupted-sdk --example custom_parser_pipeline --all-features`
 #![allow(clippy::print_stdout)]
 
-use classrupted_sdk::codec::{CodecError, Object, Value};
+use classrupted_sdk::codec::{CodecError, Value};
 use classrupted_sdk::crypto::ed25519::{Ed25519Signer, Ed25519Verifier};
 use classrupted_sdk::crypto::{did_from_public_key, sha256, SecretSeed, Signer};
 use classrupted_sdk::envelope::{
@@ -17,8 +17,9 @@ use classrupted_sdk::envelope::{
 };
 use classrupted_sdk::parser_api::{
     registry, run_parser, validate_parse_outcome, Capabilities, ParseContext, ParseError,
-    ParseLimits, ParseRequest, ParseValidationError, Parser, Registry, StoppedClock,
-    UntrustedDocument,
+    ParseLimits, ParseRequest, ParseStage, ParseValidationError, Parser, PipelineLimits, Registry,
+    StageInput, StageRole, StoppedClock, SyntheticNormalizeStage, UntrustedDocument,
+    ValidatedDocument,
 };
 use classrupted_sdk::types::{ErrorCode, Limits};
 use std::error::Error;
@@ -127,13 +128,36 @@ impl Parser for BuggyDuplicateKeyParser {
     }
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use core::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
+/// Example second pipeline stage wrapping the normalized output summary.
+struct TagStage;
+
+impl ParseStage for TagStage {
+    fn id(&self) -> &str {
+        "lab.tag"
     }
-    out
+
+    fn version(&self) -> &str {
+        "1.0.0"
+    }
+
+    fn role(&self) -> StageRole {
+        StageRole::Custom
+    }
+
+    fn process(
+        &self,
+        input: &StageInput<'_>,
+        ctx: &mut ParseContext<'_>,
+    ) -> Result<UntrustedDocument, ParseError> {
+        ctx.charge(1)?;
+        ctx.charge_memory(input.bytes.len())?;
+        let json = format!(
+            r#"{{"previousKind":"{}","stageBytes":{}}}"#,
+            input.previous_kind.unwrap_or("none"),
+            input.bytes.len()
+        );
+        Ok(UntrustedDocument::new("lab.tagged/v1", json.into_bytes()))
+    }
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
@@ -144,10 +168,10 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     let mut registered_ids = Vec::new();
     parsers.for_each(&mut |info| registered_ids.push(info.id.to_owned()));
-    println!("Registered parsers: {registered_ids:?}");
+    println!("Registered parsers ({}): {registered_ids:?}", parsers.len());
 
     let raw_csv = b"# Greenhouse B readings\nsensor-01,21.5,48.0\nsensor-02,22.0,46.5\n";
-    let request = ParseRequest::new(raw_csv).with_media_type(SENSOR_CSV_MEDIA);
+    let request = ParseRequest::new(raw_csv).with_media_type("Text/CSV; charset=utf-8");
     let parse_limits = ParseLimits::PROTOCOL_DEFAULT;
     let protocol_limits = Limits::PROTOCOL_DEFAULT;
 
@@ -200,19 +224,30 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     println!("Buggy parser blocked by CRP-IP-004 bridge: {rejected}");
 
-    // 5. Sign the strictly validated document into a Portable envelope with provenance in `ext`.
+    // 5. Run a bounded multi-stage pipeline and verify the chained stage digests.
+    let normalize_stage = SyntheticNormalizeStage::new();
+    let tag_stage = TagStage;
+    let (pipeline_doc, stage_provs) = ValidatedDocument::run_and_validate_pipeline(
+        &[&normalize_stage, &tag_stage],
+        &request,
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &protocol_limits,
+        &mut StoppedClock,
+    )?;
+    println!(
+        "Pipeline validated ({} stages): {}",
+        stage_provs.len(),
+        pipeline_doc.canonical_json()
+    );
+
+    // 6. Sign the strictly validated document into a Portable envelope with `provenance_ext`.
     let signer = Ed25519Signer::from_seed(&SecretSeed::from_bytes([0x5a; 32]));
     let author = did_from_public_key(&signer.public_key());
 
-    let mut ext = Object::new();
-    ext.insert(
-        "parserId".into(),
-        Value::String(validated.provenance().parser_id().to_owned()),
-    );
-    ext.insert(
-        "inputSha256".into(),
-        Value::String(hex_encode(validated.provenance().input_sha256())),
-    );
+    let ext = match validated.provenance_ext(protocol_limits.max_ext_bytes)? {
+        Value::Object(obj) => obj,
+        _ => return Err("provenance_ext did not return an object".into()),
+    };
 
     let (kind, payload_value, _canonical_bytes, _prov) = validated.into_parts();
     let draft = EnvelopeDraft::new(

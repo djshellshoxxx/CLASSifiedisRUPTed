@@ -25,10 +25,18 @@ pub enum ParseError {
     StepBudgetExceeded,
     /// The injected clock reached [`crate::ParseLimits::time_budget_ms`].
     TimeBudgetExceeded,
+    /// Cooperative memory accounting exceeded the configured memory budget.
+    MemoryBudgetExceeded,
+    /// A pipeline configuration or execution exceeded its maximum stage count.
+    StageLimitExceeded,
     /// The requested media type is not one of the parser's [`crate::Capabilities::media_types`].
     UnsupportedMediaType,
     /// The input is not well-formed for this parser. Carries no detail by design.
     InvalidInput,
+    /// Required fields or records were missing so no complete output could be produced.
+    IncompleteInput,
+    /// Competing interpretations could not be disambiguated within the configured policy.
+    AmbiguousInput,
     /// The configuration bytes are not acceptable to this parser.
     InvalidConfig,
     /// The parser returned something the contract does not allow (bad kind label, non-UTF-8 text).
@@ -46,8 +54,8 @@ impl ParseError {
     ///
     /// | Variant | Code |
     /// |---|---|
-    /// | `InputTooLarge`, `OutputTooLarge`, `DepthExceeded`, `NodeLimitExceeded`, `StepBudgetExceeded`, `TimeBudgetExceeded` | `PAYLOAD_TOO_LARGE` |
-    /// | `UnsupportedMediaType`, `InvalidInput`, `InvalidConfig` | `VALIDATION_FAILED` |
+    /// | `InputTooLarge`, `OutputTooLarge`, `DepthExceeded`, `NodeLimitExceeded`, `StepBudgetExceeded`, `TimeBudgetExceeded`, `MemoryBudgetExceeded`, `StageLimitExceeded` | `PAYLOAD_TOO_LARGE` |
+    /// | `UnsupportedMediaType`, `InvalidInput`, `IncompleteInput`, `AmbiguousInput`, `InvalidConfig` | `VALIDATION_FAILED` |
     /// | `UnknownParser` | `NOT_FOUND` |
     /// | `InvalidOutput`, `InvalidParserIdentity`, `Internal` | `INTERNAL` |
     pub const fn error_code(self) -> ErrorCode {
@@ -57,9 +65,13 @@ impl ParseError {
             | ParseError::DepthExceeded
             | ParseError::NodeLimitExceeded
             | ParseError::StepBudgetExceeded
-            | ParseError::TimeBudgetExceeded => ErrorCode::PayloadTooLarge,
+            | ParseError::TimeBudgetExceeded
+            | ParseError::MemoryBudgetExceeded
+            | ParseError::StageLimitExceeded => ErrorCode::PayloadTooLarge,
             ParseError::UnsupportedMediaType
             | ParseError::InvalidInput
+            | ParseError::IncompleteInput
+            | ParseError::AmbiguousInput
             | ParseError::InvalidConfig => ErrorCode::ValidationFailed,
             ParseError::UnknownParser => ErrorCode::NotFound,
             ParseError::InvalidOutput
@@ -77,8 +89,12 @@ impl ParseError {
             ParseError::NodeLimitExceeded => "node_limit_exceeded",
             ParseError::StepBudgetExceeded => "step_budget_exceeded",
             ParseError::TimeBudgetExceeded => "time_budget_exceeded",
+            ParseError::MemoryBudgetExceeded => "memory_budget_exceeded",
+            ParseError::StageLimitExceeded => "stage_limit_exceeded",
             ParseError::UnsupportedMediaType => "unsupported_media_type",
             ParseError::InvalidInput => "invalid_input",
+            ParseError::IncompleteInput => "incomplete_input",
+            ParseError::AmbiguousInput => "ambiguous_input",
             ParseError::InvalidConfig => "invalid_config",
             ParseError::InvalidOutput => "invalid_output",
             ParseError::InvalidParserIdentity => "invalid_parser_identity",
@@ -95,8 +111,12 @@ impl ParseError {
         ParseError::NodeLimitExceeded,
         ParseError::StepBudgetExceeded,
         ParseError::TimeBudgetExceeded,
+        ParseError::MemoryBudgetExceeded,
+        ParseError::StageLimitExceeded,
         ParseError::UnsupportedMediaType,
         ParseError::InvalidInput,
+        ParseError::IncompleteInput,
+        ParseError::AmbiguousInput,
         ParseError::InvalidConfig,
         ParseError::InvalidOutput,
         ParseError::InvalidParserIdentity,

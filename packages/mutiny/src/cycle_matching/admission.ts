@@ -11,6 +11,14 @@ export interface Want {
   readonly requestedListingCid: string;
   readonly expiresAt: string;
 }
+export interface AdmissionRejectionBreakdown {
+  readonly missingReference: number;
+  readonly unusableOrExpired: number;
+  readonly regionOrCurrencyMismatch: number;
+  readonly distanceExceeded: number;
+  readonly engineMoneyDomain: number;
+  readonly engineIdentityOrCidLength: number;
+}
 export interface AdmissionOptions {
   readonly now: number;
   readonly localPrincipal: string;
@@ -20,14 +28,66 @@ export interface AdmissionOptions {
   readonly includeUnknownIdentities?: boolean;
   readonly knownOwners?: readonly string[];
   readonly maxDistanceBucket?: number;
+  /**
+   * Opt-in OD-26 hardening: when true, rejects edges outside the cycle engine's exact money/currency
+   * domain (`^(0|[1-9][0-9]{0,29})$`, `^[A-Z]{3}$`) or AUD-12 <= 512 UTF-16 CID/ID bounds instead of
+   * letting a hostile listing fail the entire `discoverCycles` run. Defaults to `false`.
+   */
+  readonly strictEngineDomain?: boolean;
 }
 export interface AdmittedGraph {
   readonly edges: readonly MatchEdge[];
   readonly allEdges?: readonly MatchEdge[];
   readonly rejected: number;
+  readonly rejectedBreakdown?: AdmissionRejectionBreakdown;
   readonly oldestProjectionAt: number | null;
   readonly trust: 'explicitly-including-unknown' | 'known-owners-only';
 }
+export interface AdmittedGraphWithDiagnostics extends AdmittedGraph {
+  readonly rejectedBreakdown: AdmissionRejectionBreakdown;
+}
+
+/** Pure character-code validator matching the cycle engine's exact minor-unit money grammar (`0` or `[1-9][0-9]{0,29}`). */
+export function isEngineValueMinor(value: string): boolean {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 30) return false;
+  const first = value.charCodeAt(0);
+  if (first === 48) return value.length === 1;
+  if (first < 49 || first > 57) return false;
+  for (let i = 1; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+export const ENGINE_CURRENCY_RE = /^[A-Z]{3}$/;
+export const MAX_ENGINE_ID_UNITS = 512;
+
+const isEngineId = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= MAX_ENGINE_ID_UNITS;
+
+/** Checks whether a MatchEdge satisfies the cycle engine's exact money, currency, identity, and AUD-12 CID bounds. */
+export function isEngineCompatibleEdge(edge: MatchEdge): boolean {
+  if (!isEngineId(edge.giverId) || !isEngineId(edge.receiverId) || !isEngineId(edge.inventoryItemId) || !isEngineId(edge.listingCid) || !isEngineId(edge.wantCid)) return false;
+  if (edge.giverId === edge.receiverId) return false;
+  if (edge.receiverOfferingListingCid !== undefined && !isEngineId(edge.receiverOfferingListingCid)) return false;
+  if (typeof edge.valueMinor !== 'string' || !isEngineValueMinor(edge.valueMinor)) return false;
+  if (typeof edge.currency !== 'string' || !ENGINE_CURRENCY_RE.test(edge.currency)) return false;
+  if (!Number.isSafeInteger(edge.distanceBucket) || edge.distanceBucket < 0 || edge.distanceBucket > 4) return false;
+  if (!Number.isSafeInteger(edge.wantCreatedAt) || edge.wantCreatedAt < 0) return false;
+  return true;
+}
+
+/** Partitions edges into cycle-engine-compatible edges and rejected edges without mutating the input array. */
+export function filterEngineDomainEdges(edges: readonly MatchEdge[]): { readonly accepted: MatchEdge[]; readonly rejected: MatchEdge[] } {
+  const accepted: MatchEdge[] = [];
+  const rejected: MatchEdge[] = [];
+  for (const edge of edges) {
+    if (isEngineCompatibleEdge(edge)) accepted.push(edge);
+    else rejected.push(edge);
+  }
+  return { accepted, rejected };
+}
+
 export function parseWant(input: unknown): Want {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Invalid want');
   const p = input as Record<string, unknown>;
@@ -36,12 +96,8 @@ export function parseWant(input: unknown): Want {
   if (typeof p.expiresAt !== 'string' || !Number.isFinite(Date.parse(p.expiresAt)) || new Date(p.expiresAt).toISOString() !== p.expiresAt) throw new TypeError('Invalid want expiry');
   return { offeringListingCid: p.offeringListingCid, requestedListingCid: p.requestedListingCid, expiresAt: p.expiresAt };
 }
-/**
- * Re-verifies all signed input, excludes forks/tombstones/stale claims, and constructs exact-item wants.
- * The caller supplies its complete retained projection set (not only search hits). This does not establish global freshness.
- * Geographic admission is deliberately conservative: same L2 cell = bucket 0; same L1 only = bucket 4.
- */
-export async function admitSignedGraph(listingStatements: readonly unknown[], wantStatements: readonly unknown[], options: AdmissionOptions): Promise<AdmittedGraph> {
+
+async function admitSignedGraphInternal(listingStatements: readonly unknown[], wantStatements: readonly unknown[], options: AdmissionOptions): Promise<AdmittedGraphWithDiagnostics> {
   if (!Number.isSafeInteger(options.now) || options.now < 0 || !options.localPrincipal || options.optedIn !== true) throw new TypeError('MUTINY_MATCHING_NOT_ENABLED');
   if (listingStatements.length > 4000 || wantStatements.length > 20000) throw new RangeError('MUTINY_GRAPH_TOO_LARGE');
   const maxDistance = options.maxDistanceBucket ?? 4;
@@ -53,6 +109,14 @@ export async function admitSignedGraph(listingStatements: readonly unknown[], wa
   const tombstones: VerifiedEnvelope[] = [];
   const revisionCids = new Map<string, string>();
   const forkedListings = new Set<string>();
+  const breakdown = {
+    missingReference: 0,
+    unusableOrExpired: 0,
+    regionOrCurrencyMismatch: 0,
+    distanceExceeded: 0,
+    engineMoneyDomain: 0,
+    engineIdentityOrCidLength: 0,
+  };
   let rejected = 0;
   for (const input of listingStatements) {
     const envelope = await verifyEnvelope(input, { now: options.now });
@@ -102,15 +166,27 @@ export async function admitSignedGraph(listingStatements: readonly unknown[], wa
     // A retained head can replace a valid older listing. Missing references cannot
     // form an edge, but must not suppress unrelated verified wants.
     if (offered && offered.envelope.author !== envelope.author) throw new TypeError('Want references unauthorized offered listing');
-    if (!offered || !requested) { rejected++; continue; }
-    if (!usable(offered) || !usable(requested) || requested.envelope.author === envelope.author || options.now - createdAt < 15 * 60000 || options.now - createdAt > 30 * 86400000 || Date.parse(want.expiresAt) <= options.now) { rejected++; continue; }
+    if (!offered || !requested) { rejected++; breakdown.missingReference++; continue; }
+    if (!usable(offered) || !usable(requested) || requested.envelope.author === envelope.author || options.now - createdAt < 15 * 60000 || options.now - createdAt > 30 * 86400000 || Date.parse(want.expiresAt) <= options.now) { rejected++; breakdown.unusableOrExpired++; continue; }
     const giver = requested.projection;
     const receiver = offered.projection;
     // Coarse partitioning only. No exact location is accepted or inferred.
-    if (giver.regionCell.slice(0, 4) !== receiver.regionCell.slice(0, 4) || giver.value!.currency !== receiver.value!.currency) { rejected++; continue; }
+    if (giver.regionCell.slice(0, 4) !== receiver.regionCell.slice(0, 4) || giver.value!.currency !== receiver.value!.currency) { rejected++; breakdown.regionOrCurrencyMismatch++; continue; }
     const distanceBucket = giver.regionCell.length === 5 && giver.regionCell === receiver.regionCell ? 0 : 4;
-    if (distanceBucket > maxDistance) { rejected++; continue; }
+    if (distanceBucket > maxDistance) { rejected++; breakdown.distanceExceeded++; continue; }
     const edge: MatchEdge = { giverId: giver.ownerId, receiverId: receiver.ownerId, inventoryItemId: giver.listingId, listingCid: requested.envelope.cid, wantCid: envelope.cid, receiverOfferingListingCid: offered.envelope.cid, valueMinor: giver.value!.amount, currency: giver.value!.currency, distanceBucket, wantCreatedAt: createdAt };
+    if (options.strictEngineDomain === true) {
+      if (!isEngineValueMinor(edge.valueMinor) || !ENGINE_CURRENCY_RE.test(edge.currency)) {
+        rejected++;
+        breakdown.engineMoneyDomain++;
+        continue;
+      }
+      if (!isEngineCompatibleEdge(edge)) {
+        rejected++;
+        breakdown.engineIdentityOrCidLength++;
+        continue;
+      }
+    }
     allEdges.push(edge);
     const key = JSON.stringify([edge.giverId, edge.receiverId]);
     const existing = edges.get(key);
@@ -119,7 +195,31 @@ export async function admitSignedGraph(listingStatements: readonly unknown[], wa
     const age = Math.min(createdAt, Date.parse(offered.envelope.createdAt), Date.parse(requested.envelope.createdAt));
     oldestProjectionAt = oldestProjectionAt === null ? age : Math.min(oldestProjectionAt, age);
   }
-  return { edges: [...edges.values()], allEdges, rejected, oldestProjectionAt, trust: options.includeUnknownIdentities === true ? 'explicitly-including-unknown' : 'known-owners-only' };
+  return {
+    edges: [...edges.values()],
+    allEdges,
+    rejected,
+    rejectedBreakdown: breakdown,
+    oldestProjectionAt,
+    trust: options.includeUnknownIdentities === true ? 'explicitly-including-unknown' : 'known-owners-only',
+  };
+}
+
+/**
+ * Re-verifies all signed input, excludes forks/tombstones/stale claims, and constructs exact-item wants.
+ * The caller supplies its complete retained projection set (not only search hits). This does not establish global freshness.
+ * Geographic admission is deliberately conservative: same L2 cell = bucket 0; same L1 only = bucket 4.
+ */
+export async function admitSignedGraph(listingStatements: readonly unknown[], wantStatements: readonly unknown[], options: AdmissionOptions): Promise<AdmittedGraph> {
+  const result = await admitSignedGraphInternal(listingStatements, wantStatements, options);
+  if (options.strictEngineDomain === true) return result;
+  const { rejectedBreakdown: _omitted, ...legacy } = result;
+  return legacy;
+}
+
+/** Same semantics as `admitSignedGraph`, always returning per-reason `rejectedBreakdown`. */
+export async function admitSignedGraphWithDiagnostics(listingStatements: readonly unknown[], wantStatements: readonly unknown[], options: AdmissionOptions): Promise<AdmittedGraphWithDiagnostics> {
+  return admitSignedGraphInternal(listingStatements, wantStatements, options);
 }
 
 /** Recheck every exact directed leg against currently retained signed projections before any local verdict. */

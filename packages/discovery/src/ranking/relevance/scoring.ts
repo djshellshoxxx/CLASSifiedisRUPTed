@@ -143,3 +143,301 @@ export function distanceBucketBetweenCells(region: RegionPort, documentCell: str
   const bucket = distanceBucketForKm(region.cellDistanceKm(documentCell, queryCell));
   return bucket === undefined ? err(invalid('regionCell', 'INVALID_DISTANCE')) : ok(bucket);
 }
+
+export type TextFieldName = 'title' | 'tags' | 'description';
+export type TextMatchKind = 'exact' | 'prefix' | 'approximate';
+
+export interface TextDocument {
+  readonly title: string;
+  readonly tags?: readonly string[];
+  readonly description?: string;
+}
+
+export interface TextBm25Config {
+  readonly titleWeight: number;
+  readonly bodyWeight: number;
+  readonly k: number;
+  readonly tagWeight?: number;
+  readonly k1?: number;
+  readonly b?: number;
+  readonly avgFieldLengths?: { readonly title?: number; readonly tags?: number; readonly description?: number };
+  /** Minimum fraction of active query terms that must match (defaults to 0.6). */
+  readonly minTermCoverage?: number;
+}
+
+export interface TermMatch {
+  readonly queryTerm: string;
+  readonly matchedToken: string;
+  readonly field: TextFieldName;
+  readonly kind: TextMatchKind;
+  readonly editDistance: number;
+}
+
+export interface TextRelevanceResult {
+  /** Negative BM25-style score compatible with explainComponents (0 means no match; more negative is better). */
+  readonly bm25: number;
+  readonly matchField: TextFieldName | null;
+  readonly coverage: number;
+  readonly matchedTerms: readonly string[];
+  readonly exactMatches: readonly TermMatch[];
+  readonly prefixMatches: readonly TermMatch[];
+  readonly approximateMatches: readonly TermMatch[];
+  readonly suppressedNoiseTokens: readonly string[];
+}
+
+export interface ApproximateRankCandidate extends Omit<RankCandidate, 'bm25'> {
+  readonly title: string;
+  readonly tags?: readonly string[];
+  readonly description?: string;
+  readonly dedupKey?: string;
+}
+
+export interface ApproximateScoredCandidate extends ScoredCandidate {
+  readonly textMatch: TextRelevanceResult;
+  readonly dedupKey?: string;
+}
+
+const STOP_NOISE_TOKENS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with',
+  'is', 'it', 'by', 'at', 'as', 'be', 'from', 'that', 'this',
+]);
+const TOKEN_RE = /[\p{L}\p{N}]+/gu;
+const MIN_FUZZY_TOKEN_LEN = 5;
+const MIN_PREFIX_QUERY_LEN = 3;
+const DEFAULT_MIN_TERM_COVERAGE = 0.6;
+const MATCH_MULT_EXACT = 1;
+const MATCH_MULT_PREFIX = 0.75;
+const MATCH_MULT_APPROX = 0.45;
+const TAG_EXACT_BOOST = 1.25;
+const TAG_PREFIX_BOOST = 1.1;
+
+function tokenizeNormalized(text: string): string[] {
+  return text.normalize('NFC').toLowerCase().match(TOKEN_RE) ?? [];
+}
+
+/** True iff Levenshtein edit distance between `a` and `b` is at most 1 (single insert, delete, or substitution). */
+function levenshteinAtMostOne(a: string, b: string): 0 | 1 | 2 {
+  if (a === b) return 0;
+  const ac = [...a];
+  const bc = [...b];
+  const la = ac.length;
+  const lb = bc.length;
+  if (Math.abs(la - lb) > 1) return 2;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < la && j < lb) {
+    if (ac[i] === bc[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    edits++;
+    if (edits > 1) return 2;
+    if (la > lb) i++;
+    else if (lb > la) j++;
+    else { i++; j++; }
+  }
+  if (i < la || j < lb) edits++;
+  return edits <= 1 ? 1 : 2;
+}
+
+function classifyTokenMatch(queryTerm: string, docToken: string): { readonly kind: TextMatchKind; readonly editDistance: number; readonly weight: number } | null {
+  if (docToken === queryTerm) return { kind: 'exact', editDistance: 0, weight: MATCH_MULT_EXACT };
+  const qLen = [...queryTerm].length;
+  const dLen = [...docToken].length;
+  if (qLen >= MIN_PREFIX_QUERY_LEN && docToken.startsWith(queryTerm) && dLen <= qLen * 2 + 2) {
+    return { kind: 'prefix', editDistance: 0, weight: MATCH_MULT_PREFIX };
+  }
+  if (qLen >= MIN_FUZZY_TOKEN_LEN && dLen >= MIN_FUZZY_TOKEN_LEN && Math.abs(qLen - dLen) <= 1) {
+    const dist = levenshteinAtMostOne(queryTerm, docToken);
+    if (dist === 1) return { kind: 'approximate', editDistance: 1, weight: MATCH_MULT_APPROX };
+  }
+  return null;
+}
+
+const EMPTY_TEXT_RESULT = (suppressedNoiseTokens: readonly string[]): TextRelevanceResult => ({
+  bm25: 0,
+  matchField: null,
+  coverage: 0,
+  matchedTerms: [],
+  exactMatches: [],
+  prefixMatches: [],
+  approximateMatches: [],
+  suppressedNoiseTokens,
+});
+
+function splitQueryTerms(query: string): { readonly activeTerms: string[]; readonly suppressedNoiseTokens: string[] } {
+  const seen = new Set<string>();
+  const activeTerms: string[] = [];
+  const suppressedNoiseTokens: string[] = [];
+  for (const token of tokenizeNormalized(query)) {
+    if ([...token].length < 2 || STOP_NOISE_TOKENS.has(token)) {
+      suppressedNoiseTokens.push(token);
+      continue;
+    }
+    if (!seen.has(token)) {
+      seen.add(token);
+      activeTerms.push(token);
+    }
+  }
+  return { activeTerms, suppressedNoiseTokens };
+}
+
+/**
+ * Pure, deterministic multi-attribute BM25-style text relevance with Unicode-NFC token normalization,
+ * exact + bounded prefix + Levenshtein-<=1 approximate matching (>= 5 chars), and false-positive
+ * suppression (stop-noise guard, length guard, and minimum query-term coverage).
+ */
+export function scoreTextRelevance(query: string, doc: TextDocument, bm25Config: TextBm25Config): TextRelevanceResult {
+  const { activeTerms, suppressedNoiseTokens } = splitQueryTerms(query);
+  if (activeTerms.length === 0) return EMPTY_TEXT_RESULT(suppressedNoiseTokens);
+
+  const titleWeight = bm25Config.titleWeight;
+  const bodyWeight = bm25Config.bodyWeight;
+  const k1 = bm25Config.k1 === undefined ? 1.2 : bm25Config.k1;
+  const b = bm25Config.b === undefined ? 0.75 : bm25Config.b;
+  const tagWeight = bm25Config.tagWeight === undefined ? (titleWeight + bodyWeight) / 2 : bm25Config.tagWeight;
+  const minCoverage = bm25Config.minTermCoverage === undefined ? DEFAULT_MIN_TERM_COVERAGE : bm25Config.minTermCoverage;
+  const isNonNegFinite = (n: number): boolean => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  if (
+    !isNonNegFinite(titleWeight)
+    || !isNonNegFinite(bodyWeight)
+    || !isNonNegFinite(tagWeight)
+    || !isNonNegFinite(k1)
+    || typeof b !== 'number' || !Number.isFinite(b) || b < 0 || b > 1
+    || typeof minCoverage !== 'number' || !Number.isFinite(minCoverage) || minCoverage < 0 || minCoverage > 1
+  ) {
+    return EMPTY_TEXT_RESULT(suppressedNoiseTokens);
+  }
+
+  const fields: readonly { readonly name: TextFieldName; readonly tokens: string[]; readonly weight: number; readonly avgLen: number }[] = [
+    { name: 'title', tokens: tokenizeNormalized(doc.title), weight: titleWeight, avgLen: bm25Config.avgFieldLengths?.title ?? 5 },
+    { name: 'tags', tokens: (doc.tags ?? []).flatMap(tokenizeNormalized), weight: tagWeight, avgLen: bm25Config.avgFieldLengths?.tags ?? 4 },
+    { name: 'description', tokens: tokenizeNormalized(doc.description ?? ''), weight: bodyWeight, avgLen: bm25Config.avgFieldLengths?.description ?? 25 },
+  ];
+
+  const matchedTermSet = new Set<string>();
+  const exactMatches: TermMatch[] = [];
+  const prefixMatches: TermMatch[] = [];
+  const approximateMatches: TermMatch[] = [];
+  const fieldTotals: Record<TextFieldName, number> = { title: 0, tags: 0, description: 0 };
+
+  for (const field of fields) {
+    if (field.tokens.length === 0) continue;
+    const normFactor = k1 * (1 - b + b * (field.tokens.length / Math.max(1, field.avgLen)));
+    for (const qTerm of activeTerms) {
+      let tf = 0;
+      let best: { readonly kind: TextMatchKind; readonly editDistance: number; readonly matchedToken: string; readonly weight: number } | null = null;
+      for (const tok of field.tokens) {
+        const hit = classifyTokenMatch(qTerm, tok);
+        if (!hit) continue;
+        const boost = field.name === 'tags' ? (hit.kind === 'exact' ? TAG_EXACT_BOOST : hit.kind === 'prefix' ? TAG_PREFIX_BOOST : 1) : 1;
+        tf += hit.weight * boost;
+        if (!best || hit.weight > best.weight) {
+          best = { kind: hit.kind, editDistance: hit.editDistance, matchedToken: tok, weight: hit.weight };
+        }
+      }
+      if (best && tf > 0) {
+        matchedTermSet.add(qTerm);
+        const entry: TermMatch = { queryTerm: qTerm, matchedToken: best.matchedToken, field: field.name, kind: best.kind, editDistance: best.editDistance };
+        if (best.kind === 'exact') exactMatches.push(entry);
+        else if (best.kind === 'prefix') prefixMatches.push(entry);
+        else approximateMatches.push(entry);
+        fieldTotals[field.name] += field.weight * ((tf * (k1 + 1)) / (tf + normFactor));
+      }
+    }
+  }
+
+  const matchedTerms = activeTerms.filter(t => matchedTermSet.has(t));
+  const coverage = matchedTerms.length / activeTerms.length;
+  if (matchedTerms.length === 0 || coverage + 1e-12 < minCoverage) {
+    return EMPTY_TEXT_RESULT(suppressedNoiseTokens);
+  }
+
+  const rawPositive = (fieldTotals.title + fieldTotals.tags + fieldTotals.description) * (0.5 + 0.5 * coverage);
+  const rounded = Math.round(rawPositive * 1e6) / 1e6;
+  const bm25 = rounded === 0 ? 0 : -rounded;
+  const matchField: TextFieldName | null = fieldTotals.title >= fieldTotals.tags && fieldTotals.title >= fieldTotals.description && fieldTotals.title > 0
+    ? 'title'
+    : fieldTotals.tags >= fieldTotals.description && fieldTotals.tags > 0
+      ? 'tags'
+      : fieldTotals.description > 0
+        ? 'description'
+        : null;
+
+  return { bm25, matchField, coverage, matchedTerms, exactMatches, prefixMatches, approximateMatches, suppressedNoiseTokens };
+}
+
+/**
+ * Scores candidates via multi-attribute approximate text matching, filters out non-matching false
+ * positives when `ctx.hasText` is true, and delegates final scoring and ordering to `explainComponents`
+ * and `compareScored`.
+ */
+export function rankWithApproximateMatch(
+  query: string,
+  candidates: readonly ApproximateRankCandidate[],
+  config: ScoringConfig,
+  ctx: ScoreContext,
+): Result<ApproximateScoredCandidate[], AppError> {
+  if (!Number.isFinite(ctx.now)) return err(invalid('now', 'NOT_FINITE'));
+  const seen = new Set<string>();
+  const out: ApproximateScoredCandidate[] = [];
+  for (const [i, candidate] of candidates.entries()) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+      return err(invalid(`candidates.${i}`, 'INVALID_TYPE'));
+    }
+    const core: Record<string, unknown> = {};
+    for (const key of Object.keys(candidate)) {
+      if (key === 'title' || key === 'tags' || key === 'description' || key === 'dedupKey') continue;
+      core[key] = (candidate as unknown as Record<string, unknown>)[key];
+    }
+    const parsed = candidateSchema.safeParse(core);
+    if (!parsed.success) {
+      return err(appError('VALIDATION_FAILED', { fields: parsed.error.issues.map(issue => ({ path: ['candidates', i, ...issue.path].join('.'), code: issue.code })) }));
+    }
+    if (ctx.hasDistance && parsed.data.distanceBucket === undefined) {
+      return err(invalid(`candidates.${i}.distanceBucket`, 'REQUIRED'));
+    }
+    if (seen.has(parsed.data.documentId)) return err(invalid(`candidates.${i}.documentId`, 'DUPLICATE'));
+    seen.add(parsed.data.documentId);
+    const textMatch = ctx.hasText
+      ? scoreTextRelevance(query, {
+        title: candidate.title,
+        ...(candidate.tags !== undefined ? { tags: candidate.tags } : {}),
+        ...(candidate.description !== undefined ? { description: candidate.description } : {}),
+      }, config.bm25)
+      : EMPTY_TEXT_RESULT([]);
+    if (ctx.hasText && textMatch.bm25 === 0) continue;
+    const scoreInput = ctx.hasText ? { ...parsed.data, bm25: textMatch.bm25 } : parsed.data;
+    const e = explainComponents(scoreInput, config, ctx);
+    if (!e.ok) return e;
+    const dedupKey = candidate.dedupKey;
+    out.push({
+      ...e.value,
+      score: e.value.components.final,
+      firstSeenAt: parsed.data.firstSeenAt,
+      textMatch,
+      ...(dedupKey !== undefined ? { dedupKey } : {}),
+    });
+  }
+  return ok(out.sort(compareScored));
+}
+
+/**
+ * Deterministic duplicate-candidate suppression: retains the single highest-ranked representative
+ * (using `compareScored`) per NFC-normalized dedup key, independent of input order.
+ */
+export function deduplicateRankedCandidates<T extends { readonly score: number; readonly firstSeenAt: string; readonly documentId: string; readonly dedupKey?: string }>(
+  candidates: readonly T[],
+  keyOf?: (candidate: T) => string,
+): T[] {
+  const winners = new Map<string, T>();
+  for (const candidate of candidates) {
+    const key = (keyOf ? keyOf(candidate) : (candidate.dedupKey ?? candidate.documentId)).normalize('NFC');
+    const prev = winners.get(key);
+    if (!prev || compareScored(candidate, prev) < 0) winners.set(key, candidate);
+  }
+  return [...winners.values()].sort(compareScored);
+}
+

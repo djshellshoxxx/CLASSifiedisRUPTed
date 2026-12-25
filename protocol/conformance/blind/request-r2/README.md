@@ -1,0 +1,7 @@
+# Blind round 2: request signatures (B2-reqsig)
+
+A spec-only Python implementation of CR-PROTO-0008 (CRP-SIG-040..075, with CRP-SER-033 and CRP-SIG-001..005) run over `protocol/test-vectors/federation/rfc9421-differential.json` (2086 cases) and `rfc9421.json` (12 checks). Gaps found and the text proposals are in [`SPEC-GAPS.md`](SPEC-GAPS.md) (SG-R2-01..14); the specification worker applied the text fixes to CR-PROTO-0007 and 0008, and the vector-coverage gaps (SG-R2-14) are open.
+
+Run (standard library only, about 1 s): `python3 -B -I run_vectors.py` (default mode: a `uri_failclosed` vector expects fail-closed, as CR-PROTO-0008 KD-14 says: 2086/2086), `-v` lists failures, `--raw` compares with the recorded TypeScript expectation also for `uri_failclosed` and `type_violation` cases (2058/2086: the 28 failures are the `signature_base` cases whose recorded TypeScript verdict is `ok: true`). It reuses `cr_ed25519.py` and `cr_codec.py` of `../envelope/`.
+
+Honest note: this is **not a pure blind result**. The code was written after the vector data had been read (case layout, `source.notes`), and five decisions came from the vectors and not from the text (the option name `expires_in_sec` with `null` for `NaN`, the verdict shape and outcome words, the empty-item parse failure, the RS10 order for an unknown key kind, the treatment of `uri_failclosed`); `SPEC-GAPS.md` names each. The first execution of the finished code gave 2058/2086 in `--raw` mode and `reqsig.py` was not edited afterwards.

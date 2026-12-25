@@ -1,0 +1,23 @@
+[package]
+name = "classrupted-verify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "cr-verify: offline command-line verifier for audit evidence files and bare audit logs."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "cr-verify"
+path = "src/main.rs"
+
+[dependencies]
+classrupted-audit = { path = "../classrupted-audit", version = "0.1.0" }
+
+[dev-dependencies]
+# For the evidence builder shared with the tests of `classrupted-audit`.
+classrupted-codec.workspace = true
+classrupted-crypto = { workspace = true, features = ["ed25519"] }
+serde_json.workspace = true

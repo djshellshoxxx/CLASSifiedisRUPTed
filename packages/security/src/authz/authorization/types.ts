@@ -111,12 +111,20 @@ export const auditEntrySchema = z.strictObject({
 });
 export type AuditEntry = z.infer<typeof auditEntrySchema>;
 
+/** Highest entry removed by retention: verification starts after it (AUDIT_EVIDENCE.md section 3). */
+export const auditPurgeBoundarySchema = z.strictObject({
+  seq: z.int().min(1),
+  entryHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type AuditPurgeBoundary = z.infer<typeof auditPurgeBoundarySchema>;
+
 export const auditAnchorSchema = z.strictObject({
   id: z.string().min(1),
   seqFrom: z.int().min(1),
   seqTo: z.int().min(1),
   rootHash: z.string().regex(/^[0-9a-f]{64}$/),
   prevAnchorHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  purgeBoundary: auditPurgeBoundarySchema.optional(),
   publishedAt: z.string().min(1),
   signerDid: z.string().min(1),
   signature: z.string().min(1),
@@ -171,6 +179,7 @@ export const auditAnchorStatementSchema = z.strictObject({
   seqTo: z.int().min(1),
   rootHash: z.string().regex(/^[0-9a-f]{64}$/),
   prevAnchorHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  purgeBoundary: auditPurgeBoundarySchema.optional(),
   publishedAt: z.string().min(20).max(40),
   signerDid: z.string().regex(DID_KEY_RE),
   signature: z.string().min(32).max(256),
@@ -384,6 +393,7 @@ export const SECURITY_CLASSIFICATION_MAPS = Object.freeze({
     seqTo: 'OP',
     rootHash: 'PU',
     prevAnchorHash: 'PU',
+    purgeBoundary: 'PU',
     publishedAt: 'OP',
     signerDid: 'ID',
     signature: 'PU',
@@ -503,6 +513,13 @@ BEFORE DELETE ON security_audit_anchor
 BEGIN
   SELECT RAISE(ABORT, 'append-only');
 END;
+    `.trim(),
+  },
+  {
+    id: '002_security_audit_anchor_purge_boundary',
+    sql: `
+ALTER TABLE security_audit_anchor ADD COLUMN purge_boundary_seq INTEGER;
+ALTER TABLE security_audit_anchor ADD COLUMN purge_boundary_entry_hash TEXT;
     `.trim(),
   },
 ]);

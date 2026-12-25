@@ -623,13 +623,15 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         tenantScope: 'relay',
       });
       if (!p2.ok) return p2;
-      // Add an old audit entry for USER_M 400 days ago (simulated by direct occurredAt):
+      // Add an audit entry for USER_M that was recorded 400 days ago:
+      const now = h.clock.now();
+      h.clock.set(now - 400 * 86_400_000);
       h.bundle.audit.appendEntry(tx, {
         actorIdentifier: USER_M.did,
         capability: 'vault.item.write',
         outcome: 'allow',
-        occurredAt: new Date(h.clock.now() - 400 * 86_400_000).toISOString(),
       });
+      h.clock.set(now);
       return ok(undefined);
     });
 
@@ -1574,8 +1576,14 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     expect(rows[1]!.actorKey).toBe(computeActorKey(PEPPER_VAL, ADMIN_1.did));
     expect(computeActorKey(PEPPER_ALT, ADMIN_1.did)).not.toBe(rows[1]!.actorKey);
 
-    // Vault DeletionPort purge erases entire vault audit log:
+    // Vault DeletionPort purge erases entire vault audit log, with the read denials still waiting in memory:
+    h.bundle.audit.bufferReadDenial({ actorIdentifier: USER_M.did, capability: 'vault.item.read', resourceType: 'item', resourceId: 'item_erased', errorCode: 'CAPABILITY_DENIED' });
+    expect(h.bundle.audit.pendingCoalesceCount()).toBe(1);
+    expect(h.metrics.value('classrup_security_audit_entries_since_anchor')).toBeGreaterThan(0);
     await h.runInTx((tx) => h.bundle.audit.purgeAllVaultEntries(tx));
+    expect(h.bundle.audit.pendingCoalesceCount()).toBe(0);
+    expect(h.metrics.value('classrup_security_audit_entries_since_anchor')).toBe(0);
+    await h.runInTx((tx) => h.bundle.audit.flushBufferedDenials(tx));
     const afterErase = await h.bus.query(h.localCtx(), 'security.auditentry.list', {});
     expect(afterErase.ok).toBe(true);
     if (afterErase.ok) {
@@ -2144,15 +2152,15 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
     // [LOW-3] enforceRetention paginates cleanly past 500 entries:
     const hRet = createHarness();
-    const oldIso = new Date(hRet.clock.now() - 400 * 86_400_000).toISOString();
+    const retNow = hRet.clock.now();
     await hRet.runInTx((tx) => {
       hRet.bundle.audit.placeLegalHold(tx, USER_OTHER.did, 'hold_ret_650');
+      hRet.clock.set(retNow - 400 * 86_400_000);
       for (let i = 0; i < 650; i += 1) {
         const res = hRet.bundle.audit.appendEntry(tx, {
           actorIdentifier: USER_M.did,
           capability: 'vault.item.write',
           outcome: 'allow',
-          occurredAt: oldIso,
         });
         if (!res.ok) return res;
       }
@@ -2161,10 +2169,10 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
           actorIdentifier: USER_OTHER.did,
           capability: 'vault.item.write',
           outcome: 'allow',
-          occurredAt: oldIso,
         });
         if (!res.ok) return res;
       }
+      hRet.clock.set(retNow);
       for (let i = 0; i < 10; i += 1) {
         const res = hRet.bundle.audit.appendEntry(tx, {
           actorIdentifier: ADMIN_1.did,

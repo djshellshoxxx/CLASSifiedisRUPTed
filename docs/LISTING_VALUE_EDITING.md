@@ -41,7 +41,7 @@ issue an updated signed file. The listing update, required history snapshot and
 events commit together; failure preserves the previous listing. Public signed
 schemas and backup record formats are unchanged.
 
-This alpha command is not the broader proposed patch API or buyer offer
-reconfirmation UI workflow in the canonical listing-editing specification (domain
-`bazaar.offer.reconfirm` is implemented in `packages/bazaar`, while PWA UI wiring
-remains pending).
+This alpha command is not the broader proposed patch API in the canonical
+listing-editing specification; buyer material-change offer reconfirmation
+(`bazaar.offer.reconfirm`, `PS-011-04.R03`) is implemented in `packages/bazaar`
+and wired in the PWA offers view.

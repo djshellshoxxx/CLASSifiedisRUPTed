@@ -41,7 +41,7 @@ Read a package's exports, actual composition and tests before treating it as ava
 
 `module.spec.yaml` is the source for generated module specifications, process documents, checklists and TODOs under the feature hierarchy. [SPEC_FORMAT.md](../../planning/SPEC_FORMAT.md) and ADR-0015 require changes in YAML followed by `pnpm spec:render`. Hand-written historical process documents must be reconciled into YAML before adoption; copying them over generated files creates source drift.
 
-The [archived planning review](../security-planning/20261116/README.md) preserves a later planning-only contract tree. Its files do not replace the active alpha contracts. Likewise, [historical handoffs](../status/HANDOFF.md) and the preserved hard-slices designs describe their dated source and session. Their commands are reference material, not the present task queue.
+The [archived planning review](../security-planning/20261116/README.md) preserves a later planning-only contract tree. Its files do not replace the active alpha contracts. Likewise, [historical provenance](../archive/HISTORICAL_PROVENANCE.md) summarizes archived handoffs and dated sessions; they are reference material, not the present task queue.
 
 ## Test and CI commands
 
@@ -74,6 +74,6 @@ The 51 findings in the [historical security tracker](../../planning/SECURITY_FIN
 
 Work from the latest reviewed main or an explicitly identified candidate. Use isolated branches/worktrees for independent tasks and check current PR ownership before editing overlapping paths. Keep changes bounded; add focused regression coverage for behavior defects and run the gates affected by the change.
 
-When integrating a historical PR, check ancestry and file contents. A branch may have been adopted by content with later fixes even when its head is not an ancestor. Record preserved source SHAs and remaining gaps in the [branch ledger](../status/BRANCH_LEDGER.md). Distinguish merging development work from releasing or deploying the product.
+When integrating a historical PR, check ancestry and file contents. A branch may have been adopted by content with later fixes even when its head is not an ancestor. Record preserved source SHAs and remaining gaps in [historical provenance](../archive/HISTORICAL_PROVENANCE.md). Distinguish merging development work from releasing or deploying the product.
 
 These pages are repository wiki source. [Publication status](README.md) is separate from code and documentation integration.

@@ -2,8 +2,7 @@
 
 ## December 2, 2026 active continuation
 
-The [reviewed-alpha handoff](cycles/20261201-reviewed-alpha/HANDOFF.md) and its
-[qualification receipt](cycles/20261201-reviewed-alpha/QUALIFICATION.md) now carry
+The archived [reviewed-alpha handoff and qualification receipt](../archive/HISTORICAL_PROVENANCE.md) (`20261201-reviewed-alpha`) now carry
 the current execution. Starting main was `a36c69bb`; PR #184 merged normally as
 `f54c51a7fcbec5241098caf344f9e309fa0f2c16`, preserving the reviewed donor fixes,
 newer BlindMatch work and CDL theme. Its exact source passed 1,207 domain
@@ -24,8 +23,7 @@ The dated records below retain their original scope and outcomes.
 
 ## December 1, 2026 reviewed alpha continuation
 
-The [current reviewed-alpha handoff](cycles/20261201-reviewed-alpha/HANDOFF.md)
-and [qualification receipt](cycles/20261201-reviewed-alpha/QUALIFICATION.md)
+The archived [reviewed-alpha handoff and qualification receipt](../archive/HISTORICAL_PROVENANCE.md) (`20261201-reviewed-alpha`)
 record the continuation of #177–#184, independent reviews, preserved source
 histories, recovered metrics fixes and the new durable barter interaction
 regression. PR #178 merged as `7a01f8296148371773478afaeea613d4b1a14d9f`;
@@ -39,15 +37,15 @@ owned and #8 remains historical recovery material.
 
 ## Earlier combined vault recovery
 
-The [combined vault and PWA handoff](cycles/20261124-combined-vault-recovery/HANDOFF.md)
+The [combined vault and PWA handoff](../archive/HISTORICAL_PROVENANCE.md) (`20261124-combined-vault-recovery`, archived in git history)
 records the current integration candidate, its source branches and its verification.
 
 ## Earlier PWA and restore-rejection consolidation
 
 The owner subsequently requested continuing incomplete features and successive
-fresh code, bug and defensive security reviews. The [PWA and restore-rejection consolidation](cycles/20261120-pwa-recovery-consolidation/HANDOFF.md)
-records that phase. Its [publication checkpoint](cycles/20261120-pwa-recovery-consolidation/PUBLICATION.md)
-records draft PR #72, exact source preservation and the pending hosted gates.
+fresh code, bug and defensive security reviews. The [PWA and restore-rejection consolidation](../archive/HISTORICAL_PROVENANCE.md) (`20261120-pwa-recovery-consolidation`, archived in git history)
+records that phase and its publication checkpoint
+(draft PR #72, exact source preservation and pending hosted gates).
 It supersedes the finite-task stop direction
 below for this newly authorized work. Existing automation settings are unchanged.
 
@@ -59,7 +57,7 @@ journey; the current local selection passes 30 integration cases, TypeScript,
 static checks, 27 tooling tests and 46 CLI tests. Native-browser execution and
 current-head hosted qualification remain pending. PR #69's full-run failures
 and pending entries remain preserved in the
-[parent handoff](cycles/20261120-recovery-consolidation/HANDOFF.md).
+[historical provenance record](../archive/HISTORICAL_PROVENANCE.md) (`20261120-recovery-consolidation`).
 
 PR #63 merged as `449a619f1ae7b66cb42d9cab43dd5493bfe42c2e`, preserving the
 PR #58/#59/#60/#61/#62 recovery histories. Actual main-push Alpha run
@@ -125,9 +123,8 @@ failure-screenshot uploads were skipped because their jobs passed; those are
 not skipped tests.
 
 Exact job identities, checkouts, counts, byte lengths, SHA-256 digests and all
-nine complete raw logs per stage are preserved in
-[evidence/20261118/pr54-ci/final-qualification.json](evidence/20261118/pr54-ci/final-qualification.json)
-and [evidence/20261118/main-ci/final-qualification.json](evidence/20261118/main-ci/final-qualification.json).
+nine complete raw logs per stage are archived in git history (`evidence/20261118/pr54-ci/`
+and `evidence/20261118/main-ci/`; see [historical provenance](../archive/HISTORICAL_PROVENANCE.md)).
 No passing source or PR run is substituted for an actual main push result.
 
 ## Dispositions and preserved scope
@@ -148,9 +145,9 @@ new task branches can also be reviewed for cleanup, making 54 candidates across
 of this task. Re-read current heads and worker/release needs before any later
 separately authorized cleanup.
 
-See [BRANCH_CONSOLIDATION.md](BRANCH_CONSOLIDATION.md), the immutable discovery
-snapshots, the [original-ref reconciliation](evidence/20261118/final-reconciliation.md)
-and [final pre-closeout ref check](evidence/20261118/closeout-ref-check.json).
+See [BRANCH_CONSOLIDATION.md](BRANCH_CONSOLIDATION.md) and the archived
+reconciliation snapshots (`evidence/20261118/final-reconciliation.md`,
+`evidence/20261118/closeout-ref-check.json`; see [historical provenance](../archive/HISTORICAL_PROVENANCE.md)).
 The actual product priorities remain in [REMAINING_WORK.md](REMAINING_WORK.md).
 
 ## Closeout guards if PR #55 remains open
@@ -167,7 +164,8 @@ paid Codex/API work is authorized by this handoff.
 
 ## Local evidence and compatibility limits
 
-[Local qualification](evidence/20261118/LOCAL_QUALIFICATION.md) preserves every
+Archived local qualification (`evidence/20261118/LOCAL_QUALIFICATION.md` in git history;
+see [historical provenance](../archive/HISTORICAL_PROVENANCE.md)) preserves every
 attempt. Typecheck, static gates, audit, setup/build, 27 tooling, 32 CLI and ten
 additional adversarial probes passed. The full local domain invocation had
 699 passes and two timeouts; both cases later passed individually at unchanged

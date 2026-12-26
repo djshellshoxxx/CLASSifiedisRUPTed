@@ -54,16 +54,6 @@
       "symbol": "bytesToBase64url"
     },
     {
-      "file": "packages/moderation/src/antifraud/risk/index.ts",
-      "kind": "sha256-helper",
-      "symbol": "hmacSha256Hex"
-    },
-    {
-      "file": "packages/moderation/src/antifraud/risk/index.ts",
-      "kind": "sha256-helper",
-      "symbol": "sha256HexSync"
-    },
-    {
       "file": "packages/moderation/src/policy/spam/heuristics.ts",
       "kind": "canonical-json",
       "symbol": "canonicalizeForHash"

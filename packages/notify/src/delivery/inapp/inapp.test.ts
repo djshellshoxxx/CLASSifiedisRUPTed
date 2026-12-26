@@ -402,5 +402,56 @@ describe('F13.S01.M03 in-app notifications', () => {
     const rows = await allRows(e);
     expect(rows.map(r => r.data['collapseKey'])).toEqual(['m-canon']);
   });
+
+  it('routes commerce and negotiation events accurately, respects exact 10m collapse boundary, and marks >200 unread rows read in batches', async () => {
+    const e = setup();
+    const me = didOf(e.me);
+    const other = didOf(e.other);
+    const dealId = '019a0000-0000-8000-8000-000000000001';
+    const claimId = idOf(e.k);
+    const offerId = idOf(e.k);
+    const negId = idOf(e.k);
+
+    val(await emitEvent(e, 'commerce.deal.opened', { dealId, openedById: other, parties: [{ did: me, role: 'buyer' }, { did: other, role: 'seller' }] }));
+    val(await emitEvent(e, 'commerce.payment.claimed', { dealId, claimId, payerId: other, payeeId: me }));
+    val(await emitEvent(e, 'commerce.payment.acknowledged', { dealId, claimId, payerId: me, payeeId: other }));
+    val(await emitEvent(e, 'commerce.payment.disputed', { dealId, claimId, actorId: other, partyIds: [me, other] }));
+    val(await emitEvent(e, 'bazaar.negotiation.countered', { negotiationId: negId, rootOfferId: offerId, proposerId: other, recipientId: me }));
+    await e.k.drainOutbox();
+    const routed = await rowsOf(e);
+    expect(routed.map(r => r['templateKey']).sort()).toEqual([
+      'notify.tpl.offers.countered',
+      'notify.tpl.offers.deal_opened',
+      'notify.tpl.offers.payment_acknowledged',
+      'notify.tpl.offers.payment_claimed',
+      'notify.tpl.offers.payment_disputed',
+    ]);
+
+    // Collapse window boundary: 599_999ms collapses; exact 600_000ms opens a new row; read row never reopens.
+    const e2 = setup();
+    const first = val<{ notificationId: string; collapsed: boolean; count: number }>(await create(e2, { collapseKey: 'win-1' }));
+    expect(first).toMatchObject({ collapsed: false, count: 1 });
+    e2.k.clock.advance(599_999);
+    const collapsed = val<{ notificationId: string; collapsed: boolean; count: number }>(await create(e2, { collapseKey: 'win-1' }));
+    expect(collapsed).toMatchObject({ notificationId: first.notificationId, collapsed: true, count: 2 });
+    e2.k.clock.advance(1); // exact 600_000ms from createdAt
+    const freshWindow = val<{ notificationId: string; collapsed: boolean; count: number }>(await create(e2, { collapseKey: 'win-1' }));
+    expect(freshWindow.collapsed).toBe(false);
+    expect(freshWindow.notificationId).not.toBe(first.notificationId);
+    val(await e2.k.cmd('notify.notification.mark_read', { notificationId: freshWindow.notificationId, expectedRevision: 1 }, { actor: e2.me }));
+    const afterRead = val<{ notificationId: string; collapsed: boolean; count: number }>(await create(e2, { collapseKey: 'win-1' }));
+    expect(afterRead.collapsed).toBe(false);
+    expect(afterRead.notificationId).not.toBe(freshWindow.notificationId);
+
+    // mark_all_read paginates past the 200-row batch boundary.
+    const e3 = setup();
+    for (let i = 0; i < 215; i++) {
+      val(await create(e3, { collapseKey: `bulk-${i}` }));
+    }
+    const marked = val<{ marked: number; unreadCount: number }>(
+      await e3.k.cmd('notify.notification.mark_all_read', { beforeTimestamp: e3.k.clock.iso() }, { actor: e3.me }),
+    );
+    expect(marked).toEqual({ marked: 215, unreadCount: 0 });
+  });
 });
 

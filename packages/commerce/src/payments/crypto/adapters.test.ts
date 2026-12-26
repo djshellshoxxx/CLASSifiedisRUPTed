@@ -79,6 +79,12 @@ describe('CTR-COM-001:COM-5 Esplora adapter', () => {
     expect(await transport(request)).toEqual({ status: 200, body: 'ok' });
     expect(init).toMatchObject({ redirect: 'error', credentials: 'omit' });
     await expect(transport({ ...request, maxResponseBytes: 1 })).rejects.toThrow(/too large/);
+    const streamedOversize = createEsploraChainVerifier({
+      url: 'https://esplora.test',
+      transport: createFetchChainTransport(async () => new Response('x'.repeat(100))),
+      maxResponseBytes: 8,
+    });
+    expect(await outcome(streamedOversize, btc)).toBe('error:too_large');
   });
 });
 

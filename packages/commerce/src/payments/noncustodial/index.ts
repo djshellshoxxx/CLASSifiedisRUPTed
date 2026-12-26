@@ -1313,18 +1313,31 @@ export function noncustodialDefinitions(options: NoncustodialOptions) {
     handler: (ctx, input) => {
       const actorId = localUserId(ctx);
       if (!actorId) return err(appError('FORBIDDEN'));
-      const page = ctx.tx.repo(dealRepo).query({
-        ...(input.status !== 'all' ? { where: { status: input.status } } : {}),
-        limit: 500,
-        ...(input.cursor ? { cursor: input.cursor } : {}),
-      });
-      if (!page.ok) return page;
-      const items = page.value.items
-        .map((r) => r.data)
-        .filter((d) => d.parties.some((p) => p.did === actorId))
-        .filter((d) => !input.contextType || d.contextRef.type === input.contextType)
-        .slice(0, input.limit);
-      return ok({ items, ...(page.value.nextCursor ? { nextCursor: page.value.nextCursor } : {}) });
+      if (input.cursor !== undefined && !UUID_ANY_RE.test(input.cursor)) {
+        return err(appError('VALIDATION_FAILED', { fields: [{ path: 'cursor', code: 'INVALID_CURSOR' }] }));
+      }
+      const matched: Deal[] = [];
+      let rawCursor: string | undefined;
+      do {
+        const page = ctx.tx.repo(dealRepo).query({
+          ...(input.status !== 'all' ? { where: { status: input.status } } : {}),
+          limit: 500,
+          ...(rawCursor ? { cursor: rawCursor } : {}),
+        });
+        if (!page.ok) return page;
+        for (const r of page.value.items) {
+          const d = r.data;
+          if (!d.parties.some((p) => p.did === actorId)) continue;
+          if (input.contextType && d.contextRef.type !== input.contextType) continue;
+          matched.push(d);
+        }
+        rawCursor = page.value.nextCursor;
+      } while (rawCursor);
+      matched.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      const remaining = input.cursor !== undefined ? matched.filter((d) => d.id > input.cursor!) : matched;
+      const items = remaining.slice(0, input.limit);
+      const nextCursor = remaining.length > input.limit ? items.at(-1)?.id : undefined;
+      return ok({ items, ...(nextCursor ? { nextCursor } : {}) });
     },
   });
 

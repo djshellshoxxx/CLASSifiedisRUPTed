@@ -3,16 +3,18 @@
 //! `optionsSchema`, `publicListingSchema`).
 //!
 //! Strictness mirrors `z.strictObject`: unknown or missing members are failures. Length bounds follow
-//! the TypeScript schema exactly: `ownerId`, `cid` and `locale` use zod 4's `z.string().min/max` rule
-//! (UTF-16 units that fall back to code points near the bounds, see [`units_between`]); `query` has
-//! an explicit UTF-16 unit refine on top; the kernel's `boundedString` (`title`, `description`,
-//! `tags`) counts Unicode code points.
+//! the TypeScript schema exactly: `cid` and `locale` use zod 4's `z.string().min/max` rule (UTF-16
+//! units that fall back to code points near the bounds, see [`units_between`]); `ownerId` and
+//! `blockedOwners` entries require a structurally decodable Ed25519 `did:key` (`CRP-DID-002` /
+//! DIV-06, matching TypeScript `decodableDid()`); `query` has an explicit UTF-16 unit refine on
+//! top; the kernel's `boundedString` (`title`, `description`, `tags`) counts Unicode code points.
 
 use super::text::{code_points, contains_control_or_format, utf16_len, TextNormalizer};
 use super::time::parse_timestamp;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
 use classrupted_codec::Value;
+use classrupted_crypto::public_key_from_did;
 
 /// Maximum `query` length in UTF-16 code units (`privateIntentCriteriaSchema`).
 pub const MAX_QUERY_UNITS: usize = 120;
@@ -60,10 +62,12 @@ fn units_between(s: &str, min: usize, max: usize) -> bool {
     measured_min >= min && measured_max <= max
 }
 
-/// `z.string().min(9).max(128).startsWith('did:key:')`, the matcher's `owner` (`requireMin`) and the
-/// projection's `ownerId` (no minimum).
-pub(crate) fn is_owner(s: &str, min_units: usize) -> bool {
-    s.starts_with("did:key:") && units_between(s, min_units, 128)
+/// `decodableDid()` (`packages/kernel/src/validation/schemas.ts`): a canonical, structurally
+/// decodable Ed25519 `did:key` (`did:key:z` + base58btc(`0xed 0x01` || 32-byte key), `CRP-DID-002`
+/// / DIV-06). Used identically for candidate `ownerId`, projection `ownerId`, `options.ownerId`,
+/// and every `blockedOwners` entry.
+pub(crate) fn is_owner(s: &str) -> bool {
+    public_key_from_did(s).is_ok()
 }
 
 /// `cid`: `z.string().min(1).max(200)`.
@@ -416,7 +420,7 @@ pub(crate) fn parse_listing<'a>(v: &'a Value, text: &dyn TextNormalizer) -> Opti
         }
     }
     let listing_id = string_of(listing_id_v?).filter(|s| is_uuid_v7(s))?;
-    let owner_id = string_of(owner_id_v?).filter(|s| is_owner(s, 0))?;
+    let owner_id = string_of(owner_id_v?).filter(|s| is_owner(s))?;
     let revision = safe_integer(revision_v?).filter(|r| *r >= 1)?;
     let kind = Kind::parse(string_of(kind_v?)?)?;
     let title = string_of(title_v?).filter(|s| is_clean_text(s, 3, 120, text))?;
@@ -528,7 +532,7 @@ pub(crate) fn parse_meta(v: &Value) -> Option<Meta<'_>> {
             _ => return None,
         }
     }
-    let owner_id = string_of(owner_id_v?).filter(|s| is_owner(s, 9))?;
+    let owner_id = string_of(owner_id_v?).filter(|s| is_owner(s))?;
     let listing_id = string_of(listing_id_v?).filter(|s| is_uuid_v7(s))?;
     let remote_revision = safe_integer(remote_revision_v?).filter(|r| *r >= 1)?;
     let cid = string_of(cid_v?).filter(|s| is_cid(s))?;
@@ -572,25 +576,23 @@ pub(crate) struct ParsedOptions<'a> {
 /// Host-supplied options of one matching call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalMatchOptions<'a> {
-    /// The caller's own principal: `did:key:` plus at least one character, 9..=128 Unicode **code
-    /// points** (zod 4's `string().min(9).max(128)` counts UTF-16 units but switches to code points at
-    /// the bounds, so an owner of 128 astral characters is accepted; pinned by the vector grid). Its
-    /// own listings are skipped.
+    /// The caller's own principal: a canonical, structurally decodable Ed25519 `did:key`
+    /// (`CRP-DID-002` / DIV-06). Its own listings are skipped.
     pub owner_id: &'a str,
     /// Current time, milliseconds since the epoch, `0..=8.64e15`.
     pub now: i64,
-    /// Owners whose listings are skipped (at most 2000, each a valid owner id).
+    /// Owners whose listings are skipped (at most 2000, each a decodable Ed25519 `did:key`).
     pub blocked_owners: Option<&'a [String]>,
 }
 
 impl<'a> ParsedOptions<'a> {
     pub(crate) fn from_typed(o: &'a LocalMatchOptions<'a>) -> Option<Self> {
-        if !is_owner(o.owner_id, 9) || !(0..=MAX_NOW_MS).contains(&o.now) {
+        if !is_owner(o.owner_id) || !(0..=MAX_NOW_MS).contains(&o.now) {
             return None;
         }
         let mut blocked = BTreeSet::new();
         if let Some(list) = o.blocked_owners {
-            if list.len() > MAX_BLOCKED_OWNERS || !list.iter().all(|b| is_owner(b, 9)) {
+            if list.len() > MAX_BLOCKED_OWNERS || !list.iter().all(|b| is_owner(b)) {
                 return None;
             }
             blocked.extend(list.iter().map(String::as_str));
@@ -619,13 +621,13 @@ impl<'a> ParsedOptions<'a> {
                 _ => return None,
             }
         }
-        let owner_id = string_of(owner_id_v?).filter(|s| is_owner(s, 9))?;
+        let owner_id = string_of(owner_id_v?).filter(|s| is_owner(s))?;
         let now = safe_integer(now_v?).filter(|n| (0..=MAX_NOW_MS).contains(n))?;
         let mut blocked = BTreeSet::new();
         if let Some(list) = blocked_v {
             let list = list.as_array().filter(|a| a.len() <= MAX_BLOCKED_OWNERS)?;
             for b in list {
-                blocked.insert(string_of(b).filter(|s| is_owner(s, 9))?);
+                blocked.insert(string_of(b).filter(|s| is_owner(s))?);
             }
         }
         Some(Self {
@@ -639,8 +641,10 @@ impl<'a> ParsedOptions<'a> {
 #[cfg(test)]
 mod tests {
     use super::{is_cid, is_owner, safe_integer, units_between};
+    use alloc::format;
     use alloc::string::String;
     use classrupted_codec::Value;
+    use classrupted_crypto::{did_from_public_key, PublicKey};
 
     #[test]
     fn safe_integer_matches_number_is_safe_integer() {
@@ -681,12 +685,42 @@ mod tests {
         assert!(units_between("abcd", 4, 4));
         assert!(!units_between("abc", 4, 4));
         assert!(!units_between("abcde", 4, 4));
-        // the owner bound: 120 astral characters after `did:key:` are 248 units, 128 code points
-        let owner = |n: usize| String::from("did:key:") + &astral(n);
-        assert!(is_owner(&owner(120), 9));
-        assert!(!is_owner(&owner(121), 9));
         assert!(is_cid(&astral(200)));
         assert!(!is_cid(&astral(201)));
         assert!(!is_cid(""));
+    }
+
+    /// `is_owner` enforces canonical Ed25519 `did:key` decoding (`CRP-DID-002` / DIV-06).
+    #[test]
+    fn owner_requires_decodable_ed25519_did_key() {
+        let valid = did_from_public_key(&PublicKey::from_bytes([0x42u8; 32]));
+        assert!(is_owner(&valid));
+        assert!(is_owner(
+            "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+        ));
+
+        let body = &valid["did:key:z".len()..];
+        let astral_120 = String::from("did:key:") + &"\u{10000}".repeat(120);
+        let non_canonical = format!("did:key:z1{body}");
+        let with_fragment = format!("{valid}#key-1");
+        let with_newline = format!("{valid}\n");
+        let with_space = format!("{valid} ");
+        for bad in [
+            "did:key:",
+            "did:key:z",
+            "did:key:me",
+            "did:key:zA",
+            "did:web:example.com",
+            "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme", // secp256k1
+            "did:key:z6LSbysY2xFMRpGMhb7tFTLMpeuPRaqaWM1yECx2AtzE3KCc",  // x25519
+            "did:key:z6Mk0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl",  // non-base58 chars
+            &astral_120,
+            &non_canonical,
+            &with_fragment,
+            &with_newline,
+            &with_space,
+        ] {
+            assert!(!is_owner(bad), "expected undecodable DID to fail: {bad:?}");
+        }
     }
 }

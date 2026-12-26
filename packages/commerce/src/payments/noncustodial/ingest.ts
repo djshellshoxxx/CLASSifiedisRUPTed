@@ -414,6 +414,20 @@ export function ingestStatement(
 
   const knownParty = hooks.findAnyKnownPartyDeal(ctx.tx, env.author);
 
+  // DoS guard: when a non-Deal statement targets a locally known Deal and its unblocked author is neither a party to
+  // this Deal nor any local Deal, it is quarantined with COMMERCE_STATEMENT_INVALID regardless of signature validity.
+  if (env.type !== DEAL_SCHEMA && !knownParty) {
+    const preDealId = extractDealIdFromEnvelope(env, hooks, ctx.tx);
+    const preDeal = preDealId && UUID_ANY_RE.test(preDealId) ? hooks.findDeal(ctx.tx, preDealId) : undefined;
+    if (
+      preDeal
+      && !preDeal.parties.some((p) => p.did === env.author)
+      && !(hooks.options.blockPort?.isBlockedEither(hooks.options.localPrincipal(), env.author) ?? false)
+    ) {
+      return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', false));
+    }
+  }
+
   if (!verifyStatementSignature(env)) {
     return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', knownParty));
   }
@@ -501,11 +515,18 @@ export function ingestStatement(
       return ok({ outcome: 'duplicate' });
     }
 
-    const extRecipients = Array.isArray(dp.recipients) && dp.recipients.length > 0
-      ? dp.recipients
-      : Array.isArray(env.ext?.['recipients'])
-        ? z.array(dealRecipientSchema).max(100000).parse(env.ext?.['recipients'])
-        : dp.parties.filter((p) => p.did !== localDid).map((p) => ({ did: p.did, mailboxId: `mb-${p.did.slice(-8)}` }));
+    let extRecipients: readonly DealRecipient[];
+    if (Array.isArray(dp.recipients) && dp.recipients.length > 0) {
+      extRecipients = dp.recipients;
+    } else if (env.ext?.['recipients'] !== undefined) {
+      const parsedRecipients = z.array(dealRecipientSchema).max(20).safeParse(env.ext['recipients']);
+      if (!parsedRecipients.success) {
+        return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', true));
+      }
+      extRecipients = parsedRecipients.data;
+    } else {
+      extRecipients = dp.parties.filter((p) => p.did !== localDid).map((p) => ({ did: p.did, mailboxId: `mb-${p.did.slice(-8)}` }));
+    }
 
     const peerSync: Record<string, PeerSyncState> = {};
     for (const r of extRecipients) peerSync[r.did] = 'peer_accepted';
@@ -517,7 +538,7 @@ export function ingestStatement(
       contextRef: dp.contextRef,
       contextCid: dp.contextCid,
       parties: dp.parties,
-      recipients: extRecipients.length > 0 ? extRecipients : [{ did: env.author, mailboxId: `mb-${env.author.slice(-8)}` }],
+      recipients: extRecipients.length > 0 ? [...extRecipients] : [{ did: env.author, mailboxId: `mb-${env.author.slice(-8)}` }],
       openerRole: dp.openerRole ?? hooks.options.contextTerms.openerRole?.(dp.contextRef.type) ?? 'opener',
       obligations: dp.obligations,
       status: 'open',
@@ -846,9 +867,30 @@ export function ingestStatement(
     if (c.dealId !== deal.id || env.author !== c.payeeId) {
       return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', true));
     }
+    if (c.forkDetected) {
+      return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_FORK', true));
+    }
     if (c.disputeCid === env.cid) {
       recordChainPosition(hooks.qState, env, expectedStream);
       return ok({ outcome: 'duplicate' });
+    }
+    if (c.disputeCid !== undefined) {
+      return ok(quarantineStatement(ctx, hooks, env, 'CONFLICT_STATE', true));
+    }
+    // Late dispute on an already terminal claim: keep as evidence without mutating status/progress or re-notifying.
+    if (c.status === 'acknowledged' || c.status === 'final' || c.status === 'failed' || c.status === 'expired') {
+      const updated = hooks.putClaim(ctx.tx, {
+        ...c,
+        disputeCid: env.cid,
+        disputeEnvelope: env,
+        ...(suppressNotify ? { notificationsSuppressed: true } : {}),
+        revision: claimRec.revision + 1,
+      }, claimRec.revision);
+      if (!updated.ok) return updated;
+      recordChainPosition(hooks.qState, env, expectedStream);
+      hooks.metrics.statementsCounter?.inc({ module: NONCUSTODIAL_MODULE, outcome: 'applied' });
+      drainBufferedForDeal(ctx, hooks, deal.id);
+      return ok({ outcome: 'applied', ...(suppressNotify ? { notificationsSuppressed: true } : {}) });
     }
     const nextClaim: PaymentClaim = {
       ...c,
@@ -872,12 +914,19 @@ export function ingestStatement(
     const pRes = cancelPayloadSchema.safeParse(env.payload);
     if (!pRes.success) return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', true));
     const cp = pRes.data;
+    if (deal.cancelEnvelopes?.[env.author]?.cid === env.cid) {
+      recordChainPosition(hooks.qState, env, expectedStream);
+      return ok({ outcome: 'duplicate' });
+    }
+    if (deal.status === 'completed' || deal.status === 'cancelled' || deal.status === 'expired') {
+      return ok(quarantineStatement(ctx, hooks, env, 'CONFLICT_STATE', true));
+    }
+    const claims = hooks.findClaimsForDeal(ctx.tx, deal.id);
     if (cp.mode === 'unilateral') {
       const ctxInfo = hooks.options.contextTerms.resolveContext(deal.contextRef, deal.contextCid, ctx.tx);
       if (!ctxInfo.ok || ctxInfo.value.ownerDid !== env.author) {
         return ok(quarantineStatement(ctx, hooks, env, 'COMMERCE_STATEMENT_INVALID', true));
       }
-      const claims = hooks.findClaimsForDeal(ctx.tx, deal.id);
       if (claims.some((c) => c.status === 'acknowledged' || c.status === 'final' || Boolean(c.ackCid))) {
         return ok(quarantineStatement(ctx, hooks, env, 'CONFLICT_STATE', true));
       }
@@ -906,6 +955,9 @@ export function ingestStatement(
     }
 
     // Mutual cancel
+    if (claims.some((c) => c.status === 'acknowledged' || c.status === 'final' || Boolean(c.ackCid))) {
+      return ok(quarantineStatement(ctx, hooks, env, 'CONFLICT_STATE', true));
+    }
     const signers = Array.from(new Set([...deal.cancelSigners, env.author]));
     const cancelEnvs = { ...(deal.cancelEnvelopes ?? {}), [env.author]: env };
     const allSigned = deal.parties.every((p) => signers.includes(p.did));
@@ -949,6 +1001,9 @@ export function ingestStatement(
     if (existingEnvs[env.author]?.cid === env.cid) {
       recordChainPosition(hooks.qState, env, expectedStream);
       return ok({ outcome: 'duplicate' });
+    }
+    if (deal.status === 'cancelled' || deal.status === 'expired') {
+      return ok(quarantineStatement(ctx, hooks, env, 'CONFLICT_STATE', true));
     }
     const nextEnvs = { ...existingEnvs, [env.author]: env };
     const completionCid = computeCompletionCid({ dealId: deal.id, dealCid: deal.dealCid, outcome: 'completed' });

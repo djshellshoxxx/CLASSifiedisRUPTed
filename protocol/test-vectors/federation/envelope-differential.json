@@ -5,7 +5,7 @@
   "generator": "protocol/tools/vectorgen/federation/gen-envelope-differential.mjs",
   "oracle": "packages/federation/src/protocol/signatures/envelope.ts verifyProtocolEnvelope (sync); verdict + ext field codes recorded verbatim",
   "oracle_sha256": {
-   "packages/federation/src/protocol/signatures/envelope.ts": "293d432514b9a495def5a4403424009ed7a1570188acc5a8d0a459df57cbb817",
+   "packages/federation/src/protocol/signatures/envelope.ts": "393cbd38f91f4dc9d54f8a1ea67011d0292126b516730c6bc6e19248fa678838",
    "packages/security/src/cryptography/primitives.ts": "2e216741a11c5d40ece2d52be7f5d1a6f9359e500043d231b954302af175c6be"
   },
   "keys": "repo golden seeds (protocol/test-vectors/federation/envelope-golden.json); all keys synthetic",

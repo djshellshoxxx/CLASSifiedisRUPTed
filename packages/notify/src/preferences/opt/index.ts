@@ -1,11 +1,11 @@
 // F13.S02.M03 (PS-107) Channel opt-in/opt-out: signed per-channel consent for push and email, one-click unsubscribe.
 // ADR-0016: the vault records the consent and signs the statement; a relay only registers statements it verified and never
 // creates a consent for a user. Withdrawal always wins over a grant.
-import { appError, canonicalJson, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, defineSubscriber, err, ok, sha256Hex, timestamp, z,
+import { appError, canonicalJson, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, defineSubscriber, err, ok, timestamp, z,
   type AppError, type CommandContext, type ConsumerContext, type QueryContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord,
   decodableDid,
 } from '@classrup/kernel';
-import { encodeBase64url } from '@classrup/security';
+import { encodeBase64url, sha256 } from '@classrup/security';
 import { CHANNEL_IDENTIFIERS_STATEMENT, channelIdentifiersSchema, channelIdentifiersStatementSchema, dropChannelIdentifiers, identifierRepo,
   type ChannelIdentifiers, type ChannelIdentifiersStatement } from './identifiers.ts';
 
@@ -124,6 +124,14 @@ export function purgeChannelIdentifiers(ctx: Pick<WriteCtx, 'tx' | 'clock'>): nu
     cursor = page.value.nextCursor;
   } while (cursor);
   return purged;
+}
+
+const utf8 = new TextEncoder();
+function tokenHashHex(token: string): string {
+  const digest = sha256(utf8.encode(token));
+  let hex = '';
+  for (let i = 0; i < digest.length; i++) hex += digest[i]!.toString(16).padStart(2, '0');
+  return hex;
 }
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -294,7 +302,7 @@ export function optDefinitions(options: ChannelOptions) {
     async handler(ctx, input) {
       const invalid = () => err(optErrors.make('NOTIFY_UNSUBSCRIBE_TOKEN_INVALID'));
       if (!TOKEN_RE.test(input.token)) return invalid();
-      const hash = await sha256Hex(input.token);
+      const hash = tokenHashHex(input.token);
       const page = ctx.tx.repo(consentRepo).query({ where: { token: hash }, limit: 2 });
       const rec = page.ok ? page.value.items.find(r => r.data.unsubscribeTokenHash !== undefined && timingSafeEqual(r.data.unsubscribeTokenHash, hash)) : undefined;
       if (!rec) return invalid();
@@ -415,7 +423,7 @@ export function optDefinitions(options: ChannelOptions) {
     const rec = ctx.tx.repo(consentRepo).get(consentId);
     if (!rec || effective(rec.data, ctx.clock.now()) !== 'granted') return err(appError('NOT_FOUND'));
     const token = encodeBase64url(relay.randomBytes(32));
-    const saved = ctx.tx.repo(consentRepo).put(rec.id, { ...rec.data, unsubscribeTokenHash: await sha256Hex(token) }, { expectedRevision: rec.revision });
+    const saved = ctx.tx.repo(consentRepo).put(rec.id, { ...rec.data, unsubscribeTokenHash: tokenHashHex(token) }, { expectedRevision: rec.revision });
     return saved.ok ? ok(token) : saved;
   }
 

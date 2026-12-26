@@ -416,9 +416,16 @@ fn discovery_does_not_depend_on_input_order() {
 
 // ---- local matcher ----------------------------------------------------------------------------
 
+fn synthetic_did(tag: u8, n: usize) -> String {
+    let mut bytes = [0u8; 32];
+    bytes[0] = tag;
+    bytes[24..32].copy_from_slice(&(n as u64).to_be_bytes());
+    classrupted_crypto::did_from_public_key(&classrupted_crypto::PublicKey::from_bytes(bytes))
+}
+
 fn candidate_json(i: usize) -> String {
     let (owner, lid) = (
-        format!("did:key:o{i}"),
+        synthetic_did(0x10, i),
         format!("0195aaaa-0000-7000-8000-{i:012x}"),
     );
     format!(
@@ -448,7 +455,9 @@ fn rows(n: usize) -> Value {
 }
 
 const CRITERIA: &str = r#"{"kind":"sell"}"#;
-const OPTIONS: &str = r#"{"ownerId":"did:key:me","now":1795651200000}"#;
+const ME_DID: &str = "did:key:z6MkpgmJy4swaHSV2wBR9oiWbfcMKMQmjj5ZXYcE8Hw9H6r2";
+const OPTIONS: &str =
+    r#"{"ownerId":"did:key:z6MkpgmJy4swaHSV2wBR9oiWbfcMKMQmjj5ZXYcE8Hw9H6r2","now":1795651200000}"#;
 
 fn local(candidates: &Value) -> Result<Vec<(String, u64, String)>, LocalMatchError> {
     match_local_candidates_value(
@@ -482,9 +491,11 @@ fn local_matcher_accepts_128_rows_and_refuses_129() {
 #[test]
 fn local_matcher_blocked_owner_list_cap_is_exact() {
     let list = |n: usize| {
-        let owners: Vec<String> = (0..n).map(|i| format!("\"did:key:b{i}\"")).collect();
+        let owners: Vec<String> = (0..n)
+            .map(|i| format!("\"{}\"", synthetic_did(0x20, i)))
+            .collect();
         json(&format!(
-            "{{\"ownerId\":\"did:key:me\",\"now\":1795651200000,\"blockedOwners\":[{}]}}",
+            "{{\"ownerId\":\"{ME_DID}\",\"now\":1795651200000,\"blockedOwners\":[{}]}}",
             owners.join(",")
         ))
     };

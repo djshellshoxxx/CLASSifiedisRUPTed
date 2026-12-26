@@ -102,6 +102,12 @@ export async function refuseBuffered(
   return true;
 }
 
+/** Persists an accepted record and drops any foreign pendingTarget tombstones targeting its cid. */
+export async function acceptRecord(tx: RelayInboxTx, record: InboxRecord): Promise<void> {
+  await tx.putRecord(record);
+  await tx.dropPendingTombstonesForTarget?.(record.cid, record.author);
+}
+
 /** Accepts every buffered successor that now connects to `head`, then persists the chain state. */
 export async function drainChain(
   tx: RelayInboxTx,
@@ -119,7 +125,7 @@ export async function drainChain(
   for (const entry of result.accepted) {
     const record = await tx.getRecord(entry.cid);
     // A record tombstoned while it waited stays tombstoned; its chain position still advances the head.
-    if (record?.status === 'buffered') await tx.putRecord({ ...record, status: 'accepted' });
+    if (record?.status === 'buffered') await acceptRecord(tx, { ...record, status: 'accepted' });
   }
   await tx.removeBuffered([...result.accepted, ...result.skippedDuplicates].map((e) => e.id));
   for (const notice of result.forks) await quarantineBuffered(tx, notice.cid, nowMs);
@@ -193,12 +199,12 @@ export async function placeOnChain(
     case 'next':
     case 'reanchor': {
       const chainGap = decision.kind === 'reanchor' ? ({ chainGap: true } as const) : {};
-      await tx.putRecord({ ...record, status: 'accepted', ...chainGap });
+      await acceptRecord(tx, { ...record, status: 'accepted', ...chainGap });
       await drainChain(tx, key, { seq: record.seq, cid: record.cid }, context.nowMs, context.authorSuspended, context.isBlocked);
       return ok({ kind: 'accepted', ...chainGap });
     }
     case 'backfill':
-      await tx.putRecord({ ...record, status: 'accepted' });
+      await acceptRecord(tx, { ...record, status: 'accepted' });
       return ok({ kind: 'accepted' });
     case 'buffer':
       for (const id of decision.evictIds) await dropBuffered(tx, id);

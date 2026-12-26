@@ -182,7 +182,28 @@ describe('CTR-COM-001:COM-5 ChainVerifierPort', () => {
       finalityPolicy: 'evm-finalized-tag',
       requiredConfirmations: 0,
       matchResult: 'match',
+      receivedAmount: '45000000',
       label: 'awaiting finalized checkpoint',
+    });
+
+    const zeroConf = evaluateChainFinality({
+      chainId: 'ethereum-mainnet',
+      expectedAddress: EVM_ADDR,
+      expectedAmount: '45000000',
+      expectedAsset: 'USDC',
+      expectedContract: USDC_CONTRACT,
+      chainTipAtCreation: 20999999,
+      verifierConfigured: true,
+      tip: { height: 21000004, hash: '0x' + '1'.repeat(64) },
+      tx: tx.value,
+      finalizedCheckpoint: fin.value,
+    });
+    expect(zeroConf).toMatchObject({
+      status: 'pending_confirmation',
+      confirmations: 0,
+      matchResult: 'match',
+      receivedAmount: '45000000',
+      label: 'pending confirmation',
     });
 
     mock.setFinalized('ethereum-mainnet', { height: 21000005, hash: '0x' + '2'.repeat(64) });
@@ -203,6 +224,7 @@ describe('CTR-COM-001:COM-5 ChainVerifierPort', () => {
     expect(finalized).toMatchObject({
       status: 'final',
       matchResult: 'match',
+      receivedAmount: '45000000',
       label: 'final per your verifier',
     });
   });

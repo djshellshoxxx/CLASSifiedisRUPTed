@@ -3,7 +3,7 @@
   "$id": "urn:classrup:protocol:schema:local-match-input:1",
   "title": "match_local_candidates input (CR-PROTO-0005 sections 2.2 to 2.5)",
   "description": "Criteria, at most 128 candidates and options. `options.signal` is a non-JSON cancellation token; the harness form \"aborted\" of the test vectors is allowed here.",
-  "$comment": "CRP-LOC-010..018, CRP-LOC-030. Status: Implemented-TS (matcher), schema Proposed. Not expressible in JSON Schema and therefore checked only by the matcher: NFC and Cc/Cf rules and the UTF-16 bound of `query`; real calendar validity of timestamps; candidate evidence consistency, projection bindings and uniqueness of (ownerId, listingId) (CRP-LOC-014, 015, 032); the order of error precedence (CRP-LOC-030). A document that validates here is not thereby accepted. Where a vector expects an error although the document validates, one of those rules is the cause. Note: validators built on Python `re` let `$` match before a final newline, so a value with a trailing newline can validate there although the protocol rejects it; ECMA-262 validators reject it.",
+  "$comment": "CRP-LOC-010..018, CRP-LOC-030, CRP-DID-002. Status: Implemented-TS (matcher), schema Proposed. Not expressible in JSON Schema and therefore checked only by the matcher: full base58btc decoding of did:key to 34 bytes starting 0xED 0x01 with canonical re-encoding round-trip (CRP-DID-002); NFC and Cc/Cf rules and the UTF-16 bound of `query`; real calendar validity of timestamps; candidate evidence consistency, projection bindings and uniqueness of (ownerId, listingId) (CRP-LOC-014, 015, 032); the order of error precedence (CRP-LOC-030). A document that validates here is not thereby accepted. Where a vector expects an error although the document validates, one of those rules is the cause. Note: validators built on Python `re` let `$` match before a final newline, so a value with a trailing newline can validate there although the protocol rejects it; ECMA-262 validators reject it.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -37,8 +37,10 @@
         },
         "ownerId": {
           "type": "string",
-          "maxLength": 128,
-          "pattern": "^did:key:"
+          "minLength": 56,
+          "maxLength": 56,
+          "pattern": "^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$",
+          "$comment": "CRP-DID-002 / DIV-06: decodable Ed25519 did:key (base58btc 34-byte 0xED 0x01 decode and canonical round-trip enforced by the matcher)."
         },
         "revision": {
           "type": "integer",
@@ -189,10 +191,10 @@
       "properties": {
         "ownerId": {
           "type": "string",
-          "minLength": 9,
-          "maxLength": 128,
-          "pattern": "^did:key:",
-          "$comment": "CRP-LOC section 2.1 `Did`. Lengths in code points (JSON Schema counts code points: equal to the protocol)."
+          "minLength": 56,
+          "maxLength": 56,
+          "pattern": "^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$",
+          "$comment": "CRP-DID-002 / DIV-06: decodable Ed25519 did:key (base58btc 34-byte 0xED 0x01 decode and canonical round-trip enforced by the matcher)."
         },
         "listingId": {
           "type": "string",
@@ -330,10 +332,10 @@
       "properties": {
         "ownerId": {
           "type": "string",
-          "minLength": 9,
-          "maxLength": 128,
-          "pattern": "^did:key:",
-          "$comment": "CRP-LOC section 2.1 `Did`. Lengths in code points (JSON Schema counts code points: equal to the protocol)."
+          "minLength": 56,
+          "maxLength": 56,
+          "pattern": "^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$",
+          "$comment": "CRP-DID-002 / DIV-06: decodable Ed25519 did:key (base58btc 34-byte 0xED 0x01 decode and canonical round-trip enforced by the matcher)."
         },
         "now": {
           "type": "integer",
@@ -345,10 +347,10 @@
           "maxItems": 2000,
           "items": {
             "type": "string",
-            "minLength": 9,
-            "maxLength": 128,
-            "pattern": "^did:key:",
-            "$comment": "CRP-LOC section 2.1 `Did`. Lengths in code points (JSON Schema counts code points: equal to the protocol)."
+            "minLength": 56,
+            "maxLength": 56,
+            "pattern": "^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$",
+            "$comment": "CRP-DID-002 / DIV-06: decodable Ed25519 did:key (base58btc 34-byte 0xED 0x01 decode and canonical round-trip enforced by the matcher)."
           }
         },
         "signal": {
@@ -363,7 +365,7 @@
       "criteria": {},
       "candidates": [],
       "options": {
-        "ownerId": "did:key:zMe",
+        "ownerId": "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd",
         "now": 1795651200000
       }
     }

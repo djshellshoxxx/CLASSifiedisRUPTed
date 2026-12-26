@@ -151,8 +151,10 @@ fn lowercase_is_pinned_to_the_javascript_runtime_through_the_matcher() {
         .find(|c| c["id"] == "query-final-sigma-3b1_2b0_3c2")
         .unwrap()["input"]["candidates"][0]
         .clone();
-    let options =
-        to_value(&serde_json::json!({ "ownerId": "did:key:me", "now": 1_795_651_200_000_u64 }));
+    let options = to_value(&serde_json::json!({
+        "ownerId": "did:key:z6MkpgmJy4swaHSV2wBR9oiWbfcMKMQmjj5ZXYcE8Hw9H6r2",
+        "now": 1_795_651_200_000_u64
+    }));
     let hits = |query: &str, text: &str| {
         let mut cand = template.clone();
         cand["projection"]["description"] =
@@ -247,7 +249,10 @@ fn control_and_format_table_matches_the_javascript_runtime() {
             .any(|r| cp >= r[0].as_u64().unwrap() as u32 && cp <= r[1].as_u64().unwrap() as u32)
     };
     let empty = Value::Array(Vec::new());
-    let options = to_value(&serde_json::json!({ "ownerId": "did:key:me", "now": 0 }));
+    let options = to_value(&serde_json::json!({
+        "ownerId": "did:key:z6MkpgmJy4swaHSV2wBR9oiWbfcMKMQmjj5ZXYcE8Hw9H6r2",
+        "now": 0
+    }));
     let mut mismatches = Vec::new();
     for cp in 0..=0x10FFFFu32 {
         let Some(c) = char::from_u32(cp) else {
@@ -349,4 +354,184 @@ fn unicode_normalization_version_and_its_known_unicode_18_divergence_are_pinned(
     let s = "\u{1B70}\u{1D251}\u{116E}";
     assert_eq!(UnicodeNfc.nfc(s), "\u{1D251}\u{1B70}\u{116E}");
     assert!(!UnicodeNfc.is_nfc(s));
+}
+
+#[test]
+fn did_key_validation_accepts_decodable_and_rejects_undecodable_with_precedence() {
+    use classrupted_matching::local::{match_local_candidates, LocalMatchOptions};
+
+    let me = "did:key:z6Mkk9UBoc9kUHsg9JvKqV9hV4uG9AGW6rCSgqVppmzaSAXR";
+    let me_case_twin = "did:key:z6Mkk9UBoc9kUHsg9JvKqV9HV4uG9AGW6rCSgqVppmzaSAXR";
+    let peer = "did:key:z6Mksc7brbKC2S7Z6QXneTd8bZuG35yAvvQuPdVUC1y6cEyG";
+    let blocked = "did:key:z6Mkm1hcqNCriut41nat29QiQtvBYypiznsEGjdKYnxkDPkb";
+    let non_canonical = format!("did:key:z1{}", &peer["did:key:z".len()..]);
+
+    let make_cand = |owner: &str, proj_owner: Option<&str>| {
+        let projection = proj_owner.map_or(J::Null, |po| {
+            serde_json::json!({
+                "listingId": "0195aaaa-0000-7000-8000-000000000001",
+                "ownerId": po,
+                "revision": 1,
+                "kind": "sell",
+                "title": "Bicycle",
+                "description": "A valid public description for testing.",
+                "categoryId": "0195aaaa-0000-7000-8000-000000000384",
+                "condition": "good",
+                "tags": ["bike"],
+                "locale": "en",
+                "regionCell": "u4pru",
+                "barterOptIn": false,
+                "availability": "available",
+                "value": {"amount": "100", "currency": "CAD"},
+                "expiresAt": "2026-11-26T00:01:00.000Z"
+            })
+        });
+        serde_json::json!({
+            "ownerId": owner,
+            "listingId": "0195aaaa-0000-7000-8000-000000000001",
+            "remoteRevision": 1,
+            "cid": "cid-1",
+            "envelopes": [{"synthetic": true}],
+            "projection": projection,
+            "observedAt": "2026-11-25T23:59:59.000Z",
+            "conflicted": false,
+            "evidenceCids": ["cid-1"]
+        })
+    };
+
+    let empty_criteria = to_value(&serde_json::json!({}));
+    let valid_opts = to_value(&serde_json::json!({
+        "ownerId": me,
+        "now": 1_795_651_200_000_i64,
+        "blockedOwners": [blocked]
+    }));
+
+    // Valid decodable did:key values are accepted and compared case-sensitively.
+    let cands = to_value(&J::Array(vec![
+        make_cand(me, Some(me)),
+        make_cand(me_case_twin, Some(me_case_twin)),
+        make_cand(peer, Some(peer)),
+    ]));
+    let ok = match_local_candidates_value(&empty_criteria, &cands, &valid_opts, &false, &TestNfc)
+        .unwrap();
+    assert_eq!(ok.len(), 2);
+    assert!(ok.iter().any(|s| s.owner_id == me_case_twin));
+    assert!(ok.iter().any(|s| s.owner_id == peer));
+
+    let fragment = format!("{peer}#key-1");
+    let newline = format!("{peer}\n");
+    let undecodable = [
+        "did:key:",
+        "did:key:z",
+        "did:key:me",
+        "did:key:zA",
+        "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme",
+        "did:key:z6LSbysY2xFMRpGMhb7tFTLMpeuPRaqaWM1yECx2AtzE3KCc",
+        "did:key:z6Mk0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl",
+        non_canonical.as_str(),
+        fragment.as_str(),
+        newline.as_str(),
+        "did:key:\u{E000}bmp",
+        "did:key:\u{10000}astral",
+    ];
+    let empty_cands = Value::Array(Vec::new());
+    for bad in undecodable {
+        // options.ownerId (both JSON value and typed API)
+        let bad_opts =
+            to_value(&serde_json::json!({ "ownerId": bad, "now": 1_795_651_200_000_i64 }));
+        assert_eq!(
+            match_local_candidates_value(
+                &empty_criteria,
+                &empty_cands,
+                &bad_opts,
+                &false,
+                &TestNfc
+            ),
+            Err(LocalMatchError::ValidationFailed),
+            "options.ownerId {bad:?}"
+        );
+        let typed = LocalMatchOptions {
+            owner_id: bad,
+            now: 1_795_651_200_000,
+            blocked_owners: None,
+        };
+        assert_eq!(
+            match_local_candidates(&empty_criteria, &empty_cands, &typed, &false, &TestNfc),
+            Err(LocalMatchError::ValidationFailed),
+            "typed options.owner_id {bad:?}"
+        );
+        // options.blockedOwners (both JSON value and typed API)
+        let bad_blocked = to_value(&serde_json::json!({
+            "ownerId": me,
+            "now": 1_795_651_200_000_i64,
+            "blockedOwners": [bad]
+        }));
+        assert_eq!(
+            match_local_candidates_value(
+                &empty_criteria,
+                &empty_cands,
+                &bad_blocked,
+                &false,
+                &TestNfc
+            ),
+            Err(LocalMatchError::ValidationFailed),
+            "options.blockedOwners {bad:?}"
+        );
+        let blocked_slice = [bad.to_owned()];
+        let typed_blocked = LocalMatchOptions {
+            owner_id: me,
+            now: 1_795_651_200_000,
+            blocked_owners: Some(&blocked_slice),
+        };
+        assert_eq!(
+            match_local_candidates(
+                &empty_criteria,
+                &empty_cands,
+                &typed_blocked,
+                &false,
+                &TestNfc
+            ),
+            Err(LocalMatchError::ValidationFailed),
+            "typed blocked_owners {bad:?}"
+        );
+        // candidate.ownerId (active & tombstone) and projection.ownerId
+        for cand in [
+            make_cand(bad, Some(bad)),
+            make_cand(bad, None),
+            make_cand(peer, Some(bad)),
+        ] {
+            assert_eq!(
+                match_local_candidates_value(
+                    &empty_criteria,
+                    &to_value(&J::Array(vec![cand])),
+                    &valid_opts,
+                    &false,
+                    &TestNfc
+                ),
+                Err(LocalMatchError::ValidationFailed),
+                "candidate {bad:?}"
+            );
+        }
+    }
+
+    // Precedence: L2 > L4 > L5 > C2 > C4
+    let bad_opts =
+        to_value(&serde_json::json!({ "ownerId": "did:key:me", "now": 1_795_651_200_000_i64 }));
+    assert_eq!(
+        match_local_candidates_value(&empty_criteria, &empty_cands, &bad_opts, &true, &TestNfc),
+        Err(LocalMatchError::ValidationFailed)
+    );
+    let bad_cand_arr = to_value(&J::Array(vec![make_cand("did:key:zA", Some("did:key:zA"))]));
+    assert_eq!(
+        match_local_candidates_value(&empty_criteria, &bad_cand_arr, &valid_opts, &true, &TestNfc),
+        Err(LocalMatchError::PreconditionFailed)
+    );
+    let dup_bad = to_value(&J::Array(vec![
+        make_cand("did:key:zA", Some("did:key:zA")),
+        make_cand("did:key:zA", Some("did:key:zA")),
+    ]));
+    assert_eq!(
+        match_local_candidates_value(&empty_criteria, &dup_bad, &valid_opts, &false, &TestNfc),
+        Err(LocalMatchError::ValidationFailed)
+    );
 }

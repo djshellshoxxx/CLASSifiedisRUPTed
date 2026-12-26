@@ -180,7 +180,12 @@ function download(session: UnlockedVault, name: string, content: unknown): void 
 function downloadBlob(session: UnlockedVault, name: string, content: Blob): void {
   if (unlocked !== session) throw new UiError('error.session_ended_export');
   const url = URL.createObjectURL(content);
-  const link = document.createElement('a'); link.href = url; link.download = name; link.click();
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.hidden = true;
+  document.body.append(link);
+  try { link.click(); } finally { link.remove(); }
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 async function readFile(file: File | undefined, maxBytes: number): Promise<unknown> {

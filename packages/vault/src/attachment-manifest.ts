@@ -1,6 +1,7 @@
 import { blobRefOf, copyBoundedBlobBytes, isBlobRef, MAX_BLOB_BYTES, MAX_VERIFIED_BLOB_BATCH_BYTES, MAX_VERIFIED_BLOB_BATCH_ITEMS } from '@classrup/kernel';
 import { unseal } from '@classrup/identity';
-import { MAX_ENVELOPE_BYTES, verifyEnvelope } from '@classrup/federation';
+import { MAX_ENVELOPE_BYTES } from '@classrup/federation';
+import { verifyVaultEnvelope } from './backup-envelope.ts';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const DATA_CID = /^sha256-[0-9a-f]{64}$/;
@@ -133,7 +134,7 @@ export async function verifySealedAttachmentManifest(
   try {
     if (plaintext.byteLength > MAX_ENVELOPE_BYTES) throw new Error('Attachment manifest too large');
     const parsed: unknown = JSON.parse(decoder.decode(plaintext));
-    const envelope = await verifyEnvelope(parsed, {
+    const envelope = await verifyVaultEnvelope(parsed, {
       expectedType: MANIFEST_TYPE, expectedAuthor: expectedPrincipal,
     });
     return validateAttachmentManifestPayload(envelope.payload, expectedPrincipal);

@@ -165,7 +165,7 @@ export function createRelaySignals(options: {
   if (!capabilities.ok) throw new Error('relay commands fail the capability startup check');
   const registry = createRegistry();
   registry.add(...commands, ...signalsDefinitions({ mode: 'relay' }).subscribers);
-  const ids = createUuidV7Generator();
+  const ids = createUuidV7Generator({ now: () => options.clock.now() });
   const bus = createBus({
     registry,
     storage,

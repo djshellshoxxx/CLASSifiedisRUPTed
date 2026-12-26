@@ -94,6 +94,15 @@ export function createInMemoryInboxStore(): InMemoryInboxStore {
         const pending = [...tombstones.values()].filter((t) => t.pendingTarget && t.retainUntilMs > nowMs);
         return { issuer: pending.filter((t) => t.author === author).length, tenant: pending.length };
       },
+      dropPendingTombstonesForTarget: async (targetCid, excludeAuthor) => {
+        let dropped = 0;
+        for (const [cid, t] of tombstones) {
+          if (t.pendingTarget && t.target === targetCid && t.author !== excludeAuthor && remove(tombstones, cid)) {
+            dropped += 1;
+          }
+        }
+        return dropped;
+      },
       putDeletion: async (job) => set(deletions, job.cid, job),
       listDeletions: async () => [...deletions.values()],
       purgeContent: async (cid) => {

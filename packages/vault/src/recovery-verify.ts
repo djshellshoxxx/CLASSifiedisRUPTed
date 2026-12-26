@@ -1,7 +1,7 @@
 import { type StoredRecord } from '@classrup/kernel';
 import { unlockIdentity, unseal } from '@classrup/identity';
 import { sha256Base64url } from '@classrup/security';
-import { verifyEnvelope } from '@classrup/federation';
+import { verifyVaultEnvelope } from './backup-envelope.ts';
 import { type BackupCodec } from './vault.ts';
 
 const MAX_BACKUP_BYTES = 16 * 1024 * 1024;
@@ -61,7 +61,7 @@ export async function verifyBackupRecovery(
     plaintext.fill(0);
   }
 
-  const envelope = await verifyEnvelope(parsed, {
+  const envelope = await verifyVaultEnvelope(parsed, {
     expectedType: 'classrup.vault.alpha_backup/v1',
     maxBytes: MAX_BACKUP_BYTES,
     maxNodes: 500_000,

@@ -1,6 +1,7 @@
 import { isBlobRef } from '@classrup/kernel';
 import { unseal } from '@classrup/identity';
-import { MAX_ENVELOPE_BYTES, verifyEnvelope } from '@classrup/federation';
+import { MAX_ENVELOPE_BYTES } from '@classrup/federation';
+import { verifyVaultEnvelope } from './backup-envelope.ts';
 import { verifySealedAttachmentManifest } from './attachment-manifest.ts';
 
 export const ZERO_REF_TRANSITION_TYPE = 'classrup.vault.attachment_zero_ref_transition/v1';
@@ -38,7 +39,7 @@ export async function verifySealedAttachmentZeroRefTransition(
   const plaintext = await unseal(sealedTransition, passphrase);
   try {
     if (plaintext.byteLength > MAX_ENVELOPE_BYTES) throw new Error('Attachment transition too large');
-    const envelope = await verifyEnvelope(JSON.parse(decoder.decode(plaintext)) as unknown, {
+    const envelope = await verifyVaultEnvelope(JSON.parse(decoder.decode(plaintext)) as unknown, {
       expectedType: ZERO_REF_TRANSITION_TYPE, expectedAuthor: expectedPrincipal,
     });
     const payload = envelope.payload;

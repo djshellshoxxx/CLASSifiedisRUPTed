@@ -1,5 +1,5 @@
 // stripImage / verifyImageClean pipeline: analyze, optional caller-supplied downscale, rebuild, verify.
-import { appError, digestBytes, err, ok, type AppError, type Result } from '@classrup/kernel';
+import { appError, err, ok, sha256Hex, type AppError, type Result } from '@classrup/kernel';
 import { metadataErrors } from './errors.ts';
 import { analyzeImage, MAX_INPUT_BYTES, MAX_SIDE_PX, type Finding, type ImageMime } from './formats.ts';
 
@@ -42,12 +42,6 @@ export interface VerifyResult {
 
 function reasonError(reason: 'unsupported' | 'too_large' | 'animated' | 'malformed'): AppError {
   return metadataErrors.make(reason === 'too_large' ? 'PRIVACY_METADATA_IMAGE_TOO_LARGE' : 'PRIVACY_METADATA_IMAGE_UNSUPPORTED', { params: { reason } });
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  let out = '';
-  for (const b of await digestBytes(bytes)) out += b.toString(16).padStart(2, '0');
-  return out;
 }
 
 /**

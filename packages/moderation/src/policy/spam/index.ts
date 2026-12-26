@@ -7,7 +7,7 @@ import {
   type ReadScope, type Result, type WriteScope,
 } from '@classrup/kernel';
 import {
-  DEFAULT_THRESHOLDS, RULES_VERSION, SHADOW_RULES_VERSION, SIMHASH_MAX_DISTANCE, clampSpamThresholds,
+  RULES_VERSION, SIMHASH_MAX_DISTANCE, clampSpamThresholds,
   computeLinkDensityFromCanon, computeSimhash64FromCanon, detectRepetitionRatioFromCanon, evaluatePureHeuristics,
   hammingDistance64Ints, hmacSha256Hex, normalizedSha256, parseHex8Fast, parseSimhash64,
   prepareTextForSpam, validateSpamThresholds,

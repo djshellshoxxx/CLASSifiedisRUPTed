@@ -43,7 +43,6 @@ import {
   REORDER_LIST_CONTRACT,
   SLIDER_CONTRACT,
 } from '../../apps/pwa/src/a11y/keyboard/pointer-alternatives.ts';
-import { SHORTCUT_CONTRACT } from '../../apps/pwa/src/a11y/keyboard/shortcuts.ts';
 import { checkElementFocusObscured, measureHitTarget } from '../../apps/pwa/src/a11y/keyboard/viewport.ts';
 import { stripUnsafeFocusAttributes } from '../../apps/pwa/src/a11y/keyboard/sanitization.ts';
 import {

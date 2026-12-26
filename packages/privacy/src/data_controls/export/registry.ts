@@ -1,9 +1,28 @@
 // F10.S01.M03 section registry (CTR-IOX-001 IOX-5). Modules own their sections and register them when loaded;
 // userExportSections is the one call that returns all of them. It fails closed: a module that was not loaded, or a
 // populated record type that no section covers or excludes, means no export at all.
-import { canonicalJson, err, ok, type AppError, type Result, type Storage, type Tx } from '@classrup/kernel';
+import { canonicalJson, defineErrors, err, ok, type AppError, type Result, type Storage, type Tx } from '@classrup/kernel';
 import { fieldPathsOfZod, lookup, redactForExport, type ClassificationMap, type PrivacyClass } from '../../security_boundaries/model/index.ts';
-import { exportErrors, type ExportSectionPort } from './index.ts';
+
+export const exportErrors = defineErrors({
+  PRIVACY_EXPORT_SECTION_FAILED: { status: 500, retryable: true },
+});
+
+export interface ExportSectionInfo {
+  readonly name: string;
+  readonly moduleId: string;
+  /** Every schema the section may emit, each with a classification map. */
+  readonly schemas: readonly string[];
+  readonly media: boolean;
+  readonly classifications: Readonly<Record<string, ClassificationMap['fields']>>;
+}
+
+/** The read side of ExportSectionPort. The module that owns the records implements it. */
+export interface ExportSectionPort {
+  section(): ExportSectionInfo;
+  lines(snapshot: { readonly tenantId: string; readonly exportedAt: string },
+    ctx: { readonly includeMedia: boolean; readonly ownerDid: string }): AsyncIterable<{ readonly schema: string; readonly record: unknown }>;
+}
 
 /** How one record type is exported. Plain data, so layer-1 modules can declare it without importing this package. */
 export interface ExportRecordSpec {

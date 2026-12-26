@@ -48,10 +48,28 @@ export async function digestBytes(data: string | Uint8Array): Promise<Uint8Array
   return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
 }
 
-export async function sha256Hex(text: string): Promise<string> {
+export async function sha256Hex(data: string | Uint8Array): Promise<string> {
   let out = '';
-  for (const b of await digestBytes(text)) out += b.toString(16).padStart(2, '0');
+  for (const b of await digestBytes(data)) out += b.toString(16).padStart(2, '0');
   return out;
+}
+
+/** UTF-8 byte length of RFC 8785 canonical JSON of `value`. */
+export function canonicalUtf8Length(value: unknown): number {
+  return encoder.encode(canonicalJson(value)).length;
+}
+
+/** Recursively freezes objects/arrays in-place (cycle-safe). */
+export function deepFreeze<T>(value: T): T {
+  const seen = new WeakSet<object>();
+  const visit = (current: unknown): void => {
+    if (typeof current !== 'object' || current === null || seen.has(current)) return;
+    seen.add(current);
+    for (const child of Object.values(current)) visit(child);
+    Object.freeze(current);
+  };
+  visit(value);
+  return value;
 }
 
 /** Idempotency request hash (CTR-IDM-001 IDM-1): SHA-256 of canonical JSON of the raw input. */

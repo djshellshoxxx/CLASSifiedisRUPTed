@@ -46,7 +46,7 @@ describe what is integrated into main, with the pull request that introduced eac
   vault and real-browser regressions cover recovery, exhaustion and preserved
   identity after reopening. Existing-key imports remain unchanged; the affected
   WebKit engine's deterministic import defect is still unresolved. The
-  [native diagnostic and review](docs/reviews/20261117-exhaustive-consolidation/native-keygen-review.md)
+  [historical provenance](docs/archive/HISTORICAL_PROVENANCE.md)
   preserves both failed raw probes and the mitigation's evidence boundary.
 - [PR #50](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/pull/50) records the
   exhaustive 52-branch / 47-PR starting inventory, bounded security review, corrected
@@ -55,12 +55,12 @@ describe what is integrated into main, with the pull request that introduced eac
   independent documentation merge.
 - Runtime main `5a502aa` passed its own first-attempt push workflows: 695 domain
   assertions, 27 tooling tests, 72 browser journeys and all six platform jobs.
-  The [completed main record](docs/reviews/20261117-exhaustive-consolidation/main-qualification-20261118.json)
+  The [historical provenance record](docs/archive/HISTORICAL_PROVENANCE.md)
   preserves actual main job/log evidence separately from earlier PR qualification
   and the historical queued checkpoint.
 - The pre-existing high Picomatch development-toolchain advisory remains unresolved;
   the dependency audit exits 1. The product remains a development alpha. See the
-  [dated security review](docs/reviews/20261117-exhaustive-consolidation/security-review.md).
+  [historical provenance record](docs/archive/HISTORICAL_PROVENANCE.md).
 
 ### Parallel continuation (2026-11-16)
 
@@ -73,7 +73,7 @@ describe what is integrated into main, with the pull request that introduced eac
   unqualified; existing alpha wire amounts are not migrated.
 - Opt-in signed-consent core and notification signer-chain validation fixes.
   Consent product composition/backup/quarantine are still pending.
-- Milestone handoffs and independent review records under `docs/handoffs/`.
+- Milestone handoffs and independent review records archived in git history (summarized in `docs/archive/HISTORICAL_PROVENANCE.md`).
 
 ### Consolidated (2026-11-11)
 
@@ -95,5 +95,5 @@ describe what is integrated into main, with the pull request that introduced eac
 
 - `pnpm run status`: generated per-feature and per-module status from the specification, source
   definitions and executed test results (`docs/status/FEATURE_STATUS.md`).
-- `docs/status/BRANCH_LEDGER.md`: disposition of every branch and pull request.
-- `docs/status/PROJECT_STATUS.md`: verification evidence, open risks and release readiness.
+- `docs/archive/HISTORICAL_PROVENANCE.md`: archived consolidation provenance and SHAs.
+- `docs/status/PROJECT_STATUS.md`: current status pointer.

@@ -28,7 +28,6 @@ function entry(kind: CatalogEntry['kind'], status: CatalogEntry['status'], start
   seq += 1;
   return { id: `${kind}-${String(seq).padStart(7, '0')}`, kind, tier: defaultTier[kind], status, startedAt: iso(startedMs), ...over };
 }
-const fulls = (list: readonly CatalogEntry[]) => list.filter((e) => e.kind === 'full');
 const expireIds = (p: RetentionPlan) => new Set(p.expire.map((e) => e.id));
 const keepIds = (p: RetentionPlan) => new Set(p.keep.map((k) => k.id));
 const reasonCount = (p: RetentionPlan, reason: string) => p.keep.filter((k) => (k.reasons as readonly string[]).includes(reason)).length;

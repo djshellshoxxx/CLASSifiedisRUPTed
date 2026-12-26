@@ -68,48 +68,12 @@ importers:
 
   packages/auctions:
     dependencies:
-      '@classrup/commerce':
-        specifier: workspace:*
-        version: link:../commerce
-      '@classrup/comms':
-        specifier: workspace:*
-        version: link:../comms
-      '@classrup/discovery':
-        specifier: workspace:*
-        version: link:../discovery
       '@classrup/federation':
         specifier: workspace:*
         version: link:../federation
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
-      '@classrup/identity':
-        specifier: workspace:*
-        version: link:../identity
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@classrup/moderation':
-        specifier: workspace:*
-        version: link:../moderation
-      '@classrup/notify':
-        specifier: workspace:*
-        version: link:../notify
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
-      '@classrup/privacy':
-        specifier: workspace:*
-        version: link:../privacy
-      '@classrup/security':
-        specifier: workspace:*
-        version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/bazaar:
     dependencies:
@@ -122,39 +86,22 @@ importers:
       '@classrup/discovery':
         specifier: workspace:*
         version: link:../discovery
-      '@classrup/federation':
-        specifier: workspace:*
-        version: link:../federation
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
-      '@classrup/identity':
-        specifier: workspace:*
-        version: link:../identity
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@classrup/moderation':
-        specifier: workspace:*
-        version: link:../moderation
-      '@classrup/notify':
-        specifier: workspace:*
-        version: link:../notify
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
       '@classrup/privacy':
         specifier: workspace:*
         version: link:../privacy
       '@classrup/security':
         specifier: workspace:*
         version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
+    devDependencies:
+      '@classrup/federation':
+        specifier: workspace:*
+        version: link:../federation
+      '@classrup/identity':
+        specifier: workspace:*
+        version: link:../identity
 
   packages/blindmatch:
     dependencies:
@@ -170,18 +117,9 @@ importers:
 
   packages/commerce:
     dependencies:
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
       '@classrup/privacy':
         specifier: workspace:*
         version: link:../privacy
@@ -191,114 +129,61 @@ importers:
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
+    devDependencies:
+      '@classrup/i18n':
+        specifier: workspace:*
+        version: link:../i18n
 
   packages/comms:
     dependencies:
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
       '@classrup/privacy':
         specifier: workspace:*
         version: link:../privacy
       '@classrup/security':
         specifier: workspace:*
         version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/discovery:
     dependencies:
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
       '@classrup/privacy':
         specifier: workspace:*
         version: link:../privacy
-      '@classrup/security':
-        specifier: workspace:*
-        version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/federation:
     dependencies:
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
       '@classrup/privacy':
         specifier: workspace:*
         version: link:../privacy
       '@classrup/security':
         specifier: workspace:*
         version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/governance:
     dependencies:
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/i18n:
     dependencies:
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/identity:
     dependencies:
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
       '@classrup/privacy':
         specifier: workspace:*
         version: link:../privacy
@@ -311,9 +196,6 @@ importers:
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/kernel:
     dependencies:
@@ -330,78 +212,37 @@ importers:
       '@classrup/governance':
         specifier: workspace:*
         version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
       '@classrup/privacy':
         specifier: workspace:*
         version: link:../privacy
       '@classrup/security':
         specifier: workspace:*
         version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/mutiny:
     dependencies:
-      '@classrup/commerce':
-        specifier: workspace:*
-        version: link:../commerce
-      '@classrup/comms':
-        specifier: workspace:*
-        version: link:../comms
       '@classrup/discovery':
         specifier: workspace:*
         version: link:../discovery
       '@classrup/federation':
         specifier: workspace:*
         version: link:../federation
-      '@classrup/governance':
+      '@classrup/kernel':
         specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
+        version: link:../kernel
+      '@classrup/privacy':
         specifier: workspace:*
-        version: link:../i18n
+        version: link:../privacy
+    devDependencies:
       '@classrup/identity':
         specifier: workspace:*
         version: link:../identity
-      '@classrup/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@classrup/moderation':
-        specifier: workspace:*
-        version: link:../moderation
-      '@classrup/notify':
-        specifier: workspace:*
-        version: link:../notify
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
-      '@classrup/privacy':
-        specifier: workspace:*
-        version: link:../privacy
-      '@classrup/security':
-        specifier: workspace:*
-        version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/notify:
     dependencies:
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
@@ -414,27 +255,18 @@ importers:
       '@classrup/security':
         specifier: workspace:*
         version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/platform:
     dependencies:
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/privacy:
     dependencies:
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
   packages/protocol-port:
     dependencies:
@@ -448,122 +280,41 @@ importers:
         specifier: workspace:*
         version: link:../security
 
-  packages/rentals:
-    dependencies:
-      '@classrup/commerce':
-        specifier: workspace:*
-        version: link:../commerce
-      '@classrup/comms':
-        specifier: workspace:*
-        version: link:../comms
-      '@classrup/discovery':
-        specifier: workspace:*
-        version: link:../discovery
-      '@classrup/federation':
-        specifier: workspace:*
-        version: link:../federation
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
-      '@classrup/identity':
-        specifier: workspace:*
-        version: link:../identity
-      '@classrup/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@classrup/moderation':
-        specifier: workspace:*
-        version: link:../moderation
-      '@classrup/notify':
-        specifier: workspace:*
-        version: link:../notify
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
-      '@classrup/privacy':
-        specifier: workspace:*
-        version: link:../privacy
-      '@classrup/security':
-        specifier: workspace:*
-        version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
+  packages/rentals: {}
 
   packages/security:
     dependencies:
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@noble/ciphers':
-        specifier: 2.4.0
-        version: 2.4.0
       '@noble/curves':
         specifier: 2.4.0
         version: 2.4.0
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
+    devDependencies:
       canonicalize:
         specifier: 5.1.0
         version: 5.1.0
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
 
-  packages/services:
+  packages/services: {}
+
+  packages/vault:
     dependencies:
-      '@classrup/commerce':
-        specifier: workspace:*
-        version: link:../commerce
-      '@classrup/comms':
-        specifier: workspace:*
-        version: link:../comms
-      '@classrup/discovery':
-        specifier: workspace:*
-        version: link:../discovery
       '@classrup/federation':
         specifier: workspace:*
         version: link:../federation
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
       '@classrup/identity':
         specifier: workspace:*
         version: link:../identity
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
-      '@classrup/moderation':
-        specifier: workspace:*
-        version: link:../moderation
-      '@classrup/notify':
-        specifier: workspace:*
-        version: link:../notify
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
-      '@classrup/privacy':
-        specifier: workspace:*
-        version: link:../privacy
       '@classrup/security':
         specifier: workspace:*
         version: link:../security
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
-
-  packages/vault:
-    dependencies:
-      '@classrup/auctions':
-        specifier: workspace:*
-        version: link:../auctions
+    devDependencies:
       '@classrup/bazaar':
         specifier: workspace:*
         version: link:../bazaar
@@ -576,49 +327,12 @@ importers:
       '@classrup/discovery':
         specifier: workspace:*
         version: link:../discovery
-      '@classrup/federation':
-        specifier: workspace:*
-        version: link:../federation
-      '@classrup/governance':
-        specifier: workspace:*
-        version: link:../governance
-      '@classrup/i18n':
-        specifier: workspace:*
-        version: link:../i18n
-      '@classrup/identity':
-        specifier: workspace:*
-        version: link:../identity
-      '@classrup/kernel':
-        specifier: workspace:*
-        version: link:../kernel
-      '@classrup/moderation':
-        specifier: workspace:*
-        version: link:../moderation
       '@classrup/mutiny':
         specifier: workspace:*
         version: link:../mutiny
       '@classrup/notify':
         specifier: workspace:*
         version: link:../notify
-      '@classrup/platform':
-        specifier: workspace:*
-        version: link:../platform
-      '@classrup/privacy':
-        specifier: workspace:*
-        version: link:../privacy
-      '@classrup/rentals':
-        specifier: workspace:*
-        version: link:../rentals
-      '@classrup/security':
-        specifier: workspace:*
-        version: link:../security
-      '@classrup/services':
-        specifier: workspace:*
-        version: link:../services
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
-    devDependencies:
       fake-indexeddb:
         specifier: 6.2.6
         version: 6.2.6

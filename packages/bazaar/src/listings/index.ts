@@ -4,7 +4,7 @@ export { archiveRecordRepo, archiveRecordSchema, RESTORE_WINDOW_MS, AUTO_ARCHIVE
 import { appError, canonicalJson, defineCommand, defineEvent, defineQuery, err, ok, timestamp, uuidv7, z, type AppError, type CommandContext, type QueryContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
 import { publicListingSchema, tombstoneSchema, type PublicListingProjection, type VerifiedStatement } from '@classrup/discovery';
 
-import { fields, listingSchema, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
+import { fields, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
 export { listingSchema, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
 
 import { listingHistoryDefinitions, recordListingRevision, changedPublicFields, unsentPublicFields } from './history.ts';

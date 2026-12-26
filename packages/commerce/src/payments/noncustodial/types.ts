@@ -1,14 +1,12 @@
 import type { AppError, CommandContext, MetricsRegistry, ReadScope, Result, WriteScope } from '@classrup/kernel';
 import type {
   CancelMode,
-  CancelReason,
   ClaimMethodRef,
   Deal,
   DealContextRef,
   DealObligation,
   DealParty,
   DealRecipient,
-  PaymentClaim,
   PaymentMethod,
   PeerSyncState,
   StoredStatementEnvelope,

@@ -4,7 +4,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
-import { createFakeClock, createUuidV7Generator, defineCommand, ok, z, type CommandContext } from '../../packages/kernel/src/index.ts';
+import { createFakeClock, createUuidV7Generator, defineCommand, z, type CommandContext } from '../../packages/kernel/src/index.ts';
 import { didFromPublicKey } from '../../packages/identity/src/index.ts';
 import { createHourlyPublicUuidV7, isHourlyPublicUuidV7 } from '../../packages/identity/src/accounts/recovery/index.ts';
 import { signEnvelope, verifyEnvelope } from '../../packages/federation/src/index.ts';

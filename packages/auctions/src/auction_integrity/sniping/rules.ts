@@ -1,6 +1,6 @@
 // F04.S02.M02 pure decision rules: qualification (V01-V03), chain arithmetic and host-time monotonicity.
 // No I/O, no clock: every input is host-side data (PS-038-02.R01) and every outcome is deterministic.
-import { appError, defineErrors, err, isTimestamp, ok, parseIso, type AppError, type Result } from '@classrup/kernel';
+import { defineErrors, err, isTimestamp, ok, parseIso, type AppError, type Result } from '@classrup/kernel';
 import { MAX_EXTENSIONS, type SoftCloseRules } from './constants.ts';
 import type { ExtensionData, TriggerKind } from './schema.ts';
 
@@ -180,8 +180,3 @@ export function totalExtensionMs(rows: readonly Pick<ExtensionData, 'previousEnd
 export function invalidExtension(reason: string, extra: Readonly<Record<string, unknown>> = {}): AppError {
   return extensionErrors.make('AUCTIONS_EXTENSION_INVALID', { params: { reason, ...extra } });
 }
-
-export function notFound(): AppError {
-  return appError('NOT_FOUND');
-}
-

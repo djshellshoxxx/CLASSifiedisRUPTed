@@ -7,7 +7,7 @@ import {
   type Actor, type AppError, type Clock, type ConsumerContext, type Emit, type IdGen, type Logger, type MetricsRegistry,
   type ReadScope, type Result, type StoredRecord, type WriteScope,
 } from '@classrup/kernel';
-import { sha256 } from '@classrup/security';
+import { hmacSha256Hex, sha256HexSync } from '../../policy/spam/index.ts';
 import {
   signalRepo, type Signal, type SignalKind,
 } from '../signals/index.ts';
@@ -82,39 +82,6 @@ export function validateRiskThresholds(raw: Partial<RiskThresholds>): Result<Ris
     && Number.isInteger(t.dealCreditCap) && t.dealCreditCap >= -40 && t.dealCreditCap <= -5;
   if (!valid) return err(appError('VALIDATION_FAILED'));
   return ok(Object.freeze(t));
-}
-
-// ---------------------------------------------------------------------------------------------- hashing helpers
-
-const encoder = new TextEncoder();
-function toHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) out += (bytes[i] ?? 0).toString(16).padStart(2, '0');
-  return out;
-}
-function sha256HexSync(text: string): string {
-  return toHex(sha256(encoder.encode(text)));
-}
-function hmacSha256Hex(salt: string, message: string): string {
-  const blockSize = 64;
-  let key: Uint8Array = encoder.encode(salt);
-  if (key.length > blockSize) key = sha256(key);
-  const ipad = new Uint8Array(blockSize).fill(0x36);
-  const opad = new Uint8Array(blockSize).fill(0x5c);
-  for (let i = 0; i < key.length; i++) {
-    const b = key[i] ?? 0;
-    ipad[i] = b ^ 0x36;
-    opad[i] = b ^ 0x5c;
-  }
-  const msg = encoder.encode(message);
-  const inner = new Uint8Array(blockSize + msg.length);
-  inner.set(ipad, 0);
-  inner.set(msg, blockSize);
-  const innerHash = sha256(inner);
-  const outer = new Uint8Array(blockSize + innerHash.length);
-  outer.set(opad, 0);
-  outer.set(innerHash, blockSize);
-  return toHex(sha256(outer));
 }
 
 // ---------------------------------------------------------------------------------------------- repos & events

@@ -7,7 +7,8 @@ kernel. No old storage, identifier, identity or wire-format implementation is im
 Run `corepack pnpm registry:generate` after editing `planning/modules.yaml` or a
 `module.spec.yaml`. `corepack pnpm registry:check`, the normal `corepack pnpm build`
 command, and Alpha CI reject stale output. The generated TypeScript data module
-contains 18 features and 148 modules. Generation checks identifiers, surfaces,
+contains 19 features and 150 modules (148 registered by default; the two F19
+BlindMatch modules are FUTURE and off). Generation checks identifiers, surfaces,
 unknown/self dependencies, cycles, default-state consistency and missing specs.
 It uses repository-local paths, rejects symbolic links and replaces output atomically.
 Scoped Git attributes keep digest inputs and generated output at LF line endings

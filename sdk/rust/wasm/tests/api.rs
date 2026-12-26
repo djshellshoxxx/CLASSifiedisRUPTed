@@ -439,12 +439,12 @@ fn match_local_candidates_filters_sorts_and_handles_cancellation() {
             }
         },
         "options": {
-            "ownerId": "did:key:zSelf0001",
+            "ownerId": "did:key:z6MkpaJWG1AMBv5Z73MwbGdsL9VY6ajnvPFvbCZn9ajDzN2S",
             "now": 1_795_651_200_000_i64
         },
         "candidates": [
             {
-                "ownerId": "did:key:zOwnerB01",
+                "ownerId": "did:key:z6MkwgaR63138bEEgad7uk993KMX54vBA6KTB4sFhCPnSB2e",
                 "listingId": "019a0000-0000-7000-8000-000000000002",
                 "remoteRevision": 1,
                 "cid": "sha256-b",
@@ -454,7 +454,7 @@ fn match_local_candidates_filters_sorts_and_handles_cancellation() {
                 "evidenceCids": ["sha256-b"],
                 "projection": {
                     "listingId": "019a0000-0000-7000-8000-000000000002",
-                    "ownerId": "did:key:zOwnerB01",
+                    "ownerId": "did:key:z6MkwgaR63138bEEgad7uk993KMX54vBA6KTB4sFhCPnSB2e",
                     "revision": 1,
                     "kind": "sell",
                     "title": "CAF\u{00C9} Press",
@@ -474,7 +474,7 @@ fn match_local_candidates_filters_sorts_and_handles_cancellation() {
                 }
             },
             {
-                "ownerId": "did:key:zOwnerA01",
+                "ownerId": "did:key:z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDnP",
                 "listingId": "019a0000-0000-7000-8000-000000000001",
                 "remoteRevision": 2,
                 "cid": "sha256-a",
@@ -484,7 +484,7 @@ fn match_local_candidates_filters_sorts_and_handles_cancellation() {
                 "evidenceCids": ["sha256-a"],
                 "projection": {
                     "listingId": "019a0000-0000-7000-8000-000000000001",
-                    "ownerId": "did:key:zOwnerA01",
+                    "ownerId": "did:key:z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDnP",
                     "revision": 2,
                     "kind": "sell",
                     "title": "Caf\u{00E9} Grinder",
@@ -511,15 +511,21 @@ fn match_local_candidates_filters_sorts_and_handles_cancellation() {
     let arr = matched.as_array().unwrap();
     assert_eq!(arr.len(), 2);
     // Sorted by ownerId ascending!
-    assert_eq!(arr[0]["ownerId"], json!("did:key:zOwnerA01"));
+    assert_eq!(
+        arr[0]["ownerId"],
+        json!("did:key:z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDnP")
+    );
     assert_eq!(arr[0]["revision"], json!(2));
-    assert_eq!(arr[1]["ownerId"], json!("did:key:zOwnerB01"));
+    assert_eq!(
+        arr[1]["ownerId"],
+        json!("did:key:z6MkwgaR63138bEEgad7uk993KMX54vBA6KTB4sFhCPnSB2e")
+    );
 
     // Cancelled returns PRECONDITION_FAILED.
     let cancelled = json!({
         "criteria": {},
         "candidates": [],
-        "options": { "ownerId": "did:key:zSelf0001", "now": 0 },
+        "options": { "ownerId": "did:key:z6MkpaJWG1AMBv5Z73MwbGdsL9VY6ajnvPFvbCZn9ajDzN2S", "now": 0 },
         "cancelled": true
     })
     .to_string();
@@ -528,7 +534,7 @@ fn match_local_candidates_filters_sorts_and_handles_cancellation() {
 
     // Duplicate (ownerId, listingId) returns CONFLICT_REVISION.
     let dup_cand = json!({
-        "ownerId": "did:key:zOwnerA01",
+        "ownerId": "did:key:z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDnP",
         "listingId": "019a0000-0000-7000-8000-000000000001",
         "remoteRevision": 1,
         "cid": "sha256-a",
@@ -541,7 +547,7 @@ fn match_local_candidates_filters_sorts_and_handles_cancellation() {
     let dup_input = json!({
         "criteria": {},
         "candidates": [dup_cand, dup_cand],
-        "options": { "ownerId": "did:key:zSelf0001", "now": 0 }
+        "options": { "ownerId": "did:key:z6MkpaJWG1AMBv5Z73MwbGdsL9VY6ajnvPFvbCZn9ajDzN2S", "now": 0 }
     })
     .to_string();
     assert_eq!(

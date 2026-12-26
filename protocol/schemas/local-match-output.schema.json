@@ -31,10 +31,10 @@
             "properties": {
               "ownerId": {
                 "type": "string",
-                "minLength": 9,
-                "maxLength": 128,
-                "pattern": "^did:key:",
-                "$comment": "CRP-LOC section 2.1 `Did`. Lengths in code points (JSON Schema counts code points: equal to the protocol)."
+                "minLength": 56,
+                "maxLength": 56,
+                "pattern": "^did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}$",
+                "$comment": "CRP-DID-002 structurally decodable Ed25519 did:key (56 ASCII chars, multicodec 0xed01 + 32-byte key)."
               },
               "listingId": {
                 "type": "string",

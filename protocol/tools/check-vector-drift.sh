@@ -9,7 +9,7 @@
 #    (override the application fixture directory with CR_APP_FIXTURES).
 # 2. node protocol/tools/gen-manifest.mjs --check (hashes, sizes, case counts, spec refs), and
 #    node protocol/tools/gen-rust-unicode-tables.mjs --check (committed Rust tables == vector file).
-# 3. --regen: every generator under protocol/tools/vectorgen/** and protocol/test-vectors/crypto/gen/
+# 3. --regen: every generator under protocol/tools/vectorgen/** and protocol/test-vectors/{crypto,federation}/gen/
 #    must reproduce its committed vector file byte for byte.
 set -euo pipefail
 
@@ -70,12 +70,12 @@ if ((regen)); then
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   shopt -s nullglob
-  for gen in "$root"/protocol/tools/vectorgen/*/gen-*.mjs "$vectors"/crypto/gen/gen-*.mjs; do
+  for gen in "$root"/protocol/tools/vectorgen/*/gen-*.mjs "$vectors"/{crypto,federation}/gen/gen-*.mjs; do
     base="$(basename "$gen")"
     rel="${gen#"$root"/}"
     case "$base" in
       # federation generators compare against the file they own
-      gen-created-at-differential.mjs | gen-envelope-differential.mjs | gen-envelope-sign-differential.mjs | gen-rfc9421-differential.mjs)
+      gen-created-at-differential.mjs | gen-envelope-differential.mjs | gen-envelope-sign-differential.mjs | gen-rfc9421-differential.mjs | gen-chain-order.mjs)
         cmd=(node "$gen" --check) ;;
       gen-local-matcher-vectors.mjs) cmd=(node "$gen" --check "$vectors/blindmatch/local-matcher.json") ;;
       # `source.gitCommit` is provenance only; --check ignores it, the tables are what must not drift.

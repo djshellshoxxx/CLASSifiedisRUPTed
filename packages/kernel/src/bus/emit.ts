@@ -1,6 +1,6 @@
 // Builds the emit() function handed to handlers: envelope per CTR-EVT-001, written to the outbox in the same transaction.
 import type { Clock } from '../clock/clock.ts';
-import { buildEnvelope, type EventEnvelope } from '../events/envelope.ts';
+import { buildEnvelope, type EventEnvelope, type FederatedSource } from '../events/envelope.ts';
 import type { IdGen } from '../ids/uuidv7.ts';
 import type { Tx } from '../storage/tx.ts';
 import type { Emit } from './define.ts';
@@ -33,4 +33,14 @@ export function makeEmitter(o: EmitterOptions): Emit {
     o.collected.push(env);
     return env;
   };
+}
+
+/**
+ * The context a receive path emits with once a statement's signature has verified: events caused by another party's
+ * statement are `federated`, those caused by the local principal's own stay as they were (CTR-EVT-001 EVT-9).
+ */
+export function receivedFrom<C extends { readonly emit: Emit }>(ctx: C, statement: FederatedSource, localId: string | undefined): C {
+  const federated = statement.author === localId ? undefined : { author: statement.author, sig: statement.sig };
+  const emit: Emit = (def, input) => ctx.emit(def, { federated, ...input });
+  return { ...ctx, emit };
 }

@@ -5,6 +5,7 @@
 //! a child process. Each operation is a thin translation of JSON to the crates' public API and
 //! back; no protocol logic lives here.
 
+mod chain;
 mod codec;
 mod constants;
 mod crypto;
@@ -191,6 +192,9 @@ fn dispatch(r: &Request) -> R<Answer> {
         "request.signature_base" => request::signature_base(i),
         "request.sign" => request::sign(i),
         "request.verify_sequence" => request::verify_sequence(i),
+        op @ ("chain.decide" | "chain.drain" | "chain.expired" | "chain.verify_chain") => {
+            chain::run(op, i)
+        }
         "cycles.discover" => matching::discover(i),
         "cycles.canonical_ring" => matching::canonical_ring(i),
         "cycles.cycle_key" => matching::cycle_key(i),

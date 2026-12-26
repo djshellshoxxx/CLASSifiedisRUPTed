@@ -14,8 +14,8 @@
 //       node protocol/conformance/adapter-examples/ts-reference/adapter.mjs
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { jsonLines } from '../wasm-common/lines.mjs';
 
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 18)) {
@@ -559,8 +559,7 @@ async function handleRequest(req) {
   }
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Number.POSITIVE_INFINITY });
-for await (const raw of rl) {
+for await (const raw of jsonLines(process.stdin)) {
   const line = raw.trim();
   if (!line) continue;
   let req;

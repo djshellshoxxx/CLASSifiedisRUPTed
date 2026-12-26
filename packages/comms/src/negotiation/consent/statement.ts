@@ -1,4 +1,4 @@
-import { canonicalJson, sha256Hex, timestamp, uuidv7, z } from '@classrup/kernel';
+import { canonicalJson, isDecodableDid, sha256Hex, timestamp, uuidv7, z } from '@classrup/kernel';
 import { decodeBase64url, ed25519VerifyStrict, encodeBase64url, publicKeyFromDid, type StatementSigner } from '@classrup/security';
 
 export const SUBJECT_TYPES = ['bazaar_offer', 'bazaar_negotiation', 'mutiny_proposal', 'mutiny_cycle', 'services_booking', 'rentals_reservation', 'rentals_deposit', 'comms_meetup'] as const;
@@ -6,10 +6,7 @@ export type SubjectType = (typeof SUBJECT_TYPES)[number];
 export const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const cidSchema = z.string().regex(/^sha256-[a-f0-9]{64}$/);
 export const statementKeySchema = z.string().regex(/^[a-z][a-z0-9]*(?:\.[a-z0-9]+)+$/).max(80);
-/** did:key accepted only when the authoritative decoder (security publicKeyFromDid) accepts it (T-08 / DIV-06). */
-function isDecodableDid(value: string): boolean {
-  try { publicKeyFromDid(value); return true; } catch { return false; }
-}
+/** did:key accepted only when the authoritative decoder accepts it (T-08 / DIV-06). */
 // Module-private on purpose: exported through `export *` it would join the comms public API next to governance's weaker,
 // prefix-only didKeySchema. Consumers take it from payloadSchema.shape.signerDid. Every violated rule is reported (format,
 // size, then INVALID_DID_KEY from the decoder); pinned in consent.test.ts.

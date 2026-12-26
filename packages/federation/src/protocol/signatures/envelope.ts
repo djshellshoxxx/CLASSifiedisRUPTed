@@ -2,10 +2,13 @@
 // Consumes JCS, strict JSON, Ed25519, SHA-256, base64url, and did:key solely from @classrup/security.
 import {
   appError,
+  canonicalJson,
   defineErrors,
   err,
   ok,
   type AppError,
+  type Counter,
+  type Histogram,
   type Logger,
   type MetricsRegistry,
   type Result,
@@ -129,24 +132,50 @@ function deepFreeze<T>(value: T, seen = new Set<object>()): T {
   return Object.freeze(value);
 }
 
+const EMPTY_UNDERSTOOD_SET: ReadonlySet<string> = new Set<string>();
+
 function toUnderstoodSet(input?: ReadonlySet<string> | readonly string[]): ReadonlySet<string> {
-  if (!input) return new Set<string>();
-  return input instanceof Set ? input : new Set(input);
+  if (!input) return EMPTY_UNDERSTOOD_SET;
+  if (Array.isArray(input)) return input.length === 0 ? EMPTY_UNDERSTOOD_SET : new Set(input);
+  return input as ReadonlySet<string>;
 }
 
-function validateExt(ext: unknown, understood: ReadonlySet<string>): Result<void, AppError> {
+const CID_ENCODE_SCRATCH = new Uint8Array(16384);
+const CID_ENCODE_SCRATCH_MAX_CHARS = 5460; // 5460 * 3 = 16380 <= 16384
+
+function validateExt(
+  ext: unknown,
+  understood: ReadonlySet<string>,
+  alreadyStrictJson = false,
+): Result<string | undefined, AppError> {
   if (ext === undefined) return ok(undefined);
   if (!isPlainObject(ext)) {
     return err(appError('VALIDATION_FAILED', { fields: [{ path: 'ext', code: 'INVALID_TYPE' }] }));
   }
-  let extBytes: Uint8Array;
-  try {
-    extBytes = canonicalizeBytes(ext, { maxDepth: MAX_PROTOCOL_ENVELOPE_DEPTH });
-  } catch {
-    return err(appError('VALIDATION_FAILED', { fields: [{ path: 'ext', code: 'NOT_CANONICALIZABLE' }] }));
-  }
-  if (extBytes.length > MAX_EXT_BYTES) {
-    return err(appError('VALIDATION_FAILED', { fields: [{ path: 'ext', code: 'MAX_BYTES_EXCEEDED' }] }));
+  let extJson: string | undefined;
+  if (alreadyStrictJson) {
+    try {
+      extJson = canonicalJson(ext);
+    } catch {
+      return err(appError('VALIDATION_FAILED', { fields: [{ path: 'ext', code: 'NOT_CANONICALIZABLE' }] }));
+    }
+    // Every well-formed UTF-16 code unit encodes to <= 3 UTF-8 bytes, so <= 1365 chars is guaranteed <= 4096 bytes.
+    if (
+      extJson.length > MAX_EXT_BYTES ||
+      (extJson.length > 1365 && TEXT_ENCODER.encode(extJson).length > MAX_EXT_BYTES)
+    ) {
+      return err(appError('VALIDATION_FAILED', { fields: [{ path: 'ext', code: 'MAX_BYTES_EXCEEDED' }] }));
+    }
+  } else {
+    let extBytes: Uint8Array;
+    try {
+      extBytes = canonicalizeBytes(ext, { maxDepth: MAX_PROTOCOL_ENVELOPE_DEPTH });
+    } catch {
+      return err(appError('VALIDATION_FAILED', { fields: [{ path: 'ext', code: 'NOT_CANONICALIZABLE' }] }));
+    }
+    if (extBytes.length > MAX_EXT_BYTES) {
+      return err(appError('VALIDATION_FAILED', { fields: [{ path: 'ext', code: 'MAX_BYTES_EXCEEDED' }] }));
+    }
   }
   if (Object.hasOwn(ext, 'crit') && ext['crit'] !== undefined) {
     const crit = ext['crit'];
@@ -167,7 +196,7 @@ function validateExt(ext: unknown, understood: ReadonlySet<string>): Result<void
       }
     }
   }
-  return ok(undefined);
+  return ok(extJson);
 }
 
 export function didKeyEncode(pub32: Uint8Array): Result<string, AppError> {
@@ -207,7 +236,7 @@ function parseStrictRaw(
   text: string | Uint8Array,
   understood: ReadonlySet<string>,
   freezeOutput: boolean,
-): Result<Record<string, unknown>, AppError> {
+): Result<{ obj: Record<string, unknown>; extJson?: string }, AppError> {
   let str: string;
   if (typeof text === 'string') {
     str = text;
@@ -239,7 +268,7 @@ function parseStrictRaw(
     return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'));
   }
 
-  const extRes = validateExt(parsed['ext'], understood);
+  const extRes = validateExt(parsed['ext'], understood, true);
   if (!extRes.ok) {
     return err(extRes.error);
   }
@@ -250,18 +279,20 @@ function parseStrictRaw(
   }
 
   if (!freezeOutput) {
-    return ok(parsed);
+    return ok({ obj: parsed, extJson: extRes.value });
   }
   const frozen = deepFreeze(parsed) as StrictParsedEnvelope;
   STRICT_PARSED_ENVELOPES.add(frozen);
-  return ok(frozen);
+  return ok({ obj: frozen, extJson: extRes.value });
 }
 
 export function parseStrict(
   text: string | Uint8Array,
   options: ParseStrictOptions = {},
 ): Result<StrictParsedEnvelope, AppError> {
-  return parseStrictRaw(text, toUnderstoodSet(options.understoodExt), true) as Result<StrictParsedEnvelope, AppError>;
+  const res = parseStrictRaw(text, toUnderstoodSet(options.understoodExt), true);
+  if (!res.ok) return err(res.error);
+  return ok(res.value.obj as StrictParsedEnvelope);
 }
 
 export function cidOf(envelope: Readonly<Record<string, unknown>>): Result<string, AppError> {
@@ -362,18 +393,34 @@ export function signProtocolEnvelope(
   };
   if (extObj !== undefined) body['ext'] = extObj;
 
-  const cidRes = cidOf(body);
-  if (!cidRes.ok) return err(cidRes.error);
-
-  const withCid: Record<string, unknown> = { ...body, cid: cidRes.value };
-  let signBytes: Uint8Array;
+  let unsignedBytes: Uint8Array;
   try {
-    signBytes = canonicalizeBytes(withCid, {
+    unsignedBytes = canonicalizeBytes(body, {
       maxBytes: MAX_PROTOCOL_ENVELOPE_BYTES,
       maxDepth: MAX_PROTOCOL_ENVELOPE_DEPTH,
     });
   } catch {
     return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'));
+  }
+
+  const cid = `sha256-${federationCryptoOps.sha256Base64url(unsignedBytes)}`;
+  const withCid: Record<string, unknown> = { ...body, cid };
+  const prefixLen = 12 + draft.author.length;
+  let signBytes: Uint8Array | null = null;
+  if (unsignedBytes.length > prefixLen && unsignedBytes[prefixLen] === 0x2c) {
+    signBytes = spliceCidIntoBytes(unsignedBytes, prefixLen, cid);
+    if (!signBytes) {
+      return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'));
+    }
+  } else {
+    try {
+      signBytes = canonicalizeBytes(withCid, {
+        maxBytes: MAX_PROTOCOL_ENVELOPE_BYTES,
+        maxDepth: MAX_PROTOCOL_ENVELOPE_DEPTH,
+      });
+    } catch {
+      return err(federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'));
+    }
   }
 
   // Final serialized envelope includes ,"sig":"<86 base64url chars>" (95 ASCII bytes).
@@ -396,7 +443,61 @@ export function signProtocolEnvelope(
   return ok(signed);
 }
 
+const CID_FIELD_PREFIX = new Uint8Array([0x2c, 0x22, 0x63, 0x69, 0x64, 0x22, 0x3a, 0x22]); // ,"cid":"
+
+function spliceCidIntoBytes(unsignedBytes: Uint8Array, prefixLen: number, cid: string): Uint8Array | null {
+  const cidLen = cid.length;
+  const insertLen = 9 + cidLen;
+  const total = unsignedBytes.length + insertLen;
+  if (total > MAX_PROTOCOL_ENVELOPE_BYTES) return null;
+  const signedBytes = new Uint8Array(total);
+  signedBytes.set(unsignedBytes.subarray(0, prefixLen), 0);
+  signedBytes.set(CID_FIELD_PREFIX, prefixLen);
+  const cidStart = prefixLen + 8;
+  for (let i = 0; i < cidLen; i++) {
+    signedBytes[cidStart + i] = cid.charCodeAt(i);
+  }
+  signedBytes[cidStart + cidLen] = 0x22;
+  signedBytes.set(unsignedBytes.subarray(prefixLen), prefixLen + insertLen);
+  return signedBytes;
+}
+
 type VerifyOutcomeLabel = 'ok' | 'invalid' | 'cid_mismatch' | 'malformed' | 'unsupported_did';
+
+const OUTCOME_LABELS: Record<VerifyOutcomeLabel, { readonly outcome: VerifyOutcomeLabel }> = {
+  ok: { outcome: 'ok' },
+  invalid: { outcome: 'invalid' },
+  cid_mismatch: { outcome: 'cid_mismatch' },
+  malformed: { outcome: 'malformed' },
+  unsupported_did: { outcome: 'unsupported_did' },
+};
+
+interface CachedVerifyMetrics {
+  readonly counter: Counter;
+  readonly histogram: Histogram;
+}
+
+const VERIFY_METRICS_CACHE = new WeakMap<MetricsRegistry, CachedVerifyMetrics>();
+
+function getVerifyMetrics(registry: MetricsRegistry): CachedVerifyMetrics {
+  let cached = VERIFY_METRICS_CACHE.get(registry);
+  if (!cached) {
+    cached = {
+      counter: registry.counter({
+        name: 'classrup_federation_signature_verify_total',
+        help: 'Federation protocol envelope verification outcomes.',
+        labels: ['outcome'],
+      }),
+      histogram: registry.histogram({
+        name: 'classrup_federation_signature_verify_duration_ms',
+        help: 'Federation protocol envelope verification duration in milliseconds.',
+        labels: ['outcome'],
+      }),
+    };
+    VERIFY_METRICS_CACHE.set(registry, cached);
+  }
+  return cached;
+}
 
 function outcomeForError(code: string): VerifyOutcomeLabel {
   if (code === 'FEDERATION_CID_MISMATCH') return 'cid_mismatch';
@@ -416,20 +517,10 @@ function recordVerifyObservability(
 ): void {
   if (!obs) return;
   if (obs.metrics) {
-    obs.metrics
-      .counter({
-        name: 'classrup_federation_signature_verify_total',
-        help: 'Federation protocol envelope verification outcomes.',
-        labels: ['outcome'],
-      })
-      .inc({ outcome });
-    obs.metrics
-      .histogram({
-        name: 'classrup_federation_signature_verify_duration_ms',
-        help: 'Federation protocol envelope verification duration in milliseconds.',
-        labels: ['outcome'],
-      })
-      .observe({ outcome }, durationMs);
+    const handles = getVerifyMetrics(obs.metrics);
+    const label = OUTCOME_LABELS[outcome];
+    handles.counter.inc(label);
+    handles.histogram.observe(label, durationMs);
   }
   if (obs.logger && errorCode !== undefined) {
     const cidVal = typeof envObj?.['cid'] === 'string' ? envObj['cid'].slice(0, 12) : 'unknown';
@@ -460,14 +551,17 @@ function prepareProtocolVerification(
   const understood = toUnderstoodSet(options.understoodExt);
 
   let envObj: Record<string, unknown>;
+  let extJson: string | undefined;
   if (typeof envelope === 'string' || envelope instanceof Uint8Array) {
     const parsed = parseStrictRaw(envelope, understood, false);
     if (!parsed.ok) return err({ error: parsed.error });
-    envObj = parsed.value;
+    envObj = parsed.value.obj;
+    extJson = parsed.value.extJson;
   } else if (isPlainObject(envelope) && STRICT_PARSED_ENVELOPES.has(envelope)) {
     envObj = envelope;
-    const extRes = validateExt(envObj['ext'], understood);
+    const extRes = validateExt(envObj['ext'], understood, true);
     if (!extRes.ok) return err({ error: extRes.error, envObj });
+    extJson = extRes.value;
   } else {
     return err({
       error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE', { params: { reason: 'unparsed_object' } }),
@@ -489,26 +583,31 @@ function prepareProtocolVerification(
   if (envObj['v'] !== 1) {
     return err({ error: appError('UNSUPPORTED_SCHEMA_VERSION'), envObj });
   }
+  const typeVal = envObj['type'];
+  const authorVal = envObj['author'];
+  const createdAtVal = envObj['createdAt'];
+  const seqVal = envObj['seq'];
+  const prevVal = envObj['prev'];
   if (
-    typeof envObj['type'] !== 'string' ||
-    envObj['type'].length === 0 ||
-    typeof envObj['author'] !== 'string' ||
-    typeof envObj['createdAt'] !== 'string' ||
-    !Number.isFinite(Date.parse(envObj['createdAt'])) ||
-    typeof envObj['seq'] !== 'number' ||
-    !Number.isInteger(envObj['seq']) ||
-    envObj['seq'] < 1 ||
-    (envObj['prev'] !== null && typeof envObj['prev'] !== 'string')
+    typeof typeVal !== 'string' ||
+    typeVal.length === 0 ||
+    typeof authorVal !== 'string' ||
+    typeof createdAtVal !== 'string' ||
+    !Number.isFinite(Date.parse(createdAtVal)) ||
+    typeof seqVal !== 'number' ||
+    !Number.isInteger(seqVal) ||
+    seqVal < 1 ||
+    (prevVal !== null && typeof prevVal !== 'string')
   ) {
     return err({ error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'), envObj });
   }
 
   // V03: author must be Ed25519 did:key
-  const authorRes = didKeyDecode(envObj['author']);
+  const authorRes = didKeyDecode(authorVal);
   if (!authorRes.ok) return err({ error: authorRes.error, envObj });
 
   // V07: ext.signerKey, if present, must be Ed25519 did:key
-  let signerKey = envObj['author'];
+  let signerKey = authorVal;
   let verifyPub = authorRes.value;
   const ext = envObj['ext'];
   if (isPlainObject(ext) && ext['signerKey'] !== undefined) {
@@ -542,23 +641,51 @@ function prepareProtocolVerification(
     return err({ error: federationSignatureErrors.make('FEDERATION_CID_MISMATCH'), envObj });
   }
 
-  const unsignedBody: Record<string, unknown> = Object.create(null);
   let allStandardKeys = true;
-  const keys = Object.keys(envObj);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i]!;
-    if (!STANDARD_ENVELOPE_KEYS.has(k)) allStandardKeys = false;
-    if (k === 'cid' || k === 'sig') continue;
-    unsignedBody[k] = envObj[k];
+  let hasPayload = false;
+  for (const k in envObj) {
+    if (!Object.hasOwn(envObj, k)) continue;
+    if (k === 'payload') {
+      hasPayload = true;
+    } else if (!STANDARD_ENVELOPE_KEYS.has(k)) {
+      allStandardKeys = false;
+      break;
+    }
+  }
+
+  let unsignedJson: string;
+  let unsignedBody: Record<string, unknown> | null = null;
+  const directStandard = allStandardKeys && hasPayload;
+  try {
+    // envObj already passed parseStrictJson or STRICT_PARSED_ENVELOPES domain validation and depth <= 32.
+    if (directStandard) {
+      const prevJson = prevVal === null ? 'null' : JSON.stringify(prevVal);
+      const extPart = extJson !== undefined ? `"ext":${extJson},` : '';
+      unsignedJson =
+        `{"author":"${authorVal}","createdAt":${JSON.stringify(createdAtVal)},${extPart}` +
+        `"payload":${canonicalJson(envObj['payload'])},"prev":${prevJson},` +
+        `"seq":${JSON.stringify(seqVal)},"type":${JSON.stringify(typeVal)},"v":1}`;
+    } else {
+      // Top-level own __proto__ was already rejected above, so a fast-mode plain object is prototype-safe.
+      unsignedBody = {};
+      for (const k in envObj) {
+        if (!Object.hasOwn(envObj, k) || k === 'cid' || k === 'sig') continue;
+        unsignedBody[k] = envObj[k];
+      }
+      unsignedJson = canonicalJson(unsignedBody);
+    }
+  } catch {
+    return err({ error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'), envObj });
   }
 
   let unsignedBytes: Uint8Array;
-  try {
-    unsignedBytes = canonicalizeBytes(unsignedBody, {
-      maxBytes: MAX_PROTOCOL_ENVELOPE_BYTES,
-      maxDepth: MAX_PROTOCOL_ENVELOPE_DEPTH,
-    });
-  } catch {
+  if (unsignedJson.length <= CID_ENCODE_SCRATCH_MAX_CHARS) {
+    const { written } = TEXT_ENCODER.encodeInto(unsignedJson, CID_ENCODE_SCRATCH);
+    unsignedBytes = CID_ENCODE_SCRATCH.subarray(0, written);
+  } else {
+    unsignedBytes = TEXT_ENCODER.encode(unsignedJson);
+  }
+  if (unsignedBytes.length > MAX_PROTOCOL_ENVELOPE_BYTES) {
     return err({ error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'), envObj });
   }
 
@@ -568,40 +695,33 @@ function prepareProtocolVerification(
   }
 
   // Build JCS(envelope minus sig): splice "cid":"..." directly for standard-key envelopes, else full JCS
-  let signedBytes: Uint8Array;
-  if (allStandardKeys) {
-    const authorPrefix = TEXT_ENCODER.encode(`{"author":"${envObj['author']}"`);
-    const cidInsertion = TEXT_ENCODER.encode(`,"cid":"${claimedCid}"`);
-    let matchesPrefix = unsignedBytes.length > authorPrefix.length && unsignedBytes[authorPrefix.length] === 0x2c;
-    if (matchesPrefix) {
-      for (let i = 0; i < authorPrefix.length; i++) {
-        if (unsignedBytes[i] !== authorPrefix[i]) {
-          matchesPrefix = false;
-          break;
-        }
-      }
+  let signedBytes: Uint8Array | null = null;
+  if (directStandard) {
+    // authorVal passed didKeyDecode so it is pure ASCII base58 with no JSON escapes; `{"author":"` is 11 bytes + `"` = 12.
+    signedBytes = spliceCidIntoBytes(unsignedBytes, 12 + authorVal.length, claimedCid);
+    if (!signedBytes) {
+      return err({ error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'), envObj });
     }
-    if (matchesPrefix) {
-      const total = unsignedBytes.length + cidInsertion.length;
-      if (total > MAX_PROTOCOL_ENVELOPE_BYTES) {
+  } else if (allStandardKeys) {
+    const authorPrefixStr = `{"author":"${authorVal}"`;
+    const prefixLen = authorPrefixStr.length;
+    if (unsignedJson.startsWith(authorPrefixStr) && unsignedJson.charCodeAt(prefixLen) === 0x2c) {
+      signedBytes = spliceCidIntoBytes(unsignedBytes, prefixLen, claimedCid);
+      if (!signedBytes) {
         return err({ error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'), envObj });
       }
-      signedBytes = new Uint8Array(total);
-      signedBytes.set(authorPrefix, 0);
-      signedBytes.set(cidInsertion, authorPrefix.length);
-      signedBytes.set(unsignedBytes.subarray(authorPrefix.length), authorPrefix.length + cidInsertion.length);
     } else {
       allStandardKeys = false;
     }
   }
-  if (!allStandardKeys) {
-    const signedBody: Record<string, unknown> = { ...unsignedBody, cid: claimedCid };
+  if (!signedBytes) {
+    unsignedBody!['cid'] = claimedCid;
     try {
-      signedBytes = canonicalizeBytes(signedBody, {
-        maxBytes: MAX_PROTOCOL_ENVELOPE_BYTES,
-        maxDepth: MAX_PROTOCOL_ENVELOPE_DEPTH,
-      });
+      signedBytes = TEXT_ENCODER.encode(canonicalJson(unsignedBody!));
     } catch {
+      return err({ error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'), envObj });
+    }
+    if (signedBytes.length > MAX_PROTOCOL_ENVELOPE_BYTES) {
       return err({ error: federationSignatureErrors.make('FEDERATION_ENVELOPE_NOT_CANONICALIZABLE'), envObj });
     }
   }
@@ -609,11 +729,11 @@ function prepareProtocolVerification(
   return ok({
     envObj,
     claimedCid,
-    author: envObj['author'],
+    author: authorVal,
     signerKey,
     verifyPub,
     sigBytes,
-    signedBytes: signedBytes!,
+    signedBytes,
   });
 }
 
@@ -621,13 +741,14 @@ export function verifyProtocolEnvelope(
   envelope: StrictParsedEnvelope | string | Uint8Array,
   options: VerifyProtocolEnvelopeOptions = {},
 ): Result<VerifiedProtocolEnvelope, AppError> {
-  const started = performance.now();
+  const obs = options.observability;
+  const started = obs?.metrics ? performance.now() : 0;
   const prep = prepareProtocolVerification(envelope, options);
   if (!prep.ok) {
     recordVerifyObservability(
-      options.observability,
+      obs,
       outcomeForError(prep.error.error.code),
-      performance.now() - started,
+      obs?.metrics ? performance.now() - started : 0,
       prep.error.envObj,
       prep.error.error.code,
     );
@@ -636,10 +757,10 @@ export function verifyProtocolEnvelope(
   const { envObj, claimedCid, author, signerKey, verifyPub, sigBytes, signedBytes } = prep.value;
   if (!federationCryptoOps.ed25519VerifyStrict(sigBytes, signedBytes, verifyPub)) {
     const sigErr = federationSignatureErrors.make('FED_SIGNATURE_INVALID');
-    recordVerifyObservability(options.observability, 'invalid', performance.now() - started, envObj, sigErr.code);
+    recordVerifyObservability(obs, 'invalid', obs?.metrics ? performance.now() - started : 0, envObj, sigErr.code);
     return err(sigErr);
   }
-  recordVerifyObservability(options.observability, 'ok', performance.now() - started, envObj);
+  recordVerifyObservability(obs, 'ok', obs?.metrics ? performance.now() - started : 0, envObj);
   return ok({ cid: claimedCid, author, signerKey });
 }
 
@@ -647,13 +768,14 @@ export async function verifyProtocolEnvelopeAsync(
   envelope: StrictParsedEnvelope | string | Uint8Array,
   options: VerifyProtocolEnvelopeOptions = {},
 ): Promise<Result<VerifiedProtocolEnvelope, AppError>> {
-  const started = performance.now();
+  const obs = options.observability;
+  const started = obs?.metrics ? performance.now() : 0;
   const prep = prepareProtocolVerification(envelope, options);
   if (!prep.ok) {
     recordVerifyObservability(
-      options.observability,
+      obs,
       outcomeForError(prep.error.error.code),
-      performance.now() - started,
+      obs?.metrics ? performance.now() - started : 0,
       prep.error.envObj,
       prep.error.error.code,
     );
@@ -662,10 +784,10 @@ export async function verifyProtocolEnvelopeAsync(
   const { envObj, claimedCid, author, signerKey, verifyPub, sigBytes, signedBytes } = prep.value;
   if (!(await federationCryptoOps.ed25519VerifyStrictAsync(sigBytes, signedBytes, verifyPub))) {
     const sigErr = federationSignatureErrors.make('FED_SIGNATURE_INVALID');
-    recordVerifyObservability(options.observability, 'invalid', performance.now() - started, envObj, sigErr.code);
+    recordVerifyObservability(obs, 'invalid', obs?.metrics ? performance.now() - started : 0, envObj, sigErr.code);
     return err(sigErr);
   }
-  recordVerifyObservability(options.observability, 'ok', performance.now() - started, envObj);
+  recordVerifyObservability(obs, 'ok', obs?.metrics ? performance.now() - started : 0, envObj);
   return ok({ cid: claimedCid, author, signerKey });
 }
 

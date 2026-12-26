@@ -1,6 +1,6 @@
 // The synchronous driver works on decrypted rows only while the vault is unlocked.
 // All durable changes are encrypted before opening the atomic IndexedDB transaction.
-import { createStorage, createSystemClock, runRetentionSweep, AppErrorException, type Storage } from '@classrup/kernel';
+import { createStorage, createSystemClock, digestBytes, runRetentionSweep, AppErrorException, type Storage } from '@classrup/kernel';
 import { openIndexedDbConnection, createMemoryDriver, TABLES, type IndexedDbOptions, type Snapshot, type TableName, type Change } from '@classrup/kernel/browser';
 import { seal, unseal, encodeBase64url, decodeBase64url } from '@classrup/identity';
 
@@ -91,7 +91,7 @@ export async function openEncryptedStorage(options: IndexedDbOptions): Promise<{
     return result;
   }
   const inventoryId = (table: TableName, id: string): string => JSON.stringify([table, id]);
-  const digest = async (row: object): Promise<string> => encodeBase64url(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(JSON.stringify(row)))));
+  const digest = async (row: object): Promise<string> => encodeBase64url(await digestBytes(JSON.stringify(row)));
   async function persistAuthenticated(changes: readonly Change[], usedKey = key): Promise<void> {
     const next = new Map(inventory);
     for (const change of changes) {

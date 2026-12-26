@@ -148,6 +148,20 @@ export interface SignedRequestHeaders {
   contentDigest: string;
 }
 
+export interface RelayBatchInput {
+  targetUri: string;
+  keyid: string;
+  /** Also the request nonce; 1..128 UTF-16 code units. */
+  batchId: string;
+  nowMs: number;
+  expiresInSec?: number;
+  /** Wire JSON text of each signed envelope (1..100). */
+  envelopes: string[];
+}
+export interface SignedRelayBatchResult extends SignedRequestHeaders {
+  /** Canonical JSON body; send it unchanged. */
+  body: string;
+}
 export interface MatchEdgeInput {
   giverId: string;
   receiverId: string;
@@ -226,6 +240,159 @@ export interface LocalMatchSuggestion {
   cid: string;
 }
 
+export interface ChainHead {
+  seq: number;
+  cid: string;
+}
+
+/** Chain metadata of an envelope that already verified. */
+export interface ChainLink {
+  cid: string;
+  author: string;
+  /** The did:key that signed: `ext.signerKey`, else `author`. */
+  signerKey: string;
+  stream: string;
+  seq: number;
+  prev: string | null;
+}
+
+export interface BufferedEnvelopeEntry extends ChainLink {
+  id: string;
+  source: string;
+  isFreshAuthor: boolean;
+  receivedAtMs: number;
+  bufferedUntilMs: number;
+  heldOnFork?: boolean;
+}
+
+export interface ChainDecideInput {
+  view: {
+    head?: ChainHead | null;
+    knownCids?: string[];
+    neighbours?: Array<{ cid: string; seq: number; prev: string | null }>;
+    openForks?: { cids: string[]; conflictSeqs?: number[] };
+    authorAnchoredAtMs?: number;
+    authorAcceptedCount?: number;
+    bufferedEntries?: BufferedEnvelopeEntry[];
+  };
+  source: string;
+  nowMs: number;
+}
+
+export type ChainDecision =
+  | { kind: 'duplicate'; cid: string }
+  | { kind: 'held_on_fork'; cid: string; prev: string | null; seq: number }
+  | {
+      kind: 'fork';
+      reason: 'seq_collision' | 'prev_mismatch';
+      conflictSeq: number;
+      existingCid: string;
+      incomingCid: string;
+      expectedPrev?: string | null;
+      actualPrev?: string | null;
+    }
+  | { kind: 'anchor' | 'next'; cid: string; seq: number; head: ChainHead }
+  | {
+      kind: 'backfill';
+      cid: string;
+      seq: number;
+      prev: string | null;
+      neighboursChecked: number[];
+    }
+  | {
+      kind: 'reanchor';
+      reason: 'FEDERATION_GAP_TOO_LARGE';
+      cid: string;
+      seq: number;
+      missing: [number, number];
+    }
+  | {
+      kind: 'buffer';
+      cid: string;
+      seq: number;
+      missing: [number, number];
+      until: string | null;
+      bufferedUntilMs: number;
+      evictIds: string[];
+    };
+
+export interface ChainForkNotice {
+  reason: 'seq_collision' | 'prev_mismatch';
+  seq: number;
+  cid: string;
+  existingCid?: string;
+  expectedPrev?: string | null;
+  actualPrev?: string | null;
+}
+
+export interface ChainDrainResult {
+  accepted: string[];
+  skippedDuplicates: string[];
+  forks: ChainForkNotice[];
+  remaining: string[];
+  head: ChainHead;
+}
+
+export interface ChainExpiredInput {
+  bufferedEntries: BufferedEnvelopeEntry[];
+  nowMs: number;
+  headSeq?: number;
+  headSeqByChain?: Record<string, number>;
+  lastObservedNowMs?: number;
+  heldOnForkIds?: string[];
+}
+
+export interface ChainExpiredResult {
+  released: Array<{ id: string; chainGap: true }>;
+  remaining: string[];
+  fetch: Array<[number, number]>;
+  fetchByChain: Array<{
+    chain: { author: string; signerKey: string; stream: string };
+    headSeq: number;
+    missing: Array<[number, number]>;
+  }>;
+  nextObservedNowMs: number;
+}
+
+export interface ChainVerifyResult {
+  segments: Array<{ startSeq: number; endSeq: number; headCid: string; length: number }>;
+  gaps: Array<[number, number]>;
+  forks: ChainForkNotice[];
+}
+
+export interface TombstoneInput {
+  type: string;
+  author: string;
+  signerKey: string;
+  /** The caller checked the delegation of `signerKey` for `author`. */
+  signerAuthorized?: boolean;
+  signerIsRelay?: boolean;
+  targetAuthor?: string | null;
+  /** Tombstones already held for unseen targets. Required, with `tenantPending`, when the target is unseen. */
+  issuerPending?: number;
+  tenantPending?: number;
+  receiver: 'issuing_relay' | 'peer_relay' | 'vault';
+}
+
+export type TombstoneResult =
+  | { effect: 'delete' | 'pending_target' | 'remove_from_index' | 'advisory' }
+  | { error: 'FEDERATION_TOMBSTONE_UNAUTHORIZED' | 'VALIDATION_FAILED' | 'RATE_LIMITED' };
+
+export interface RecordTimeInput {
+  createdAtMs: number;
+  nowMs: number;
+  maxAgeMs?: number;
+  ownImport?: boolean;
+}
+
+export interface RecordVersionInput {
+  registryVersion?: number;
+  author: string;
+  signerKey: string;
+  stream: string;
+  seq: number;
+}
+
 export interface RawWasmBindings {
   sdk_info(): string;
   canonicalize_json(raw_utf8: Uint8Array): string;
@@ -246,8 +413,16 @@ export interface RawWasmBindings {
   compute_content_digest(body: Uint8Array): string;
   verify_content_digest(header: string, body: Uint8Array): string;
   sign_request(input_json: string, seed: Uint8Array): string;
+  build_relay_batch(input_json: string, seed: Uint8Array): string;
   discover_cycles(input_json: string): string;
   match_local_candidates(input_json: string): string;
+  chain_decide(envelope_text: string, input_json: string, options_json: string): string;
+  chain_drain(input_json: string): string;
+  chain_expired(input_json: string): string;
+  chain_verify(input_json: string): string;
+  tombstone_effect(input_json: string): string;
+  check_record_time(input_json: string): string;
+  record_supersedes(input_json: string): string;
 }
 
 export interface ClassRuptedWasmSdk {
@@ -290,11 +465,35 @@ export interface ClassRuptedWasmSdk {
     input: SignRequestInput | string,
     seed: Uint8Array,
   ): SdkResult<SignedRequestHeaders>;
+  buildRelayBatch(
+    input: RelayBatchInput | string,
+    seed: Uint8Array,
+  ): SdkResult<SignedRelayBatchResult>;
   discoverCycles(input: DiscoverCyclesInput | string): SdkResult<DiscoverCyclesResult>;
   matchLocalCandidates(
     input: MatchLocalCandidatesInput | string,
   ): SdkResult<LocalMatchSuggestion[]>;
+  /** Verifies the envelope, then places it in its chain. */
+  chainDecide(
+    envelopeText: string,
+    input: ChainDecideInput | string,
+    options?: VerifyEnvelopeOptions | string,
+  ): SdkResult<ChainDecision>;
+  chainDrain(input: {
+    head: ChainHead;
+    bufferedEntries: BufferedEnvelopeEntry[];
+  }): SdkResult<ChainDrainResult>;
+  chainExpired(input: ChainExpiredInput): SdkResult<ChainExpiredResult>;
+  chainVerify(input: { links: ChainLink[] }): SdkResult<ChainVerifyResult>;
+  tombstoneEffect(input: TombstoneInput): SdkResult<TombstoneResult>;
+  checkRecordTime(
+    input: RecordTimeInput,
+  ): SdkResult<{ valid: boolean; reason?: 'in_future' | 'too_old' }>;
+  recordSupersedes(input: {
+    newer: RecordVersionInput;
+    older: RecordVersionInput;
+  }): SdkResult<{ supersedes: boolean }>;
 }
 
 export function createClassRuptedWasm(raw: RawWasmBindings): Readonly<ClassRuptedWasmSdk>;
-export function loadNodeWasm(pkgDir: string): Promise<Readonly<ClassRuptedWasmSdk>>;
+export function loadNodeWasm(pkgDir?: string): Promise<Readonly<ClassRuptedWasmSdk>>;

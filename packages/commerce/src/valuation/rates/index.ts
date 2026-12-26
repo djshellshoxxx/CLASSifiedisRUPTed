@@ -31,8 +31,8 @@ import {
   publicKeyFromDid,
   sha256Base64url,
 } from '@classrup/security';
-import type { Rational } from '../precision/index.ts';
-import { currencySeedRepo, resolveCurrency, type CurrencyDef } from '../currency/index.ts';
+import { convert, type Money, type Rational } from '../precision/index.ts';
+import { currencySeedRepo, resolveCurrency, resolvePrecisionCurrency, type CurrencyDef } from '../currency/index.ts';
 import {
   CURRENCY_CODE_RE,
   FX_QUOTE_REVOCATION_SCHEMA,
@@ -108,10 +108,10 @@ export const fxQuoteIssuedEvent = defineEvent(
     base: z.string().regex(CURRENCY_CODE_RE),
     quote: z.string().regex(CURRENCY_CODE_RE),
     rate: z.strictObject({ num: z.string().regex(POSITIVE_INT_40_RE), den: z.string().regex(POSITIVE_INT_40_RE) }),
-    source: z.string().min(1),
+    source: z.string().max(256).min(1),
     sourceKind: z.enum(['provider', 'manual', 'derived']),
     purpose: fxPurposeSchema,
-    issuerRef: z.string().min(1),
+    issuerRef: z.string().max(512).min(1),
     sourceSigned: z.boolean(),
     issuerSigned: z.boolean(),
     expiresAt: timestamp(),
@@ -126,8 +126,8 @@ export const fxQuoteRevokedEvent = defineEvent(
     quoteId: uuidv7(),
     base: z.string().regex(CURRENCY_CODE_RE),
     quote: z.string().regex(CURRENCY_CODE_RE),
-    issuerRef: z.string().min(1),
-    revocationCid: z.string().optional(),
+    issuerRef: z.string().max(512).min(1),
+    revocationCid: z.string().max(512).optional(),
   }),
 );
 
@@ -135,19 +135,19 @@ const currencyRegisteredView = defineEvent(
   'commerce.currency.registered',
   1,
   'P0',
-  z.object({ code: z.string() }),
+  z.object({ code: z.string().max(256) }),
 );
 const currencyStatusChangedView = defineEvent(
   'commerce.currency.status_changed',
   1,
   'P0',
-  z.object({ code: z.string(), to: z.string() }),
+  z.object({ code: z.string().max(256), to: z.string().max(64) }),
 );
 const deletionCompletedView = defineEvent(
   'privacy.deletion.completed',
   1,
   'P1',
-  z.object({ deletedDid: z.string().optional(), pseudonym: z.string().optional() }),
+  z.object({ deletedDid: z.string().max(512).optional(), pseudonym: z.string().max(512).optional() }),
 );
 
 export interface RatePairRequest {
@@ -335,6 +335,35 @@ function composeQuoteLabelString(
 }
 
 /** Pure chip formatter delegating exclusively to the injected ApproxFormatPort (F14.S02.M02). */
+export interface PinnedConversion {
+  readonly amount: Money;
+  readonly quoteId: string;
+  readonly source: string;
+  readonly asOf: string;
+  readonly expiresAt: string;
+}
+
+/**
+ * CTR-MNY-001 MNY-4: the conversion a proposal pins by quote id. Exponents come from this vault's
+ * registry (MNY-2), a lapsed quote is EXPIRED, and a value in another currency throws (MNY-6).
+ */
+export function convertPinned(tx: ReadScope, quoteId: string, value: Money, nowMs: number): Result<PinnedConversion, AppError> {
+  const quote = tx.repo(fxQuoteRepo).get(quoteId)?.data;
+  if (!quote) return err(appError('NOT_FOUND'));
+  if (quote.status === 'revoked') return err(appError('CONFLICT_STATE', { params: { quoteId, status: 'revoked' } }));
+  if (quote.status === 'expired' || !(Date.parse(quote.expiresAt) > nowMs)) {
+    return err(appError('EXPIRED', { params: { quoteId, status: 'expired', expiresAt: quote.expiresAt } }));
+  }
+  const base = resolvePrecisionCurrency(tx, quote.base);
+  if (!base.ok) return base;
+  const target = resolvePrecisionCurrency(tx, quote.quote);
+  if (!target.ok) return target;
+  const converted = convert(value, { base: quote.base, quote: quote.quote, rate: { num: quote.rateNum, den: quote.rateDen } }, base.value.decimals, target.value.decimals);
+  return converted.ok
+    ? ok(Object.freeze({ amount: converted.value, quoteId, source: quote.source, asOf: quote.asOf, expiresAt: quote.expiresAt }))
+    : converted;
+}
+
 export function renderRateChip(
   approxPort: ApproxFormatPort,
   money: { readonly amount: string; readonly currency: string },
@@ -736,7 +765,7 @@ export function ratesDefinitions(options: RatesOptions) {
         num: z.string().regex(POSITIVE_INT_40_RE),
         den: z.string().regex(POSITIVE_INT_40_RE),
       }),
-      reason: z.string().refine((s) => codePointLen(s.trim()) >= 1 && codePointLen(s) <= 200 && cleanPlainText(s), { params: { code: 'INVALID_REASON' } }),
+      reason: z.string().max(4096).refine((s) => codePointLen(s.trim()) >= 1 && codePointLen(s) <= 200 && cleanPlainText(s), { params: { code: 'INVALID_REASON' } }),
       purpose: fxPurposeSchema.default('general'),
       validForMs: z.int().min(1).max(MAX_BARTER_VALID_MS).default(DEFAULT_VALID_MS),
     }),
@@ -953,7 +982,7 @@ export function ratesDefinitions(options: RatesOptions) {
       if (!actorId) return err(appError('FORBIDDEN'));
       const row = ctx.tx.repo(fxQuoteRepo).get(input.quoteId);
       if (!row) return err(appError('NOT_FOUND'));
-      if (row.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (row.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: row.revision } }));
       if (row.data.sourceKind !== 'manual') return err(appError('CONFLICT_STATE', { params: { reason: 'not_manual' } }));
       if (row.data.issuerRef !== actorId) return err(appError('FORBIDDEN'));
 
@@ -994,7 +1023,7 @@ export function ratesDefinitions(options: RatesOptions) {
     capability: 'commerce.fx_quote.ingest',
     idempotent: true,
     input: z.strictObject({
-      envelope: z.record(z.string(), z.unknown()),
+      envelope: z.record(z.string().max(512), z.unknown()),
     }),
     handler: (
       ctx,
@@ -1014,13 +1043,13 @@ export function ratesDefinitions(options: RatesOptions) {
         v: z.literal(1),
         type: z.literal(FX_QUOTE_REVOCATION_SCHEMA),
         cid: z.string().regex(/^sha256-[A-Za-z0-9_-]{43}$/),
-        author: z.string().min(1),
+        author: z.string().max(512).min(1),
         createdAt: timestamp(),
         seq: z.int().min(1),
-        prev: z.string().nullable(),
+        prev: z.string().max(512).nullable(),
         payload: z.strictObject({ quoteId: uuidv7() }),
-        ext: z.record(z.string(), z.unknown()).optional(),
-        sig: z.string().min(1),
+        ext: z.record(z.string().max(512), z.unknown()).optional(),
+        sig: z.string().max(512).min(1),
       }).safeParse(env);
       if (!parsed.success) return err(appError('VALIDATION_FAILED'));
 
@@ -1036,11 +1065,12 @@ export function ratesDefinitions(options: RatesOptions) {
       const { cid: claimedCid, sig: claimedSig, ...unsignedNoCid } = e;
       const computedCid = `sha256-${sha256Base64url(canonicalizeBytes(unsignedNoCid))}`;
       if (computedCid !== claimedCid) return err(ratesErrors.make('COMMERCE_RATE_SIGNATURE_INVALID'));
-      const signerKey = typeof e.ext?.['signerKey'] === 'string' ? e.ext['signerKey'] : e.author;
-      if (options.keyStatus && !options.keyStatus.isActive(e.author, signerKey, ctx.clock.now())) {
+      // The issuer check below reads `author`, and no delegation can be checked here, so another signerKey is refused.
+      const foreignKey = e.ext !== undefined && Object.hasOwn(e.ext, 'signerKey') && e.ext['signerKey'] !== e.author;
+      if (foreignKey || (options.keyStatus && !options.keyStatus.isActive(e.author, e.author, ctx.clock.now()))) {
         return err(ratesErrors.make('COMMERCE_RATE_SIGNATURE_INVALID'));
       }
-      if (!verifyDidSignature(claimedSig, canonicalizeBytes({ ...unsignedNoCid, cid: claimedCid }), signerKey)) {
+      if (!verifyDidSignature(claimedSig, canonicalizeBytes({ ...unsignedNoCid, cid: claimedCid }), e.author)) {
         return err(ratesErrors.make('COMMERCE_RATE_SIGNATURE_INVALID'));
       }
 
@@ -1295,7 +1325,7 @@ export function ratesDefinitions(options: RatesOptions) {
     capability: 'commerce.fx_quote.read',
     input: z.strictObject({
       quote: embeddedFxQuoteInputSchema,
-      embeddingSignerId: z.string().min(1),
+      embeddingSignerId: z.string().max(512).min(1),
       embeddingReceivedAt: timestamp(),
       embeddingSignedAt: timestamp().optional(),
       reDerive: z.boolean().optional(),
@@ -1351,7 +1381,7 @@ export function ratesDefinitions(options: RatesOptions) {
       }),
       z.strictObject({
         quote: embeddedFxQuoteInputSchema,
-        embeddingSignerId: z.string().min(1),
+        embeddingSignerId: z.string().max(512).min(1),
         embeddingReceivedAt: timestamp(),
         pinned: z.strictObject({ consentCollected: z.boolean() }).optional(),
       }),

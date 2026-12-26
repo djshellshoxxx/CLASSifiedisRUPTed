@@ -378,3 +378,134 @@ fn validated_document_signs_and_verifies_in_portable_envelope() {
     assert_eq!(verified.author, author);
     assert_eq!(verified.signer_key, author);
 }
+
+#[test]
+fn validate_strict_enforces_reject_floats_and_schema_hook() {
+    let req = ParseRequest::new(b"x").with_media_type("application/x-test");
+    let float_parser = EchoJsonParser::new(br#"{"ratio":1.25}"#);
+    let outcome = run_parser(
+        &float_parser,
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &sha256,
+    )
+    .unwrap();
+
+    // Allowed when reject_floats = false.
+    let ok_doc =
+        ValidatedDocument::validate_strict(&outcome, &Limits::PROTOCOL_DEFAULT, false, |k, v| {
+            if k == "test.hostile/v1" && v.as_object().is_some() {
+                Ok(())
+            } else {
+                Err(ParseError::InvalidOutput)
+            }
+        })
+        .unwrap();
+    assert_eq!(ok_doc.canonical_sha256(), sha256(ok_doc.canonical_bytes()));
+
+    // Rejected when reject_floats = true.
+    let float_err = ValidatedDocument::validate_strict(
+        &outcome,
+        &Limits::PROTOCOL_DEFAULT,
+        true,
+        |_, _| Ok(()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        float_err,
+        ParseValidationError::Codec(CodecError::FloatNotAllowed)
+    );
+    assert_eq!(float_err.error_code(), ErrorCode::ValidationFailed);
+
+    // Schema hook rejection propagates typed ParseError.
+    let schema_err =
+        ValidatedDocument::validate_strict(&outcome, &Limits::PROTOCOL_DEFAULT, false, |_, _| {
+            Err(ParseError::IncompleteInput)
+        })
+        .unwrap_err();
+    assert_eq!(
+        schema_err,
+        ParseValidationError::Parser(ParseError::IncompleteInput)
+    );
+    assert_eq!(schema_err.error_code(), ErrorCode::ValidationFailed);
+}
+
+#[test]
+fn run_and_validate_registry_and_pipeline_and_provenance_ext() {
+    use classrupted_sdk::parser_api::{
+        registry, PipelineLimits, Registry, SyntheticNormalizeStage,
+    };
+
+    let reg = registry().with(SyntheticParser::new());
+    let req = ParseRequest::new(b"a\nb\n")
+        .with_media_type("Application/X-Classrupted-Synthetic; charset=utf-8");
+    let doc = ValidatedDocument::run_and_validate_registry(
+        &reg,
+        "synthetic",
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &Limits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+    )
+    .unwrap();
+    assert_eq!(doc.kind(), "synthetic/v1");
+    assert_eq!(doc.provenance().media_type(), Some(SYNTHETIC_MEDIA_TYPE));
+    assert_eq!(doc.canonical_sha256(), sha256(doc.canonical_bytes()));
+    assert_eq!(
+        doc.provenance().output_sha256(),
+        &sha256(doc.canonical_bytes())
+    );
+    assert_eq!(doc.provenance().config_sha256(), &sha256(b""));
+    assert_eq!(doc.provenance().config_len(), 0);
+    assert_eq!(doc.provenance().steps_charged(), 4);
+
+    let ext = doc
+        .provenance_ext(Limits::PROTOCOL_DEFAULT.max_ext_bytes)
+        .unwrap();
+    let ext_obj = ext.as_object().unwrap();
+    assert_eq!(
+        ext_obj.get("parserId"),
+        Some(&Value::String("synthetic".into()))
+    );
+    assert_eq!(
+        ext_obj.get("parserVersion"),
+        Some(&Value::String("1.0.0".into()))
+    );
+    assert_eq!(ext_obj.get("inputLen"), Some(&Value::Number(4.0)));
+    assert!(ext_obj.get("inputSha256").and_then(Value::as_str).is_some());
+    assert!(ext_obj
+        .get("configSha256")
+        .and_then(Value::as_str)
+        .is_some());
+    assert!(ext_obj
+        .get("outputSha256")
+        .and_then(Value::as_str)
+        .is_some());
+
+    // Enforces max_ext_bytes bound.
+    let ext_err = doc.provenance_ext(32).unwrap_err();
+    assert_eq!(
+        ext_err,
+        ParseValidationError::Codec(CodecError::CanonicalTooLarge)
+    );
+
+    // Multi-stage pipeline bridge.
+    let stage = SyntheticNormalizeStage::new();
+    let pipe_req = ParseRequest::new(b"  hello\r\nworld  \n");
+    let (pipe_doc, stage_provs) = ValidatedDocument::run_and_validate_pipeline(
+        &[&stage],
+        &pipe_req,
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &Limits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+    )
+    .unwrap();
+    assert_eq!(pipe_doc.kind(), "synthetic.normalized/v1");
+    assert_eq!(stage_provs.len(), 1);
+    assert_eq!(stage_provs[0].input_sha256(), &sha256(pipe_req.bytes));
+    assert_eq!(
+        stage_provs[0].output_sha256(),
+        &sha256(pipe_doc.canonical_bytes())
+    );
+}

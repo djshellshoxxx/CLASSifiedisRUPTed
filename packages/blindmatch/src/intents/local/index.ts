@@ -1,8 +1,10 @@
-import { appError, defineRepo, err, ok, timestamp, uuidv7, z,
-  type AppError, type Clock, type RepoDef, type Result, type Storage, type StoredRecord, type Tx } from '@classrup/kernel';
+import { appError, defineRepo, err, minorAmountPattern, ok, timestamp, uuidv7, z,
+  type AppError, type Clock, type RepoDef, type Result, type Storage, type StoredRecord, type Tx,
+  decodableDid,
+} from '@classrup/kernel';
 
 const opaqueId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-const amount = z.string().max(78).regex(/^(0|[1-9][0-9]{0,77})$/);
+const amount = z.string().max(78).regex(minorAmountPattern({ sign: 'nonNegative' }));
 const ordered = (min: string, max: string): boolean => min.length < max.length || (min.length === max.length && min <= max);
 const price = z.strictObject({ currency: z.string().regex(/^[A-Z][A-Z0-9]{2,9}$/), min: amount.optional(), max: amount.optional() })
   .refine(value => value.min === undefined || value.max === undefined || ordered(value.min, value.max));
@@ -16,7 +18,7 @@ export const privateIntentCriteriaSchema = z.strictObject({
 });
 export type PrivateIntentCriteria = z.output<typeof privateIntentCriteriaSchema>;
 export const privateIntentSchema = z.strictObject({
-  intentId: opaqueId, ownerId: z.string().startsWith('did:key:').max(128),
+  intentId: opaqueId, ownerId: decodableDid(),
   state: z.enum(['draft', 'active', 'paused']), expiresAt: timestamp(), criteria: privateIntentCriteriaSchema,
 });
 export type PrivateIntent = z.output<typeof privateIntentSchema>;
@@ -143,7 +145,7 @@ export function createLocalIntentStore(options: LocalIntentStoreOptions): LocalI
       return run(true, true, (tx, now) => {
         const { id, expectedRevision, criteria, expiresAt } = value.value;
         const found = owned(tx, id); if (!found.ok) return found;
-        if (found.value.revision !== expectedRevision) return err(appError('CONFLICT_REVISION'));
+        if (found.value.revision !== expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: found.value.revision } }));
         if (Date.parse(expiresAt) <= now) return err(appError('EXPIRED'));
         return put(tx, { ...found.value.data, criteria, expiresAt, state: 'draft' }, expectedRevision, now);
       });
@@ -153,7 +155,7 @@ export function createLocalIntentStore(options: LocalIntentStoreOptions): LocalI
       return run(true, value.value.state === 'active', (tx, now) => {
         const { id, expectedRevision, state } = value.value;
         const found = owned(tx, id); if (!found.ok) return found;
-        if (found.value.revision !== expectedRevision) return err(appError('CONFLICT_REVISION'));
+        if (found.value.revision !== expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: found.value.revision } }));
         if (state === 'active' && Date.parse(found.value.data.expiresAt) <= now) return err(appError('EXPIRED'));
         return put(tx, { ...found.value.data, state }, expectedRevision, now);
       });

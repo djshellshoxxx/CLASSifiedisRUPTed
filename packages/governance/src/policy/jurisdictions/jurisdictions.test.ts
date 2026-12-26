@@ -13,7 +13,7 @@ import {
   z,
   type SignedEnvelope,
 } from '@classrup/kernel';
-import { createTestKernel } from '@classrup/kernel/testing';
+import { createTestKernel, testDid } from '@classrup/kernel/testing';
 import { goodsDefinitions, TAXONOMY_PACK_TYPE, type PackEntry } from '../goods/index.ts';
 import { evaluateRules } from '../prohibited/index.ts';
 import {
@@ -61,10 +61,10 @@ import {
 } from './index.ts';
 import { collectAll } from '../goods/index.ts';
 
-const KP = 'did:key:z6MkPublisherKPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-const KP2 = 'did:key:z6MkPublisherKP2BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
-const UNTRUSTED_KP = 'did:key:z6MkUntrustedCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
-const OP_KEY = 'did:key:z6MkRelayOperatorDDDDDDDDDDDDDDDDDDDDDDDDDDDDD';
+const KP = testDid('z6MkPublisherKPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+const KP2 = testDid('z6MkPublisherKP2BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB');
+const UNTRUSTED_KP = testDid('z6MkUntrustedCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC');
+const OP_KEY = testDid('z6MkRelayOperatorDDDDDDDDDDDDDDDDDDDDDDDDDDDDD');
 const AT = '2026-11-04T10:00:00.000Z';
 const DAY = 86_400_000;
 

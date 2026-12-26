@@ -69,68 +69,76 @@ export const TENANT_SCOPE_RE = /^(?:relay|\*|global|tenant:[A-Za-z0-9_.:-]+)$/;
 export const DID_KEY_RE = /^did:key:z[1-9A-HJ-NP-Za-km-z]{20,120}$/;
 
 export const roleAssignmentSchema = z.strictObject({
-  id: z.string().min(1),
-  tenantScope: z.string().regex(TENANT_SCOPE_RE),
-  subjectDid: z.string().min(1),
+  id: z.string().max(512).min(1),
+  tenantScope: z.string().max(512).regex(TENANT_SCOPE_RE),
+  subjectDid: z.string().max(512).min(1),
   role: z.enum(ROLES),
   status: z.enum(ROLE_ASSIGNMENT_STATUSES),
-  grantedAt: z.string().min(1),
-  expiresAt: z.string().optional(),
-  approvedBy: z.string().optional(),
-  approvedAt: z.string().optional(),
-  approvalStatementCid: z.string().optional(),
-  proposedBy: z.string().optional(),
-  proposedAt: z.string().optional(),
-  approvalDeadline: z.string().optional(),
-  revokedAt: z.string().optional(),
-  revokedBy: z.string().optional(),
-  revokeReason: z.string().optional(),
-  statementId: z.string().optional(),
+  grantedAt: z.string().max(64).min(1),
+  expiresAt: z.string().max(64).optional(),
+  approvedBy: z.string().max(512).optional(),
+  approvedAt: z.string().max(64).optional(),
+  approvalStatementCid: z.string().max(512).optional(),
+  proposedBy: z.string().max(512).optional(),
+  proposedAt: z.string().max(64).optional(),
+  approvalDeadline: z.string().max(64).optional(),
+  revokedAt: z.string().max(64).optional(),
+  revokedBy: z.string().max(512).optional(),
+  revokeReason: z.string().max(4096).optional(),
+  statementId: z.string().max(512).optional(),
   via: z.enum(ROLE_ASSIGNMENT_VIAS),
   breakGlass: z.boolean().optional(),
 });
 export type RoleAssignment = z.infer<typeof roleAssignmentSchema>;
 
 export const auditEntrySchema = z.strictObject({
-  id: z.string().min(1),
+  id: z.string().max(512).min(1),
   seq: z.int().min(1),
-  occurredAt: z.string().min(1),
-  recordedAt: z.string().min(1),
+  occurredAt: z.string().max(64).min(1),
+  recordedAt: z.string().max(64).min(1),
   actorKey: z.string().regex(/^[0-9a-f]{64}$/),
-  capability: z.string().min(1),
-  resourceType: z.string().optional(),
-  resourceId: z.string().optional(),
+  capability: z.string().max(256).min(1),
+  resourceType: z.string().max(4096).optional(),
+  resourceId: z.string().max(4096).optional(),
   outcome: z.enum(AUDIT_OUTCOMES),
-  errorCode: z.string().optional(),
-  reason: z.string().optional(),
-  tenantId: z.string().optional(),
-  idempotencyKeyHash: z.string().optional(),
+  errorCode: z.string().max(4096).optional(),
+  reason: z.string().max(4096).optional(),
+  tenantId: z.string().max(512).optional(),
+  idempotencyKeyHash: z.string().max(512).optional(),
   coalescedCount: z.int().min(1),
   prevHash: z.string().regex(/^[0-9a-f]{64}$/),
   entryHash: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type AuditEntry = z.infer<typeof auditEntrySchema>;
 
+/** Highest entry removed by retention: verification starts after it (AUDIT_EVIDENCE.md section 3). */
+export const auditPurgeBoundarySchema = z.strictObject({
+  seq: z.int().min(1),
+  entryHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type AuditPurgeBoundary = z.infer<typeof auditPurgeBoundarySchema>;
+
 export const auditAnchorSchema = z.strictObject({
-  id: z.string().min(1),
+  id: z.string().max(512).min(1),
   seqFrom: z.int().min(1),
   seqTo: z.int().min(1),
   rootHash: z.string().regex(/^[0-9a-f]{64}$/),
   prevAnchorHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
-  publishedAt: z.string().min(1),
-  signerDid: z.string().min(1),
-  signature: z.string().min(1),
-  statementId: z.string().min(1),
+  purgeBoundary: auditPurgeBoundarySchema.optional(),
+  publishedAt: z.string().max(64).min(1),
+  signerDid: z.string().max(512).min(1),
+  signature: z.string().max(512).min(1),
+  statementId: z.string().max(512).min(1),
 });
 export type AuditAnchor = z.infer<typeof auditAnchorSchema>;
 
 export const keyStatusRecordSchema = z.strictObject({
-  id: z.string().min(1),
-  keyId: z.string().min(1),
-  subjectDid: z.string().optional(),
+  id: z.string().max(512).min(1),
+  keyId: z.string().max(512).min(1),
+  subjectDid: z.string().max(512).optional(),
   status: z.enum(['active', 'revoked', 'unknown']),
-  updatedAt: z.string().min(1),
-  reason: z.string().optional(),
+  updatedAt: z.string().max(64).min(1),
+  reason: z.string().max(4096).optional(),
 });
 export type KeyStatusRecord = z.infer<typeof keyStatusRecordSchema>;
 
@@ -141,7 +149,7 @@ export const roleStatementPayloadSchema = z.strictObject({
   statementType: z.enum(['grant', 'revoke']),
   issuerDid: z.string().regex(DID_KEY_RE),
   subjectDid: z.string().regex(DID_KEY_RE),
-  tenantScope: z.string().regex(TENANT_SCOPE_RE),
+  tenantScope: z.string().max(512).regex(TENANT_SCOPE_RE),
   role: z.enum(ROLES),
   issuedAt: z.string().min(20).max(40),
   expiresAt: z.string().min(20).max(40).optional(),
@@ -157,7 +165,7 @@ export const roleApprovalPayloadSchema = z.strictObject({
   assignmentId: z.string().min(1).max(128),
   approverDid: z.string().regex(DID_KEY_RE),
   subjectDid: z.string().regex(DID_KEY_RE),
-  tenantScope: z.string().regex(TENANT_SCOPE_RE),
+  tenantScope: z.string().max(512).regex(TENANT_SCOPE_RE),
   role: z.enum(ROLES),
   approvedAt: z.string().min(20).max(40),
   signature: z.string().min(32).max(256),
@@ -171,6 +179,7 @@ export const auditAnchorStatementSchema = z.strictObject({
   seqTo: z.int().min(1),
   rootHash: z.string().regex(/^[0-9a-f]{64}$/),
   prevAnchorHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  purgeBoundary: auditPurgeBoundarySchema.optional(),
   publishedAt: z.string().min(20).max(40),
   signerDid: z.string().regex(DID_KEY_RE),
   signature: z.string().min(32).max(256),
@@ -183,7 +192,7 @@ export const assignRoleInputSchema = z.strictObject({
   role: z.enum(ROLES),
   tenantScope: z.string().min(1).max(128),
   expiresInMs: z.int().optional(),
-  expiresAt: z.string().optional(),
+  expiresAt: z.string().max(64).optional(),
   approvedBy: z.string().min(1).max(256).optional(),
   approvalSignature: roleApprovalPayloadSchema.optional(),
   idempotencyKey: z.string().min(1).max(256).optional(),
@@ -195,7 +204,7 @@ export const proposeRoleInputSchema = z.strictObject({
   role: z.enum(ROLES),
   tenantScope: z.string().min(1).max(128),
   expiresInMs: z.int().optional(),
-  expiresAt: z.string().optional(),
+  expiresAt: z.string().max(64).optional(),
   idempotencyKey: z.string().min(1).max(256).optional(),
 });
 export type ProposeRoleInput = z.infer<typeof proposeRoleInputSchema>;
@@ -253,8 +262,8 @@ export const listAuditEntriesInputSchema = z.strictObject({
   outcome: z.enum(AUDIT_OUTCOMES).optional(),
   seqFrom: z.int().min(1).optional(),
   seqTo: z.int().min(1).optional(),
-  from: z.string().optional(),
-  to: z.string().optional(),
+  from: z.string().max(64).optional(),
+  to: z.string().max(64).optional(),
   cursor: z.string().max(512).optional(),
   limit: z.int().min(1).max(200).optional(),
 });
@@ -384,6 +393,7 @@ export const SECURITY_CLASSIFICATION_MAPS = Object.freeze({
     seqTo: 'OP',
     rootHash: 'PU',
     prevAnchorHash: 'PU',
+    purgeBoundary: 'PU',
     publishedAt: 'OP',
     signerDid: 'ID',
     signature: 'PU',
@@ -503,6 +513,13 @@ BEFORE DELETE ON security_audit_anchor
 BEGIN
   SELECT RAISE(ABORT, 'append-only');
 END;
+    `.trim(),
+  },
+  {
+    id: '002_security_audit_anchor_purge_boundary',
+    sql: `
+ALTER TABLE security_audit_anchor ADD COLUMN purge_boundary_seq INTEGER;
+ALTER TABLE security_audit_anchor ADD COLUMN purge_boundary_entry_hash TEXT;
     `.trim(),
   },
 ]);

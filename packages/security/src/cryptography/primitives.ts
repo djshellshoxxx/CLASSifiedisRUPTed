@@ -1,11 +1,11 @@
-// Single canonical source of RFC 8785 JCS, strict JSON parsing, SHA-256, Ed25519 strict verification,
-// base64url/base64, and W3C did:key encoding/decoding (isomorphic, zero node: imports).
-import canonicalize from 'canonicalize';
-import { ED25519_TORSION_SUBGROUP, ed25519 } from '@noble/curves/ed25519.js';
+// Strict RFC 8785 JCS, strict JSON parsing, synchronous SHA-256, Ed25519 strict verification and base64 (isomorphic, zero
+// node: imports). The JCS serializer, base64url codec and did:key codec live in @classrup/kernel; this module adds the
+// stricter input rules and error behaviour on top.
+import { base64urlToBytes, bytesToBase64url, canonicalJson, didFromPublicKey, publicKeyFromDid } from '@classrup/kernel';
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 as nobleSha256, sha512 as nobleSha512 } from '@noble/hashes/sha2.js';
 
 const encoder = new TextEncoder();
-const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const MAX_SECRET_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH = 32;
 
@@ -53,60 +53,17 @@ export function decodeBase64(value: unknown, maxBytes = MAX_SECRET_BYTES): Uint8
 
 export function encodeBase64url(bytes: Uint8Array): string {
   if (!(bytes instanceof Uint8Array)) throw new TypeError('Expected Uint8Array');
-  return btoa(bytesToBinaryString(bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return bytesToBase64url(bytes);
 }
 
 /** Accept canonical unpadded base64url only, before allocation. */
 export function decodeBase64url(value: unknown, maxBytes = MAX_SECRET_BYTES): Uint8Array<ArrayBuffer> {
-  if (typeof value !== 'string' || value.length > Math.ceil(maxBytes * 4 / 3) || !/^[A-Za-z0-9_-]*$/.test(value)) {
-    throw new Error('Invalid base64url');
-  }
-  const bin = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  if (bytes.length > maxBytes || encodeBase64url(bytes) !== value) throw new Error('Invalid base64url');
+  const bytes = typeof value === 'string' ? base64urlToBytes(value, maxBytes) : undefined;
+  if (!bytes) throw new Error('Invalid base64url');
   return bytes;
 }
 
-/** W3C did:key, unsigned-varint multicodec ed25519-pub (0xed, 0x01), base58btc. */
-export function didFromPublicKey(key: Uint8Array): string {
-  if (!(key instanceof Uint8Array) || key.length !== 32) throw new Error('Ed25519 public key must have 32 bytes');
-  let n = 0n;
-  for (const b of new Uint8Array([0xed, 0x01, ...key])) n = n * 256n + BigInt(b);
-  let text = '';
-  while (n > 0n) {
-    text = (BASE58_ALPHABET[Number(n % 58n)] ?? '') + text;
-    n /= 58n;
-  }
-  return `did:key:z${text}`;
-}
-
-const DID_KEY_CACHE = new Map<string, Uint8Array>();
-const DID_KEY_CACHE_LIMIT = 256;
-
-export function publicKeyFromDid(did: string): Uint8Array<ArrayBuffer> {
-  if (typeof did !== 'string' || !/^did:key:z[1-9A-HJ-NP-Za-km-z]{46,48}$/.test(did)) {
-    throw new Error('Unsupported DID');
-  }
-  const hit = DID_KEY_CACHE.get(did);
-  if (hit) return new Uint8Array(hit);
-  let n = 0n;
-  for (const c of did.slice(9)) n = n * 58n + BigInt(BASE58_ALPHABET.indexOf(c));
-  const bytes: number[] = [];
-  while (n > 0n) {
-    bytes.unshift(Number(n % 256n));
-    n /= 256n;
-  }
-  if (bytes.length !== 34 || bytes[0] !== 0xed || bytes[1] !== 1) throw new Error('Unsupported DID codec');
-  const key = new Uint8Array(bytes.slice(2));
-  if (didFromPublicKey(key) !== did) throw new Error('Noncanonical DID');
-  if (DID_KEY_CACHE.size >= DID_KEY_CACHE_LIMIT) {
-    const oldest = DID_KEY_CACHE.keys().next().value;
-    if (oldest !== undefined) DID_KEY_CACHE.delete(oldest);
-  }
-  DID_KEY_CACHE.set(did, key);
-  return new Uint8Array(key);
-}
+export { didFromPublicKey, publicKeyFromDid };
 
 function hasLoneSurrogate(s: string): boolean {
   const maybe = s as string & { isWellFormed?: () => boolean };
@@ -197,8 +154,8 @@ export function jcs(value: unknown, options: CanonicalizeOptions = {}): string {
     throw new RangeError('Invalid maxBytes');
   }
   validateJsonDomain(value, maxDepth, rejectFloats);
-  const out = canonicalize(value);
-  if (typeof out !== 'string') throw new Error('Canonicalization failed');
+  // validateJsonDomain leaves only plain JSON, where the kernel serializer is exactly RFC 8785.
+  const out = canonicalJson(value);
   if (options.maxBytes !== undefined && encoder.encode(out).length > options.maxBytes) {
     throw new Error('Canonical JSON exceeds maxBytes');
   }
@@ -462,8 +419,6 @@ export function ed25519Sign(message: Uint8Array, privateKey: Uint8Array): Uint8A
   return ed25519.sign(message, privateKey);
 }
 
-const SMALL_ORDER_POINT_HEXES = new Set<string>(ED25519_TORSION_SUBGROUP.map((h) => h.toLowerCase()));
-
 function decodeScalarLE(bytes: Uint8Array): bigint {
   let s = 0n;
   for (let i = bytes.length - 1; i >= 0; i--) {
@@ -555,6 +510,27 @@ function getValidatedPublicKeyEntry(publicKey: Uint8Array, countHit = true): Val
   return entry;
 }
 
+const PRIME_ORDER_R_CACHE = new Map<string, boolean>();
+/** Larger than any evidence set that is re-verified in order: a smaller first-in cache would miss on every entry. */
+const PRIME_ORDER_R_CACHE_LIMIT = 4096;
+
+/** On the curve, canonically encoded and of order L. Memoised because one envelope is often re-verified. */
+function isPrimeOrderPoint(bytes: Uint8Array): boolean {
+  const hex = bytesToHexLower(bytes);
+  let verdict = PRIME_ORDER_R_CACHE.get(hex);
+  if (verdict === undefined) {
+    try {
+      const point = ed25519.Point.fromBytes(bytes, false);
+      verdict = !point.isSmallOrder() && point.isTorsionFree();
+    } catch {
+      verdict = false;
+    }
+    if (PRIME_ORDER_R_CACHE.size >= PRIME_ORDER_R_CACHE_LIMIT) PRIME_ORDER_R_CACHE.delete(PRIME_ORDER_R_CACHE.keys().next().value!);
+    PRIME_ORDER_R_CACHE.set(hex, verdict);
+  }
+  return verdict;
+}
+
 function cachePubEntry(keyHex: string, entry: ValidatedPubEntry | null): void {
   if (VALIDATED_PUB_CACHE.size >= VALIDATED_PUB_CACHE_LIMIT) {
     const oldest = VALIDATED_PUB_CACHE.keys().next().value;
@@ -626,11 +602,10 @@ export async function ed25519VerifyStrictAsync(
   const pubCopy = new Uint8Array(publicKey);
 
   if (hasCanonicalScalarS(sigCopy) === null) return false;
-  const rBytes = sigCopy.subarray(0, 32);
-  if (!isCanonicalPointEncoding(rBytes) || SMALL_ORDER_POINT_HEXES.has(bytesToHexLower(rBytes))) {
-    return false;
-  }
   if (!getValidatedPublicKeyEntry(pubCopy, false)) return false;
+  // R is judged here, never by the engine: off-curve, small-order and mixed-order R are exactly what engines disagree on.
+  // With A and R both in the prime-order subgroup, cofactored and cofactorless engines give the sync verifier's verdict.
+  if (!isPrimeOrderPoint(sigCopy.subarray(0, 32))) return false;
 
   const subtle = globalThis.crypto?.subtle;
   if (subtle) {

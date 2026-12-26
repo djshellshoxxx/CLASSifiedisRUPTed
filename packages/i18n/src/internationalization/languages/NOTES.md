@@ -27,3 +27,5 @@ Headless library (ADR-0016: runs in the vault, no network, no telemetry). No com
 ## Integration
 
 The public i18n package exports locale negotiation, catalog-backed translation and the language formatting helpers. The locale selector, translated PWA screens and accessible language-switch journeys remain open.
+
+PWA shell strings live in `packages/i18n/messages/<locale>.json` (CTR-UX-001 UX-3); `shell/index.ts` loads them. The shared seed catalogs and the BlindMatch catalog are still TypeScript.

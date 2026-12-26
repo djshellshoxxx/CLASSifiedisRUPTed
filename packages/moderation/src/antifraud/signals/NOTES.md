@@ -1,6 +1,6 @@
 # F12.S03.M02 Fraud signals (PS-101)
 
-Files: `index.ts`, `signals.test.ts`.
+Files: `index.ts`, `signals.test.ts`, `sweep.ts`, `sweep.test.ts`.
 
 ## Implemented
 - Repos `moderation.signal` (insert only; indexes source, subjectObs, expiry, ref) and `moderation.signal_rollup` (counts per kind, 365 days).
@@ -9,6 +9,7 @@ Files: `index.ts`, `signals.test.ts`.
 - Consumers, one per consumed event: moderation.spam.detected, auctions.shill.suspected, auctions.result.voided, commerce.dispute.opened, commerce.dispute.resolved, commerce.payment.disputed, commerce.payment.expired, commerce.deal.completed, comms.meetup.no_show, mutiny.cycle.participant_dropped, rentals.damage.claimed, moderation.action.applied (relay only). Deduplicated by (kind, sourceEventId); per-source cap 3 per 30 days marks the 4th as `capped` (kept, ignored for scoring).
 - Functions for the root (run in a command transaction): `purgeExpiredSignals(ctx)` (daily), `deleteSubjectSignals(tx, subject)`, `exportSignals(tx, subjects, now)`, `importSignals(ctx, rows)` (source import, weight clamped to +-20, original observedAt kept, unknown kinds become manual_concern 0), `readRollup`.
 - `SIGNALS_ROLES` for `createRoleTableAuthz`, `CONSUMED_EVENT_TYPES`.
+- Relay-wide sweeper `sweep.ts` (CTR-PRV-001 PRV-8): `sweepSignalRetention(store, clock, {batchSize})` applies the same expiry + counts-only rollup rule as `purgeExpiredSignals` over a store port in bounded, atomic batches (default 500, max 5 000; rollups that ended are dropped first, a rollup is never extended and an expired one is never resurrected; a second run at the same clock changes nothing). `signalSweepDue` / `nextSignalSweepAtMs` / `runSignalSweepTick` give the daily 04:00 UTC schedule with backlog carry-over; `kernelSignalSweepStore(tx)` adapts the kernel repos. The rollup arithmetic is duplicated (bucket id, 365-day bounds) and `sweep.test.ts` runs a differential property against `purgeExpiredSignals`. No timer is started here: `apps/relay` runs `runSignalSweepTick` from its maintenance timer. Exported as `./antifraud/signals/sweep` and as `signalSweep` from the package entry point.
 
 ## Options and ports
 - `mode` (`vault` default, requires `principalKey`; `relay` requires `hasOpenCase(moderatorKey, subjectKey)` for moderators), `linkedKeys(subject)` (verified rotation links held by the identity module), `resolveSubjectKey(subjectKeyHash)`, `metrics`.

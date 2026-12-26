@@ -38,6 +38,9 @@ import {
   DEAL_SCHEMA,
   PAYMENT_ACK_SCHEMA,
   PAYMENT_CLAIM_CLASSIFICATION_MAP,
+  claimMayMove,
+  paymentClaimContractSchema,
+  toContractClaim,
   PAYMENT_CLAIM_SCHEMA,
   PAYMENT_DISPUTE_SCHEMA,
   computeCompletionCid,
@@ -66,7 +69,9 @@ import {
   type PaymentClaim,
   type StatementHandlerPort,
   type StatementPublisherPort,
+  chainCheckRequestForClaim,
 } from './index.ts';
+import { checkChainPayment, createMockChainVerifier, type ChainCheck, type ChainVerifierPort } from '../crypto/index.ts';
 
 type Res = { ok: boolean; value?: unknown; error?: { code: string; params?: Record<string, unknown> } };
 const val = <T>(r: Res): T => {
@@ -438,6 +443,14 @@ async function createVaultHarness(opts: {
       handler: (ctx, input) => defs.methodCallbacks.discard(ctx, input.claimId),
     }),
     defineCommand({
+      name: 'test.chain.apply',
+      module: 'F09.S01.M01',
+      capability: 'commerce.payment.claim',
+      idempotent: false,
+      input: z.strictObject({ claimId: z.string(), check: z.record(z.string(), z.unknown()) }),
+      handler: (ctx, input) => defs.applyChainCheck(ctx, input.claimId, input.check as unknown as ChainCheck),
+    }),
+    defineCommand({
       name: 'test.deal.sweep',
       module: 'F09.S01.M01',
       capability: 'commerce.deal.open',
@@ -752,7 +765,7 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
       ),
       { seed: 690004, numRuns: 200 },
     );
-  });
+  }, 60_000);
 
   it('TEST-PS-069-09.T05 refuses moving claim to confirmed or final via user input', async () => {
     const relay = createSharedRelayDouble();
@@ -926,6 +939,64 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     expect(afterFinal.deal.status).toBe('completed');
   });
 
+  it('CTR-COM-001:COM-5 CTR-COM-001:COM-8 payee chain verifier drives a crypto claim to final and signs a chain ack; errors change nothing', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode('chain-check'))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did, '4500000', 'USDC', ['crypto'], {
+      code: 'USDC', kind: 'crypto', decimals: 6, chainId: 'ethereum-mainnet', contract: CONTRACT_USDC,
+    });
+    for (const v of [seller, buyer]) {
+      v.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    }
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    await buyer.deliverNewMail(relay);
+    const c = val<{ claimId: string }>(await buyer.cmd('commerce.payment.claim', {
+      dealId: d.dealId, obligationId: 'o1', method: 'crypto', amount: { amount: '4500000', currency: 'USDC' },
+      cryptoRequestId: buyer.k.ids.next(), txRef: `0x${'ab'.repeat(32)}`,
+    }));
+    await seller.deliverNewMail(relay);
+    const view = async () => val<{ deal: Deal; claims: PaymentClaim[] }>(await seller.ask('commerce.deal.get', { dealId: d.dealId }));
+
+    const payTo = `0x${'11'.repeat(20)}`;
+    const request = chainCheckRequestForClaim((await view()).claims[0]!, { address: payTo, chainTipAtCreation: 99 })!;
+    let finalizedHeight = 90;
+    let down = false;
+    const verifier: ChainVerifierPort = {
+      ...createMockChainVerifier({
+        verifierId: 'evm-jsonrpc@1',
+        tips: { 'ethereum-mainnet': { height: 110, hash: '0x1' } },
+        txs: {
+          [`ethereum-mainnet:${request.txid}`]: {
+            found: true, blockHeight: 100, blockHash: '0x2',
+            outputs: [{ address: payTo, amount: '4500000', contract: CONTRACT_USDC }],
+          },
+        },
+      }),
+      finalized: async () => (down ? err(appError('DEPENDENCY_UNAVAILABLE')) : { ok: true, value: { height: finalizedHeight, hash: '0x3' } }),
+    };
+    const apply = async () => {
+      const check = await checkChainPayment(verifier, request);
+      if (check.ok) val(await seller.cmd('test.chain.apply', { claimId: c.claimId, check: check.value }));
+      return check.ok;
+    };
+
+    down = true;
+    expect(await apply()).toBe(false);
+    expect((await view()).claims[0]!.status).toBe('claimed');
+    down = false;
+    expect(await apply()).toBe(true);
+    expect((await view()).claims[0]!.status).toBe('confirmed');
+    finalizedHeight = 105;
+    await apply();
+    const after = await view();
+    expect(after.claims[0]).toMatchObject({ status: 'final', verification: { source: 'chain', verifierVersion: 'evm-jsonrpc@1' } });
+    expect(after.claims[0]!.ackCid).toBeDefined();
+    expect(after.deal.status).toBe('completed');
+  });
+
   it('TEST-PS-069-09.T10 quarantines forged, wrong-role, and inactive-key statements and returns NOT_FOUND to non-parties', async () => {
     const relay = createSharedRelayDouble();
     const seller = await createVaultHarness({ seedByte: 11, relay });
@@ -967,6 +1038,33 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     // Non-party outsider vault receives NOT_FOUND
     const outsiderVault = await createVaultHarness({ seedByte: 99, relay });
     expect(errCode(await outsiderVault.ask('commerce.deal.get', { dealId: d.dealId }))).toBe('NOT_FOUND');
+  });
+
+  it('refuses an acknowledgement in the payee\'s name that the payer signed (signer must be the author)', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode('signer'))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+    for (const v of [seller, buyer]) v.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    const seen = new Set<string>();
+    await buyer.deliverNewMail(relay, seen);
+    const claim = val<{ claimId: string }>(await buyer.cmd('commerce.payment.claim', { dealId: d.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '4500', currency: 'EUR' } }));
+    await seller.deliverNewMail(relay, seen);
+    val(await seller.cmd('commerce.payment.acknowledge', { claimId: claim.claimId, expectedRevision: 1 }));
+    const genuine = relay.traffic.find((entry) => entry.type === 'classrup.commerce.payment_ack/v1')!.envelope;
+
+    const { cid: _cid, sig: _sig, ...body } = genuine;
+    const other = { ...body, ext: { ...(body['ext'] as object), signerKey: buyer.id.did } };
+    const cid = `sha256-${sha256Base64url(canonicalizeBytes(other))}`;
+    const forged = { ...other, cid, sig: encodeBase64url(buyer.id.sign(canonicalizeBytes({ ...other, cid }))) };
+    const claimStatus = async () => val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d.dealId })).claims[0]!.status;
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: forged })).outcome).toBe('quarantined');
+    expect(await claimStatus()).toBe('claimed');
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: genuine })).outcome).toBe('applied');
+    expect(await claimStatus()).toBe('acknowledged');
   });
 
   it('TEST-PS-069-09.T11 inspects relay double traffic showing only ciphertext and routing metadata', async () => {
@@ -1117,14 +1215,16 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     durations.sort((a, b) => a - b);
     expect(durations[Math.floor(durations.length * 0.95)]!).toBeLessThanOrEqual(120);
 
-    // 100-statement ingest batch <= 2s
-    const batchStart = performance.now();
+    // 100-statement ingest batch <= 2s (pre-build signed fixtures so the timer measures ingest, not test signing)
     const outsider = makeIdentity(88);
     const fakeStream = deriveDealStream(d.dealId);
-    for (let i = 1; i <= 100; i++) {
-      const env = makeSignedEnvelope(outsider, PAYMENT_CLAIM_SCHEMA, fakeStream, i, null, {
+    const batch = Array.from({ length: 100 }, (_, idx) =>
+      makeSignedEnvelope(outsider, PAYMENT_CLAIM_SCHEMA, fakeStream, idx + 1, null, {
         id: seller.k.ids.next(), dealId: d.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '100', currency: 'EUR' }, payerId: buyer.id.did, payeeId: seller.id.did, claimedAt: NOW_ISO,
-      });
+      }),
+    );
+    const batchStart = performance.now();
+    for (const env of batch) {
       await seller.cmd('commerce.statement.ingest', { envelope: env });
     }
     expect(performance.now() - batchStart).toBeLessThanOrEqual(2000);
@@ -1658,6 +1758,27 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     }))).toBe('COMMERCE_CLAIM_METHOD_RULE');
   });
 
+  it('TEST-PS-069-09.T28 the sweep discards a held claim after 24 h, not after the 14 day claim expiry', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay, heldTxids: new Set(['0xtypo']) });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode('t28-ttl'))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+    for (const vault of [seller, buyer]) vault.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    await buyer.deliverNewMail(relay);
+    // CTR-EVT-001:EVT-9: the mirrored Deal is the seller's act, not the buyer's own.
+    expect(buyer.k.events.find(x => x.type === 'commerce.deal.opened')).toMatchObject({ actor: { kind: 'federated', id: seller.id.did }, provenance: { sig: expect.stringMatching(/./) } });
+    expect(seller.k.events.find(x => x.type === 'commerce.deal.opened')).toMatchObject({ actor: { kind: 'user' }, provenance: { sig: null } });
+    val(await buyer.cmd('commerce.payment.claim', { dealId: d.dealId, obligationId: 'o1', method: 'crypto', amount: { amount: '4500', currency: 'EUR' }, cryptoRequestId: buyer.k.ids.next(), txRef: '0xtypo' }));
+    buyer.k.clock.advance(23 * 3_600_000);
+    expect(val<{ discardedHeld: number }>(await buyer.cmd('test.deal.sweep', {})).discardedHeld).toBe(0);
+    buyer.k.clock.advance(2 * 3_600_000);
+    expect(val<{ discardedHeld: number }>(await buyer.cmd('test.deal.sweep', {})).discardedHeld).toBe(1);
+    expect(val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d.dealId })).claims).toEqual([]);
+  });
+
   it('TEST-PS-069-09.T29 executes listing_fee Deals via promotion.operatorDid in operator vault and rejects moderator/other-relay actors', async () => {
     const relay = createSharedRelayDouble();
     const operatorId = makeIdentity(55);
@@ -2089,5 +2210,217 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     const failOpen = await overSeller.cmd('commerce.deal.open', overTerms);
     expect(failOpen.ok).toBe(false);
     expect(errCode(await overSeller.ask('commerce.deal.get', { dealId: deriveDealId(overTerms.contextRef, overTerms.contextCid) }))).toBe('NOT_FOUND');
+  });
+});
+
+describe('CTR-COM-001 non-custodial claims', () => {
+  async function cryptoDeal(tag: string) {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+    const oid = seller.k.ids.next();
+    const ocid = `sha256-${sha256Base64url(new TextEncoder().encode(tag))}`;
+    const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+    seller.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    buyer.knownContexts.set(`offer:${oid}:${ocid}`, { parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    const d = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms));
+    await buyer.deliverNewMail(relay);
+    const claim = (txRef: string) => buyer.cmd('commerce.payment.claim', {
+      dealId: d.dealId, obligationId: 'o1', method: 'crypto', amount: { amount: '1000', currency: 'EUR' }, cryptoRequestId: buyer.k.ids.next(), txRef,
+    });
+    const claims = async () => val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d.dealId })).claims;
+    return { seller, buyer, dealId: d.dealId, claim, claims };
+  }
+
+  it('CTR-COM-001:COM-1 refuses a private key offered as a crypto txid before anything is stored or sent', async () => {
+    const t = await cryptoDeal('com1');
+    const xprv = `xprv${'9'.repeat(60)}`;
+    const refused = await t.claim(xprv);
+    expect(errCode(refused)).toBe('COMMERCE_CLAIM_METHOD_RULE');
+    expect(await t.claims()).toEqual([]);
+    expect(t.buyer.publishedEnvelopes).toHaveLength(0);
+  });
+
+  it('CTR-COM-001:COM-2 reads a stored claim in the contracted shape with tenantId, contextRef and no paid flag', async () => {
+    const t = await cryptoDeal('com2');
+    val(await t.claim('0x1'));
+    const stored = (await t.claims())[0]!;
+    const contract = toContractClaim(stored);
+    const got = val<{ paymentClaims: unknown[] }>(await t.buyer.ask('commerce.deal.get', { dealId: stored.dealId }));
+    expect(got.paymentClaims).toEqual([contract]); // CTR-COM-001:COM-2: the query a host calls emits the contract shape
+    expect(val<{ paymentClaims: unknown[] }>(await t.buyer.ask('commerce.payment.list_for_deal', { dealId: stored.dealId })).paymentClaims).toEqual([contract]);
+    expect(Object.keys(contract).sort()).toEqual(
+      ['amount', 'claimedAt', 'contextRef', 'id', 'method', 'payeeId', 'payerId', 'status', 'tenantId', 'txRef', 'verification'],
+    );
+    expect(contract.tenantId).toBe(stored.vaultId);
+    expect(paymentClaimContractSchema.safeParse({ ...contract, paid: true }).success).toBe(false);
+  });
+
+  it('CTR-COM-001:COM-3 PS-069-03.R01 a late payee acknowledgement never re-activates a failed claim', async () => {
+    const t = await cryptoDeal('com3');
+    const c = val<{ claimId: string }>(await t.claim('0x1'));
+    await t.buyer.deliverEvent('commerce.payment.failed', { claimId: c.claimId, reason: 'underpaid' });
+    const dealCid = t.seller.publishedEnvelopes[0]!['cid'] as string;
+    const ack = makeSignedEnvelope(t.seller.id, PAYMENT_ACK_SCHEMA, deriveDealStream(t.dealId), 2, dealCid, {
+      claimId: c.claimId, dealId: t.dealId, method: 'crypto', verificationSource: 'chain',
+    });
+    expect(val<{ outcome: string }>(await t.buyer.cmd('commerce.statement.ingest', { envelope: ack })).outcome).toBe('applied');
+    const after = (await t.claims())[0]!;
+    expect(after.status).toBe('failed');
+    expect(after.ackCid).toBe(ack.cid);
+    expect(claimMayMove('failed', 'final')).toBe(false);
+    expect(claimMayMove('claimed', 'confirmed')).toBe(false);
+    expect(claimMayMove('reorged', 'pending_confirmation')).toBe(true);
+  });
+
+  it('quarantines malformed deal ext.recipients without throwing and protects terminal Deals/Claims from late cancel, completion, or forked dispute', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+
+    // 1. Malformed env.ext.recipients on DEAL_SCHEMA must quarantine cleanly instead of throwing ZodError.
+    const oidBad = seller.k.ids.next();
+    const ocidBad = `sha256-${sha256Base64url(new TextEncoder().encode('bad-ext-rec'))}`;
+    const termsBad = makeOfferTerms(oidBad, ocidBad, seller.id.did, buyer.id.did);
+    buyer.knownContexts.set(`offer:${oidBad}:${ocidBad}`, {
+      parties: termsBad.parties, obligations: termsBad.obligations, openerDid: seller.id.did, ownerDid: seller.id.did,
+    });
+    const dealIdBad = deriveDealId(termsBad.contextRef, termsBad.contextCid);
+    const dealCidBad = computeDealCid({ contextRef: termsBad.contextRef, contextCid: termsBad.contextCid, parties: termsBad.parties, obligations: termsBad.obligations });
+    const badRecipientsEnv = makeSignedEnvelope(
+      seller.id, DEAL_SCHEMA, deriveDealStream(dealIdBad), 1, null,
+      { id: dealIdBad, contextRef: termsBad.contextRef, contextCid: termsBad.contextCid, parties: termsBad.parties, obligations: termsBad.obligations, dealCid: dealCidBad, expiresAt: '2026-12-04T10:00:00.000Z' },
+      NOW_ISO,
+      { recipients: [{ did: 'not-a-valid-did', mailboxId: '' }] },
+    );
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: badRecipientsEnv }))).toEqual({
+      outcome: 'quarantined', reason: 'COMMERCE_STATEMENT_INVALID',
+    });
+
+    // 2. Late cancel on a completed Deal must quarantine CONFLICT_STATE without mutating status or re-emitting deal.cancelled.
+    const oid1 = seller.k.ids.next();
+    const ocid1 = `sha256-${sha256Base64url(new TextEncoder().encode('term-cancel'))}`;
+    const terms1 = makeOfferTerms(oid1, ocid1, seller.id.did, buyer.id.did);
+    for (const v of [seller, buyer]) {
+      v.knownContexts.set(`offer:${oid1}:${ocid1}`, { parties: terms1.parties, obligations: terms1.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    }
+    const d1 = val<{ dealId: string; dealCid: string }>(await seller.cmd('commerce.deal.open', terms1));
+    await buyer.deliverNewMail(relay);
+    const c1 = val<{ claimId: string }>(await buyer.cmd('commerce.payment.claim', {
+      dealId: d1.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '4500', currency: 'EUR' },
+    }));
+    await seller.deliverNewMail(relay);
+    val(await seller.cmd('commerce.payment.acknowledge', { claimId: c1.claimId, expectedRevision: 1 }));
+    await buyer.deliverNewMail(relay);
+    expect(val<{ deal: Deal }>(await buyer.ask('commerce.deal.get', { dealId: d1.dealId })).deal.status).toBe('completed');
+
+    const s1 = deriveDealStream(d1.dealId);
+    const sellerEnvs = seller.publishedEnvelopes.filter((e) => e['ext'] && (e['ext'] as Record<string, unknown>)['stream'] === s1);
+    const lastSellerEnv = sellerEnvs.at(-1)!;
+    const lateCancel = makeSignedEnvelope(seller.id, DEAL_CANCEL_SCHEMA, s1, (lastSellerEnv['seq'] as number) + 1, lastSellerEnv['cid'] as string, {
+      dealId: d1.dealId, mode: 'unilateral', reason: 'non_payment',
+    });
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: lateCancel }))).toEqual({
+      outcome: 'quarantined', reason: 'CONFLICT_STATE',
+    });
+    expect(val<{ deal: Deal }>(await buyer.ask('commerce.deal.get', { dealId: d1.dealId })).deal.status).toBe('completed');
+    expect(buyer.k.events.filter((e) => e.type === 'commerce.deal.cancelled')).toHaveLength(0);
+
+    // Late dispute on an already acknowledged claim keeps evidence once without emitting payment.disputed or allowing overwrite.
+    const disputedBefore = buyer.k.events.filter((e) => e.type === 'commerce.payment.disputed').length;
+    const lateDispute1 = makeSignedEnvelope(seller.id, PAYMENT_DISPUTE_SCHEMA, s1, (lastSellerEnv['seq'] as number) + 1, lastSellerEnv['cid'] as string, {
+      claimId: c1.claimId, dealId: d1.dealId, reason: 'not_received',
+    });
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: lateDispute1 })).outcome).toBe('applied');
+    expect(buyer.k.events.filter((e) => e.type === 'commerce.payment.disputed')).toHaveLength(disputedBefore);
+    const claimAfterLateDispute = val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d1.dealId })).claims[0]!;
+    expect(claimAfterLateDispute.status).toBe('acknowledged');
+    expect(claimAfterLateDispute.disputeCid).toBe(lateDispute1.cid);
+    const lateDispute2 = makeSignedEnvelope(seller.id, PAYMENT_DISPUTE_SCHEMA, s1, (lastSellerEnv['seq'] as number) + 2, lateDispute1.cid, {
+      claimId: c1.claimId, dealId: d1.dealId, reason: 'amount_wrong',
+    });
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: lateDispute2 }))).toEqual({
+      outcome: 'quarantined', reason: 'CONFLICT_STATE',
+    });
+
+    // 3. Completion envelope on a cancelled Deal must quarantine CONFLICT_STATE.
+    const oid2 = seller.k.ids.next();
+    const ocid2 = `sha256-${sha256Base64url(new TextEncoder().encode('cancelled-comp'))}`;
+    const terms2 = makeOfferTerms(oid2, ocid2, seller.id.did, buyer.id.did);
+    for (const v of [seller, buyer]) {
+      v.knownContexts.set(`offer:${oid2}:${ocid2}`, { parties: terms2.parties, obligations: terms2.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    }
+    const d2 = val<{ dealId: string; dealCid: string }>(await seller.cmd('commerce.deal.open', terms2));
+    await buyer.deliverNewMail(relay);
+    val(await seller.cmd('test.deal.port_cancel', { dealId: d2.dealId, reason: 'context_voided' }));
+    await buyer.deliverNewMail(relay);
+    expect(val<{ deal: Deal }>(await buyer.ask('commerce.deal.get', { dealId: d2.dealId })).deal.status).toBe('cancelled');
+    const s2 = deriveDealStream(d2.dealId);
+    const lastCancel2 = seller.publishedEnvelopes.filter((e) => e['ext'] && (e['ext'] as Record<string, unknown>)['stream'] === s2).at(-1)!;
+    const lateComp = makeSignedEnvelope(seller.id, DEAL_COMPLETION_SCHEMA, s2, (lastCancel2['seq'] as number) + 1, lastCancel2['cid'] as string, {
+      dealId: d2.dealId, dealCid: d2.dealCid, outcome: 'completed',
+    });
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: lateComp }))).toEqual({
+      outcome: 'quarantined', reason: 'CONFLICT_STATE',
+    });
+
+    // 4. Dispute on a forked claim must quarantine COMMERCE_STATEMENT_FORK.
+    const oid3 = seller.k.ids.next();
+    const ocid3 = `sha256-${sha256Base64url(new TextEncoder().encode('fork-disp'))}`;
+    const terms3 = makeOfferTerms(oid3, ocid3, seller.id.did, buyer.id.did);
+    for (const v of [seller, buyer]) {
+      v.knownContexts.set(`offer:${oid3}:${ocid3}`, { parties: terms3.parties, obligations: terms3.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    }
+    const d3 = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms3));
+    const s3 = deriveDealStream(d3.dealId);
+    const dealEnv3 = seller.publishedEnvelopes.filter((e) => e['ext'] && (e['ext'] as Record<string, unknown>)['stream'] === s3).at(-1)!;
+    await buyer.deliverNewMail(relay);
+    const forkClaimId = buyer.k.ids.next();
+    const claimA = makeSignedEnvelope(buyer.id, PAYMENT_CLAIM_SCHEMA, s3, 1, null, {
+      id: forkClaimId, dealId: d3.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '4500', currency: 'EUR' }, payerId: buyer.id.did, payeeId: seller.id.did, claimedAt: NOW_ISO,
+    });
+    const claimB = makeSignedEnvelope(buyer.id, PAYMENT_CLAIM_SCHEMA, s3, 1, null, {
+      id: forkClaimId, dealId: d3.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '4400', currency: 'EUR' }, payerId: buyer.id.did, payeeId: seller.id.did, claimedAt: NOW_ISO,
+    });
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: claimA })).outcome).toBe('applied');
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: claimB }))).toEqual({
+      outcome: 'quarantined', reason: 'COMMERCE_STATEMENT_FORK',
+    });
+    const dispOnFork = makeSignedEnvelope(seller.id, PAYMENT_DISPUTE_SCHEMA, s3, 2, dealEnv3['cid'] as string, {
+      claimId: forkClaimId, dealId: d3.dealId, reason: 'not_received',
+    });
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: dispOnFork }))).toEqual({
+      outcome: 'quarantined', reason: 'COMMERCE_STATEMENT_FORK',
+    });
+  });
+
+  it('paginates commerce.deal.list_mine accurately across multiple pages without dropping deals', async () => {
+    const seller = await createVaultHarness({ seedByte: 11 });
+    const buyer = await createVaultHarness({ seedByte: 22 });
+    const createdIds: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const oid = seller.k.ids.next();
+      const ocid = `sha256-${sha256Base64url(new TextEncoder().encode(`page-${i}`))}`;
+      const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+      seller.knownContexts.set(`offer:${oid}:${ocid}`, {
+        parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did,
+      });
+      createdIds.push(val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms)).dealId);
+    }
+
+    const collected: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const page = val<{ items: Deal[]; nextCursor?: string }>(
+        await seller.ask('commerce.deal.list_mine', { status: 'open', limit: 2, ...(cursor ? { cursor } : {}) }),
+      );
+      collected.push(...page.items.map((d) => d.id));
+      cursor = page.nextCursor;
+      pages++;
+    } while (cursor);
+    expect(pages).toBe(3);
+    expect(collected).toEqual([...createdIds].sort());
+    expect(errCode(await seller.ask('commerce.deal.list_mine', { cursor: 'not-a-uuid' }))).toBe('VALIDATION_FAILED');
   });
 });

@@ -439,8 +439,8 @@ export function decide(
   const prev = envelope.prev;
   const author = envelope.author;
 
-  // 1. duplicate
-  if (setContains(chain.knownCids, cid)) {
+  // 1. duplicate. A stored head or neighbour is a known cid even when `knownCids` omits it (CRP-ENV-071).
+  if (setContains(chain.knownCids, cid) || chain.head?.cid === cid || getNeighbour(chain.neighbours, seq)?.cid === cid) {
     const decision: DedupDecision = { kind: 'duplicate', cid };
     recordObservability(context, decision, author, chain.bufferedEntries?.length ?? 0, 0);
     return ok(decision);
@@ -470,7 +470,10 @@ export function decide(
   }
 
   if (setContains(chain.openForks?.conflictSeqs, seq)) {
-    const existingFromBuf = chain.bufferedEntries?.find((e) => e.seq === seq && e.cid !== cid)?.cid;
+    const { signerKey, stream } = metaCheck.value;
+    const existingFromBuf = chain.bufferedEntries?.find(
+      (e) => e.seq === seq && e.cid !== cid && e.author === author && e.signerKey === signerKey && e.stream === stream,
+    )?.cid;
     let firstOpenCid: string | undefined;
     if (chain.openForks?.cids instanceof Set) {
       firstOpenCid = chain.openForks.cids.values().next().value as string | undefined;
@@ -682,11 +685,16 @@ export interface DrainResult {
   readonly head: ChainHead;
 }
 
+/** Code-point order: localeCompare would make the chosen envelope depend on the host locale. */
+function compareCid(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function drain(
   buffered: readonly BufferedEnvelopeEntry[],
   initialHead: ChainHead,
 ): DrainResult {
-  const sorted = [...buffered].sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : a.cid.localeCompare(b.cid)));
+  const sorted = [...buffered].sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : compareCid(a.cid, b.cid)));
 
   // Group by seq to detect duplicate-seq collisions within the buffer itself
   const bySeq = new Map<number, BufferedEnvelopeEntry[]>();
@@ -801,20 +809,13 @@ export function drain(
 }
 
 export function planMissingRanges(headSeq: number, knownOrPresentSeqs: readonly number[]): readonly (readonly [number, number])[] {
-  const present = new Set<number>(knownOrPresentSeqs);
-  let maxSeq = headSeq;
-  for (const s of present) {
-    if (s > maxSeq) maxSeq = s;
-  }
+  // Walk the seqs that exist, not every integer between them: a huge seq must not cost time.
+  const present = [...new Set(knownOrPresentSeqs)].filter((s) => s > headSeq).sort((x, y) => x - y);
   const ranges: Array<readonly [number, number]> = [];
-  let gapStart: number | null = null;
-  for (let s = headSeq + 1; s <= maxSeq; s += 1) {
-    if (!present.has(s)) {
-      if (gapStart === null) gapStart = s;
-    } else if (gapStart !== null) {
-      ranges.push([gapStart, s - 1]);
-      gapStart = null;
-    }
+  let last = headSeq;
+  for (const s of present) {
+    if (s > last + 1) ranges.push([last + 1, s - 1]);
+    last = s;
   }
   return Object.freeze(ranges);
 }
@@ -985,8 +986,6 @@ export function verifyChain(
   }
 
   allSeqs.sort((a, b) => a - b);
-  const minSeq = allSeqs[0]!;
-  const maxSeq = allSeqs[allSeqs.length - 1]!;
   const forks: DrainForkNotice[] = [];
   const chosenBySeq = new Map<number, DedupVerifiedEnvelope>();
 
@@ -1003,7 +1002,7 @@ export function verifyChain(
           (prevEnv && c.prev === prevEnv.cid ? 2 : 0) +
           (nextGroup && nextGroup.some((n) => n.prev === c.cid) ? 1 : 0);
         const diff = score(b) - score(a);
-        return diff !== 0 ? diff : a.cid.localeCompare(b.cid);
+        return diff !== 0 ? diff : compareCid(a.cid, b.cid);
       });
       const primary = scored[0]!;
       chosenBySeq.set(seq, primary);
@@ -1042,61 +1041,26 @@ export function verifyChain(
   const segments: VerifiedChainSegment[] = [];
   const gaps: Array<readonly [number, number]> = [];
   let segStart: number | null = null;
-  let segEnd: number | null = null;
+  let segEnd = 0;
   let segHeadCid = '';
-  let gapStart: number | null = null;
-
-  for (let s = minSeq; s <= maxSeq; s += 1) {
-    const env = chosenBySeq.get(s);
-    if (env) {
-      if (gapStart !== null) {
-        gaps.push([gapStart, s - 1]);
-        gapStart = null;
-      }
-      if (segStart === null) {
-        segStart = s;
-        segEnd = s;
-        segHeadCid = env.cid;
-      } else {
-        const prevEnv = chosenBySeq.get(s - 1);
-        if (prevEnv && env.prev === prevEnv.cid) {
-          segEnd = s;
-          segHeadCid = env.cid;
-        } else {
-          segments.push({
-            startSeq: segStart,
-            endSeq: segEnd!,
-            headCid: segHeadCid,
-            length: segEnd! - segStart + 1,
-          });
-          segStart = s;
-          segEnd = s;
-          segHeadCid = env.cid;
-        }
-      }
-    } else {
-      if (segStart !== null) {
-        segments.push({
-          startSeq: segStart,
-          endSeq: segEnd!,
-          headCid: segHeadCid,
-          length: segEnd! - segStart + 1,
-        });
-        segStart = null;
-        segEnd = null;
-      }
-      if (gapStart === null) gapStart = s;
+  const closeSegment = (): void => {
+    if (segStart !== null) {
+      segments.push({ startSeq: segStart, endSeq: segEnd, headCid: segHeadCid, length: segEnd - segStart + 1 });
     }
-  }
+  };
 
-  if (segStart !== null && segEnd !== null) {
-    segments.push({
-      startSeq: segStart,
-      endSeq: segEnd,
-      headCid: segHeadCid,
-      length: segEnd - segStart + 1,
-    });
+  for (const seq of allSeqs) {
+    const env = chosenBySeq.get(seq)!;
+    const contiguous = segStart !== null && seq === segEnd + 1;
+    if (!contiguous || env.prev !== chosenBySeq.get(seq - 1)!.cid) {
+      closeSegment();
+      if (segStart !== null && seq > segEnd + 1) gaps.push([segEnd + 1, seq - 1]);
+      segStart = seq;
+    }
+    segEnd = seq;
+    segHeadCid = env.cid;
   }
+  closeSegment();
 
   return ok({
     segments: Object.freeze(segments),

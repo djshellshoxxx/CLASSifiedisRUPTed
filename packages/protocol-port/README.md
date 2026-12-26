@@ -401,6 +401,29 @@ const rustSdkPort = createRustSdkPort(wasmSdk); // default: profile='compat', st
   4. `PORT_MUTANTS` still fail against `rustSdkPort` (detects a gutted suite).
 - See `sdk/rust/wasm/examples/protocol-port-consumer.mjs` for a runnable standalone external consumer example.
 
+## Relay batches and chain rules (`ExtendedProtocolPort`)
+
+Both adapters return `ProtocolPort & RelayBatchPort & ChainPort`. `ProtocolPort` itself is unchanged.
+
+```ts
+const batch = await port.buildRelayBatch(
+  { targetUri: 'https://relay-a.example/fed/v1/inbox', keyid, batchId, envelopes, nowMs: Date.now() },
+  requestSigningSeed, // used for this call only; never stored or logged
+);
+if (batch.ok) await fetch(batch.value.targetUri, batch.value); // method, headers, body; send unchanged
+```
+
+- The request uses the RFC 9421 relay profile with `nonce = batchId`; the body is canonical JSON and both adapters produce the same bytes. Use a new `batchId` for every new batch. Envelope signatures are not checked here; the receiving inbox verifies them.
+- `targetUri` must be the receiver's configured inbox URI. The Rust SDK accepts only the normal-form subset (`CRP-SIG-070`); legacy TS accepts more (KD-57).
+- Chain operations (`chainDecide`, `chainDrain`, `chainExpired`, `chainVerify`, `tombstoneEffect`, `checkRecordTime`, `recordSupersedes`) are pure decisions over state the caller owns. Rows other than the envelope given to `chainDecide` are metadata the caller vouches for.
+- Errors are `ExtensionErrorCode`: the port codes plus `PORT_UNSUPPORTED` and `PORT_BUFFER_FULL`.
+- In chain inputs an optional member set to `undefined` counts as left out, at any depth.
+- `tombstoneEffect` needs `issuerPending` and `tenantPending` when the target is unseen, and answers `refused_pending_limit` over 50 and 1000.
+- `legacy-ts` has no pure form of `tombstoneEffect`, `checkRecordTime` and `recordSupersedes`: they answer `PORT_UNSUPPORTED`. So does the Rust adapter for any operation its bindings lack.
+- Known difference: legacy `chainDecide` requires `ext.signerKey`; the SDK falls back to `author`.
+- A `neighbours` cid counts as known in both adapters, so its redelivery is `duplicate` (vector
+  `diverge-neighbour-redelivered`).
+
 ## Test cost
 
 `vitest run packages/protocol-port` is kept cheap on purpose (it shares CPU with perf-budget tests in CI): one full-corpus conformance run and one full

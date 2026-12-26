@@ -23,9 +23,9 @@
       "suite": "blindmatch-local-matcher",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "c8becb71e93aeacd97ad39f32f15bae300a86e1318b98f4ea3c5d10513586fb8",
-      "bytes": 2143484,
-      "caseCount": 579,
+      "sha256": "33dd98e7b00e15ad305d25587a6c3749833a2bf85444c757b0bb96e7fad9d140",
+      "bytes": 2734914,
+      "caseCount": 603,
       "caseCountBasis": "cases.length",
       "specRefs": [
         "CRP-LOC-001",
@@ -85,6 +85,7 @@
         "packages/blindmatch/src/intents/local/index.ts",
         "packages/blindmatch/src/local_matching/matcher/index.ts",
         "packages/discovery/src/search/index.ts",
+        "packages/kernel/src/ids/did-key.ts",
         "packages/kernel/src/ids/uuidv7.ts",
         "packages/kernel/src/validation/schemas.ts"
       ]
@@ -265,6 +266,31 @@
       ]
     },
     {
+      "path": "federation/chain-order.json",
+      "suite": "chain-order",
+      "kind": "oracle-derived",
+      "synthetic": true,
+      "sha256": "c3c77927b8a79d3ab9eacaf8f90b3729e7a9734edbcd1b0fcd550cb432123be0",
+      "bytes": 53622,
+      "caseCount": 47,
+      "caseCountBasis": "cases.length",
+      "specRefs": [
+        "CRP-ENV-006",
+        "CRP-ENV-007",
+        "CRP-ENV-014",
+        "CRP-ENV-043"
+      ],
+      "generator": [
+        "protocol/test-vectors/federation/gen/gen-chain-order.mjs"
+      ],
+      "oracle": "packages/federation/src/relay_sync/dedup (decide, drain, expired, verifyChain); envelopes signed by signProtocolEnvelope",
+      "oracleFiles": [
+        "packages/federation/src/protocol/signatures/envelope.ts",
+        "packages/federation/src/relay_sync/dedup/constants.ts",
+        "packages/federation/src/relay_sync/dedup/decide.ts"
+      ]
+    },
+    {
       "path": "federation/created-at-differential.json",
       "suite": "created-at-differential",
       "kind": "oracle-derived",
@@ -287,7 +313,7 @@
       "suite": "envelope-differential",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "f5ab4ab8bdc182c3559cb12a0eb922f8fd67290a11b826a4ee7f0059866b7ab0",
+      "sha256": "707982e6c55fdd2f90a1f3cb415c85bb904770e1b04c257d78e7a0a2c51b8f30",
       "bytes": 2403182,
       "caseCount": 3176,
       "caseCountBasis": "cases.length",
@@ -395,7 +421,7 @@
       "suite": "envelope-sign-differential",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "3ad811394bd1cbce79320d15a01b5748bc37ffbc6f03ca9c7527bb8d1d9dc804",
+      "sha256": "7d8af478769538364787cbbf8a0feb903cdc96629356177a3af310fc43a39ba7",
       "bytes": 390325,
       "caseCount": 361,
       "caseCountBasis": "cases.length",
@@ -475,7 +501,7 @@
       "suite": "rfc9421-differential",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "c65ab1af8b8b9e1fc76fc42b31d1145d261d97f96d197df663dd29cb0646cba0",
+      "sha256": "176b6a4c9862df535495f419ad0381b8dbdbb327ce5195b641b5958fcd673e89",
       "bytes": 2299009,
       "caseCount": 2086,
       "caseCountBasis": "cases.length",

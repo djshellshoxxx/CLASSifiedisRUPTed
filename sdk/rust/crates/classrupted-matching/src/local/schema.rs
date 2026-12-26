@@ -3,16 +3,18 @@
 //! `optionsSchema`, `publicListingSchema`).
 //!
 //! Strictness mirrors `z.strictObject`: unknown or missing members are failures. Length bounds follow
-//! the TypeScript schema exactly: `ownerId`, `cid` and `locale` use zod 4's `z.string().min/max` rule
-//! (UTF-16 units that fall back to code points near the bounds, see [`units_between`]); `query` has
-//! an explicit UTF-16 unit refine on top; the kernel's `boundedString` (`title`, `description`,
-//! `tags`) counts Unicode code points.
+//! the TypeScript schema exactly: `cid` and `locale` use zod 4's `z.string().min/max` rule (UTF-16
+//! units that fall back to code points near the bounds, see [`units_between`]); `ownerId` and
+//! `blockedOwners` entries require a structurally decodable Ed25519 `did:key` (`CRP-DID-002` /
+//! DIV-06, matching TypeScript `decodableDid()`); `query` has an explicit UTF-16 unit refine on
+//! top; the kernel's `boundedString` (`title`, `description`, `tags`) counts Unicode code points.
 
 use super::text::{code_points, contains_control_or_format, utf16_len, TextNormalizer};
 use super::time::parse_timestamp;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
-use alloc::vec::Vec;
-use classrupted_codec::{Object, Value};
+use classrupted_codec::Value;
+use classrupted_crypto::public_key_from_did;
 
 /// Maximum `query` length in UTF-16 code units (`privateIntentCriteriaSchema`).
 pub const MAX_QUERY_UNITS: usize = 120;
@@ -24,25 +26,6 @@ pub const MAX_BLOCKED_OWNERS: usize = 2000;
 pub const MAX_NOW_MS: i64 = 8_640_000_000_000_000;
 
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
-
-/// An object whose members are exactly `required` plus any subset of `optional` (zod `strictObject`).
-pub(crate) fn exact_object<'a>(
-    v: &'a Value,
-    required: &[&str],
-    optional: &[&str],
-) -> Option<&'a Object> {
-    let obj = v.as_object()?;
-    if !required.iter().all(|k| obj.contains_key(k)) {
-        return None;
-    }
-    if !obj
-        .keys()
-        .all(|k| required.contains(&k) || optional.contains(&k))
-    {
-        return None;
-    }
-    Some(obj)
-}
 
 /// `Number.isSafeInteger` for a JSON number.
 pub(crate) fn safe_integer(v: &Value) -> Option<i64> {
@@ -65,6 +48,10 @@ fn string_of(v: &Value) -> Option<&str> {
 /// the outcome (`min <= units < 2 * min`) or above the maximum (`units > max`). Net effect: a
 /// string with astral characters is measured in code points near the bounds.
 fn units_between(s: &str, min: usize, max: usize) -> bool {
+    if s.is_ascii() {
+        let len = s.len();
+        return len >= min && len <= max;
+    }
     let units = utf16_len(s);
     let measured_min = if units >= min && units < min.saturating_mul(2) {
         code_points(s)
@@ -75,10 +62,12 @@ fn units_between(s: &str, min: usize, max: usize) -> bool {
     measured_min >= min && measured_max <= max
 }
 
-/// `z.string().min(9).max(128).startsWith('did:key:')`, the matcher's `owner` (`requireMin`) and the
-/// projection's `ownerId` (no minimum).
-pub(crate) fn is_owner(s: &str, min_units: usize) -> bool {
-    s.starts_with("did:key:") && units_between(s, min_units, 128)
+/// `decodableDid()` (`packages/kernel/src/validation/schemas.ts`): a canonical, structurally
+/// decodable Ed25519 `did:key` (`did:key:z` + base58btc(`0xed 0x01` || 32-byte key), `CRP-DID-002`
+/// / DIV-06). Used identically for candidate `ownerId`, projection `ownerId`, `options.ownerId`,
+/// and every `blockedOwners` entry.
+pub(crate) fn is_owner(s: &str) -> bool {
+    public_key_from_did(s).is_ok()
 }
 
 /// `cid`: `z.string().min(1).max(200)`.
@@ -143,9 +132,23 @@ pub(crate) fn is_timestamp(s: &str) -> bool {
 }
 
 /// `cleanText(min, max)`: code point length in range, already NFC, no control or format character.
+/// ASCII strings are always NFC by definition, so skip `text.is_nfc` and `CF` table lookups.
 fn is_clean_text(s: &str, min: usize, max: usize, text: &dyn TextNormalizer) -> bool {
+    if s.is_ascii() {
+        let n = s.len();
+        return n >= min && n <= max && !s.bytes().any(|b| b < 0x20 || b == 0x7F);
+    }
     let n = code_points(s);
     n >= min && n <= max && text.is_nfc(s) && !contains_control_or_format(s)
+}
+
+#[inline]
+fn set_once<'a>(slot: &mut Option<&'a Value>, val: &'a Value) -> Option<()> {
+    if slot.is_some() {
+        return None;
+    }
+    *slot = Some(val);
+    Some(())
 }
 
 /// The listing kinds.
@@ -231,52 +234,90 @@ pub struct Criteria {
     pub price: Option<PriceFilter>,
 }
 
+/// Borrowed internal representation of a validated price filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BorrowedPriceFilter<'a> {
+    pub(crate) currency: &'a str,
+    pub(crate) min: Option<&'a str>,
+    pub(crate) max: Option<&'a str>,
+}
+
+/// Borrowed internal representation of validated local intent criteria.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BorrowedCriteria<'a> {
+    pub(crate) query: &'a str,
+    pub(crate) category_id: Option<&'a str>,
+    pub(crate) kind: Option<Kind>,
+    pub(crate) condition: Option<Condition>,
+    pub(crate) region_cell: Option<&'a str>,
+    pub(crate) price: Option<BorrowedPriceFilter<'a>>,
+}
+
 /// `privateIntentCriteriaSchema` (plus the pre-checks of the matcher: at most 6 members, query a
 /// string of at most 120 units). `None` means `VALIDATION_FAILED`.
-pub(crate) fn parse_criteria(v: &Value, text: &dyn TextNormalizer) -> Option<Criteria> {
-    let obj = exact_object(
-        v,
-        &[],
-        &[
-            "query",
-            "categoryId",
-            "kind",
-            "condition",
-            "regionCell",
-            "price",
-        ],
-    )?;
-    let query = match obj.get("query") {
-        None => String::new(),
+pub(crate) fn parse_criteria<'a>(
+    v: &'a Value,
+    text: &dyn TextNormalizer,
+) -> Option<BorrowedCriteria<'a>> {
+    let obj = v.as_object()?;
+    if obj.len() > 6 {
+        return None;
+    }
+    let mut query_v = None;
+    let mut category_v = None;
+    let mut kind_v = None;
+    let mut condition_v = None;
+    let mut region_v = None;
+    let mut price_v = None;
+    for (k, val) in obj.iter() {
+        match k.as_str() {
+            "query" => set_once(&mut query_v, val)?,
+            "categoryId" => set_once(&mut category_v, val)?,
+            "kind" => set_once(&mut kind_v, val)?,
+            "condition" => set_once(&mut condition_v, val)?,
+            "regionCell" => set_once(&mut region_v, val)?,
+            "price" => set_once(&mut price_v, val)?,
+            _ => return None,
+        }
+    }
+    let query = match query_v {
+        None => "",
         Some(q) => {
             let q = string_of(q)?;
-            if utf16_len(q) > MAX_QUERY_UNITS || !text.is_nfc(q) || contains_control_or_format(q) {
+            if q.is_ascii() {
+                if q.len() > MAX_QUERY_UNITS || q.bytes().any(|b| b < 0x20 || b == 0x7F) {
+                    return None;
+                }
+            } else if utf16_len(q) > MAX_QUERY_UNITS
+                || !text.is_nfc(q)
+                || contains_control_or_format(q)
+            {
                 return None;
             }
-            String::from(q)
+            q
         }
     };
-    let category_id = match obj.get("categoryId") {
+    let category_id = match category_v {
         None => None,
-        Some(c) => Some(String::from(string_of(c).filter(|c| is_uuid_v7(c))?)),
+        Some(c) => Some(string_of(c).filter(|c| is_uuid_v7(c))?),
     };
-    let kind = match obj.get("kind") {
+    let kind = match kind_v {
         None => None,
         Some(k) => Some(Kind::parse(string_of(k)?)?),
     };
-    let condition = match obj.get("condition") {
+    let condition = match condition_v {
         None => None,
         Some(c) => Some(Condition::parse(string_of(c)?)?),
     };
-    let region_cell = match obj.get("regionCell") {
+    let region_cell = match region_v {
         None => None,
-        Some(r) => Some(String::from(string_of(r).filter(|r| is_region_cell(r))?)),
+        Some(r) => Some(string_of(r).filter(|r| is_region_cell(r))?),
     };
-    let price = match obj.get("price") {
+    let price = match price_v {
         None => None,
         Some(p) => Some(parse_price(p)?),
     };
-    Some(Criteria {
+    Some(BorrowedCriteria {
         query,
         category_id,
         kind,
@@ -286,124 +327,161 @@ pub(crate) fn parse_criteria(v: &Value, text: &dyn TextNormalizer) -> Option<Cri
     })
 }
 
-fn parse_price(v: &Value) -> Option<PriceFilter> {
-    let obj = exact_object(v, &["currency"], &["min", "max"])?;
-    let currency = string_of(obj.get("currency")?).filter(|c| is_currency(c))?;
-    let bound = |key: &str| -> Option<Option<String>> {
-        match obj.get(key) {
-            None => Some(None),
-            Some(x) => string_of(x)
-                .filter(|x| is_amount(x))
-                .map(|x| Some(String::from(x))),
+fn parse_price(v: &Value) -> Option<BorrowedPriceFilter<'_>> {
+    let obj = v.as_object()?;
+    if !(1..=3).contains(&obj.len()) {
+        return None;
+    }
+    let mut currency_v = None;
+    let mut min_v = None;
+    let mut max_v = None;
+    for (k, val) in obj.iter() {
+        match k.as_str() {
+            "currency" => set_once(&mut currency_v, val)?,
+            "min" => set_once(&mut min_v, val)?,
+            "max" => set_once(&mut max_v, val)?,
+            _ => return None,
         }
+    }
+    let currency = string_of(currency_v?).filter(|c| is_currency(c))?;
+    let min = match min_v {
+        None => None,
+        Some(x) => Some(string_of(x).filter(|x| is_amount(x))?),
     };
-    let min = bound("min")?;
-    let max = bound("max")?;
-    if let (Some(lo), Some(hi)) = (&min, &max) {
+    let max = match max_v {
+        None => None,
+        Some(x) => Some(string_of(x).filter(|x| is_amount(x))?),
+    };
+    if let (Some(lo), Some(hi)) = (min, max) {
         if !amounts_ordered(lo, hi) {
             return None;
         }
     }
-    Some(PriceFilter {
-        currency: String::from(currency),
-        min,
-        max,
-    })
+    Some(BorrowedPriceFilter { currency, min, max })
 }
 
-/// A validated public listing projection (`publicListingSchema`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Listing {
-    pub(crate) owner_id: String,
-    pub(crate) listing_id: String,
+/// A validated public listing projection (`publicListingSchema`), borrowing strings from `Value`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Listing<'a> {
+    pub(crate) owner_id: &'a str,
+    pub(crate) listing_id: &'a str,
     pub(crate) revision: i64,
     pub(crate) kind: Kind,
-    pub(crate) title: String,
-    pub(crate) description: String,
-    pub(crate) category_id: String,
+    pub(crate) title: &'a str,
+    pub(crate) description: &'a str,
+    pub(crate) category_id: &'a str,
     pub(crate) condition: Option<Condition>,
-    pub(crate) tags: Vec<String>,
-    pub(crate) region_cell: String,
+    pub(crate) tags: &'a [Value],
+    pub(crate) region_cell: &'a str,
     pub(crate) available: bool,
-    pub(crate) value: Option<(String, String)>,
+    pub(crate) value: Option<(&'a str, &'a str)>,
     pub(crate) expires_at_ms: i64,
 }
 
 /// `publicListingSchema` including both refinements. `None` means `VALIDATION_FAILED`.
-pub(crate) fn parse_listing(v: &Value, text: &dyn TextNormalizer) -> Option<Listing> {
-    let obj = exact_object(
-        v,
-        &[
-            "listingId",
-            "ownerId",
-            "revision",
-            "kind",
-            "title",
-            "description",
-            "categoryId",
-            "tags",
-            "locale",
-            "regionCell",
-            "barterOptIn",
-            "availability",
-            "expiresAt",
-        ],
-        &["condition", "value"],
-    )?;
-    let listing_id = string_of(obj.get("listingId")?).filter(|s| is_uuid_v7(s))?;
-    let owner_id = string_of(obj.get("ownerId")?).filter(|s| is_owner(s, 0))?;
-    let revision = safe_integer(obj.get("revision")?).filter(|r| *r >= 1)?;
-    let kind = Kind::parse(string_of(obj.get("kind")?)?)?;
-    let title = string_of(obj.get("title")?).filter(|s| is_clean_text(s, 3, 120, text))?;
+pub(crate) fn parse_listing<'a>(v: &'a Value, text: &dyn TextNormalizer) -> Option<Listing<'a>> {
+    let obj = v.as_object()?;
+    if !(13..=15).contains(&obj.len()) {
+        return None;
+    }
+    let mut listing_id_v = None;
+    let mut owner_id_v = None;
+    let mut revision_v = None;
+    let mut kind_v = None;
+    let mut title_v = None;
+    let mut description_v = None;
+    let mut category_id_v = None;
+    let mut condition_v = None;
+    let mut tags_v = None;
+    let mut locale_v = None;
+    let mut region_cell_v = None;
+    let mut barter_opt_in_v = None;
+    let mut availability_v = None;
+    let mut value_v = None;
+    let mut expires_at_v = None;
+    for (k, val) in obj.iter() {
+        match k.as_str() {
+            "listingId" => set_once(&mut listing_id_v, val)?,
+            "ownerId" => set_once(&mut owner_id_v, val)?,
+            "revision" => set_once(&mut revision_v, val)?,
+            "kind" => set_once(&mut kind_v, val)?,
+            "title" => set_once(&mut title_v, val)?,
+            "description" => set_once(&mut description_v, val)?,
+            "categoryId" => set_once(&mut category_id_v, val)?,
+            "condition" => set_once(&mut condition_v, val)?,
+            "tags" => set_once(&mut tags_v, val)?,
+            "locale" => set_once(&mut locale_v, val)?,
+            "regionCell" => set_once(&mut region_cell_v, val)?,
+            "barterOptIn" => set_once(&mut barter_opt_in_v, val)?,
+            "availability" => set_once(&mut availability_v, val)?,
+            "value" => set_once(&mut value_v, val)?,
+            "expiresAt" => set_once(&mut expires_at_v, val)?,
+            _ => return None,
+        }
+    }
+    let listing_id = string_of(listing_id_v?).filter(|s| is_uuid_v7(s))?;
+    let owner_id = string_of(owner_id_v?).filter(|s| is_owner(s))?;
+    let revision = safe_integer(revision_v?).filter(|r| *r >= 1)?;
+    let kind = Kind::parse(string_of(kind_v?)?)?;
+    let title = string_of(title_v?).filter(|s| is_clean_text(s, 3, 120, text))?;
     let description =
-        string_of(obj.get("description")?).filter(|s| (10..=5000).contains(&code_points(s)))?;
-    let category_id = string_of(obj.get("categoryId")?).filter(|s| is_uuid_v7(s))?;
-    let condition = match obj.get("condition") {
+        string_of(description_v?).filter(|s| (10..=5000).contains(&code_points(s)))?;
+    let category_id = string_of(category_id_v?).filter(|s| is_uuid_v7(s))?;
+    let condition = match condition_v {
         None => None,
         Some(c) => Some(Condition::parse(string_of(c)?)?),
     };
-    let tags_raw = obj.get("tags")?.as_array()?;
-    if tags_raw.len() > 10 {
+    let tags = tags_v?.as_array()?;
+    if tags.len() > 10 {
         return None;
     }
-    let mut tags = Vec::with_capacity(tags_raw.len());
-    for t in tags_raw {
-        tags.push(String::from(
-            string_of(t).filter(|s| is_clean_text(s, 2, 30, text))?,
-        ));
+    for t in tags {
+        string_of(t).filter(|s| is_clean_text(s, 2, 30, text))?;
     }
-    string_of(obj.get("locale")?).filter(|s| units_between(s, 2, 35))?;
-    let region_cell = string_of(obj.get("regionCell")?).filter(|s| is_region_cell(s))?;
-    obj.get("barterOptIn")?.as_bool()?;
-    let available = match string_of(obj.get("availability")?)? {
+    string_of(locale_v?).filter(|s| units_between(s, 2, 35))?;
+    let region_cell = string_of(region_cell_v?).filter(|s| is_region_cell(s))?;
+    barter_opt_in_v?.as_bool()?;
+    let available = match string_of(availability_v?)? {
         "available" => true,
         "unavailable" => false,
         _ => return None,
     };
-    let value = match obj.get("value") {
+    let value = match value_v {
         None => None,
         Some(m) => {
-            let money = exact_object(m, &["amount", "currency"], &[])?;
-            let amount = string_of(money.get("amount")?).filter(|a| is_amount(a))?;
-            let currency = string_of(money.get("currency")?).filter(|c| is_currency(c))?;
-            Some((String::from(amount), String::from(currency)))
+            let money = m.as_object()?;
+            if money.len() != 2 {
+                return None;
+            }
+            let mut amount_v = None;
+            let mut currency_v = None;
+            for (k, val) in money.iter() {
+                match k.as_str() {
+                    "amount" => set_once(&mut amount_v, val)?,
+                    "currency" => set_once(&mut currency_v, val)?,
+                    _ => return None,
+                }
+            }
+            let amount = string_of(amount_v?).filter(|a| is_amount(a))?;
+            let currency = string_of(currency_v?).filter(|c| is_currency(c))?;
+            Some((amount, currency))
         }
     };
-    let expires_at_ms = parse_timestamp(string_of(obj.get("expiresAt")?)?)?;
+    let expires_at_ms = parse_timestamp(string_of(expires_at_v?)?)?;
     if !(kind == Kind::Wanted || condition.is_some()) || !(kind != Kind::Sell || value.is_some()) {
         return None;
     }
     Some(Listing {
-        owner_id: String::from(owner_id),
-        listing_id: String::from(listing_id),
+        owner_id,
+        listing_id,
         revision,
         kind,
-        title: String::from(title),
-        description: String::from(description),
-        category_id: String::from(category_id),
+        title,
+        description,
+        category_id,
         condition,
         tags,
-        region_cell: String::from(region_cell),
+        region_cell,
         available,
         value,
         expires_at_ms,
@@ -413,12 +491,12 @@ pub(crate) fn parse_listing(v: &Value, text: &dyn TextNormalizer) -> Option<List
 /// The retained-listing wrapper around a (possibly absent) projection (`metadataSchema` plus the
 /// evidence consistency rules). The projection itself is validated separately because the reference
 /// matcher checks for duplicates between the two steps.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Meta<'a> {
-    pub(crate) owner_id: String,
-    pub(crate) listing_id: String,
+    pub(crate) owner_id: &'a str,
+    pub(crate) listing_id: &'a str,
     pub(crate) remote_revision: i64,
-    pub(crate) cid: String,
+    pub(crate) cid: &'a str,
     pub(crate) projection: &'a Value,
     pub(crate) conflicted: bool,
 }
@@ -427,112 +505,133 @@ pub(crate) struct Meta<'a> {
 /// `envelopes`, its first entry equal to `cid`, and `conflicted` true exactly when two different
 /// evidence cids are present.
 pub(crate) fn parse_meta(v: &Value) -> Option<Meta<'_>> {
-    let obj = exact_object(
-        v,
-        &[
-            "ownerId",
-            "listingId",
-            "remoteRevision",
-            "cid",
-            "envelopes",
-            "projection",
-            "observedAt",
-            "conflicted",
-            "evidenceCids",
-        ],
-        &[],
-    )?;
-    let owner_id = string_of(obj.get("ownerId")?).filter(|s| is_owner(s, 9))?;
-    let listing_id = string_of(obj.get("listingId")?).filter(|s| is_uuid_v7(s))?;
-    let remote_revision = safe_integer(obj.get("remoteRevision")?).filter(|r| *r >= 1)?;
-    let cid = string_of(obj.get("cid")?).filter(|s| is_cid(s))?;
-    let envelopes = obj
-        .get("envelopes")?
-        .as_array()
-        .filter(|a| (1..=2).contains(&a.len()))?;
-    let projection = obj.get("projection")?;
-    string_of(obj.get("observedAt")?).filter(|s| is_timestamp(s))?;
-    let conflicted = obj.get("conflicted")?.as_bool()?;
-    let evidence_raw = obj
-        .get("evidenceCids")?
-        .as_array()
-        .filter(|a| (1..=2).contains(&a.len()))?;
-    let mut evidence: Vec<&str> = Vec::with_capacity(2);
-    for e in evidence_raw {
-        evidence.push(string_of(e).filter(|s| is_cid(s))?);
-    }
-    if evidence.len() != envelopes.len() || evidence.first() != Some(&cid) {
+    let obj = v.as_object()?;
+    if obj.len() != 9 {
         return None;
     }
-    let differs = evidence.len() == 2 && evidence.first() != evidence.get(1);
-    if conflicted != differs {
+    let mut owner_id_v = None;
+    let mut listing_id_v = None;
+    let mut remote_revision_v = None;
+    let mut cid_v = None;
+    let mut envelopes_v = None;
+    let mut projection_v = None;
+    let mut observed_at_v = None;
+    let mut conflicted_v = None;
+    let mut evidence_cids_v = None;
+    for (k, val) in obj.iter() {
+        match k.as_str() {
+            "ownerId" => set_once(&mut owner_id_v, val)?,
+            "listingId" => set_once(&mut listing_id_v, val)?,
+            "remoteRevision" => set_once(&mut remote_revision_v, val)?,
+            "cid" => set_once(&mut cid_v, val)?,
+            "envelopes" => set_once(&mut envelopes_v, val)?,
+            "projection" => set_once(&mut projection_v, val)?,
+            "observedAt" => set_once(&mut observed_at_v, val)?,
+            "conflicted" => set_once(&mut conflicted_v, val)?,
+            "evidenceCids" => set_once(&mut evidence_cids_v, val)?,
+            _ => return None,
+        }
+    }
+    let owner_id = string_of(owner_id_v?).filter(|s| is_owner(s))?;
+    let listing_id = string_of(listing_id_v?).filter(|s| is_uuid_v7(s))?;
+    let remote_revision = safe_integer(remote_revision_v?).filter(|r| *r >= 1)?;
+    let cid = string_of(cid_v?).filter(|s| is_cid(s))?;
+    let envelopes = envelopes_v?
+        .as_array()
+        .filter(|a| (1..=2).contains(&a.len()))?;
+    let projection = projection_v?;
+    string_of(observed_at_v?).filter(|s| is_timestamp(s))?;
+    let conflicted = conflicted_v?.as_bool()?;
+    let evidence_raw = evidence_cids_v?.as_array()?;
+    let (ev0, differs) = match evidence_raw {
+        [e0] => (string_of(e0).filter(|s| is_cid(s))?, false),
+        [e0, e1] => {
+            let s0 = string_of(e0).filter(|s| is_cid(s))?;
+            let s1 = string_of(e1).filter(|s| is_cid(s))?;
+            (s0, s0 != s1)
+        }
+        _ => return None,
+    };
+    if evidence_raw.len() != envelopes.len() || ev0 != cid || conflicted != differs {
         return None;
     }
     Some(Meta {
-        owner_id: String::from(owner_id),
-        listing_id: String::from(listing_id),
+        owner_id,
+        listing_id,
         remote_revision,
-        cid: String::from(cid),
+        cid,
         projection,
         conflicted,
     })
 }
 
-/// Validated options.
+/// Validated options borrowing strings from `LocalMatchOptions` or `Value`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ParsedOptions {
-    pub(crate) owner_id: String,
+pub(crate) struct ParsedOptions<'a> {
+    pub(crate) owner_id: &'a str,
     pub(crate) now: i64,
-    pub(crate) blocked: alloc::collections::BTreeSet<String>,
+    pub(crate) blocked: BTreeSet<&'a str>,
 }
 
 /// Host-supplied options of one matching call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalMatchOptions<'a> {
-    /// The caller's own principal: `did:key:` plus at least one character, 9..=128 Unicode **code
-    /// points** (zod 4's `string().min(9).max(128)` counts UTF-16 units but switches to code points at
-    /// the bounds, so an owner of 128 astral characters is accepted; pinned by the vector grid). Its
-    /// own listings are skipped.
+    /// The caller's own principal: a canonical, structurally decodable Ed25519 `did:key`
+    /// (`CRP-DID-002` / DIV-06). Its own listings are skipped.
     pub owner_id: &'a str,
     /// Current time, milliseconds since the epoch, `0..=8.64e15`.
     pub now: i64,
-    /// Owners whose listings are skipped (at most 2000, each a valid owner id).
+    /// Owners whose listings are skipped (at most 2000, each a decodable Ed25519 `did:key`).
     pub blocked_owners: Option<&'a [String]>,
 }
 
-impl ParsedOptions {
-    pub(crate) fn from_typed(o: &LocalMatchOptions<'_>) -> Option<Self> {
-        if !is_owner(o.owner_id, 9) || !(0..=MAX_NOW_MS).contains(&o.now) {
+impl<'a> ParsedOptions<'a> {
+    pub(crate) fn from_typed(o: &'a LocalMatchOptions<'a>) -> Option<Self> {
+        if !is_owner(o.owner_id) || !(0..=MAX_NOW_MS).contains(&o.now) {
             return None;
         }
-        let mut blocked = alloc::collections::BTreeSet::new();
+        let mut blocked = BTreeSet::new();
         if let Some(list) = o.blocked_owners {
-            if list.len() > MAX_BLOCKED_OWNERS || !list.iter().all(|b| is_owner(b, 9)) {
+            if list.len() > MAX_BLOCKED_OWNERS || !list.iter().all(|b| is_owner(b)) {
                 return None;
             }
-            blocked.extend(list.iter().cloned());
+            blocked.extend(list.iter().map(String::as_str));
         }
         Some(Self {
-            owner_id: String::from(o.owner_id),
+            owner_id: o.owner_id,
             now: o.now,
             blocked,
         })
     }
 
     /// `optionsSchema` for an untrusted options object (`signal` is a separate parameter).
-    pub(crate) fn from_value(v: &Value) -> Option<Self> {
-        let obj = exact_object(v, &["ownerId", "now"], &["blockedOwners"])?;
-        let owner_id = string_of(obj.get("ownerId")?).filter(|s| is_owner(s, 9))?;
-        let now = safe_integer(obj.get("now")?).filter(|n| (0..=MAX_NOW_MS).contains(n))?;
-        let mut blocked = alloc::collections::BTreeSet::new();
-        if let Some(list) = obj.get("blockedOwners") {
+    pub(crate) fn from_value(v: &'a Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        if !(2..=3).contains(&obj.len()) {
+            return None;
+        }
+        let mut owner_id_v = None;
+        let mut now_v = None;
+        let mut blocked_v = None;
+        for (k, val) in obj.iter() {
+            match k.as_str() {
+                "ownerId" => set_once(&mut owner_id_v, val)?,
+                "now" => set_once(&mut now_v, val)?,
+                "blockedOwners" => set_once(&mut blocked_v, val)?,
+                _ => return None,
+            }
+        }
+        let owner_id = string_of(owner_id_v?).filter(|s| is_owner(s))?;
+        let now = safe_integer(now_v?).filter(|n| (0..=MAX_NOW_MS).contains(n))?;
+        let mut blocked = BTreeSet::new();
+        if let Some(list) = blocked_v {
             let list = list.as_array().filter(|a| a.len() <= MAX_BLOCKED_OWNERS)?;
             for b in list {
-                blocked.insert(String::from(string_of(b).filter(|s| is_owner(s, 9))?));
+                blocked.insert(string_of(b).filter(|s| is_owner(s))?);
             }
         }
         Some(Self {
-            owner_id: String::from(owner_id),
+            owner_id,
             now,
             blocked,
         })
@@ -542,8 +641,10 @@ impl ParsedOptions {
 #[cfg(test)]
 mod tests {
     use super::{is_cid, is_owner, safe_integer, units_between};
+    use alloc::format;
     use alloc::string::String;
     use classrupted_codec::Value;
+    use classrupted_crypto::{did_from_public_key, PublicKey};
 
     #[test]
     fn safe_integer_matches_number_is_safe_integer() {
@@ -584,12 +685,42 @@ mod tests {
         assert!(units_between("abcd", 4, 4));
         assert!(!units_between("abc", 4, 4));
         assert!(!units_between("abcde", 4, 4));
-        // the owner bound: 120 astral characters after `did:key:` are 248 units, 128 code points
-        let owner = |n: usize| String::from("did:key:") + &astral(n);
-        assert!(is_owner(&owner(120), 9));
-        assert!(!is_owner(&owner(121), 9));
         assert!(is_cid(&astral(200)));
         assert!(!is_cid(&astral(201)));
         assert!(!is_cid(""));
+    }
+
+    /// `is_owner` enforces canonical Ed25519 `did:key` decoding (`CRP-DID-002` / DIV-06).
+    #[test]
+    fn owner_requires_decodable_ed25519_did_key() {
+        let valid = did_from_public_key(&PublicKey::from_bytes([0x42u8; 32]));
+        assert!(is_owner(&valid));
+        assert!(is_owner(
+            "did:key:z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+        ));
+
+        let body = &valid["did:key:z".len()..];
+        let astral_120 = String::from("did:key:") + &"\u{10000}".repeat(120);
+        let non_canonical = format!("did:key:z1{body}");
+        let with_fragment = format!("{valid}#key-1");
+        let with_newline = format!("{valid}\n");
+        let with_space = format!("{valid} ");
+        for bad in [
+            "did:key:",
+            "did:key:z",
+            "did:key:me",
+            "did:key:zA",
+            "did:web:example.com",
+            "did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme", // secp256k1
+            "did:key:z6LSbysY2xFMRpGMhb7tFTLMpeuPRaqaWM1yECx2AtzE3KCc",  // x25519
+            "did:key:z6Mk0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl0OIl",  // non-base58 chars
+            &astral_120,
+            &non_canonical,
+            &with_fragment,
+            &with_newline,
+            &with_space,
+        ] {
+            assert!(!is_owner(bad), "expected undecodable DID to fail: {bad:?}");
+        }
     }
 }

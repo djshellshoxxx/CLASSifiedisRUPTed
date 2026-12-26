@@ -3,3 +3,4 @@ export * as portable from './profiles/portable/index.ts';
 export * as recovery from './accounts/recovery/index.ts';
 
 
+export { deviceKeyExportSection } from './export.ts';

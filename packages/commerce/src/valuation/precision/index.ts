@@ -1,4 +1,5 @@
 // F09.S03.M03: pure, exact minor-unit arithmetic (CTR-MNY-001).
+import { minorAmountPattern } from '@classrup/kernel/money';
 import { defineErrors, err, ok, type Result } from '@classrup/kernel/errors';
 
 export interface Money { readonly amount: bigint; readonly currency: string }
@@ -17,6 +18,8 @@ export const moneyErrors = defineErrors({
 type Code = keyof typeof moneyErrors.codes;
 const fail = (code: Code): Result<never> => err(moneyErrors.make(code));
 const MAX = 10n ** 38n - 1n;
+/** The kernel grammar; MAX narrows it to 38 digits, reported as overflow rather than as malformed. */
+const MINOR = minorAmountPattern();
 const CURRENCY = /^[A-Z][A-Z0-9]{2,9}$/;
 const abs = (n: bigint): bigint => n < 0n ? -n : n;
 const bounded = (n: bigint): Result<bigint> => abs(n) > MAX ? fail('COMMERCE_MONEY_OVERFLOW') : ok(n);
@@ -27,7 +30,7 @@ const halfEven = (mode: RoundingMode): boolean => mode === 'HALF_EVEN';
 export function parseMinor(value: string): Result<bigint> {
   if (typeof value !== 'string') return fail('COMMERCE_MONEY_INVALID');
   if (value.length > 39) return fail('COMMERCE_MONEY_OVERFLOW');
-  if (!/^(?:0|-?[1-9][0-9]*)$/.test(value)) return fail('COMMERCE_MONEY_INVALID');
+  if (!MINOR.test(value)) return fail('COMMERCE_MONEY_INVALID');
   return bounded(BigInt(value));
 }
 /** Currency membership is checked by the owning registry; this validates its code grammar. */
@@ -44,8 +47,13 @@ function checked(value: Money): Result<Money> {
   return value && typeof value === 'object' && typeof value.amount === 'bigint'
     ? money(value.amount, value.currency) : fail('COMMERCE_MONEY_INVALID');
 }
-function same(a: Money, b: Money): void {
-  if (a.currency !== b.currency) throw new TypeError('Money currency mismatch');
+/** MNY-6: mixing currencies without a quote is a programmer error. It is thrown, and reads as INTERNAL. */
+export class CurrencyMismatchError extends TypeError {
+  readonly code = 'INTERNAL';
+  constructor() { super('Money currency mismatch'); this.name = 'CurrencyMismatchError'; }
+}
+export function assertSameCurrency(a: { readonly currency: string }, b: { readonly currency: string }): void {
+  if (a.currency !== b.currency) throw new CurrencyMismatchError();
 }
 function rounded(numerator: bigint, denominator: bigint, mode: RoundingMode): bigint {
   const whole = numerator / denominator;
@@ -79,7 +87,7 @@ export function formatDecimal(value: Money, decimals: number): Result<string> {
 function binary(a: Money, b: Money, subtract: boolean): Result<Money> {
   const left = checked(a); if (!left.ok) return left;
   const right = checked(b); if (!right.ok) return right;
-  same(a, b);
+  assertSameCurrency(a, b);
   return money(subtract ? a.amount - b.amount : a.amount + b.amount, a.currency);
 }
 export const add = (a: Money, b: Money): Result<Money> => binary(a, b, false);
@@ -94,7 +102,7 @@ export function sign(value: Money): Result<-1 | 0 | 1> {
 export function cmp(a: Money, b: Money): Result<-1 | 0 | 1> {
   const left = checked(a); if (!left.ok) return left;
   const right = checked(b); if (!right.ok) return right;
-  same(a, b);
+  assertSameCurrency(a, b);
   return ok(a.amount < b.amount ? -1 : a.amount > b.amount ? 1 : 0);
 }
 /** Empty sum requires an explicit currency, avoiding an invented unit. */
@@ -104,7 +112,7 @@ export function sum(values: readonly Money[], currency?: string): Result<Money> 
   let total = 0n;
   for (const value of values) {
     const parsed = checked(value); if (!parsed.ok) return parsed;
-    same(initial.value, value);
+    assertSameCurrency(initial.value, value);
     total += value.amount;
   }
   return money(total, initial.value.currency);
@@ -120,7 +128,7 @@ export function convert(value: Money, quote: ConversionQuote, dbExp: number, dqE
   if (!quote || !exponent(dbExp) || !exponent(dqExp) || !halfEven(mode)
     || typeof quote.base !== 'string' || !CURRENCY.test(quote.base)
     || typeof quote.quote !== 'string' || !CURRENCY.test(quote.quote)) return fail('COMMERCE_MONEY_INVALID');
-  if (value.currency !== quote.base) throw new TypeError('Money currency mismatch');
+  assertSameCurrency(value, { currency: quote.base });
   const rational = rate(quote.rate); if (!rational.ok) return rational;
   return money(rounded(value.amount * rational.value.num * 10n ** BigInt(dqExp), rational.value.den * 10n ** BigInt(dbExp), mode), quote.quote);
 }
@@ -134,7 +142,7 @@ export function percentBps(value: Money, bps: bigint, mode: RoundingMode = 'HALF
 export function capFee(value: Money, cap: Money): Result<Money> {
   const left = checked(value); if (!left.ok) return left;
   const right = checked(cap); if (!right.ok) return right;
-  same(value, cap);
+  assertSameCurrency(value, cap);
   if (value.amount < 0n || cap.amount < 0n) return fail('COMMERCE_MONEY_INVALID');
   return money(value.amount < cap.amount ? value.amount : cap.amount, value.currency);
 }

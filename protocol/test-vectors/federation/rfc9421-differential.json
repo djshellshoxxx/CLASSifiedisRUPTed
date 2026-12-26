@@ -5,9 +5,9 @@
   "generator": "protocol/tools/vectorgen/federation/gen-rfc9421-differential.mjs",
   "oracle": "packages/federation/src/protocol/signatures/http-sig.ts (computeContentDigest, verifyContentDigest, buildRfc9421SignatureBase, signRequest, verifyRequest + createInMemoryNonceStore); verdict, `params.reason` and metric outcome recorded verbatim",
   "oracle_sha256": {
-   "packages/federation/src/protocol/signatures/http-sig.ts": "6d733205aa3ce2aa46756ba968f2ce9b811b4f32a62c8f738ede211fdf2f2d33",
-   "packages/federation/src/protocol/signatures/envelope.ts": "293d432514b9a495def5a4403424009ed7a1570188acc5a8d0a459df57cbb817",
-   "packages/security/src/cryptography/primitives.ts": "7178763468bf5c02c66a8333ff607c4de8e638dfbf9798d568bd319d92253018"
+   "packages/federation/src/protocol/signatures/http-sig.ts": "e3e977b97a84631f8bfeb2a7ae79356d787bcc7238a9db69c69fa13601036c90",
+   "packages/federation/src/protocol/signatures/envelope.ts": "393cbd38f91f4dc9d54f8a1ea67011d0292126b516730c6bc6e19248fa678838",
+   "packages/security/src/cryptography/primitives.ts": "2e216741a11c5d40ece2d52be7f5d1a6f9359e500043d231b954302af175c6be"
   },
   "keys": "repo golden seeds (protocol/test-vectors/federation/envelope-golden.json); all keys synthetic",
   "clock": "injected `now_ms`; fixed 2026-11-04T10:00:00.000Z unless a case moves it",

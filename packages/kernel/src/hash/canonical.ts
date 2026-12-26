@@ -39,10 +39,18 @@ export function canonicalJson(value: unknown): string {
 
 const encoder = new TextEncoder();
 
+/**
+ * SHA-256 of bytes, or of a string's UTF-8 encoding (lone surrogates become U+FFFD). The one async digest (DIV-05); callers
+ * pick the text encoding. Synchronous callers use `sha256` from @classrup/security. Bytes are copied before the first await.
+ */
+export async function digestBytes(data: string | Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = typeof data === 'string' ? encoder.encode(data) : new Uint8Array(data);
+  return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
+}
+
 export async function sha256Hex(text: string): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(text));
   let out = '';
-  for (const b of new Uint8Array(digest)) out += b.toString(16).padStart(2, '0');
+  for (const b of await digestBytes(text)) out += b.toString(16).padStart(2, '0');
   return out;
 }
 

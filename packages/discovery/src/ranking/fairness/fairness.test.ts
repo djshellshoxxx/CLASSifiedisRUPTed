@@ -3,7 +3,10 @@ import * as fc from 'fast-check';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '@classrup/kernel';
 import * as fairness from './index.ts';
-import { EXPLAIN_KEYS, FAIRNESS_CONSTANTS, fairnessErrors, newAuthorSlotPositions, rerank, type RerankedItem } from './index.ts';
+import {
+  auditPage, EXPLAIN_KEYS, FAIRNESS_CONSTANTS, fairnessErrors, newAuthorSlotPositions, rerank, rerankWindowed,
+  type RerankedItem, type WindowCarry,
+} from './index.ts';
 
 const NOW = Date.parse('2026-11-04T10:00:00Z');
 const DAY = 86_400_000;
@@ -175,10 +178,10 @@ describe('validation and inputs', () => {
     expect(code(rerank(g, { pageSize: 2.5 }, opts))).toBe('VALIDATION_FAILED');
     expect(code(rerank(g, { windowPosition: 3 }, opts))).toBe('VALIDATION_FAILED');
     expect(code(rerank(g, { windowPosition: -1 }, opts))).toBe('VALIDATION_FAILED');
-    expect(code(rerank([g[1], g[0], g[2]], {}, opts))).toBe('FAIRNESS_INPUT_UNSORTED');
+    expect(code(rerank([g[1], g[0], g[2]], {}, opts))).toBe('DISCOVERY_FAIRNESS_INPUT_UNSORTED');
     const tied = [{ ...g[0], score: 0.5, documentId: 'd9' }, { ...g[1], score: 0.5, documentId: 'd1' }];
-    expect(code(rerank(tied, {}, opts))).toBe('FAIRNESS_INPUT_UNSORTED');
-    expect(code(rerank([{ ...g[0], promoted: true }, ...g.slice(1)], {}, { now: NOW, promotionEnabled: false }))).toBe('FAIRNESS_PROMOTION_NOT_ALLOWED');
+    expect(code(rerank(tied, {}, opts))).toBe('DISCOVERY_FAIRNESS_INPUT_UNSORTED');
+    expect(code(rerank([{ ...g[0], promoted: true }, ...g.slice(1)], {}, { now: NOW, promotionEnabled: false }))).toBe('DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED');
     const r = rerank([{ ...g[0], promoted: true }, ...g.slice(1)], {}, { now: NOW, promotionEnabled: false });
     expect(!r.ok && r.error.status).toBe(422);
     expect(rerank(g, {}, opts).ok).toBe(true);
@@ -296,7 +299,7 @@ describe('purity and exports', () => {
       const kind = (value as { kind?: unknown } | null)?.kind;
       expect(['command', 'query', 'subscriber']).not.toContain(kind);
     }
-    expect(Object.keys(fairnessErrors.codes).sort()).toEqual(['FAIRNESS_INPUT_UNSORTED', 'FAIRNESS_PROMOTION_NOT_ALLOWED']);
+    expect(Object.keys(fairnessErrors.codes).sort()).toEqual(['DISCOVERY_FAIRNESS_INPUT_UNSORTED', 'DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED']);
     expect(Object.keys(fairness).filter(k => /Repo$|Definitions$|Event$/.test(k))).toEqual([]);
   });
 
@@ -305,5 +308,185 @@ describe('purity and exports', () => {
     expect(FAIRNESS_CONSTANTS).toEqual({ version: 1, windowSize: 200, defaultPageSize: 20, minPageSize: 1, maxPageSize: 50, maxPerAuthorPerPage: 3, newAuthorWindowDays: 30, newAuthorSlotsPer20: 2, newAuthorMinScoreRatio: 0.5, promotedMaxShare: 0.2 });
     expect(createHash('sha256').update(canonicalJson(FAIRNESS_CONSTANTS)).digest('hex')).toBe('2eb81ac3eb3b7375e81ec26a191b6ff0cbb99108475d1c22f26f9d5bb987d94b');
     expect(Object.isFrozen(FAIRNESS_CONSTANTS)).toBe(true);
+  });
+});
+
+describe('auditPage', () => {
+  const mkItem = (over: Partial<RerankedItem> = {}): RerankedItem => ({
+    documentId: 'd0001', authorDid: 'did:key:z6Mka1', score: 0.9, promoted: false, newAuthorSlot: false, onlySeller: false,
+    explain: [{ key: EXPLAIN_KEYS.textMatch, params: { field: 'title' } }],
+    ...over,
+  });
+
+  it('accepts clean reranked pages and detects duplicates, page size, author cap, promoted cap and missing labels', () => {
+    const clean = run(sorted(Array.from({ length: 30 }, (_, i) => ({ id: i, author: `a${i % 10}`, score: 1 - i * 0.01, promoted: i < 4, fresh: i === 15 })))).items;
+    const report = auditPage(clean, { promotionEnabled: true, pageSize: 20 });
+    expect(report.ok).toBe(true);
+    expect(report.violations).toEqual([]);
+    expect(report.summary.total).toBe(20);
+    expect(report.summary.promotedCount).toBe(4);
+    expect(report.summary.maxPerAuthor).toBeLessThanOrEqual(3);
+
+    // Duplicate documentId
+    const dup = auditPage([mkItem({ documentId: 'dup' }), mkItem({ documentId: 'dup', authorDid: 'did:key:z6Mka2' })]);
+    expect(dup.ok).toBe(false);
+    expect(dup.violations.some(v => v.code === 'DUPLICATE_DOCUMENT' && v.documentId === 'dup')).toBe(true);
+
+    // Page size exceeded
+    const oversized = Array.from({ length: 51 }, (_, i) => mkItem({ documentId: `d${i}`, authorDid: `did:key:z6Mka${i}` }));
+    expect(auditPage(oversized).violations.some(v => v.code === 'PAGE_SIZE_EXCEEDED')).toBe(true);
+
+    // Author cap exceeded without onlySeller
+    const flood = [0, 1, 2, 3].map(i => mkItem({ documentId: `f${i}`, authorDid: 'did:key:z6Mkprolific' }));
+    expect(auditPage(flood).violations.some(v => v.code === 'MAX_PER_AUTHOR' && v.count === 4)).toBe(true);
+
+    // onlySeller rejected when another author is also on the page
+    const fakeSolo = [
+      ...[0, 1, 2, 3].map(i => mkItem({ documentId: `s${i}`, authorDid: 'did:key:z6Mka', onlySeller: true, explain: [{ key: EXPLAIN_KEYS.onlySeller, params: {} }] })),
+      mkItem({ documentId: 'other', authorDid: 'did:key:z6Mkb' }),
+    ];
+    expect(auditPage(fakeSolo).violations.some(v => v.code === 'MAX_PER_AUTHOR')).toBe(true);
+
+    // Genuine single-seller page passes with onlySeller label, fails if label missing
+    const trueSolo = [0, 1, 2, 3].map(i => mkItem({ documentId: `solo${i}`, authorDid: 'did:key:z6Mksolo', onlySeller: true, explain: [{ key: EXPLAIN_KEYS.onlySeller, params: {} }] }));
+    expect(auditPage(trueSolo).ok).toBe(true);
+    const missingSoloLabel = [0, 1, 2, 3].map(i => mkItem({ documentId: `ms${i}`, authorDid: 'did:key:z6Mksolo', onlySeller: true, explain: [] }));
+    expect(auditPage(missingSoloLabel).violations.some(v => v.code === 'ONLY_SELLER_UNLABELLED')).toBe(true);
+
+    // Promoted share exceeded and PROMOTION_NOT_ALLOWED when disabled
+    const tooManyPromos = [
+      mkItem({ documentId: 'p1', authorDid: 'did:key:z6Mka1', promoted: true, explain: [{ key: EXPLAIN_KEYS.promoted, params: {} }] }),
+      mkItem({ documentId: 'p2', authorDid: 'did:key:z6Mka2', promoted: true, explain: [{ key: EXPLAIN_KEYS.promoted, params: {} }] }),
+      mkItem({ documentId: 'p3', authorDid: 'did:key:z6Mka3' }),
+      mkItem({ documentId: 'p4', authorDid: 'did:key:z6Mka4' }),
+      mkItem({ documentId: 'p5', authorDid: 'did:key:z6Mka5' }),
+    ];
+    expect(auditPage(tooManyPromos, { promotionEnabled: true }).violations.some(v => v.code === 'PROMOTED_SHARE_EXCEEDED')).toBe(true);
+    expect(auditPage(tooManyPromos, { promotionEnabled: false }).violations.some(v => v.code === 'PROMOTION_NOT_ALLOWED')).toBe(true);
+
+    // Missing promoted / newAuthorSlot labels and promoted falsely marked newAuthorSlot
+    const badLabels = [
+      mkItem({ documentId: 'u1', authorDid: 'did:key:z6Mka1', promoted: true, newAuthorSlot: true, explain: [] }),
+      mkItem({ documentId: 'u2', authorDid: 'did:key:z6Mka2', explain: [] }),
+      mkItem({ documentId: 'u3', authorDid: 'did:key:z6Mka3', explain: [] }),
+      mkItem({ documentId: 'u4', authorDid: 'did:key:z6Mka4', explain: [] }),
+      mkItem({ documentId: 'u5', authorDid: 'did:key:z6Mka5', explain: [] }),
+    ];
+    const codes = auditPage(badLabels, { promotionEnabled: true }).violations.map(v => v.code);
+    expect(codes).toContain('PROMOTED_UNLABELLED');
+    expect(codes).toContain('NEW_AUTHOR_SLOT_UNLABELLED');
+    expect(codes).toContain('PROMOTED_IN_NEW_AUTHOR_SLOT');
+  });
+
+  it('passes auditPage on every page produced by rerank across random corpora', () => {
+    fc.assert(fc.property(corpus, c => {
+      const list = build(c, c.pageSize >= 5);
+      for (const page of allPages(list, c.pageSize)) {
+        const rep = auditPage(page, { promotionEnabled: true, pageSize: c.pageSize });
+        if (!rep.ok) return false;
+      }
+      return true;
+    }), { numRuns: 150 });
+  });
+
+  it('fails closed on NaN, negative, or out-of-range audit options and caps promoted share at 0 when invalid', () => {
+    const pageWithOnePromo = [
+      mkItem({ documentId: 'p1', authorDid: 'did:key:z6Mka1', promoted: true, explain: [{ key: EXPLAIN_KEYS.promoted, params: {} }] }),
+      ...Array.from({ length: 9 }, (_, i) => mkItem({ documentId: `o${i}`, authorDid: `did:key:z6Mko${i}` })),
+    ];
+
+    for (const promotedMaxShare of [Number.NaN, -0.1, 1.5, Number.POSITIVE_INFINITY]) {
+      const emptyRep = auditPage([], { promotedMaxShare });
+      expect(emptyRep.ok, `empty promotedMaxShare=${promotedMaxShare}`).toBe(false);
+      expect(emptyRep.violations.some(v => v.code === 'INVALID_AUDIT_OPTION')).toBe(true);
+
+      const promoRep = auditPage(pageWithOnePromo, { promotionEnabled: true, promotedMaxShare });
+      expect(promoRep.ok, `promo promotedMaxShare=${promotedMaxShare}`).toBe(false);
+      expect(promoRep.violations.some(v => v.code === 'INVALID_AUDIT_OPTION')).toBe(true);
+      expect(promoRep.violations).toContainEqual({ code: 'PROMOTED_SHARE_EXCEEDED', count: 1, limit: 0 });
+    }
+
+    for (const maxPageSize of [Number.NaN, 0, -5, 2.5, Number.POSITIVE_INFINITY]) {
+      const rep = auditPage([], { maxPageSize });
+      expect(rep.ok, `maxPageSize=${maxPageSize}`).toBe(false);
+      expect(rep.violations.some(v => v.code === 'INVALID_AUDIT_OPTION')).toBe(true);
+    }
+
+    for (const maxPerAuthorPerPage of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
+      const rep = auditPage([], { maxPerAuthorPerPage });
+      expect(rep.ok, `maxPerAuthorPerPage=${maxPerAuthorPerPage}`).toBe(false);
+      expect(rep.violations.some(v => v.code === 'INVALID_AUDIT_OPTION')).toBe(true);
+    }
+
+    expect(auditPage([], { maxPerAuthorPerPage: 0 }).ok).toBe(true);
+    expect(auditPage([mkItem()], { maxPerAuthorPerPage: 0 }).ok).toBe(false);
+  });
+});
+
+describe('rerankWindowed', () => {
+  function allWindowedPages(list: unknown[], pageSize = 20, o = opts): { pages: RerankedItem[][]; windowStarts: number[] } {
+    const pages: RerankedItem[][] = [];
+    const windowStarts: number[] = [];
+    let carry: WindowCarry | undefined;
+    for (let step = 0; step < 600; step++) {
+      const r = rerankWindowed(list, { pageSize, ...(carry ? { carry } : {}) }, o);
+      if (!r.ok) throw new Error(`${r.error.code}`);
+      pages.push([...r.value.items]);
+      windowStarts.push(r.value.windowStart);
+      if (r.value.nextCarry === null) return { pages, windowStarts };
+      carry = r.value.nextCarry;
+    }
+    throw new Error('did not terminate');
+  }
+
+  it('pages seamlessly across windows 0, 200 and 400 up to depth 500 with zero duplicates and zero drops', () => {
+    const list = sorted(Array.from({ length: 560 }, (_, id) => ({
+      id,
+      author: id < 180 ? 'prolific' : `a${id % 25}`,
+      score: 1 - id * 0.001,
+      promoted: id % 9 === 0,
+      fresh: id % 11 === 0,
+    })));
+    const { pages, windowStarts } = allWindowedPages(list, 20);
+    const flat = pages.flat();
+    expect(flat).toHaveLength(500);
+    const ids = flat.map(i => i.documentId);
+    expect(new Set(ids).size).toBe(500);
+    expect([...ids].sort()).toEqual(list.slice(0, 500).map(c => c.documentId).sort());
+    expect(windowStarts).toContain(0);
+    expect(windowStarts).toContain(200);
+    expect(windowStarts).toContain(400);
+    for (const page of pages) {
+      expect(auditPage(page, { promotionEnabled: true, pageSize: 20 }).ok).toBe(true);
+    }
+    // Determinism across repeated runs
+    expect(allWindowedPages(list, 20)).toEqual({ pages, windowStarts });
+  });
+
+  it('rejects malformed, out-of-range or unsorted carry state and keeps depth-500 invariants on random corpora', () => {
+    const small = sorted(Array.from({ length: 20 }, (_, i) => ({ id: i, author: `a${i}`, score: 1 - i * 0.01 })));
+    expect(rerankWindowed(small, { carry: { nextWindowStart: 25, deferredIndices: [] } }, opts).ok).toBe(false);
+    expect(rerankWindowed(small, { carry: { nextWindowStart: 10, deferredIndices: [5, 5] } }, opts).ok).toBe(false);
+    expect(rerankWindowed(small, { carry: { nextWindowStart: 10, deferredIndices: [7, 3] } }, opts).ok).toBe(false);
+    expect(rerankWindowed(small, { carry: { nextWindowStart: 10, deferredIndices: [10] } }, opts).ok).toBe(false);
+
+    const empty = rerankWindowed([], {}, opts);
+    expect(empty).toMatchObject({ ok: true, value: { items: [], nextCarry: null, windowStart: 0 } });
+
+    const bigCorpus = fc.record({
+      n: fc.integer({ min: 1, max: 520 }),
+      authors: fc.integer({ min: 1, max: 30 }),
+      seed: fc.integer({ min: 1, max: 1_000_000 }),
+      promoShare: fc.double({ min: 0, max: 0.4, noNaN: true }),
+      pageSize: fc.integer({ min: 5, max: 50 }),
+    });
+    fc.assert(fc.property(bigCorpus, c => {
+      const list = build(c, true);
+      const expectedCount = Math.min(list.length, 500);
+      const { pages } = allWindowedPages(list, c.pageSize);
+      const ids = pages.flat().map(i => i.documentId);
+      if (ids.length !== expectedCount || new Set(ids).size !== expectedCount) return false;
+      return pages.every(page => auditPage(page, { promotionEnabled: true, pageSize: c.pageSize }).ok);
+    }), { numRuns: 50 });
   });
 });

@@ -12,9 +12,9 @@
 )]
 
 use classrupted_bench::{
-    dense_circulant, golden_envelope_bytes, golden_envelope_value, golden_now_ms,
-    golden_root_signer, lcg_edges, local_match_fixture, payload_json, request_fixture, tiny_ring,
-    FreshNonces, KNOWN_INPUT_HASH, MATCH_NOW_MS,
+    complete_digraph, dense_circulant, golden_envelope_bytes, golden_envelope_value, golden_now_ms,
+    golden_root_signer, lcg_edges, local_match_fixture, local_match_unicode_adversarial_fixture,
+    payload_json, request_fixture, tiny_ring, FreshNonces, KNOWN_INPUT_HASH, MATCH_NOW_MS,
 };
 use classrupted_codec::{
     base64url, canonicalize_bytes, parse_strict, parse_strict_bytes, CanonOptions, ParseOptions,
@@ -270,6 +270,67 @@ fn bench_matching(c: &mut Criterion) {
                 black_box(&criteria),
                 &candidates,
                 &local_options,
+                &NeverCancelled,
+                &UnicodeNfc,
+            )
+            .unwrap()
+        })
+    });
+
+    let cap_edges = lcg_edges(2000, 20_000, 99);
+    let cap_known = discover_cycles(&cap_edges, &options, &limits, &mut FixedClock(0.0)).unwrap();
+    assert_eq!(cap_known.stats.nodes, 2000);
+    assert_eq!(cap_known.stats.edges, 20_000);
+    g.sample_size(20);
+    g.bench_function("discover_cycles/large_2000n_20000e_lmax5", |b| {
+        b.iter(|| {
+            discover_cycles(
+                black_box(&cap_edges),
+                &options,
+                &limits,
+                &mut FixedClock(0.0),
+            )
+            .unwrap()
+        })
+    });
+
+    let dense_cap = complete_digraph(12);
+    let dense_cap_opts = MatchOptions {
+        lmax: Some(8),
+        ..MatchOptions::new(MATCH_NOW_MS)
+    };
+    let dense_known =
+        discover_cycles(&dense_cap, &dense_cap_opts, &limits, &mut FixedClock(0.0)).unwrap();
+    assert_eq!(dense_known.stats.cycles_found, 500);
+    assert_eq!(dense_known.stats.truncated, Truncation::Results);
+    g.bench_function("discover_cycles/dense_results_cap_500", |b| {
+        b.iter(|| {
+            discover_cycles(
+                black_box(&dense_cap),
+                &dense_cap_opts,
+                &limits,
+                &mut FixedClock(0.0),
+            )
+            .unwrap()
+        })
+    });
+
+    let (adv_criteria, adv_candidates, adv_options) = local_match_unicode_adversarial_fixture(128);
+    let adv_found = match_local_candidates_value(
+        &adv_criteria,
+        &adv_candidates,
+        &adv_options,
+        &NeverCancelled,
+        &UnicodeNfc,
+    )
+    .unwrap();
+    assert_eq!(adv_found.len(), 128);
+    g.bench_function("local_match/128_rows_unicode_adversarial", |b| {
+        b.iter(|| {
+            match_local_candidates_value(
+                black_box(&adv_criteria),
+                &adv_candidates,
+                &adv_options,
                 &NeverCancelled,
                 &UnicodeNfc,
             )

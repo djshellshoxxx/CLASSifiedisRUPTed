@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { appError, canonicalJson, createSyncSender, defineQuery, err, isUuidV7, ok, sha256Hex, z, type SignedEnvelope } from '@classrup/kernel';
-import { createTestKernel } from '@classrup/kernel/testing';
+import { createTestKernel, testDid } from '@classrup/kernel/testing';
 import {
   categoryAllowedFrom, categoryChanged, categoryRepo, goodsDefinitions, packEntrySchema, packPayloadSchema, packRepo, readTaxonomyView, seedTaxonomyEntries, stagedRepo, stateRepo, trustRepo,
   validateTree, TAXONOMY_PACK_TYPE, type PackEntry, type TreeNode, type VerifiedPackStatement,
 } from './index.ts';
 import { collectAll } from './view.ts';
 
-const PK1 = 'did:key:z6MkPublisherOneAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-const PK2 = 'did:key:z6MkPublisherTwoBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+const PK1 = testDid('z6MkPublisherOneAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+const PK2 = testDid('z6MkPublisherTwoBBBBBBBBBBBBBBBBBBBBBBBBBBBBB');
 const AT = '2026-11-04T10:00:00.000Z';
 const DAY = 86_400_000;
 
@@ -478,14 +478,14 @@ describe('governance.category behaviour from the spec edge cases', () => {
 
   it('pending packs are discarded after 30 days; at most 10 publishers are trusted', async () => {
     const user = vault();
-    const other = 'did:key:z6MkPublisherThreeCCCCCCCCCCCCCCCCCCCCCCCCCCCC';
+    const other = testDid('z6MkPublisherThreeCCCCCCCCCCCCCCCCCCCCCCCCCCCC');
     await user.apply(await packFrom(other, 1, [cat(1)]));
     expect((await user.dumpAll())['packs']).toHaveLength(1);
     user.k.clock.advance(31 * DAY);
     await user.apply(await packFrom(PK2, 1, [cat(2)]));
     expect((await user.dumpAll())['packs']!.map((p) => p.data.publisherId)).toEqual([PK2]);
-    for (let i = 0; i < 10; i++) expect((await user.apply(await packFrom(`did:key:z6MkTrusted${i}${'D'.repeat(30)}`, 1, [cat(100 + i)]), true)).ok).toBe(true);
-    expect(user.code(await user.apply(await packFrom(`did:key:z6MkTrustedExtra${'E'.repeat(30)}`, 1, [cat(300)]), true))).toBe('PRECONDITION_FAILED');
+    for (let i = 0; i < 10; i++) expect((await user.apply(await packFrom(testDid(`trusted-${i}`), 1, [cat(100 + i)]), true)).ok).toBe(true);
+    expect(user.code(await user.apply(await packFrom(testDid('trusted-extra'), 1, [cat(300)]), true))).toBe('PRECONDITION_FAILED');
   });
 
   it('two publishers with the same key string coexist; ids, not keys, identify categories; id reuse across publishers is rejected', async () => {

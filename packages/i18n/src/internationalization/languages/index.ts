@@ -1,6 +1,6 @@
 // F14.S02.M01 (PS-113) Languages: locale negotiation, catalogs, t()/tp(), direction, Intl helpers.
 // Headless library: no commands, queries or events (ADR-0016: runs in the vault, no network, no telemetry).
-import { err, ok, type Result } from '@classrup/kernel';
+import { err, ok, type Result } from '@classrup/kernel/errors';
 import { checkCatalogEntry, languageErrors, requiredPluralCategories, type Catalog, type CatalogEntry, type PluralMessage } from './validate.ts';
 
 import { LANGUAGE_NAMES } from './catalogs.ts';

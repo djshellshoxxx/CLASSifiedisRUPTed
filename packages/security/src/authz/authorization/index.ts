@@ -76,6 +76,7 @@ export {
 } from './types.ts';
 
 export {
+  CAPABILITY_ID_RE,
   DEFAULT_CAPABILITY_ENTRIES,
   DEFAULT_CAPABILITY_REGISTRY,
   createCapabilityRegistry,
@@ -121,6 +122,55 @@ export {
   type AuditService,
 } from './audit.ts';
 
+export { auditPurgeBoundaryRepo } from './audit.ts';
+export { auditPurgeBoundarySchema, type AuditPurgeBoundary } from './types.ts';
+
+export {
+  AUDIT_CHECKPOINT_SCHEMA,
+  AUDIT_EVIDENCE_SCHEMA,
+  AUDIT_EVIDENCE_MAX_LINE_BYTES,
+  AUDIT_EVIDENCE_MAX_LINES,
+  AUDIT_EVIDENCE_SOURCES,
+  buildAuditEvidence,
+  computeAuditCheckpointSigningBytes,
+  verifyAuditCheckpointSignature,
+  parseAuditCheckpoint,
+  parseAuditCheckpointStatement,
+  parseAuditTime,
+  type AuditCheckpointStatement,
+  type AuditDisclosure,
+  type AuditEvidenceManifest,
+  type AuditEvidenceRecord,
+  type AuditEvidenceSource,
+  type BuildAuditEvidenceInput,
+  type BuiltAuditEvidence,
+  type RedactedAuditRecord,
+} from './evidence.ts';
+
+export {
+  AUDIT_LEGACY_MAX_BYTES,
+  AUDIT_REPORT_SCHEMA,
+  AUDIT_SIGNER_OVERLAP_MS,
+  AUDIT_TRUST_SCHEMA,
+  canonicalAuditReport,
+  importAuditSegment,
+  parseAuditTrustPolicy,
+  verifyAuditEvidence,
+  verifyLegacyAuditLog,
+  type AuditCheckpointSigner,
+  type AuditEvidenceFailure,
+  type AuditEvidenceFailureCode,
+  type AuditEvidenceFormat,
+  type AuditEvidenceLimits,
+  type AuditLimitation,
+  type AuditReport,
+  type AuditReportCounts,
+  type AuditSegmentSource,
+  type AuditTrustPolicy,
+  type ImportedAuditSegment,
+  type LegacyAuditLog,
+} from './evidence-verify.ts';
+
 export {
   roleAssignmentRepo,
   keyStatusRepo,
@@ -154,3 +204,7 @@ export {
   type SecurityAuthzBundleOptions,
   type SecurityAuthzBundle,
 } from './commands.ts';
+
+export { DOMAIN_CAPABILITY_ENTRIES } from './domain-capabilities.ts';
+export { createBusAudit, BUS_AUDIT_OPERATION, type BusAudit } from './bus-audit.ts';
+export { createDeviceKeyLoginVerifier } from './device-login.ts';

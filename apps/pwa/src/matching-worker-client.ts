@@ -16,7 +16,8 @@ export class MatchingWorkerError extends Error {
     this.code = code;
   }
 }
-export function createMatchingWorkerClient(factory: () => MatchingWorkerPort = () => new Worker(new URL('./matching-worker.js', import.meta.url), { type: 'module', name: 'classrup-barter-matching' })) {
+// Resolved against the page, not this module: code splitting moves the module into chunks/.
+export function createMatchingWorkerClient(factory: () => MatchingWorkerPort = () => new Worker(new URL('./matching-worker.js', document.baseURI ?? import.meta.url), { type: 'module', name: 'classrup-barter-matching' })) {
   let disposed = false;
   let generation = 0;
   let cancelPending: (() => void) | undefined;

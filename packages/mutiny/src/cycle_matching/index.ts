@@ -1,4 +1,4 @@
-import { canonicalJson } from '@classrup/kernel';
+import { bytesToBase64url, canonicalJson, digestBytes, minorAmountPattern, z } from '@classrup/kernel';
 
 /** Inputs must already have passed signed projection admission. This pure engine does not verify signatures. */
 export interface MatchEdge {
@@ -47,13 +47,22 @@ export interface MatchResult {
   };
 }
 const compare = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
+/** Edge values are non-negative and at most 30 digits, narrower than the kernel bound. */
+export const VALUE_MINOR = minorAmountPattern({ sign: 'nonNegative', maxDigits: 30 });
 const id = (s: string): boolean => typeof s === 'string' && s.length > 0 && s.length <= 512;
+const edgeId = z.string().min(1).max(512);
+/** DIV-11: the wire shape of a MatchEdge, for callers that receive edges as untrusted data. */
+export const matchEdgeSchema = z.strictObject({
+  giverId: edgeId, receiverId: edgeId, inventoryItemId: edgeId, listingCid: edgeId, wantCid: edgeId,
+  receiverOfferingListingCid: edgeId.optional(), valueMinor: z.string().regex(VALUE_MINOR),
+  currency: z.string().regex(/^[A-Z]{3}$/), distanceBucket: z.int().min(0).max(4), wantCreatedAt: z.int().min(0),
+});
 function integer(value: number, minimum: number, maximum: number, name: string): void {
   if (!Number.isSafeInteger(value) || value < minimum || value > maximum) throw new TypeError(`Invalid ${name}`);
 }
 function validateEdge(e: MatchEdge, now: number): void {
   if (![e.giverId, e.receiverId, e.inventoryItemId, e.listingCid, e.wantCid].every(id) || e.giverId === e.receiverId) throw new TypeError('Invalid edge identity');
-  if (typeof e.valueMinor !== 'string' || !/^(0|[1-9][0-9]{0,29})$/.test(e.valueMinor) || !/^[A-Z]{3}$/.test(e.currency)) throw new TypeError('Invalid edge money');
+  if (typeof e.valueMinor !== 'string' || !VALUE_MINOR.test(e.valueMinor) || !/^[A-Z]{3}$/.test(e.currency)) throw new TypeError('Invalid edge money');
   integer(e.distanceBucket, 0, 4, 'distance bucket');
   integer(e.wantCreatedAt, 0, now, 'want timestamp');
 }
@@ -75,10 +84,7 @@ export function canonicalRing(legs: readonly MatchEdge[]): readonly MatchEdge[] 
   }
   return [...legs.slice(first), ...legs.slice(0, first)].map((leg) => ({ ...leg }));
 }
-async function digest(value: string): Promise<string> {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+const digest = (value: string): Promise<string> => digestBytes(value).then(bytesToBase64url);
 /** Rotation invariant, direction sensitive; references bind exactly the item/want projections in the ring. */
 export function cycleKey(legs: readonly MatchEdge[]): Promise<string> {
   return digest(ringKeyInput(canonicalRing(legs)));

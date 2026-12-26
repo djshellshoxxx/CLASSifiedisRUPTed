@@ -32,7 +32,7 @@ Reconciled against `origin/main` at `6217d5ad` (`Merge pull request #233`, updat
 
 ## 3. NOT verified
 
-* macOS and Windows native test runs (`.github/workflows/rust-sdk.yml` `platforms` job runs on `main`/schedule/manual), real mobile/embedded hardware (`thumbv7em-none-eabi`, Android, iOS), and real browser WASM engines (verified in Node 22 V8, not Chromium/Firefox/Safari).
+* macOS and Windows native test runs (`.github/workflows/rust-sdk.yml` `platforms` job runs on `main`/schedule/manual), real mobile/embedded hardware (`thumbv7em-none-eabi`, Android, iOS), and WASM in shipping browsers on real devices (the `wasm-browser` CI job (`.github/workflows/rust-sdk.yml`) covers headless Linux Chromium, Firefox and WebKit, added 2026-12-24, after the `6217d5ad` baseline above).
 * `rustc 1.88.0` MSRV re-run on the Wave 1/2 tree (verified on 2026-12-16 baseline; only `rustc 1.100.0` installed in this VM).
 * Code coverage (`llvm-cov`), `cargo-nextest`, `miri`, and quiet dedicated-host benchmarks (`BENCHMARKS.md` numbers are from a shared VM).
 * Owner-gated `Proposed` rules (`OD-29` `Profile::Portable` default, `OD-30` Unicode 17 NFC pin, `OD-31` signer-side strictness, `OD-34` top-level `__proto__` reservation, `OD-08` Gregorian `createdAt` calendar validity, `OD-20` `MatchEdge` receiver CID cap) remain unapplied on `main` awaiting owner decision (concrete patches staged in `docs/development/cycles/20261219-rust-sdk-protocol-port/`).
@@ -76,6 +76,6 @@ Licence and copyright holder (`OD-01`, blocks publication; all crates remain `pu
 
 1. **Owner Sign-Off & First Release Prep (`OD-01`, `OD-29`, `OD-30`, `OD-31`, `OD-34`):** review and apply the staged patches in `docs/development/cycles/20261219-rust-sdk-protocol-port/`, add approved licence/SPDX headers, refresh `Cargo.lock` / `third-party-inventory.json` (for `OD-30`) and the 9 `proto-top-level-*` vectors (for `OD-34`), finalize remaining `#[non_exhaustive]` types (`AUD-11`), update `CHANGELOG.md`, and enable crates.io publication (`OD-01`).
 2. **External Cryptographic Audit & Extended Dynamic Verification:** run `cargo-llvm-cov`, `miri` (portable pure-Rust paths), extended libFuzzer campaigns, quiet dedicated-machine benchmarks, and third-party cryptographic audit (`CR-PROTO-0007` §11).
-3. **Browser WASM & Native Platform CI Verification:** run `classrupted-wasm` (`--target web`) inside Chromium/Firefox/WebKit (`wasm-bindgen-test` / Playwright) and verify macOS/Windows native CI runs on `main`.
+3. **Native Platform CI Verification:** verify macOS/Windows native CI runs on `main`. (Browser engines: done, the `wasm-browser` CI job (`.github/workflows/rust-sdk.yml`) runs `classrupted-wasm` `--target web` in Chromium, Firefox and WebKit through `cr-conformance`.)
 4. **Application `ProtocolPort` Cutover (post-`OD-02` / `OD-34`):** `createRustSdkPort` (`packages/protocol-port`) bridges `classrupted-wasm` behind `ProtocolPort` today while `legacy-ts` remains the default; after `OD-02` sign-off, apply `OD-02-pwa-protocol-wire-cutover.patch` and run shadow mode / cutover while keeping `alpha_backup/v1` and stored alpha hex-CID records readable.
 

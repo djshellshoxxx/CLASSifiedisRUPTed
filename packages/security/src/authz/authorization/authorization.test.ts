@@ -48,6 +48,7 @@ import {
   createAuditService,
   createCapabilityRegistry,
   createRelayAuthzPort,
+  createVaultAuthzPort,
   createSecurityAuthzBundle,
   DEFAULT_CAPABILITY_ENTRIES,
   hashScopedIdempotencyKey,
@@ -623,13 +624,15 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         tenantScope: 'relay',
       });
       if (!p2.ok) return p2;
-      // Add an old audit entry for USER_M 400 days ago (simulated by direct occurredAt):
+      // Add an audit entry for USER_M that was recorded 400 days ago:
+      const now = h.clock.now();
+      h.clock.set(now - 400 * 86_400_000);
       h.bundle.audit.appendEntry(tx, {
         actorIdentifier: USER_M.did,
         capability: 'vault.item.write',
         outcome: 'allow',
-        occurredAt: new Date(h.clock.now() - 400 * 86_400_000).toISOString(),
       });
+      h.clock.set(now);
       return ok(undefined);
     });
 
@@ -1207,7 +1210,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     const check = loadCapabilitiesFromDefinitions([...h.bundle.commands, ...h.bundle.queries]);
     expect(check.ok).toBe(true);
 
-    const missingCap = loadCapabilitiesFromDefinitions([{ name: 'security.nonexistent.cmd' }]);
+    const missingCap = loadCapabilitiesFromDefinitions([{ name: 'security.nonexistent.cmd', capability: 'security.nonexistent.cmd' }]);
     expect(missingCap.ok).toBe(false);
 
     const dupEntry: CapabilityDefinitionEntry = {
@@ -1574,8 +1577,14 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     expect(rows[1]!.actorKey).toBe(computeActorKey(PEPPER_VAL, ADMIN_1.did));
     expect(computeActorKey(PEPPER_ALT, ADMIN_1.did)).not.toBe(rows[1]!.actorKey);
 
-    // Vault DeletionPort purge erases entire vault audit log:
+    // Vault DeletionPort purge erases entire vault audit log, with the read denials still waiting in memory:
+    h.bundle.audit.bufferReadDenial({ actorIdentifier: USER_M.did, capability: 'vault.item.read', resourceType: 'item', resourceId: 'item_erased', errorCode: 'CAPABILITY_DENIED' });
+    expect(h.bundle.audit.pendingCoalesceCount()).toBe(1);
+    expect(h.metrics.value('classrup_security_audit_entries_since_anchor')).toBeGreaterThan(0);
     await h.runInTx((tx) => h.bundle.audit.purgeAllVaultEntries(tx));
+    expect(h.bundle.audit.pendingCoalesceCount()).toBe(0);
+    expect(h.metrics.value('classrup_security_audit_entries_since_anchor')).toBe(0);
+    await h.runInTx((tx) => h.bundle.audit.flushBufferedDenials(tx));
     const afterErase = await h.bus.query(h.localCtx(), 'security.auditentry.list', {});
     expect(afterErase.ok).toBe(true);
     if (afterErase.ok) {
@@ -1871,7 +1880,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     const customReg = createCapabilityRegistry([
       ...DEFAULT_CAPABILITY_ENTRIES,
       {
-        name: 'moderation.relay_only_op',
+        name: 'moderation.relay_only.op',
         module: 'F16.S01.M01',
         surface: 'relay',
         minRole: 'moderator',
@@ -1934,36 +1943,36 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     // 3) Key checks: absent key, unknown key, revoked signerKey alongside active keyId, and wrong ownerDidForKey:
     const absentKey = await customRelayAuthz.authorize(
       { kind: 'user', id: MOD_1.did, roles: [] },
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(absentKey.allow).toBe(false);
     if (!absentKey.allow) expect(absentKey.params?.['reason']).toBe('missing_signer_key');
 
     const unknownKey = await customRelayAuthz.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { signerKey: 'kDoesNotExist' }),
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(unknownKey.allow).toBe(false);
     if (!unknownKey.allow) expect(unknownKey.params?.['reason']).toBe('signer_key_inactive');
 
     const revokedSignerKey = await customRelayAuthz.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'kModActive', signerKey: 'kModRevoked' }),
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(revokedSignerKey.allow).toBe(false);
     if (!revokedSignerKey.allow) expect(revokedSignerKey.params?.['reason']).toBe('signer_key_revoked');
 
     const foreignOwnerKey = await customRelayAuthz.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'kForeignActive' }),
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(foreignOwnerKey.allow).toBe(false);
     if (!foreignOwnerKey.allow) expect(foreignOwnerKey.params?.['reason']).toBe('signer_key_owner_mismatch');
@@ -1971,9 +1980,9 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     // 4) Resolved tenant scope (tenant:T1) denies relay-only capability even when caller specifies tenantId: T1:
     const tenantOnRelayCap = await customRelayAuthz.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'kModActive' }),
-      'moderation.relay_only_op',
+      'moderation.relay_only.op',
       undefined,
-      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only_op', kind: 'command', now: h.clock.now() },
+      { tenantId: TENANT_T1, origin: 'remote', operation: 'moderation.relay_only.op', kind: 'command', now: h.clock.now() },
     );
     expect(tenantOnRelayCap.allow).toBe(false);
     if (!tenantOnRelayCap.allow) expect(tenantOnRelayCap.code).toBe('FORBIDDEN');
@@ -2144,15 +2153,15 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
     // [LOW-3] enforceRetention paginates cleanly past 500 entries:
     const hRet = createHarness();
-    const oldIso = new Date(hRet.clock.now() - 400 * 86_400_000).toISOString();
+    const retNow = hRet.clock.now();
     await hRet.runInTx((tx) => {
       hRet.bundle.audit.placeLegalHold(tx, USER_OTHER.did, 'hold_ret_650');
+      hRet.clock.set(retNow - 400 * 86_400_000);
       for (let i = 0; i < 650; i += 1) {
         const res = hRet.bundle.audit.appendEntry(tx, {
           actorIdentifier: USER_M.did,
           capability: 'vault.item.write',
           outcome: 'allow',
-          occurredAt: oldIso,
         });
         if (!res.ok) return res;
       }
@@ -2161,10 +2170,10 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
           actorIdentifier: USER_OTHER.did,
           capability: 'vault.item.write',
           outcome: 'allow',
-          occurredAt: oldIso,
         });
         if (!res.ok) return res;
       }
+      hRet.clock.set(retNow);
       for (let i = 0; i < 10; i += 1) {
         const res = hRet.bundle.audit.appendEntry(tx, {
           actorIdentifier: ADMIN_1.did,
@@ -2294,7 +2303,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     const suspendedRegistry = createCapabilityRegistry([
       ...DEFAULT_CAPABILITY_ENTRIES,
       {
-        name: 'bazaar.listing.publish',
+        name: 'bazaar.listing.relay_publish',
         module: 'F01.S01.M03',
         surface: 'relay',
         minRole: 'member',
@@ -2332,7 +2341,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
       const pub = authorize(
         memberActor,
-        'bazaar.listing.publish',
+        'bazaar.listing.relay_publish',
         { type: 'listing', id: 'l-1', ownerId: USER_OTHER.did },
         relayCtx,
         { registry: suspendedRegistry },
@@ -2485,15 +2494,15 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       const actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: [] }, { keyId: 'kMember' });
       const listingRes = Object.assign({ type: 'listing', id: 'l-1' }, { ownerId: USER_OTHER.did });
       const accountRes = Object.assign({ type: 'account', id: USER_OTHER.did }, { ownerId: USER_OTHER.did });
-      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.publish', kind: 'command' as const, now: h.clock.now() };
+      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.relay_publish', kind: 'command' as const, now: h.clock.now() };
 
       // Initially not suspended -> allowed
-      const d1 = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const d1 = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(d1.allow).toBe(true);
       expect(calls).toBe(1);
 
       // Cached within TTL
-      const d1Cached = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const d1Cached = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(d1Cached.allow).toBe(true);
       expect(calls).toBe(1);
 
@@ -2502,7 +2511,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       relayPort.invalidate(USER_OTHER.did, 'relay');
       const d2 = await relayPort.authorize(
         actor,
-        'bazaar.listing.publish',
+        'bazaar.listing.relay_publish',
         listingRes,
         { ...ctx, suspended: false } as never,
       );
@@ -2520,14 +2529,14 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       // Revert suspension + tenant-scoped invalidate -> immediately restored
       suspendedFlag = false;
       relayPort.invalidate(USER_OTHER.did, `tenant:${TENANT_T1}`);
-      const d3 = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const d3 = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(d3.allow).toBe(true);
       expect(calls).toBe(3);
 
       // TTL expiry refreshes suspension without explicit invalidation (CAP-6)
       suspendedFlag = true;
       h.clock.advance(60_001);
-      const d4 = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const d4 = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(d4.allow).toBe(false);
       if (!d4.allow) expect(d4.params?.['reason']).toBe('suspended');
       expect(calls).toBe(4);
@@ -2535,7 +2544,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       // Resolver failure or non-boolean result fails closed (never silently allows)
       shouldThrow = true;
       relayPort.clearCache();
-      const dErr = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const dErr = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(dErr.allow).toBe(false);
       if (!dErr.allow) {
         expect(dErr.code).toBe('FORBIDDEN');
@@ -2544,7 +2553,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
       shouldThrow = false;
       suspendedFlag = 'false';
-      const dNonBool = await relayPort.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const dNonBool = await relayPort.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(dNonBool.allow).toBe(false);
       if (!dNonBool.allow) {
         expect(dNonBool.code).toBe('FORBIDDEN');
@@ -2566,13 +2575,13 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
       const actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: [] }, { keyId: 'kSub' });
       const listingRes = Object.assign({ type: 'listing', id: 'l-sub' }, { ownerId: USER_OTHER.did });
-      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.publish', kind: 'command' as const, now: h.clock.now() };
+      const ctx = { tenantId: TENANT_T1, origin: 'remote' as const, operation: 'bazaar.listing.relay_publish', kind: 'command' as const, now: h.clock.now() };
 
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx)).allow).toBe(true);
 
       suspended = true;
       // Cached until moderation.action.applied subscriber runs
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx)).allow).toBe(true);
 
       const subApplied = h.bundle.subscribers.find((s) => s.name === 'security.moderation_applied')!;
       await h.runInTx(async (tx) => {
@@ -2583,7 +2592,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         return ok(undefined);
       });
 
-      const denied = await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx);
+      const denied = await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx);
       expect(denied.allow).toBe(false);
       if (!denied.allow) expect(denied.params?.['reason']).toBe('suspended');
 
@@ -2597,14 +2606,14 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         return ok(undefined);
       });
 
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctx)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctx)).allow).toBe(true);
     });
 
     it('normalizes bare tenantScope in invalidate(), context.scope, resource.scope, and F12 moderation payloads', async () => {
       const registry = createCapabilityRegistry([
         ...DEFAULT_CAPABILITY_ENTRIES,
         {
-          name: 'bazaar.listing.publish',
+          name: 'bazaar.listing.relay_publish',
           module: 'F01.S01.M01',
           surface: 'relay',
           minRole: 'member',
@@ -2627,13 +2636,13 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
       });
       const actor: Actor = Object.assign({ kind: 'user' as const, id: USER_OTHER.did, roles: ['member'] }, { keyId: 'kNorm' });
       const listingRes = { type: 'listing', id: 'l-norm' };
-      const ctxT1 = { tenantId: TENANT_T1, operation: 'bazaar.listing.publish', kind: 'command' as const, origin: 'remote' as const, now: h.clock.now() };
+      const ctxT1 = { tenantId: TENANT_T1, operation: 'bazaar.listing.relay_publish', kind: 'command' as const, origin: 'remote' as const, now: h.clock.now() };
 
       // 1) Cache under tenantId=TENANT_T1, flip suspension, then invalidate with BARE TENANT_T1 (no "tenant:" prefix)
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctxT1)).allow).toBe(true);
       suspendedT1 = true;
       h.bundle.relayAuthz.invalidate(USER_OTHER.did, TENANT_T1);
-      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).toEqual({
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctxT1)).toEqual({
         allow: false,
         code: 'FORBIDDEN',
         params: { reason: 'suspended' },
@@ -2641,13 +2650,13 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
       // 2) Unprefixed context.scope and resource.scope must normalize to tenant:<id> so suspensionResolver cannot be bypassed
       const unprefixedCtx = Object.assign({ ...ctxT1 }, { scope: TENANT_T1 });
-      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, unprefixedCtx)).toEqual({
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, unprefixedCtx)).toEqual({
         allow: false,
         code: 'FORBIDDEN',
         params: { reason: 'suspended' },
       });
       const unprefixedRes = Object.assign({ type: 'listing', id: 'l-norm-2' }, { scope: TENANT_T1 });
-      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', unprefixedRes, ctxT1)).toEqual({
+      expect(await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', unprefixedRes, ctxT1)).toEqual({
         allow: false,
         code: 'FORBIDDEN',
         params: { reason: 'suspended' },
@@ -2674,7 +2683,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         );
         return ok(undefined);
       });
-      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.publish', listingRes, ctxT1)).allow).toBe(true);
+      expect((await h.bundle.relayAuthz.authorize(actor, 'bazaar.listing.relay_publish', listingRes, ctxT1)).allow).toBe(true);
     });
 
     it('blocks empty-string owner/actor bypass, system bypass on P3 ownerOnly, remote-origin suspension bypass, authorizeStatement ownerOnly bypass, and roleResolver error masking', async () => {
@@ -2757,5 +2766,18 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
         }),
       ).rejects.toThrow('role store down');
     });
+  });
+
+  it('CTR-CAP-001:CAP-1 the ranking config read serves both surfaces and curator list updates are operator only', async () => {
+    const registry = createCapabilityRegistry(DEFAULT_CAPABILITY_ENTRIES);
+    const request = { tenantId: TENANT_T1, operation: 'a.b.c', kind: 'query' as const, origin: 'remote' as const, now: Date.parse('2026-12-21T10:00:00.000Z') };
+    const member = { kind: 'user' as const, id: 'did:key:zMember', roles: [] };
+    const relay = createRelayAuthzPort({ registry, roleResolver: { roleFor: async () => null } });
+    const vault = createVaultAuthzPort({ registry });
+    const anonymous = { kind: 'anonymous' as const, id: 'anonymous', roles: [] };
+    expect((await relay.authorize(anonymous, 'discovery.ranking_config.read_public', undefined, request)).allow).toBe(true);
+    expect((await vault.authorize(member, 'discovery.ranking_config.read_public', undefined, request)).allow).toBe(true);
+    expect((await vault.authorize(member, 'comms.curator_list.update', undefined, request)).allow).toBe(false);
+    expect((await vault.authorize({ ...member, roles: ['operator'] }, 'comms.curator_list.update', undefined, request)).allow).toBe(true);
   });
 });

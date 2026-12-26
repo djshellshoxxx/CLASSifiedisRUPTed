@@ -2,11 +2,11 @@
 
 use super::edge::{validate_edge, MatchEdge};
 use super::error::MatchError;
+use super::graph::cmp_utf16_fast;
 use super::hash::ring_digest;
 use super::limits::{in_range, is_valid_id, MatchLimits, MAX_SAFE_INTEGER, MIN_LMAX};
 use alloc::string::String;
 use alloc::vec::Vec;
-use classrupted_codec::cmp_utf16;
 use classrupted_crypto::Hasher;
 use core::cmp::Ordering;
 
@@ -53,7 +53,7 @@ pub fn canonical_ring(
         parties.push(&leg.giver_id);
         items.push(&leg.inventory_item_id);
         let current = legs.get(first).ok_or(MatchError::InvalidRingLength)?;
-        if cmp_utf16(&leg.giver_id, &current.giver_id) == Ordering::Less {
+        if cmp_utf16_fast(&leg.giver_id, &current.giver_id) == Ordering::Less {
             first = i;
         }
     }

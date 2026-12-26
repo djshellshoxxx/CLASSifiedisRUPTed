@@ -1,6 +1,6 @@
 import { canonicalJson, sha256Hex } from '@classrup/kernel';
 import { verifyEnvelope, type VerifiedEnvelope } from '@classrup/federation';
-import { canonicalRing, type MatchEdge } from '../cycle_matching/index.ts';
+import { canonicalRing, VALUE_MINOR, type MatchEdge } from '../cycle_matching/index.ts';
 
 export const PROPOSAL_TYPE = 'classrup.alpha.proposal_revision/v1';
 export const CONSENT_TYPE = 'classrup.alpha.consent/v1';
@@ -63,7 +63,7 @@ function edge(input: unknown): MatchEdge {
   exact(base, ['giverId', 'receiverId', 'inventoryItemId', 'listingCid', 'wantCid', 'valueMinor', 'currency', 'distanceBucket', 'wantCreatedAt']);
   const valueMinor = text(e.valueMinor);
   const currency = text(e.currency);
-  if (!/^(0|[1-9][0-9]{0,29})$/.test(valueMinor) || !/^[A-Z]{3}$/.test(currency)) throw new TypeError('Invalid money');
+  if (!VALUE_MINOR.test(valueMinor) || !/^[A-Z]{3}$/.test(currency)) throw new TypeError('Invalid money');
   return { giverId: text(e.giverId), receiverId: text(e.receiverId), inventoryItemId: text(e.inventoryItemId), listingCid: text(e.listingCid), wantCid: text(e.wantCid), valueMinor, currency, distanceBucket: integer(e.distanceBucket, 0, 4), wantCreatedAt: integer(e.wantCreatedAt), ...(e.receiverOfferingListingCid === undefined ? {} : { receiverOfferingListingCid: text(e.receiverOfferingListingCid) }) };
 }
 function subjectText(value: unknown): string {

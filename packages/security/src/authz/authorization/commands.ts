@@ -54,27 +54,27 @@ import {
 } from './types.ts';
 
 export const roleAssignedEventSchema = z.strictObject({
-  assignmentId: z.string().min(1),
+  assignmentId: z.string().max(512).min(1),
   subjectDid: z.string().regex(DID_KEY_RE),
-  tenantScope: z.string().regex(TENANT_SCOPE_RE),
+  tenantScope: z.string().max(512).regex(TENANT_SCOPE_RE),
   role: z.enum(ROLES),
   via: z.enum(['bootstrap', 'break_glass', 'propose', 'approve', 'assign', 'import', 'system']),
   breakGlass: z.boolean(),
-  grantedAt: z.string().min(20),
-  expiresAt: z.string().min(20).optional(),
-  statementCid: z.string().min(1).optional(),
+  grantedAt: z.string().max(64).min(20),
+  expiresAt: z.string().max(64).min(20).optional(),
+  statementCid: z.string().max(512).min(1).optional(),
 });
 
 export const roleRevokedEventSchema = z.strictObject({
-  assignmentId: z.string().min(1),
-  subjectDid: z.string(),
-  tenantScope: z.string().regex(TENANT_SCOPE_RE),
+  assignmentId: z.string().max(512).min(1),
+  subjectDid: z.string().max(512),
+  tenantScope: z.string().max(512).regex(TENANT_SCOPE_RE),
   role: z.enum(ROLES),
-  reason: z.string().min(1),
-  revokedAt: z.string().min(20),
+  reason: z.string().max(4096).min(1),
+  revokedAt: z.string().max(64).min(20),
   lastAdmin: z.boolean(),
   lastOperator: z.boolean(),
-  statementCid: z.string().min(1).optional(),
+  statementCid: z.string().max(512).min(1).optional(),
 });
 
 export const securityRoleAssignedEvent = defineEvent(
@@ -93,30 +93,30 @@ export const securityRoleRevokedEvent = defineEvent(
 
 // Consumed cross-module event definitions (mod_authorization/commands_queries_events.md).
 const sessionRevokedEventSchema = z.strictObject({
-  subjectDid: z.string().min(1).optional(),
-  did: z.string().min(1).optional(),
-  sessionId: z.string().min(1).optional(),
+  subjectDid: z.string().max(512).min(1).optional(),
+  did: z.string().max(512).min(1).optional(),
+  sessionId: z.string().max(512).min(1).optional(),
 });
 
 const portableDocPublishedSchema = z.strictObject({
-  did: z.string().min(1),
+  did: z.string().max(512).min(1),
   status: z.enum(['active', 'contested', 'erased']).optional(),
-  revokedKeyIds: z.array(z.string()).optional(),
-  activeKeyId: z.string().optional(),
+  revokedKeyIds: z.array(z.string().max(512)).max(100000).optional(),
+  activeKeyId: z.string().max(512).optional(),
 });
 
 const moderationActionEventSchema = z.object({
-  subjectDid: z.string().min(1).optional(),
-  did: z.string().min(1).optional(),
-  subjectKey: z.string().min(1).optional(),
-  tenantScope: z.string().min(1).optional(),
-  tenantId: z.string().min(1).optional(),
+  subjectDid: z.string().max(512).min(1).optional(),
+  did: z.string().max(512).min(1).optional(),
+  subjectKey: z.string().max(512).min(1).optional(),
+  tenantScope: z.string().max(512).min(1).optional(),
+  tenantId: z.string().max(512).min(1).optional(),
 });
 
 const legalHoldEventSchema = z.strictObject({
-  subjectDid: z.string().min(1).optional(),
-  subjectId: z.string().min(1).optional(),
-  holdId: z.string().min(1).optional(),
+  subjectDid: z.string().max(512).min(1).optional(),
+  subjectId: z.string().max(512).min(1).optional(),
+  holdId: z.string().max(512).min(1).optional(),
 });
 
 export const externalSessionRevokedEvent = defineEvent(
@@ -169,6 +169,7 @@ export interface SecurityAuthzBundleOptions {
   readonly logger?: Logger;
   readonly metrics?: MetricsRegistry;
   readonly anchorSigner?: AuditSigner;
+  readonly previousAnchorSigners?: readonly string[];
   readonly statementSigner?: {
     readonly signerDid: string;
     readonly privateKey: Uint8Array;
@@ -221,6 +222,7 @@ export function createSecurityAuthzBundle(options: SecurityAuthzBundleOptions): 
     logger: options.logger,
     metrics: options.metrics,
     anchorSigner: options.anchorSigner,
+    previousAnchorSigners: options.previousAnchorSigners,
     nextId: options.nextId,
   });
 
@@ -234,7 +236,7 @@ export function createSecurityAuthzBundle(options: SecurityAuthzBundleOptions): 
     isKnownTenant: options.isKnownTenant,
     statementSigner: options.statementSigner,
     onInvalidateSubject: (subjectDid, tenantScope) => {
-      relayAuthzRef?.invalidate(subjectDid, tenantScope);
+      relayAuthzRef?.invalidate(subjectDid, tenantScope, { beforeCommit: true });
     },
   });
 

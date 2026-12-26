@@ -61,6 +61,8 @@ export const fr = {
   'blindmatch.pauseDone': "Recherche privée mise en pause.",
   'blindmatch.erase': "Effacer la recherche privée",
   'blindmatch.confirmErase': "Effacer cette recherche privée de ce coffre ? Les sauvegardes indépendantes et autres copies seront conservées.",
+  'blindmatch.confirmEraseAction': "Effacer la recherche",
+  'blindmatch.keepIntent': "Conserver la recherche",
   'blindmatch.eraseDone': "Recherche privée effacée de ce coffre. Les sauvegardes indépendantes et autres copies restent distinctes.",
   'blindmatch.loading': "Chargement des recherches privées enregistrées…",
   'blindmatch.enabled': "La recherche locale est activée pour cette session. Choisissez une recherche et lancez-la vous-même.",

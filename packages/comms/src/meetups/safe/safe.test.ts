@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type Actor } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
-import { didFromPublicKey, ed25519GetPublicKey, ed25519Sign, type StatementSigner } from '@classrup/security';
+import { didFromPublicKey, ed25519GetPublicKey, ed25519Sign, encodeBase64url, jcs, type StatementSigner } from '@classrup/security';
 import * as commsApi from '../../index.ts';
 import {
   DEFAULT_CHECKLIST_ITEMS,
@@ -141,6 +141,20 @@ describe('F08.S03.M01 safe meetup guidance', () => {
     });
     expect((await verifySafeSpotRetirement(ret, { curatorDid: curator.principal, relayDid: relay.principal })).ok).toBe(true);
     expect((await verifySafeSpotRetirement(ret, { curatorDid: makeSigner(99).principal, relayDid: relay.principal })).ok).toBe(false);
+  });
+
+  it('refuses a SafeSpot and a retirement naming the curator that another key signed', async () => {
+    const curator = makeSigner(10);
+    const relay = makeSigner(11);
+    const other = makeSigner(12);
+    const at = '2026-11-07T10:00:00.000Z';
+    const list = await signCuratorList(relay, { relayId: 'relay.example', version: 1, curators: [{ curatorDid: curator.principal, label: 'C1', addedAt: at }], issuedAt: at });
+    const spot = await signSafeSpot(curator, { spotId: createTestKernel().ids.next(), l2Cell: 'u33db', name: 'Station lobby', kind: 'police_station',
+      hours: [{ dayOfWeek: 6, open: '08:00', close: '20:00' }], venueTz: 'UTC', curatorDid: curator.principal, hostRelayId: 'relay.example', version: 1, issuedAt: at });
+    const retirement = await signSafeSpotRetirement(curator, { spotId: spot.payload.spotId, hostRelayId: 'relay.example', reason: 'closed', issuedAt: at });
+    const resigned = async <T extends { sig: string }>({ sig: _sig, ...signed }: T) => ({ ...signed, sig: encodeBase64url(await other.sign(new TextEncoder().encode(jcs(signed)))) });
+    expect(code(await verifySafeSpot(await resigned(spot), list))).toBe('COMMS_SAFE_SPOT_CURATOR_UNTRUSTED');
+    expect(code(await verifySafeSpotRetirement(await resigned(retirement), { curatorDid: curator.principal, relayDid: relay.principal }))).toBe('UNAUTHENTICATED');
   });
 
   it('runs draft -> sign -> publish -> list -> retire lifecycle and rejects bad cells, addresses, and untrusted curators', async () => {
@@ -471,7 +485,7 @@ describe('F08.S03.M01 safe meetup guidance', () => {
     }, e.actors.member))).toBe('VALIDATION_FAILED');
   });
 
-  it('enforces curator ownership on draft/publish, rejects street addresses in name, and returns signed retirement proof', async () => {
+  it('CTR-ERR-001:ERR-4 enforces curator ownership on draft/publish, rejects street addresses in name, and returns signed retirement proof', async () => {
     const e = setupSafe();
     val(await e.cmd('comms.curator_list.update', {
       add: [
@@ -507,7 +521,7 @@ describe('F08.S03.M01 safe meetup guidance', () => {
       l2Cell: 'u33db',
       hours: [{ dayOfWeek: 6, open: '08:00', close: '20:00' }],
       venueTz: 'UTC',
-    }, { kind: 'user', id: e.curator2.principal, roles: ['member'] }))).toBe('FORBIDDEN');
+    }, { kind: 'user', id: e.curator2.principal, roles: ['member'] }))).toBe('NOT_FOUND');
 
     const s = val<{ statement: unknown }>(await e.cmd('comms.safe_spot.sign', { spotId: d.spotId, expectedRevision: d.revision }, e.actors.curator1));
     val(await e.cmd('comms.safe_spot.publish', { statement: s.statement }, e.actors.curator1));

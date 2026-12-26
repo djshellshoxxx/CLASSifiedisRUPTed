@@ -21,8 +21,9 @@ test.beforeAll(async () => {
     import { createActionQueue } from './apps/pwa/src/action-queue.ts';
     import { locationDefinitions } from './packages/discovery/src/index.ts';
     import { allowAllAuthz, createBus, createRegistry, createFakeClock, createDeterministicIds } from './packages/kernel/src/index.ts';
+    import { testDid } from './packages/kernel/src/testing/did.ts';
     import { openIndexedDbStorage } from './packages/kernel/src/storage/indexeddb.ts';
-    const principal = 'did:key:synthetic-location-receipt';
+    const principal = testDid('synthetic-location-receipt');
     const context = { actor: { kind: 'user', id: principal, roles: ['member'] }, tenantId: principal };
     const clock = createFakeClock(Date.now());
     const ids = createDeterministicIds({ seed: 20261203, now: () => clock.now() });

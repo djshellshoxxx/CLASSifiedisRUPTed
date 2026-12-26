@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { parse } from 'yaml';
 import { defineCommand, defineEvent, ok, z, type Actor, type EventEnvelope } from '@classrup/kernel';
-import { createTestKernel, type TestKernel } from '@classrup/kernel/testing';
+import { createTestKernel, type TestKernel, testDid } from '@classrup/kernel/testing';
 import { prefDefinitions } from '../../preferences/in/index.ts';
 import { GENERIC_FALLBACK, INBOX_CAP, ROUTES, ROUTE_BY_TYPE, URGENT_TEMPLATES, inAppDefinitions, notificationCreated, notificationRead, notificationRepo, readDiagnostics, renderNotification, type Route } from './index.ts';
 
@@ -52,7 +52,7 @@ describe('F13.S01.M03 in-app notifications', () => {
     const e = setup();
     const offerId = idOf(e.k);
     const listing = idOf(e.k);
-    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), offerListingId: listing, offerId, note: 'I will pay 50 dollars at 12 Main Street' }));
+    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), listingId: listing, offerId, note: 'I will pay 50 dollars at 12 Main Street' }));
     await e.k.drainOutbox();
     const rows = await rowsOf(e);
     expect(rows).toHaveLength(1);
@@ -88,8 +88,8 @@ describe('F13.S01.M03 in-app notifications', () => {
     expect(code(await create(e, {}, e.other))).toBe('FORBIDDEN');
     // V01: an event of a routed type that lacks the payload fields its row needs creates nothing.
     val(await emitEvent(e, 'bazaar.offer.made', { buyerId: didOf(e.other) }));
-    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), offerListingId: 'not valid!' }));
-    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), offerListingId: idOf(e.k), offerId: 'not-a-uuid' }));
+    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), listingId: 'not valid!' }));
+    val(await emitEvent(e, 'bazaar.offer.made', { sellerId: didOf(e.me), buyerId: didOf(e.other), listingId: idOf(e.k), offerId: 'not-a-uuid' }));
     await e.k.drainOutbox();
     expect(await allRows(e)).toEqual([]);
     expect(e.k.events.filter(x => x.type === 'notify.notification.created')).toEqual([]);
@@ -104,6 +104,8 @@ describe('F13.S01.M03 in-app notifications', () => {
     // V07: mark_read revision and ownership.
     const row = (await rowsOf(e))[0];
     expect(code(await e.k.cmd('notify.notification.mark_read', { notificationId: row?.id, expectedRevision: 7 }, { actor: e.me }))).toBe('CONFLICT_REVISION');
+    // CTR-IDM-001:IDM-2 the conflict names the revision to retry with.
+    expect(await e.k.cmd('notify.notification.mark_read', { notificationId: row?.id, expectedRevision: 7 }, { actor: e.me })).toMatchObject({ error: { params: { currentRevision: 1 } } });
     expect(code(await e.k.cmd('notify.notification.mark_read', { notificationId: row?.id, expectedRevision: 1 }, { actor: e.other }))).toBe('NOT_FOUND');
     expect(code(await e.k.cmd('notify.notification.mark_read', { notificationId: idOf(e.k), expectedRevision: 1 }, { actor: e.me }))).toBe('NOT_FOUND');
     expect((await rowsOf(e))[0]).toMatchObject({ status: 'unread', revision: 1 });
@@ -191,7 +193,9 @@ describe('F13.S01.M03 in-app notifications', () => {
       const effect = consumed[i]?.effect ?? '';
       expect(effect, row.type).toContain(`category ${row.category};`);
       expect(effect, row.type).toContain(`template ${row.template};`);
-      expect(effect, row.type).toMatch(new RegExp(`collapse key ${row.collapse}(;|$)`));
+      // The routing table's "offerListingId" means the offer's listing, which F01.S04.M01 emits as listingId.
+      const collapse = row.type === 'bazaar.offer.made' ? 'offerListingId' : row.collapse;
+      expect(effect, row.type).toMatch(new RegExp(`collapse key ${collapse}(;|$)`));
       expect(row.template, row.type).toMatch(new RegExp(`^notify\\.tpl\\.${row.category}\\.[a-z_]+$`));
       expect(row.template.length).toBeLessThanOrEqual(80);
       expect(row.to.length > 0 || row.category === 'security' || row.type === 'comms.message.received', `${row.type} recipient rule`).toBe(true);
@@ -257,7 +261,7 @@ describe('F13.S01.M03 in-app notifications', () => {
     const e = setup();
     const listing = idOf(e.k);
     const row = route('bazaar.offer.made');
-    await Promise.all(Array.from({ length: 100 }, () => emitEvent(e, row.type, { sellerId: didOf(e.me), buyerId: `did:key:z6Mk${idOf(e.k).replace(/-/g, '')}`, offerListingId: listing, offerId: idOf(e.k) })));
+    await Promise.all(Array.from({ length: 100 }, () => emitEvent(e, row.type, { sellerId: didOf(e.me), buyerId: testDid(idOf(e.k)), listingId: listing, offerId: idOf(e.k) })));
     await e.k.drainOutbox();
     const rows = await rowsOf(e);
     expect(rows).toHaveLength(1);
@@ -397,6 +401,57 @@ describe('F13.S01.M03 in-app notifications', () => {
     await e.k.drainOutbox();
     const rows = await allRows(e);
     expect(rows.map(r => r.data['collapseKey'])).toEqual(['m-canon']);
+  });
+
+  it('routes commerce and negotiation events accurately, respects exact 10m collapse boundary, and marks >200 unread rows read in batches', async () => {
+    const e = setup();
+    const me = didOf(e.me);
+    const other = didOf(e.other);
+    const dealId = '019a0000-0000-8000-8000-000000000001';
+    const claimId = idOf(e.k);
+    const offerId = idOf(e.k);
+    const negId = idOf(e.k);
+
+    val(await emitEvent(e, 'commerce.deal.opened', { dealId, openedById: other, parties: [{ did: me, role: 'buyer' }, { did: other, role: 'seller' }] }));
+    val(await emitEvent(e, 'commerce.payment.claimed', { dealId, claimId, payerId: other, payeeId: me }));
+    val(await emitEvent(e, 'commerce.payment.acknowledged', { dealId, claimId, payerId: me, payeeId: other }));
+    val(await emitEvent(e, 'commerce.payment.disputed', { dealId, claimId, actorId: other, partyIds: [me, other] }));
+    val(await emitEvent(e, 'bazaar.negotiation.countered', { negotiationId: negId, rootOfferId: offerId, proposerId: other, recipientId: me }));
+    await e.k.drainOutbox();
+    const routed = await rowsOf(e);
+    expect(routed.map(r => r['templateKey']).sort()).toEqual([
+      'notify.tpl.offers.countered',
+      'notify.tpl.offers.deal_opened',
+      'notify.tpl.offers.payment_acknowledged',
+      'notify.tpl.offers.payment_claimed',
+      'notify.tpl.offers.payment_disputed',
+    ]);
+
+    // Collapse window boundary: 599_999ms collapses; exact 600_000ms opens a new row; read row never reopens.
+    const e2 = setup();
+    const first = val<{ notificationId: string; collapsed: boolean; count: number }>(await create(e2, { collapseKey: 'win-1' }));
+    expect(first).toMatchObject({ collapsed: false, count: 1 });
+    e2.k.clock.advance(599_999);
+    const collapsed = val<{ notificationId: string; collapsed: boolean; count: number }>(await create(e2, { collapseKey: 'win-1' }));
+    expect(collapsed).toMatchObject({ notificationId: first.notificationId, collapsed: true, count: 2 });
+    e2.k.clock.advance(1); // exact 600_000ms from createdAt
+    const freshWindow = val<{ notificationId: string; collapsed: boolean; count: number }>(await create(e2, { collapseKey: 'win-1' }));
+    expect(freshWindow.collapsed).toBe(false);
+    expect(freshWindow.notificationId).not.toBe(first.notificationId);
+    val(await e2.k.cmd('notify.notification.mark_read', { notificationId: freshWindow.notificationId, expectedRevision: 1 }, { actor: e2.me }));
+    const afterRead = val<{ notificationId: string; collapsed: boolean; count: number }>(await create(e2, { collapseKey: 'win-1' }));
+    expect(afterRead.collapsed).toBe(false);
+    expect(afterRead.notificationId).not.toBe(freshWindow.notificationId);
+
+    // mark_all_read paginates past the 200-row batch boundary.
+    const e3 = setup();
+    for (let i = 0; i < 215; i++) {
+      val(await create(e3, { collapseKey: `bulk-${i}` }));
+    }
+    const marked = val<{ marked: number; unreadCount: number }>(
+      await e3.k.cmd('notify.notification.mark_all_read', { beforeTimestamp: e3.k.clock.iso() }, { actor: e3.me }),
+    );
+    expect(marked).toEqual({ marked: 215, unreadCount: 0 });
   });
 });
 

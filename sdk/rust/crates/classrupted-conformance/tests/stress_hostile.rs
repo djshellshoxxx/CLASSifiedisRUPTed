@@ -403,16 +403,25 @@ fn oversized_signature_headers_are_refused_early(_mult: usize) {
 
 fn local_matcher_survives_mutated_inputs(mult: usize) {
     use serde_json::{json, Value as J};
+    let synthetic_did = |tag: u8, n: usize| {
+        let mut bytes = [0u8; 32];
+        bytes[0] = tag;
+        bytes[24..32].copy_from_slice(&(n as u64).to_be_bytes());
+        did_from_public_key(&classrupted_crypto::PublicKey::from_bytes(bytes))
+    };
+    let me_did = synthetic_did(0x01, 0);
+    let blocked_did = synthetic_did(0x02, 0);
     let cand = |i: usize| {
+        let owner = synthetic_did(0x10, i);
         json!({
-            "ownerId": format!("did:key:o{i}"),
+            "ownerId": owner,
             "listingId": format!("0195aaaa-0000-7000-8000-{i:012x}"),
             "remoteRevision": 1,
             "cid": format!("cid-{i}"),
             "envelopes": [{"synthetic": true}],
             "projection": {
                 "listingId": format!("0195aaaa-0000-7000-8000-{i:012x}"),
-                "ownerId": format!("did:key:o{i}"),
+                "ownerId": owner,
                 "revision": 1, "kind": "sell", "title": format!("Bicycle {i}"),
                 "description": "A public description for testing.",
                 "categoryId": "0195aaaa-0000-7000-8000-000000000384",
@@ -469,7 +478,7 @@ fn local_matcher_survives_mutated_inputs(mult: usize) {
     for i in 0..(2_500 * mult) {
         let mut criteria = json!({"kind": "sell", "query": "bicycle", "regionCell": "u4pru"});
         let mut candidates = J::Array((0..4).map(cand).collect());
-        let mut options = json!({"ownerId": "did:key:me", "now": 1_795_651_200_000_u64, "blockedOwners": ["did:key:x"]});
+        let mut options = json!({"ownerId": &me_did, "now": 1_795_651_200_000_u64, "blockedOwners": [&blocked_did]});
         match rng.below(3) {
             0 => mutate(&mut criteria, &mut rng, &junk),
             1 => mutate(&mut candidates, &mut rng, &junk),

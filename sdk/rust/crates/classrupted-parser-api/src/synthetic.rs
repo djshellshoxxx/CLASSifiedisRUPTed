@@ -63,7 +63,7 @@ impl Parser for SyntheticParser {
         }
         ctx.charge(u64::try_from(request.bytes.len()).unwrap_or(u64::MAX))?;
         ctx.check_depth(1)?;
-        ctx.check_nodes(3)?;
+        ctx.check_nodes(if self.padding > 0 { 4 } else { 3 })?;
         if request.bytes.first().is_none_or(|&b| b == b'!') {
             return Err(ParseError::InvalidInput);
         }

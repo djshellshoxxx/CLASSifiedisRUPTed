@@ -10,10 +10,11 @@
 - **IMPLEMENTED** (checked in `main` at `6217d5ad` on 2026-12-20):
   - `sdk/rust/` (9 workspace crates + standalone `fuzz` + standalone `sdk/rust/wasm` `classrupted-wasm`) is merged on `main`.
   - `classrupted-wasm` (`wasm-bindgen 0.2.130`, `wasm32-unknown-unknown`) exposes 21 plain-JSON `Result` functions (`sdk/rust/wasm/js/index.mjs`) with zero exported struct handles (zero `.free()`), zero throws/panics, 814,062 B raw / 250,165 B gzip-9, verified by 10/10 Node 22 tests and 7,780/7,780 `cr-conformance` live WASM cases.
-  - `packages/protocol-port` (`ProtocolPort`, `legacy-ts`, conformance, differential, 50 mutants) is merged on `main` (265/265 Vitest tests); `createRustSdkPort` Rust WASM adapter is being added in this milestone while `legacy-ts` remains the app default and `apps/pwa/src/protocol.ts` remains on `alpha-hex-cid` (`alpha_backup/v1` preserved).
+  - `packages/protocol-port` (`ProtocolPort`, `legacy-ts`, conformance, differential, 50 mutants) is merged on `main` (265/265 Vitest tests); `createRustSdkPort` Rust WASM adapter is merged (PR #234) while `legacy-ts` remains the app default and `apps/pwa/src/protocol.ts` remains on `alpha-hex-cid` (`alpha_backup/v1` preserved).
   - `protocol/test-vectors/manifest.json` carries **16 files, 24,378 cases** (`check-vector-drift.sh`: no drift; `check-ip-boundary.mjs`: 7/7 PASS).
 - **C7 / Tooling disclosure:** Context7 MCP is unavailable in the 2026-12-20 environment (prior 2026-12-16 Context7 facts are retained as historical comparison context only); Matt Pocock / Engineering Suite skills are not present in the installed skill catalog. Note that the implemented `classrupted-wasm` crate uses `serde` / `serde_json` JSON-encoded `Result` strings plus `Uint8Array` slices rather than `tsify`, preserving the exact zero-`.free()` / no-throw contract.
-- **UNVERIFIED**: browser WASM execution across Chromium/Firefox/Safari (verified in Node 22 V8 only), reproducible-build pinning, and production bundle size after Stage 5 PWA cutover.
+- **Browser engines (added 2026-12-24):** the `wasm-browser` CI job (`.github/workflows/rust-sdk.yml`) runs the `--target web` build in headless Linux Chromium, Firefox and WebKit under the PWA CSP plus `'wasm-unsafe-eval'`.
+- **UNVERIFIED**: shipping browsers on real devices, reproducible-build pinning, and production bundle size after Stage 5 PWA cutover.
 
 ## Context
 
@@ -28,9 +29,9 @@ Rows are criteria. Cells say what is known. "N/A" means the option does not appl
 
 | Criterion | Native Rust (no binding) | WebAssembly via wasm-bindgen / wasm-pack | Generated TS bindings (tsify / JSON Result) | C FFI | Native platform bindings (JNI, Swift, etc.) |
 |---|---|---|---|---|---|
-| Performance | Fastest on native; no browser path | Measured in Node 22 V8 (`classrupted-wasm` 814 KiB raw / 250 KiB gzip-9); browser engines UNVERIFIED | Not a transport: types/serialization only | N/A in browser | UNVERIFIED |
+| Performance | Fastest on native; no browser path | Measured in Node 22 V8 (`classrupted-wasm` 814 KiB raw / 250 KiB gzip-9); browser engines run correctness tests only, speed not measured | Not a transport: types/serialization only | N/A in browser | UNVERIFIED |
 | Portability | Server/CLI only | Browser, Node, Deno via `wasm-bindgen` targets (`--target nodejs`, `--target web`, `--target bundler`) | Depends on the transport it wraps | Native only | Mobile/desktop only |
-| Browser compatibility | **N/A** | Needs `'wasm-unsafe-eval'` in page CSP (IR-009, gated on `OD-02`). Browser engine matrix: UNVERIFIED | Same as WASM | **N/A** | **N/A** |
+| Browser compatibility | **N/A** | Needs `'wasm-unsafe-eval'` in page CSP (IR-009, gated on `OD-02`). Correctness run in Chromium, Firefox, WebKit engines in CI | Same as WASM | **N/A** | **N/A** |
 | Memory management | N/A | Exported structs are JS classes needing manual `free()`; after free the pointer is nulled and later use panics (C7). Mitigation implemented in `classrupted-wasm`: pass only plain JSON strings, primitive numbers, and `Uint8Array` across the boundary (zero `.free()` handles). | Inherits WASM | Manual; error-prone | Platform-managed |
 | Error propagation | Rust `Result` | `classrupted-wasm` catches all protocol errors into `{"ok":true,"value":...}` / `{"ok":false,"error":...}` JSON `Result` strings; zero panics/throws on untrusted input | `#[tsify(into_wasm_abi, from_wasm_abi)]` is deprecated (C7). `classrupted-wasm` chose explicit `serde_json` `Result` envelopes with typed JS wrappers (`sdk/rust/wasm/js/index.mjs`) | Error codes by hand | Platform exceptions |
 | Packaging | Crate | `wasm-bindgen` targets: `bundler`, `nodejs`, `web`, `deno` | `.d.ts` / JS wrapper | Header + lib | Per platform |
@@ -62,7 +63,7 @@ Each stage has an exit condition. Rollback is a port-level switch back to `legac
 1. **Port and harnesses — IMPLEMENTED on `main`.** `ProtocolPort`, `legacy-ts`, `runConformance`, `diffPorts`, and 50 mutants are merged and green (`packages/protocol-port`: 9 files, 265 Vitest tests).
 2. **Corpus and manifest — IMPLEMENTED on `main`.** `protocol/test-vectors/manifest.json` (16 files, 24,378 cases, SHA-256 verified) with deterministic generators and `check-vector-drift.sh` + `check-ip-boundary.mjs`.
 3. **Rust core — IMPLEMENTED on `main`.** `sdk/rust/` (9 workspace crates + standalone `fuzz`) passes native `x86_64` (439 tests), `i686`, `s390x`, `wasm32-wasip1`, `no_std`, and `cr-conformance`.
-4. **WASM adapter — `classrupted-wasm` IMPLEMENTED on `main`; `createRustSdkPort` in progress.** `sdk/rust/wasm` passes 9/9 native tests, 10/10 Node 22 tests, and 7,780/7,780 `cr-conformance` cases. `createRustSdkPort` implements `ProtocolPort` in `packages/protocol-port` with `runConformance` and `diffPorts` verification (`legacy-ts` remains app default).
+4. **WASM adapter — IMPLEMENTED on `main`** (`classrupted-wasm`; `createRustSdkPort` merged in PR #234). `sdk/rust/wasm` passes 9/9 native tests, 10/10 Node 22 tests, and 7,780/7,780 `cr-conformance` cases. `createRustSdkPort` implements `ProtocolPort` in `packages/protocol-port` with `runConformance` and `diffPorts` verification (`legacy-ts` remains app default).
 5. **Browser packaging and CSP — GATED on `OD-02`.** `docs/development/cycles/20261219-rust-sdk-protocol-port/OD-02-pwa-protocol-wire-cutover.patch` stages the `apps/pwa/src/protocol.ts` wire cutover (`protocol-b64url-cid`, keeping alpha hex-CID fallback read-only) and the `'wasm-unsafe-eval'` CSP update in `apps/pwa/index.html` and `tools/pages/package.mjs`. The existing money bundle budget gate (`packages/commerce/test/check_money_bundle.mjs`, run in `.github/workflows/alpha-checks.yml:56`) covers only the money bundle. Exit: packaged PWA loads the WASM adapter in each supported browser. Rollback: revert the cutover patch.
 6. **Shadow mode behind a flag — PENDING `OD-02`.** Keep authoritative legacy verification while shadowing `verifyEnvelope` through `createRustSdkPort`, logging only mismatch counts and error codes (never payloads or keys). Exit: zero mismatches across one release window. Rollback: disable the flag.
 7. **Cutover and removal — PENDING `OD-02`.** Default switches to `rust-sdk-wasm`. `legacy-ts` stays for one release as rollback, and `alpha_backup/v1` / alpha hex-CID records remain readable. Then retire temporary adapters listed in TEMP_ADAPTERS.md.
@@ -71,7 +72,7 @@ Each stage has an exit condition. Rollback is a port-level switch back to `legac
 
 - Crate publication & licence (`OD-01`): `sdk/rust/` lives in-repo with `publish = false`; owner must pick licence, copyright holder, and crates.io release posture (`OD-01-license-and-publish.patch` staged).
 - Alpha-to-canonical cutover (`OD-02`): when `apps/pwa` moves from `alpha-hex-cid` to `protocol-b64url-cid` (`OD-02-pwa-protocol-wire-cutover.patch` staged).
-- Minimum browser matrix for WASM (UNVERIFIED; Node 22 V8 verified, Chromium/Firefox/WebKit pending Stage 5).
+- Minimum browser versions for WASM (undecided; CI covers only the engine builds shipped with the pinned Playwright).
 - Whether stage 6 shadow logs may record error codes (metadata only, no content) under the privacy contract (CTR-PRV-001).
 
 ## Alternatives rejected

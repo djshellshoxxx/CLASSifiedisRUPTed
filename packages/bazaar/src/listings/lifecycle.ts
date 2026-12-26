@@ -6,10 +6,10 @@ interface LifecycleOptions {
   readonly endPublication: (ctx: CommandContext, listing: StoredRecord<Listing>, reason: 'closed' | 'archived') => Promise<Result<SignedEnvelope, AppError>>;
   readonly emitChange: (ctx: CommandContext, listing: StoredRecord<Listing>, action: string) => void;
 }
-const expired = defineEvent('bazaar.listing.expired', 1, 'P0', z.strictObject({ listingId: uuidv7(), ownerId: z.string(), expiredAt: timestamp() }));
+const expired = defineEvent('bazaar.listing.expired', 1, 'P0', z.strictObject({ listingId: uuidv7(), ownerId: z.string().max(512), expiredAt: timestamp() }));
 // The optional deal/trade reference stays in owner-only evidence, never in this public event.
-const closed = defineEvent('bazaar.listing.closed', 1, 'P0', z.strictObject({ listingId: uuidv7(), ownerId: z.string(), closeReason: closeReasonSchema }));
-const holdChanged = defineEvent('bazaar.inventory.changed', 1, 'P2', z.strictObject({ listingId: z.string(), state: z.enum(['active', 'released']) }));
+const closed = defineEvent('bazaar.listing.closed', 1, 'P0', z.strictObject({ listingId: uuidv7(), ownerId: z.string().max(512), closeReason: closeReasonSchema }));
+const holdChanged = defineEvent('bazaar.inventory.changed', 1, 'P2', z.strictObject({ listingId: z.string().max(512), state: z.enum(['active', 'released']) }));
 
 function owned(ctx: CommandContext, listingId: string) {
   const record = ctx.tx.repo(listingRepo).get(listingId);
@@ -80,7 +80,7 @@ export function listingLifecycleDefinitions(options: LifecycleOptions) {
     input: z.strictObject({ listingId: uuidv7(), expectedRevision: z.int().min(1), releaseHolds: z.boolean().default(false) }),
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
-      if (found.value.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (found.value.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: found.value.revision } }));
       return archiveOne(ctx, found.value, input.releaseHolds, ctx.clock.now());
     } });
 
@@ -89,7 +89,7 @@ export function listingLifecycleDefinitions(options: LifecycleOptions) {
     async handler(ctx, input) {
       const found = owned(ctx, input.listingId); if (!found.ok) return found;
       const record = found.value;
-      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       if (!['published', 'unpublished', 'expired'].includes(record.data.status)) return err(appError('CONFLICT_STATE'));
       if ((record.data.kind === 'giveaway' && !['given', 'other'].includes(input.closeReason))
         || (record.data.kind === 'wanted' && !['fulfilled', 'other'].includes(input.closeReason))) return err(appError('VALIDATION_FAILED'));
@@ -134,7 +134,10 @@ export function listingLifecycleDefinitions(options: LifecycleOptions) {
       const envelopes: SignedEnvelope[] = [];
       for (let record of page.value.items) {
         if (record.data.status === 'published' && record.data.expiresAt && Date.parse(record.data.expiresAt) <= observedAt) {
-          const result = await expireOne(ctx, record, observedAt); if (!result.ok) return result;
+          const result = await expireOne(ctx, record, observedAt);
+          // A live hold keeps its listing until it ends, without blocking the rest of the page. It wrote nothing.
+          if (!result.ok && result.error.code === 'BAZAAR_ARCHIVE_HOLD_ACTIVE') continue;
+          if (!result.ok) return result;
           if (result.value.envelope) envelopes.push(result.value.envelope);
           expiredCount++;
           record = ctx.tx.repo(listingRepo).get(record.id)!;
@@ -143,7 +146,9 @@ export function listingLifecycleDefinitions(options: LifecycleOptions) {
         const active = activeArchiveRecord(ctx, record.id); if (!active.ok) return active;
         if (!active.value || active.value.data.ownerId !== ctx.actor.id || active.value.data.status !== record.data.status) return err(appError('CONFLICT_STATE'));
         if (Date.parse(active.value.data.endedAt) + AUTO_ARCHIVE_AFTER_MS > observedAt) continue;
-        const result = await archiveOne(ctx, record, false, observedAt); if (!result.ok) return result;
+        const result = await archiveOne(ctx, record, false, observedAt);
+        if (!result.ok && result.error.code === 'BAZAAR_ARCHIVE_HOLD_ACTIVE') continue;
+        if (!result.ok) return result;
         archivedCount++;
       }
       return ok({ processed: page.value.items.length, expired: expiredCount, archived: archivedCount, envelopes,

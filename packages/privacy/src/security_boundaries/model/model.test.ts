@@ -143,6 +143,13 @@ describe('classification maps', () => {
 });
 
 describe('redaction', () => {
+  it('CTR-PRV-001:PRV-3 a container classed as one entry is raised to P3 by the address keys inside it', () => {
+    const map: ClassificationMap = { schema: SCHEMA, fields: { seller: { class: 'P0' } } };
+    const r = redactForFederation({ seller: { homeAddress: '1 Main St', contact: [{ postcode: '12345' }] } }, map, { optIn: true });
+    expect([r.value, r.dropped, r.class]).toEqual([{}, ['seller'], 'P3']);
+    expect(redactForFederation({ seller: { name: 'x' } }, map, { optIn: true }).value).toEqual({ seller: { name: 'x' } });
+  });
+
   it('redacts the documented example for logs: address placeholder, typed email token, dropped path list', () => {
     const r = redactForLog({ id: '0192', title: 'Bike', address: 'Main St 4', note: 'mail me a@b.example' }, MAP);
     expect(r.value).toEqual({ id: '0192', title: 'Bike', address: '[redacted:P3]', note: 'mail me [email]' });

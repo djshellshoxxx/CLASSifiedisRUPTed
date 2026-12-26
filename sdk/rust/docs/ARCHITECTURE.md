@@ -1,6 +1,6 @@
 # ClassRupted Rust SDK — architecture and engineering contract
 
-Status: **IMPLEMENTED** for types, codec, crypto, core (envelope + RFC 9421 request signatures), matching, parser-api (traits + executor), conformance, sdk facade, fuzz and bench. **Proposed, not created:** state, storage-api, transport-api crates. Diagrams labelled *proposed* are not implemented.
+Status: **IMPLEMENTED** for types, codec, crypto, core (envelope + RFC 9421 request signatures + chain rules), matching, parser-api (traits + executor), conformance, sdk facade, fuzz and bench. **Proposed, not created:** state, storage-api, transport-api crates. Diagrams labelled *proposed* are not implemented.
 Scope owner: protocol + SDK mission. Application code (`packages/`, `apps/`, `tools/`, `tests/`, `.github/workflows/{alpha-checks,cli-setup,pages-demo}.yml`) is **not** modified by this mission.
 
 ## 1. Crates, responsibilities, dependency policy
@@ -10,7 +10,7 @@ Scope owner: protocol + SDK mission. Application code (`packages/`, `apps/`, `to
 | `classrupted-types` | Limits/constants, `ErrorCode` catalog, protocol version types | none | yes |
 | `classrupted-codec` | Strict JSON parse (dup keys, depth, size), RFC 8785 JCS, base64url (unpadded, canonical-only) | types | yes |
 | `classrupted-crypto` | `Hasher`/`Verifier`/`Signer`/`Rng` traits; SHA-256; strict Ed25519 (`ed25519` feature → `ed25519-dalek` `verify_strict` + torsion-free + extra checks); `did:key`; zeroize | types, codec (base64url), sha2, ed25519-dalek, zeroize | yes |
-| `classrupted-core` | Envelope model, `cid`, sign/verify pipeline VS01–VS12, limits, error mapping; RFC 9421 request signatures with injected `NonceStore`/`KeyResolver` | types, codec, crypto | yes |
+| `classrupted-core` | Envelope model, `cid`, sign/verify pipeline VS01–VS12, limits, error mapping; RFC 9421 request signatures with injected `NonceStore`/`KeyResolver`; chain, dedup and record rules CRP-ENV-070..073 (`chain`, pure decisions over caller-owned state, injected time) | types, codec, crypto | yes |
 | `classrupted-matching` | `discover_cycles` (mutiny), `match_local_candidates` (blindmatch); pure, deterministic, injected clock | types, codec, crypto (hash only) | yes |
 | `classrupted-parser-api` | `Parser` trait, host-side executor `run_parser` (limits, provenance), `Registry`, `SyntheticParser` test impl. **No parsing algorithms.** | types | yes |
 | `classrupted-conformance` | `cr-conformance` CLI: built-in vector runner and language-neutral adapter protocol (JSON-Lines over stdio, `protocol/conformance/ADAPTER-PROTOCOL.md`); stress/concurrency tests. Never a dependency of other crates | all + serde_json | no |

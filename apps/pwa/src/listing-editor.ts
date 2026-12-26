@@ -1,6 +1,10 @@
 import { listingSchema, type Listing } from '../../../packages/bazaar/src/index.ts';
-import { z } from '../../../packages/kernel/src/index.ts';
+import { minorAmountPattern, z } from '../../../packages/kernel/src/index.ts';
+import { t } from './ui-text.ts';
+import { UiError } from './ui-error.ts';
 
+/** DIV-07: the listing schema's own amount grammar, not a local copy. */
+const AMOUNT = minorAmountPattern({ sign: 'nonNegative' });
 export interface EditableListing { readonly id: string; readonly revision: number; readonly data: Listing }
 const savedListingSchema = z.object({ id: z.string(), revision: z.int().positive(), data: listingSchema });
 
@@ -8,12 +12,12 @@ const savedListingSchema = z.object({ id: z.string(), revision: z.int().positive
 export function listingEditInput(row: EditableListing, data: FormData) {
   const amount = String(data.get('amount') ?? '');
   const removeValue = data.get('remove-value') === 'on';
-  if (!removeValue && row.data.value && !amount) throw new Error('Enter the declared value as a whole number in the smallest currency unit (such as cents), or check Remove declared value to delete it.');
-  if (!removeValue && amount && !/^(0|[1-9][0-9]*)$/.test(amount)) throw new Error('Enter the declared value using digits only: no commas, spaces, decimal point, minus sign or leading zeros. Use the smallest currency unit, for example 1250 for 12.50.');
+  if (!removeValue && row.data.value && !amount) throw new UiError('editor.value_missing');
+  if (!removeValue && amount && !AMOUNT.test(amount)) throw new UiError('editor.value_format');
   const condition = String(data.get('condition') ?? '');
-  if (!condition && (row.data.condition || row.data.kind !== 'wanted')) throw new Error('Choose a condition for this listing.');
+  if (!condition && (row.data.condition || row.data.kind !== 'wanted')) throw new UiError('editor.condition_missing');
   const region = String(data.get('region') ?? '');
-  if (!region && row.data.regionCell) throw new Error('Enter the coarse area for this listing: 4 or 5 lowercase letters and digits, except the letters a, i, l and o (a geohash, for example c2b2).');
+  if (!region && row.data.regionCell) throw new UiError('editor.region_missing');
   return {
     listingId: row.id, expectedRevision: row.revision, title: String(data.get('title') ?? ''), description: String(data.get('description') ?? ''),
     categoryId: row.data.categoryId, tags: [...row.data.tags], locale: row.data.locale,
@@ -36,7 +40,7 @@ export function mountListingEditor(ports: EditorPorts) {
   const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] => {
     const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item;
   };
-  const title = node('h2', 'Edit local listing'); title.id = 'listing-editor-title';
+  const title = node('h2', t('editor.title')); title.id = 'listing-editor-title';
   ports.container.setAttribute('aria-labelledby', title.id);
   const form = node('form');
   function field(label: string, name: string, multiline = false) {
@@ -44,21 +48,21 @@ export function mountListingEditor(ports: EditorPorts) {
     const input = multiline ? node('textarea') : node('input'); input.name = name;
     wrapper.append(input); form.append(wrapper); return input;
   }
-  const name = field('Edit title', 'title'); name.required = true; name.minLength = 3; name.maxLength = 120;
-  const description = field('Edit description', 'description', true); description.maxLength = 5000;
-  const conditionLabel = node('label', 'Edit condition');
+  const name = field(t('editor.title_field'), 'title'); name.required = true; name.minLength = 3; name.maxLength = 120;
+  const description = field(t('editor.description_field'), 'description', true); description.maxLength = 5000;
+  const conditionLabel = node('label', t('editor.condition_field'));
   const condition = node('select'); condition.name = 'condition'; condition.id = 'edit-listing-condition'; conditionLabel.htmlFor = condition.id;
-  for (const [value, text] of [['', 'Not specified (wanted listings)'], ['new', 'New'], ['like_new', 'Like new'], ['good', 'Good'], ['fair', 'Fair'], ['poor', 'Poor'], ['for_parts', 'For parts']]) {
+  for (const [value, text] of [['', t('editor.condition_none')], ['new', t('shell.condition_new')], ['like_new', t('shell.condition_like_new')], ['good', t('shell.condition_good')], ['fair', t('shell.condition_fair')], ['poor', t('shell.condition_poor')], ['for_parts', t('shell.condition_for_parts')]]) {
     const option = node('option', text); option.value = value!; condition.append(option);
   }
   const conditionField = node('div'); conditionField.append(conditionLabel, condition); form.append(conditionField);
-  const region = field('Edit coarse area', 'region') as HTMLInputElement;
+  const region = field(t('editor.region_field'), 'region') as HTMLInputElement;
   region.pattern = '[0123456789bcdefghjkmnpqrstuvwxyz]{4,5}'; region.maxLength = 5;
-  const amountLabel = node('label', 'Edit declared value (minor units)');
+  const amountLabel = node('label', t('editor.value_field'));
   const amount = node('input'); amount.name = 'amount'; amount.inputMode = 'numeric'; amount.pattern = '[0-9]+';
   amountLabel.append(amount); form.append(amountLabel);
   const currency = node('p'); form.append(currency);
-  const removeLabel = node('label', 'Remove declared value'); removeLabel.className = 'check';
+  const removeLabel = node('label', t('editor.remove_value')); removeLabel.className = 'check';
   const removeValue = node('input'); removeValue.name = 'remove-value'; removeValue.type = 'checkbox';
   removeLabel.prepend(removeValue); form.append(removeLabel);
   const valueHelp = node('p'); valueHelp.id = 'listing-value-help';
@@ -67,22 +71,22 @@ export function mountListingEditor(ports: EditorPorts) {
     amount.disabled = removeValue.checked;
     amount.required = !!editing?.row.data.value && !removeValue.checked;
     removeLabel.hidden = !editing?.hadValue;
-    valueHelp.textContent = `${editing?.hadValue ? 'Select Remove declared value to delete it when you save. Uncheck it to keep or edit the amount. ' : ''}${editing?.row.data.kind === 'sell' ? 'Sale listings require a declared value before publication.' : 'A declared value is optional for this listing.'}`;
+    valueHelp.textContent = `${editing?.hadValue ? `${t('editor.remove_value_help')} ` : ''}${t(editing?.row.data.kind === 'sell' ? 'editor.value_required' : 'editor.value_optional')}`;
   }
   removeValue.addEventListener('change', updateValueControls);
-  const barterLabel = node('label', 'Allow edited listing in barter'); barterLabel.className = 'check';
+  const barterLabel = node('label', t('editor.barter')); barterLabel.className = 'check';
   const barter = node('input'); barter.name = 'barter'; barter.type = 'checkbox'; barterLabel.prepend(barter); form.append(barterLabel);
-  const notes = field('Private listing notes', 'notes', true); notes.maxLength = 2000;
-  const localNotice = node('p', 'Private notes stay out of signed listing files. Saving changes does not publish them.');
+  const notes = field(t('editor.notes'), 'notes', true); notes.maxLength = 2000;
+  const localNotice = node('p', t('editor.notes_local'));
   form.append(localNotice);
   const buttons = node('div'); buttons.className = 'actions';
-  const save = node('button', 'Save listing changes'); save.type = 'submit';
-  const cancel = node('button', 'Cancel editing'); cancel.type = 'button';
+  const save = node('button', t('editor.save')); save.type = 'submit';
+  const cancel = node('button', t('editor.cancel')); cancel.type = 'button';
   buttons.append(save, cancel); form.append(buttons);
   const clear = () => {
     editing = undefined; form.reset(); amount.disabled = false; amount.required = false;
     removeValue.checked = false; removeLabel.hidden = true; valueHelp.textContent = '';
-    localNotice.textContent = 'Private notes stay out of signed listing files. Saving changes does not publish them.';
+    localNotice.textContent = t('editor.notes_local');
     ports.container.hidden = true;
   };
   cancel.addEventListener('click', clear);
@@ -101,7 +105,7 @@ export function mountListingEditor(ports: EditorPorts) {
       if (!active || editing !== edit) return;
       const saved = savedListingSchema.parse(response);
       if (saved.id !== row.id || saved.revision !== row.revision + 1 || saved.data.ownerId !== row.data.ownerId
-        || saved.data.kind !== row.data.kind || saved.data.status !== row.data.status) throw new Error('The saved listing does not match what you submitted, so the change was not confirmed. Reload your listings and check this listing before trying again.');
+        || saved.data.kind !== row.data.kind || saved.data.status !== row.data.status) throw new UiError('editor.mismatch');
       edit.row = saved; edit.hadValue ||= !!saved.data.value; updateValueControls();
       await ports.saved();
       if (!active || editing !== edit) return;
@@ -110,10 +114,8 @@ export function mountListingEditor(ports: EditorPorts) {
       if (submission === edit.latestSubmission && JSON.stringify([...new FormData(form)]) === submittedInputs) {
         const wasPublished = saved.data.status === 'published';
         clear();
-        ports.message(wasPublished
-          ? 'Published listing changes saved locally. Select Publish changes when ready to sign and export the updated file.'
-          : 'Listing changes saved locally. Publish the updated listing when ready.');
-      } else ports.message('Submitted listing changes saved locally. Newer edits are still unsaved.');
+        ports.message(t(wasPublished ? 'editor.saved_published' : 'editor.saved'));
+      } else ports.message(t('editor.saved_newer'));
     });
   });
   ports.container.replaceChildren(title, form); clear();
@@ -121,19 +123,17 @@ export function mountListingEditor(ports: EditorPorts) {
     open(row: EditableListing) {
       if (!active) return;
       if (row.data.status !== 'draft' && row.data.status !== 'unpublished' && row.data.status !== 'published') {
-        throw new Error('This listing cannot be edited now. Only draft, unpublished and published listings can be edited.');
+        throw new UiError('editor.not_editable');
       }
       editing = { row: structuredClone(row), currency: row.data.value?.currency ?? 'CAD', hadValue: !!row.data.value, latestSubmission: 0 };
-      title.textContent = row.data.status === 'published' ? 'Edit published listing (local changes)' : 'Edit local listing';
-      localNotice.textContent = row.data.status === 'published'
-        ? 'Private notes stay out of signed listing files. Saving updates this device only; peers still see the previously published file until you select Publish changes.'
-        : 'Private notes stay out of signed listing files. Saving changes does not publish them.';
+      title.textContent = t(row.data.status === 'published' ? 'editor.title_published' : 'editor.title');
+      localNotice.textContent = t(row.data.status === 'published' ? 'editor.notes_published' : 'editor.notes_local');
       name.value = row.data.title; description.value = row.data.description; condition.value = row.data.condition ?? '';
       condition.required = row.data.kind !== 'wanted' || !!row.data.condition;
       condition.options[0]!.disabled = condition.required;
       region.value = row.data.regionCell ?? ''; region.required = !!row.data.regionCell;
       amount.value = row.data.value?.amount ?? ''; removeValue.checked = false; updateValueControls();
-      currency.textContent = `Currency: ${row.data.value?.currency ?? 'CAD'}. Enter the exact amount in minor units.`;
+      currency.textContent = t('editor.currency', { currency: row.data.value?.currency ?? 'CAD' });
       barter.checked = row.data.barterOptIn; notes.value = row.data.privateNotes;
       ports.container.hidden = false; name.focus(); ports.container.scrollIntoView({ block: 'nearest' });
     },

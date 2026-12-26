@@ -1,6 +1,8 @@
 // F06.S02.M02: vault-local coarse preferences only. Precise sharing needs authenticated private transport.
 import { appError, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, err, ok, timestamp, uuidv7, z,
-  type CommandContext, type HandlerContext, type RepoDef, type StoredRecord } from '@classrup/kernel';
+  type CommandContext, type HandlerContext, type RepoDef, type StoredRecord,
+  decodableDid,
+} from '@classrup/kernel';
 import { discoveryGeoErrors } from '../coarse/index.ts';
 
 const MODULE = 'F06.S02.M02';
@@ -13,7 +15,7 @@ export type PublicLocationLevel = z.output<typeof level>;
 export const locationErrors = defineErrors({ DISCOVERY_HOME_CHANGE_LIMIT: { status: 429, retryable: false } });
 /** changeTimes is bounded rolling-window state; counts alone cannot enforce a sliding 24-hour limit. */
 export const locationSettingSchema = z.strictObject({
-  settingId: uuidv7(), ownerDid: z.string().startsWith('did:key:').max(128),
+  settingId: uuidv7(), ownerDid: decodableDid(),
   homeCell5: cell5.optional(), publicLevel: level, entryMode: mode,
   changeCount24h: z.int().min(0).max(3), changeTimes: z.array(timestamp()).max(3),
   lastChangedAt: timestamp().optional(),
@@ -70,9 +72,10 @@ export function locationDefinitions(options: { localPrincipal(): string }) {
       if (!selectedLevel.success || (input.cell5 !== undefined && !cell5.safeParse(input.cell5).success)
         || (input.cell5 === undefined && selectedLevel.data !== 'L0')) return err(discoveryGeoErrors.make('DISCOVERY_PRECISION_FORBIDDEN'));
       const previous = ctx.tx.repo(locationSettingRepo).get(principal);
-      if (previous && previous.data.ownerDid !== principal) return err(appError('FORBIDDEN'));
+      // ERR-4: a row owned by someone else is not this principal's to learn about.
+      if (previous && previous.data.ownerDid !== principal) return err(appError('NOT_FOUND'));
       // Creation may omit the revision. Updating an existing preference must always bind its revision.
-      if ((input.expectedRevision ?? 0) !== (previous?.revision ?? 0)) return err(appError('CONFLICT_REVISION'));
+      if ((input.expectedRevision ?? 0) !== (previous?.revision ?? 0)) return err(appError('CONFLICT_REVISION', { params: { currentRevision: previous?.revision ?? 0 } }));
       const before = previous?.data;
       if (before && before.homeCell5 === input.cell5 && before.publicLevel === input.publicLevel && before.entryMode === input.entryMode) return ok(view(previous));
       const now = Math.max(ctx.clock.now(), before?.lastChangedAt ? Date.parse(before.lastChangedAt) : -Infinity);
@@ -96,8 +99,8 @@ export function locationDefinitions(options: { localPrincipal(): string }) {
       const principal = owner(ctx); if (!principal) return err(appError('FORBIDDEN'));
       const previous = ctx.tx.repo(locationSettingRepo).get(principal);
       if (!previous) return err(appError('NOT_FOUND'));
-      if (previous.data.ownerDid !== principal) return err(appError('FORBIDDEN'));
-      if (input.expectedRevision !== previous.revision) return err(appError('CONFLICT_REVISION'));
+      if (previous.data.ownerDid !== principal) return err(appError('NOT_FOUND'));
+      if (input.expectedRevision !== previous.revision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: previous.revision } }));
       if (previous.data.homeCell5 === undefined && previous.data.publicLevel === 'L0') return ok(view(previous));
       const { homeCell5: _removed, ...rest } = previous.data;
       return store(ctx, principal, previous, { ...rest, publicLevel: 'L0' });
@@ -108,7 +111,7 @@ export function locationDefinitions(options: { localPrincipal(): string }) {
     handler(ctx, input) {
       const principal = owner(ctx); if (!principal) return err(appError('FORBIDDEN'));
       const row = ctx.tx.repo(locationSettingRepo).get(principal);
-      if (row && row.data.ownerDid !== principal) return err(appError('FORBIDDEN'));
+      if (row && row.data.ownerDid !== principal) return err(appError('NOT_FOUND'));
       return ok(view(row, input.includeHomeCell));
     },
   });

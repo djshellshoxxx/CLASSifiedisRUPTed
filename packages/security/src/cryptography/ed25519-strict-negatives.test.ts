@@ -189,10 +189,21 @@ describe('ed25519VerifyStrict: small-order and mixed-order A and R', () => {
     expect(B.multiply(leBig(forged.subarray(32))).multiply(8n).equals(ed25519.Point.fromBytes(R, false).add(ed25519.Point.fromBytes(pk, false).multiply(k)).multiply(8n))).toBe(true);
   });
 
-  // KNOWN GAP (reported, IR-001 open detail): ed25519VerifyStrictAsync gets mixed-order R and off-curve R rejection from the
-  // engine only, so an engine that verifies cofactored (or a mocked engine) accepts them, while ed25519VerifyStrict rejects.
-  // Fix would run torsion-freeness on R (~1 ms, ~10x the engine call); async-only callers: security signatures/envelope.ts, federation http-sig.ts.
-  it.todo('ed25519VerifyStrictAsync rejects mixed-order and off-curve R even when the engine verify returns true');
+  it('DIV-01 ed25519VerifyStrictAsync rejects mixed-order and off-curve R even when the engine verify returns true', async () => {
+    vi.spyOn(globalThis.crypto.subtle, 'verify').mockResolvedValue(true);
+    const S = ed25519Sign(msg, sk).subarray(32);
+    const mixed = B.multiply(7n).add(T8).toBytes();
+    let offCurve: Uint8Array = new Uint8Array(32);
+    for (let y = 2; y < 200; y++) {
+      offCurve = leBytes(BigInt(y));
+      try { ed25519.Point.fromBytes(offCurve, false); } catch { break; }
+    }
+    expect(() => ed25519.Point.fromBytes(offCurve, false)).toThrow();
+    for (const R of [mixed, offCurve]) {
+      expect(ed25519VerifyStrict(sig(R, S), msg, pk)).toBe(false);
+      expect(await ed25519VerifyStrictAsync(sig(R, S), msg, pk)).toBe(false);
+    }
+  });
 });
 
 describe('ed25519VerifyStrict: degenerate inputs return false and never throw', () => {

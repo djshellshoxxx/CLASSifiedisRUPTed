@@ -150,7 +150,7 @@ export const disputeEvidenceItemSchema = z.strictObject({
   sizeBytes: z.int().min(0).optional(),
   stripped: z.boolean(),
   caption: z
-    .string()
+    .string().max(4096)
     .refine((s) => codePointLen(s) <= MAX_CAPTION_CODE_POINTS, { message: 'CAPTION_TOO_LONG' })
     .refine((s) => cleanPlainText(s), { message: 'CAPTION_INVALID' })
     .optional(),
@@ -190,7 +190,7 @@ export const disputeOutcomeSchema = z.strictObject({
   advisoryRefund: moneyWireSchema.optional(),
   disposition: disputeDispositionSchema.optional(),
   note: z
-    .string()
+    .string().max(4096)
     .refine((s) => codePointLen(s) <= 500, { message: 'NOTE_TOO_LONG' })
     .refine((s) => cleanPlainText(s), { message: 'NOTE_INVALID' })
     .optional(),
@@ -224,7 +224,7 @@ export const disputeResponseRecordSchema = z.strictObject({
   respondentId: z.string().min(1).max(256),
   response: z.enum(['accept_facts', 'contest', 'partial']),
   description: z
-    .string()
+    .string().max(4096)
     .min(1)
     .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
     .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
@@ -244,7 +244,7 @@ export const disputeCaseSchema = z.strictObject({
   serviceScope: disputeServiceScopeSchema.optional(),
   idempotencyRef: z.string().min(1).max(64).optional(),
   description: z
-    .string()
+    .string().max(4096)
     .min(1)
     .refine((s) => codePointLen(s) <= MAX_DESCRIPTION_CODE_POINTS, { message: 'DESCRIPTION_TOO_LONG' })
     .refine((s) => cleanPlainText(s), { message: 'DESCRIPTION_INVALID' }),
@@ -260,7 +260,7 @@ export const disputeCaseSchema = z.strictObject({
   deadlines: disputeDeadlinesSchema,
   caseCid: z.string().regex(CID_RE),
   forkDetected: z.boolean(),
-  peerSync: z.record(z.string(), z.enum(['local_committed', 'prepared', 'transport_acknowledged', 'peer_accepted'])),
+  peerSync: z.record(z.string().max(512), z.enum(['local_committed', 'prepared', 'transport_acknowledged', 'peer_accepted'])),
   revision: z.int().min(1),
   createdAt: timestamp(),
   updatedAt: timestamp(),
@@ -304,12 +304,12 @@ export const disputeOpenedEvent = defineEvent(
     caseCid: z.string().regex(CID_RE),
     contextRef: disputeContextRefSchema,
     contextCid: z.string().regex(CID_RE),
-    openerId: z.string(),
-    respondentIds: z.array(z.string()),
-    parties: z.array(disputePartySchema),
+    openerId: z.string().max(512),
+    respondentIds: z.array(z.string().max(512)).max(100),
+    parties: z.array(disputePartySchema).max(100),
     reason: disputeReasonSchema,
     serviceScope: disputeServiceScopeSchema.optional(),
-    idempotencyRef: z.string().optional(),
+    idempotencyRef: z.string().max(512).optional(),
   }),
 );
 
@@ -320,11 +320,11 @@ export const disputeRespondedEvent = defineEvent(
   z.strictObject({
     caseId: z.string().regex(UUID_ANY_RE),
     contextRef: disputeContextRefSchema,
-    respondentId: z.string(),
+    respondentId: z.string().max(512),
     response: z.enum(['accept_facts', 'contest', 'partial']),
-    openerId: z.string(),
-    respondentIds: z.array(z.string()),
-    parties: z.array(disputePartySchema),
+    openerId: z.string().max(512),
+    respondentIds: z.array(z.string().max(512)).max(100),
+    parties: z.array(disputePartySchema).max(100),
   }),
 );
 
@@ -335,12 +335,12 @@ export const disputeEvidenceAddedEvent = defineEvent(
   z.strictObject({
     caseId: z.string().regex(UUID_ANY_RE),
     contextRef: disputeContextRefSchema,
-    evidenceId: z.string(),
-    authorId: z.string(),
+    evidenceId: z.string().max(512),
+    authorId: z.string().max(512),
     kind: disputeEvidenceKindSchema,
-    openerId: z.string(),
-    respondentIds: z.array(z.string()),
-    parties: z.array(disputePartySchema),
+    openerId: z.string().max(512),
+    respondentIds: z.array(z.string().max(512)).max(100),
+    parties: z.array(disputePartySchema).max(100),
   }),
 );
 
@@ -351,12 +351,12 @@ export const disputeOutcomeProposedEvent = defineEvent(
   z.strictObject({
     caseId: z.string().regex(UUID_ANY_RE),
     contextRef: disputeContextRefSchema,
-    openerId: z.string(),
-    respondentIds: z.array(z.string()),
-    parties: z.array(disputePartySchema),
+    openerId: z.string().max(512),
+    respondentIds: z.array(z.string().max(512)).max(100),
+    parties: z.array(disputePartySchema).max(100),
     outcomeType: disputeOutcomeTypeSchema,
     disposition: disputeDispositionSchema.optional(),
-    proposedBy: z.string(),
+    proposedBy: z.string().max(512),
     round: z.int().min(1),
     proposalBy: timestamp(),
   }),
@@ -371,14 +371,14 @@ export const disputeResolvedEvent = defineEvent(
     caseCid: z.string().regex(CID_RE),
     contextRef: disputeContextRefSchema,
     contextCid: z.string().regex(CID_RE),
-    openerId: z.string(),
-    respondentIds: z.array(z.string()),
-    parties: z.array(disputePartySchema),
+    openerId: z.string().max(512),
+    respondentIds: z.array(z.string().max(512)).max(100),
+    parties: z.array(disputePartySchema).max(100),
     resolution: disputeResolutionSchema,
     outcomeType: disputeOutcomeTypeSchema.optional(),
     advisoryRefund: moneyWireSchema.optional(),
     disposition: disputeDispositionSchema.optional(),
-    acceptedBy: z.array(z.string()),
+    acceptedBy: z.array(z.string().max(512)).max(100),
     outcomeCid: z.string().regex(CID_RE).optional(),
   }),
 );
@@ -391,9 +391,9 @@ export const disputeWithdrawnEvent = defineEvent(
     caseId: z.string().regex(UUID_ANY_RE),
     caseCid: z.string().regex(CID_RE),
     contextRef: disputeContextRefSchema,
-    openerId: z.string(),
-    respondentIds: z.array(z.string()),
-    parties: z.array(disputePartySchema),
+    openerId: z.string().max(512),
+    respondentIds: z.array(z.string().max(512)).max(100),
+    parties: z.array(disputePartySchema).max(100),
   }),
 );
 
@@ -401,21 +401,21 @@ export const paymentDisputedView = defineEvent(
   'commerce.payment.disputed',
   1,
   'P2',
-  z.object({ claimId: z.string().optional(), dealId: z.string().optional() }),
+  z.object({ claimId: z.string().max(512).optional(), dealId: z.string().max(512).optional() }),
 );
 
 export const servicesDisputeOpenedView = defineEvent(
   'services.dispute.opened',
   1,
   'P2',
-  z.object({ bookingId: z.string().optional(), origin: z.string().optional() }),
+  z.object({ bookingId: z.string().max(512).optional(), origin: z.string().max(4096).optional() }),
 );
 
 export const disputeDeletionCompletedView = defineEvent(
   'privacy.deletion.completed',
   1,
   'P1',
-  z.object({ requestId: z.string(), did: z.string().optional(), pseudonym: z.string().optional() }),
+  z.object({ requestId: z.string().max(512), did: z.string().max(512).optional(), pseudonym: z.string().max(512).optional() }),
 );
 
 export const DISPUTE_CLASSIFICATION_MAP: Parameters<typeof classification.registerClassification>[0] = Object.freeze({

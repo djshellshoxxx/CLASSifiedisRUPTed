@@ -18,6 +18,8 @@ import { createTestKernel } from '../../packages/kernel/src/testing/harness.ts';
 const key = createPrivateKey({ format: 'der', type: 'pkcs8', key: Buffer.from('302e020100300506032b6570042204209d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60', 'hex') });
 const publicBytes = createPublicKey(key).export({ format: 'der', type: 'spki' }).subarray(-32);
 const author = didFromPublicKey(publicBytes);
+// A well-formed DID that is not the signer: an undecodable one is refused as malformed before the owner check.
+const otherOwner = didFromPublicKey(new Uint8Array(32).fill(7));
 const now = Date.now();
 const listingId = '019a87d0-0000-7000-8000-000000000001';
 const categoryId = '019a87d0-0000-7000-8000-000000000002';
@@ -139,8 +141,8 @@ test('subprocess rejects correctly signed unsupported types, substituted owners,
   const root = await fixture(t);
   const records = [
     signed({ privateMessage: secret }, { type: 'classrup.alpha.want/v1' }),
-    signed(projection({ ownerId: 'did:key:another-owner' })),
-    withdrawal({ ownerId: 'did:key:another-owner' }),
+    signed(projection({ ownerId: otherOwner })),
+    withdrawal({ ownerId: otherOwner }),
     signed(projection({ privateNotes: secret })),
     signed(projection({ latitude: 49.3 })),
     signed(projection({ expiresAt: new Date(now - 1).toISOString() })),
@@ -154,10 +156,10 @@ test('subprocess rejects correctly signed unsupported types, substituted owners,
 test('shared validation preserves PWA retain acceptance and exact rejection codes', async () => {
   for (const [record, code] of [
     [signed(), null], [withdrawal(), null],
-    [signed(projection({ ownerId: 'did:key:another-owner' })), 'FORBIDDEN'],
+    [signed(projection({ ownerId: otherOwner })), 'FORBIDDEN'],
     [signed(projection({ privateNotes: secret })), 'FORBIDDEN'],
     [withdrawal({ reason: 'unsupported' }), 'VALIDATION_FAILED'],
-    [withdrawal({ ownerId: 'did:key:another-owner' }), 'FORBIDDEN'],
+    [withdrawal({ ownerId: otherOwner }), 'FORBIDDEN'],
     [signed(projection({ expiresAt: new Date(now).toISOString() })), 'PRECONDITION_FAILED'],
     [signed({}, { type: 'classrup.alpha.want/v1' }), 'VALIDATION_FAILED'],
   ]) {

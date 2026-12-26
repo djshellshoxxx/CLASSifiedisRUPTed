@@ -1,0 +1,21 @@
+{
+  "schema": "classrup.release_gates/v1",
+  "gates": [
+    {"id":"spec-check","required":true,"command":["node","tools/specgen/specgen.mjs","check"],"timeoutMs":600000},
+    {"id":"typecheck","required":true,"command":["corepack","pnpm","run","typecheck"],"timeoutMs":600000},
+    {"id":"deps-check","required":true,"command":["node","tools/deps/deps.mjs"],"timeoutMs":600000},
+    {"id":"registry-check","required":true,"command":["node","packages/platform/scripts/gen-registry.mjs","--check","--strict"],"timeoutMs":600000},
+    {"id":"contracts-check","required":true,"command":["node","tools/contracts/check.mjs"],"timeoutMs":600000},
+    {"id":"secrets-scan","required":true,"command":["node","tools/ci/scan-secrets.mjs","--all"],"timeoutMs":600000},
+    {"id":"ip-boundary","required":true,"command":["node","protocol/tools/check-ip-boundary.mjs"],"timeoutMs":600000},
+    {"id":"audit-boundary","required":true,"command":["node","tools/boundary/check.mjs"],"timeoutMs":600000},
+    {"id":"sbom","required":true,"command":["node","tools/supply/sbom.mjs"],"timeoutMs":600000},
+    {"id":"tooling-tests","required":true,"command":["corepack","pnpm","run","test:tooling"],"timeoutMs":600000},
+    {"id":"unit-tests","required":true,"command":["corepack","pnpm","test"],"timeoutMs":1800000},
+    {"id":"rust-tests","required":true,"command":["cargo","test","--locked","--workspace","--all-features","--jobs","2"],"timeoutMs":1800000,"cwd":"sdk/rust"},
+    {"id":"rust-clippy","required":true,"command":["cargo","clippy","--locked","--workspace","--all-targets","--all-features","--jobs","2","--","-D","warnings"],"timeoutMs":1800000,"cwd":"sdk/rust"},
+    {"id":"cargo-deny","required":true,"command":["cargo","deny","check"],"timeoutMs":600000,"cwd":"sdk/rust","probe":["cargo","deny","--version"]},
+    {"id":"cargo-audit","required":true,"command":["cargo","audit"],"timeoutMs":600000,"cwd":"sdk/rust","probe":["cargo","audit","--version"]},
+    {"id":"artifact-leakage","required":true,"command":["node","tools/boundary/check.mjs","--only","artifact","--artifact","dist-pages"],"timeoutMs":600000,"probe":["node","-e","require(\"node:fs\").accessSync(\"dist-pages\")"]}
+  ]
+}

@@ -1,5 +1,5 @@
 // F14.S02.M01 (PS-113): catalog types, CI validators (V01 to V04, V06), pseudolocale generation.
-import { defineErrors } from '@classrup/kernel';
+import { defineErrors } from '@classrup/kernel/errors';
 
 export const languageErrors = defineErrors({
   I18N_CATALOG_KEY_MISSING: { status: 400, retryable: false },

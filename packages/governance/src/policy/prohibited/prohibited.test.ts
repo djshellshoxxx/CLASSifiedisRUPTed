@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { canonicalJson, defineCommand, defineQuery, ok, sha256Hex, z, type SignedEnvelope } from '@classrup/kernel';
-import { createTestKernel } from '@classrup/kernel/testing';
+import { createTestKernel, testDid } from '@classrup/kernel/testing';
 import { goodsDefinitions, TAXONOMY_PACK_TYPE, readTaxonomyView, type PackEntry } from '../goods/index.ts';
 import {
   RULE_PACK_TYPE, categoryPolicyFrom, evaluateRules, expireEmergencyRules, normalizeText, prohibitedDefinitions, readRuleSetView, ruleChanged, ruleEntrySchema, ruleRepo, rulePayloadSchema, packRepo,
@@ -9,8 +9,8 @@ import {
 } from './index.ts';
 import { collectAll } from '../goods/index.ts';
 
-const PK1 = 'did:key:z6MkPublisherOneAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-const PK2 = 'did:key:z6MkPublisherTwoBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+const PK1 = testDid('z6MkPublisherOneAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+const PK2 = testDid('z6MkPublisherTwoBBBBBBBBBBBBBBBBBBBBBBBBBBBBB');
 const AT = '2026-11-04T10:00:00.000Z';
 const DAY = 86_400_000;
 const PROPOSAL = '0192f3b2-0000-7000-8000-000000000001';

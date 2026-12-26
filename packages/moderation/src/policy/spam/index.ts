@@ -7,9 +7,10 @@ import {
   type ReadScope, type Result, type WriteScope,
 } from '@classrup/kernel';
 import {
-  DEFAULT_THRESHOLDS, RULES_VERSION, SHADOW_RULES_VERSION, SIMHASH_MAX_DISTANCE, canonicalizeForSpam, clampSpamThresholds,
+  DEFAULT_THRESHOLDS, RULES_VERSION, SHADOW_RULES_VERSION, SIMHASH_MAX_DISTANCE, clampSpamThresholds,
   computeLinkDensityFromCanon, computeSimhash64FromCanon, detectRepetitionRatioFromCanon, evaluatePureHeuristics,
-  hammingDistance64Ints, hmacSha256Hex, normalizeTextNfkc, normalizedSha256, parseSimhash64, validateSpamThresholds,
+  hammingDistance64Ints, hmacSha256Hex, normalizedSha256, parseHex8Fast, parseSimhash64,
+  prepareTextForSpam, validateSpamThresholds,
   type HeuristicMatch, type SnapshotFingerprint, type SpamThresholds,
 } from './heuristics.ts';
 
@@ -196,44 +197,37 @@ export interface SpamIndex {
   observationsCount(): number;
 }
 
-interface InternalIndexedEntry extends IndexedFingerprint {
-  readonly simHi: number;
-  readonly simLo: number;
-  readonly b0: number;
-  readonly b1: number;
-  readonly b2: number;
-  readonly b3: number;
-}
-
-function toInternalEntry(entry: IndexedFingerprint): InternalIndexedEntry {
-  const parsed = parseSimhash64(entry.simhash64);
-  const simHi = parsed ? parsed.hi : 0;
-  const simLo = parsed ? parsed.lo : 0;
-  return {
-    ...entry,
-    simHi,
-    simLo,
-    b0: (simHi >>> 16) & 0xffff,
-    b1: simHi & 0xffff,
-    b2: (simLo >>> 16) & 0xffff,
-    b3: simLo & 0xffff,
-  };
-}
-
-function pushBucket<K>(map: Map<K, InternalIndexedEntry[]>, key: K, entry: InternalIndexedEntry): void {
-  const arr = map.get(key);
-  if (arr) arr.push(entry);
-  else map.set(key, [entry]);
+function parseSimhashPair(hex: string): readonly [number, number] {
+  if (hex.length === 16) {
+    const hi = parseHex8Fast(hex, 0);
+    const lo = parseHex8Fast(hex, 8);
+    if (hi >= 0 && lo >= 0) return [hi, lo];
+    const parsed = parseSimhash64(hex);
+    if (parsed) return [parsed.hi, parsed.lo];
+  }
+  return [0, 0];
 }
 
 export function createMemorySpamIndex(): SpamIndex {
-  const byCid = new Map<string, InternalIndexedEntry>();
-  const bySha = new Map<string, InternalIndexedEntry[]>();
-  const byKeyHash = new Map<string, InternalIndexedEntry[]>();
-  const band0 = new Map<number, InternalIndexedEntry[]>();
-  const band1 = new Map<number, InternalIndexedEntry[]>();
-  const band2 = new Map<number, InternalIndexedEntry[]>();
-  const band3 = new Map<number, InternalIndexedEntry[]>();
+  const items: IndexedFingerprint[] = [];
+  let count = 0;
+  let capacity = 0;
+  let simHiArr = new Uint32Array(0);
+  let simLoArr = new Uint32Array(0);
+  let shaNext = new Int32Array(0);
+  let keyNext = new Int32Array(0);
+  let b0Next = new Int32Array(0);
+  let b1Next = new Int32Array(0);
+  let b2Next = new Int32Array(0);
+  let b3Next = new Int32Array(0);
+  let b0Head: Int32Array | undefined;
+  let b1Head: Int32Array | undefined;
+  let b2Head: Int32Array | undefined;
+  let b3Head: Int32Array | undefined;
+
+  const byCid = new Map<string, number>();
+  const bySha = new Map<string, number>();
+  const byKeyHash = new Map<string, number>();
   const keyObs = new Map<string, IndexedKeyObservation>();
   const emitted = new Map<string, number>();
   let lastClockMs: number | undefined;
@@ -243,91 +237,220 @@ export function createMemorySpamIndex(): SpamIndex {
     if (lastClockMs === undefined || ms > lastClockMs) lastClockMs = ms;
   };
 
-  function indexSecondary(internal: InternalIndexedEntry): void {
-    pushBucket(bySha, internal.normalizedSha256, internal);
-    pushBucket(byKeyHash, internal.keyHash, internal);
-    pushBucket(band0, internal.b0, internal);
-    pushBucket(band1, internal.b1, internal);
-    pushBucket(band2, internal.b2, internal);
-    pushBucket(band3, internal.b3, internal);
+  const LSH_BAND_THRESHOLD = 128;
+
+  function linkBandEntry(idx: number): void {
+    const simHi = simHiArr[idx]!;
+    const simLo = simLoArr[idx]!;
+    const k0 = (simHi >>> 16) & 0xffff;
+    b0Next[idx] = b0Head![k0]!;
+    b0Head![k0] = idx;
+
+    const k1 = simHi & 0xffff;
+    b1Next[idx] = b1Head![k1]!;
+    b1Head![k1] = idx;
+
+    const k2 = (simLo >>> 16) & 0xffff;
+    b2Next[idx] = b2Head![k2]!;
+    b2Head![k2] = idx;
+
+    const k3 = simLo & 0xffff;
+    b3Next[idx] = b3Head![k3]!;
+    b3Head![k3] = idx;
   }
 
-  function rebuildSecondary(): void {
+  function enableBands(): void {
+    if (b0Head !== undefined) return;
+    b0Head = new Int32Array(65536).fill(-1);
+    b1Head = new Int32Array(65536).fill(-1);
+    b2Head = new Int32Array(65536).fill(-1);
+    b3Head = new Int32Array(65536).fill(-1);
+    if (capacity > 0) {
+      b0Next = new Int32Array(capacity);
+      b1Next = new Int32Array(capacity);
+      b2Next = new Int32Array(capacity);
+      b3Next = new Int32Array(capacity);
+    }
+    for (let i = 0; i < count; i++) {
+      linkBandEntry(i);
+    }
+  }
+
+  function clearBandHeads(): void {
+    if (b0Head !== undefined) {
+      b0Head.fill(-1);
+      b1Head!.fill(-1);
+      b2Head!.fill(-1);
+      b3Head!.fill(-1);
+    }
+  }
+
+  function ensureCapacity(needed: number): void {
+    if (needed <= capacity) return;
+    const nextCap = Math.max(needed, capacity === 0 ? 64 : capacity * 2);
+    const growU32 = (old: Uint32Array<ArrayBuffer>): Uint32Array<ArrayBuffer> => {
+      const arr = new Uint32Array(nextCap);
+      if (count > 0) arr.set(old.subarray(0, count));
+      return arr;
+    };
+    const growI32 = (old: Int32Array<ArrayBuffer>): Int32Array<ArrayBuffer> => {
+      const arr = new Int32Array(nextCap);
+      if (count > 0) arr.set(old.subarray(0, count));
+      return arr;
+    };
+    simHiArr = growU32(simHiArr);
+    simLoArr = growU32(simLoArr);
+    shaNext = growI32(shaNext);
+    keyNext = growI32(keyNext);
+    if (b0Head !== undefined) {
+      b0Next = growI32(b0Next);
+      b1Next = growI32(b1Next);
+      b2Next = growI32(b2Next);
+      b3Next = growI32(b3Next);
+    }
+    capacity = nextCap;
+  }
+
+  function insertEntry(entry: IndexedFingerprint): void {
+    const idx = count;
+    count += 1;
+    items[idx] = entry;
+    let simHi = 0;
+    let simLo = 0;
+    const hex = entry.simhash64;
+    if (hex.length === 16) {
+      const hi = parseHex8Fast(hex, 0);
+      const lo = parseHex8Fast(hex, 8);
+      if (hi >= 0 && lo >= 0) {
+        simHi = hi;
+        simLo = lo;
+      } else {
+        const pair = parseSimhashPair(hex);
+        simHi = pair[0];
+        simLo = pair[1];
+      }
+    }
+    simHiArr[idx] = simHi;
+    simLoArr[idx] = simLo;
+    byCid.set(entry.targetCid, idx);
+
+    const prevSha = bySha.get(entry.normalizedSha256);
+    shaNext[idx] = prevSha === undefined ? -1 : prevSha;
+    bySha.set(entry.normalizedSha256, idx);
+
+    const prevKey = byKeyHash.get(entry.keyHash);
+    keyNext[idx] = prevKey === undefined ? -1 : prevKey;
+    byKeyHash.set(entry.keyHash, idx);
+
+    if (b0Head !== undefined) {
+      linkBandEntry(idx);
+    }
+  }
+
+  function rebuildEntries(list: readonly IndexedFingerprint[]): void {
+    items.length = 0;
+    count = 0;
+    byCid.clear();
     bySha.clear();
     byKeyHash.clear();
-    band0.clear();
-    band1.clear();
-    band2.clear();
-    band3.clear();
-    for (const internal of byCid.values()) {
-      indexSecondary(internal);
+    clearBandHeads();
+    if (list.length === 0) return;
+    if (list.length >= LSH_BAND_THRESHOLD) enableBands();
+    ensureCapacity(list.length);
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i]!;
+      if (byCid.has(entry.targetCid)) continue;
+      insertEntry(entry);
     }
   }
 
   return {
     getFingerprints(sinceMs) {
       const out: IndexedFingerprint[] = [];
-      for (const fp of byCid.values()) {
-        if (fp.receivedAtMs >= sinceMs && fp.expiresAtMs > sinceMs) out.push(fp);
+      for (let i = 0; i < count; i++) {
+        const e = items[i]!;
+        if (e.receivedAtMs >= sinceMs && e.expiresAtMs > sinceMs) out.push(e);
       }
       return out;
     },
     queryCandidates(q) {
       if (q.nowMs !== undefined) trackClock(q.nowMs);
-      const seen = new Set<string>();
+      let seen: Set<string> | undefined;
       const out: SnapshotFingerprint[] = [];
+      const expiryNow = q.nowMs;
 
-      const pushIfValid = (e: InternalIndexedEntry, cutoffMs: number): void => {
-        if (e.receivedAtMs < cutoffMs || e.expiresAtMs <= (q.nowMs ?? cutoffMs)) return;
-        if (seen.has(e.targetCid)) return;
-        seen.add(e.targetCid);
+      const pushIfValid = (idx: number, cutoffMs: number): void => {
+        const e = items[idx]!;
+        if (e.receivedAtMs < cutoffMs || e.expiresAtMs <= (expiryNow ?? cutoffMs)) return;
+        if (seen !== undefined) {
+          if (seen.has(e.targetCid)) return;
+          seen.add(e.targetCid);
+        } else if (out.length === 1) {
+          if (out[0]!.targetCid === e.targetCid) return;
+          seen = new Set<string>([out[0]!.targetCid, e.targetCid]);
+        }
         out.push({
           keyHash: e.keyHash,
           normalizedSha256: e.normalizedSha256,
           simhash64: e.simhash64,
-          simHi: e.simHi,
-          simLo: e.simLo,
+          simHi: simHiArr[idx]!,
+          simLo: simLoArr[idx]!,
           targetCid: e.targetCid,
           receivedAtMs: e.receivedAtMs,
         });
       };
 
-      const shaMatches = bySha.get(q.normalizedSha256);
-      if (shaMatches) {
-        for (let i = 0; i < shaMatches.length; i++) {
-          pushIfValid(shaMatches[i]!, q.sinceMs);
+      const shaHead = bySha.get(q.normalizedSha256);
+      if (shaHead !== undefined) {
+        for (let idx = shaHead; idx >= 0; idx = shaNext[idx]!) {
+          pushIfValid(idx, q.sinceMs);
         }
       }
 
-      const keyMatches = byKeyHash.get(q.keyHash);
-      if (keyMatches) {
-        for (let i = 0; i < keyMatches.length; i++) {
-          pushIfValid(keyMatches[i]!, q.velocitySinceMs);
+      const keyHead = byKeyHash.get(q.keyHash);
+      if (keyHead !== undefined) {
+        for (let idx = keyHead; idx >= 0; idx = keyNext[idx]!) {
+          pushIfValid(idx, q.velocitySinceMs);
         }
       }
 
-      if (q.includeNear) {
-        const parsed = parseSimhash64(q.simhash64);
-        if (parsed) {
-          const hiA = parsed.hi;
-          const loA = parsed.lo;
-          const bands: [Map<number, InternalIndexedEntry[]>, number][] = [
-            [band0, (hiA >>> 16) & 0xffff],
-            [band1, hiA & 0xffff],
-            [band2, (loA >>> 16) & 0xffff],
-            [band3, loA & 0xffff],
-          ];
-          for (let bi = 0; bi < bands.length; bi++) {
-            const [bMap, bKey] = bands[bi]!;
-            const list = bMap.get(bKey);
-            if (!list) continue;
-            for (let i = 0; i < list.length; i++) {
-              const e = list[i]!;
-              if (e.receivedAtMs < q.sinceMs || e.expiresAtMs <= (q.nowMs ?? q.sinceMs)) continue;
-              if (e.normalizedSha256 === q.normalizedSha256) continue;
-              if (hammingDistance64Ints(hiA, loA, e.simHi, e.simLo) <= SIMHASH_MAX_DISTANCE) {
-                pushIfValid(e, q.sinceMs);
+      if (q.includeNear && count > 0) {
+        let hiA = -1;
+        let loA = -1;
+        if (q.simhash64.length === 16) {
+          hiA = parseHex8Fast(q.simhash64, 0);
+          loA = parseHex8Fast(q.simhash64, 8);
+          if (hiA < 0 || loA < 0) {
+            const parsed = parseSimhash64(q.simhash64);
+            if (parsed) {
+              hiA = parsed.hi;
+              loA = parsed.lo;
+            }
+          }
+        }
+        if (hiA >= 0 && loA >= 0) {
+          const nearExpCutoff = expiryNow ?? q.sinceMs;
+          if (b0Head !== undefined) {
+            const scanBand = (head: number, nextArr: Int32Array): void => {
+              for (let idx = head; idx >= 0; idx = nextArr[idx]!) {
+                if (hammingDistance64Ints(hiA, loA, simHiArr[idx]!, simLoArr[idx]!) > SIMHASH_MAX_DISTANCE) continue;
+                const e = items[idx]!;
+                if (e.receivedAtMs < q.sinceMs || e.expiresAtMs <= nearExpCutoff) continue;
+                if (e.normalizedSha256 === q.normalizedSha256) continue;
+                pushIfValid(idx, q.sinceMs);
               }
+            };
+            scanBand(b0Head[(hiA >>> 16) & 0xffff]!, b0Next);
+            scanBand(b1Head![hiA & 0xffff]!, b1Next);
+            scanBand(b2Head![(loA >>> 16) & 0xffff]!, b2Next);
+            scanBand(b3Head![loA & 0xffff]!, b3Next);
+          } else {
+            for (let idx = 0; idx < count; idx++) {
+              if (hammingDistance64Ints(hiA, loA, simHiArr[idx]!, simLoArr[idx]!) > SIMHASH_MAX_DISTANCE) continue;
+              const e = items[idx]!;
+              if (e.receivedAtMs < q.sinceMs || e.expiresAtMs <= nearExpCutoff) continue;
+              if (e.normalizedSha256 === q.normalizedSha256) continue;
+              pushIfValid(idx, q.sinceMs);
             }
           }
         }
@@ -338,9 +461,11 @@ export function createMemorySpamIndex(): SpamIndex {
     upsertFingerprint(entry) {
       trackClock(entry.receivedAtMs);
       if (byCid.has(entry.targetCid)) return;
-      const internal = toInternalEntry(entry);
-      byCid.set(entry.targetCid, internal);
-      indexSecondary(internal);
+      ensureCapacity(count + 1);
+      insertEntry(entry);
+      if (b0Head === undefined && count >= LSH_BAND_THRESHOLD) {
+        enableBands();
+      }
     },
     hasTargetCid: (cid) => byCid.has(cid),
     getKeyObservation: (keyHash) => keyObs.get(keyHash),
@@ -368,7 +493,9 @@ export function createMemorySpamIndex(): SpamIndex {
     markEventEmitted(targetCid, rulesVersion, expiresAtMs) {
       const k = `${targetCid}\u0001${rulesVersion}`;
       if (emitted.has(k)) return false;
-      const expiry = expiresAtMs ?? byCid.get(targetCid)?.expiresAtMs ?? ((lastClockMs ?? Date.now()) + RET_SHORT_DAYS * DAY_MS);
+      const idx = byCid.get(targetCid);
+      const existingExp = idx !== undefined ? items[idx]!.expiresAtMs : undefined;
+      const expiry = expiresAtMs ?? existingExp ?? ((lastClockMs ?? Date.now()) + RET_SHORT_DAYS * DAY_MS);
       emitted.set(k, expiry);
       return true;
     },
@@ -376,11 +503,21 @@ export function createMemorySpamIndex(): SpamIndex {
     purgeExpired(nowMs) {
       trackClock(nowMs);
       let removed = 0;
-      let removedFp = false;
-      for (const [cid, fp] of byCid.entries()) {
-        if (fp.expiresAtMs <= nowMs) { byCid.delete(cid); removed += 1; removedFp = true; }
+      let hasExpiredFp = false;
+      for (let i = 0; i < count; i++) {
+        if (items[i]!.expiresAtMs <= nowMs) {
+          removed += 1;
+          hasExpiredFp = true;
+        }
       }
-      if (removedFp) rebuildSecondary();
+      if (hasExpiredFp) {
+        const kept: IndexedFingerprint[] = [];
+        for (let i = 0; i < count; i++) {
+          const e = items[i]!;
+          if (e.expiresAtMs > nowMs) kept.push(e);
+        }
+        rebuildEntries(kept);
+      }
       for (const [kh, obs] of keyObs.entries()) {
         if (obs.expiresAtMs <= nowMs) { keyObs.delete(kh); removed += 1; }
       }
@@ -390,31 +527,17 @@ export function createMemorySpamIndex(): SpamIndex {
       return removed;
     },
     clear() {
+      items.length = 0;
+      count = 0;
       byCid.clear();
       bySha.clear();
       byKeyHash.clear();
-      band0.clear();
-      band1.clear();
-      band2.clear();
-      band3.clear();
+      clearBandHeads();
       keyObs.clear();
       emitted.clear();
     },
     rebuild(entries, observations = []) {
-      byCid.clear();
-      bySha.clear();
-      byKeyHash.clear();
-      band0.clear();
-      band1.clear();
-      band2.clear();
-      band3.clear();
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i]!;
-        if (byCid.has(entry.targetCid)) continue;
-        const internal = toInternalEntry(entry);
-        byCid.set(entry.targetCid, internal);
-        indexSecondary(internal);
-      }
+      rebuildEntries(entries);
       for (let i = 0; i < observations.length; i++) {
         const o = observations[i]!;
         keyObs.set(o.keyHash, o);
@@ -423,7 +546,7 @@ export function createMemorySpamIndex(): SpamIndex {
     },
     isDegraded: () => degraded,
     setDegraded(v) { degraded = v; },
-    size: () => byCid.size,
+    size: () => count,
     observationsCount: () => keyObs.size,
   };
 }
@@ -546,9 +669,20 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
   const indexGauge = options.metrics?.gauge({ name: 'classrup_moderation_spam_index_entries', help: 'Entries in derived spam fingerprint index.', labels: ['module'] });
   const shadowCounter = options.metrics?.counter({ name: 'classrup_moderation_spam_shadow_total', help: 'Shadow ruleset comparison evaluations.', labels: ['module', 'outcome'] });
 
+  const EMPTY_LINKS: readonly string[] = [];
+  const KEY_HASH_CACHE_LIMIT = 1024;
+  const keyHashCache = new Map<string, string>();
+
   const keyHashOf = (subjectKey: string): string => {
+    const cached = keyHashCache.get(subjectKey);
+    if (cached !== undefined) return cached;
     const h = hashFn(storeSalt, subjectKey);
     if (!HEX64.test(h)) throw new Error('keyedHash must return 64 lowercase hex characters');
+    if (keyHashCache.size >= KEY_HASH_CACHE_LIMIT) {
+      const oldest = keyHashCache.keys().next().value;
+      if (oldest !== undefined) keyHashCache.delete(oldest);
+    }
+    keyHashCache.set(subjectKey, h);
     return h;
   };
 
@@ -596,17 +730,16 @@ export function createSpamEvaluator(options: SpamEvaluatorOptions = {}): SpamEva
     const input = parsed.data;
 
     // V01: well-formed UTF-8, NFKC normalize, reject > 20,000 code points without truncation.
-    const norm = normalizeTextNfkc(input.text);
-    if (!norm.ok) return norm;
+    const prep = prepareTextForSpam(input.text);
+    if (!prep.ok) return prep;
 
+    const { nfkc, canon, codePoints, isAscii } = prep.value;
     const receivedAtMs = Date.parse(input.receivedAt);
     const claimedCreatedAtMs = input.claimedCreatedAt !== undefined ? Date.parse(input.claimedCreatedAt) : undefined;
     const keyHash = keyHashOf(input.subjectKey);
-    const canon = canonicalizeForSpam(norm.value.nfkc);
-    const isAscii = canon.length === norm.value.codePoints && !/[^\x00-\x7f]/.test(canon);
     const sha = normalizedSha256(canon, true);
     const simhash = computeSimhash64FromCanon(canon, isAscii);
-    const linkDensity = computeLinkDensityFromCanon(canon, norm.value.nfkc.length, norm.value.codePoints, input.links ?? []);
+    const linkDensity = computeLinkDensityFromCanon(canon, nfkc.length, codePoints, input.links ?? EMPTY_LINKS, isAscii);
     const repetitionRatio = detectRepetitionRatioFromCanon(canon, isAscii);
 
     let degraded = opts.degradedOverride ?? false;
@@ -800,13 +933,13 @@ export function evaluateAndCommitSpam(
   const parsed = spamEvaluateInputSchema.safeParse(input);
   if (!parsed.success) return err(appError('VALIDATION_FAILED'));
 
-  const norm = normalizeTextNfkc(input.text);
-  if (!norm.ok) return norm;
+  const prep = prepareTextForSpam(input.text);
+  if (!prep.ok) return prep;
 
   const keyHash = evaluator.keyHashOf(input.subjectKey);
-  const canon = canonicalizeForSpam(norm.value.nfkc);
+  const { canon, isAscii } = prep.value;
   const sha = normalizedSha256(canon, true);
-  const simhash = computeSimhash64FromCanon(canon);
+  const simhash = computeSimhash64FromCanon(canon, isAscii);
   const receivedAtMs = Date.parse(input.receivedAt);
 
   // Dedupe by targetCid if already persisted in repo.

@@ -4,8 +4,9 @@ import { canonicalJson, defineCommand, z, type Actor, type SignedEnvelope } from
 import { createTestKernel } from '@classrup/kernel/testing';
 import { createHash, generateKeyPairSync, sign as edSign, verify as edVerify, createPublicKey } from 'node:crypto';
 import {
-  DEFAULT_RANKING_CONFIG, DEFAULT_RANKING_PARAMS, distanceBucketBetweenCells, distanceBucketForKm, explainComponents, rankCandidates, rankingConfigDefinitions,
-  rankingConfigSchema, rankingConfigVaultDefinitions, rankingStatementPayloadSchema, readRankingConfigStatement, score, toScoringConfig, type RankingConfigOptions, type ScoreContext,
+  deduplicateRankedCandidates, DEFAULT_RANKING_CONFIG, DEFAULT_RANKING_PARAMS, distanceBucketBetweenCells, distanceBucketForKm, explainComponents, rankCandidates, rankingConfigDefinitions,
+  rankingConfigSchema, rankingConfigVaultDefinitions, rankingStatementPayloadSchema, rankWithApproximateMatch, readRankingConfigStatement, score, scoreTextRelevance, toScoringConfig,
+  type ApproximateRankCandidate, type RankingConfigOptions, type ScoreContext,
 } from './index.ts';
 
 // Test-only Ed25519 signer over canonical JSON: the module itself never implements cryptography (it takes callbacks).
@@ -91,7 +92,7 @@ describe('ranking config publication', () => {
     for (const over of bad) {
       const r = await publish(over);
       expect(r.ok, JSON.stringify(over)).toBe(false);
-      if (!r.ok) expect(r.error.code).toBe('RANKING_CONFIG_INVALID');
+      if (!r.ok) expect(r.error.code).toBe('DISCOVERY_RANKING_CONFIG_INVALID');
     }
     const a = await active(true);
     expect(a.active.origin).toBe('bundled');
@@ -421,5 +422,211 @@ describe('vault', () => {
     const pub = await k.cmd('discovery.ranking_config.publish', { ...params(), expectedActiveVersion: 1 });
     expect(pub.ok).toBe(false);
     expect(defs.all.map(d => d.name)).toEqual(['discovery.ranking_config.get_active']);
+  });
+});
+
+describe('multi-attribute text relevance, approximate matching and deduplication', () => {
+  const bm25Cfg = DEFAULT_RANKING_CONFIG.bm25;
+  const ctx: ScoreContext = { now: NOW, hasText: true, hasDistance: true, promotionEnabled: false };
+
+  it('normalizes Unicode NFC, weights title > tags > description, and emits structured attribution', () => {
+    const nfcTitle = 'Café vélo touring';
+    const nfdTitle = nfcTitle.normalize('NFD');
+    const qNfd = 'cafe\u0301 ve\u0301lo'.normalize('NFD');
+    const rNfc = scoreTextRelevance(qNfd, { title: nfcTitle, description: 'Great commuter' }, bm25Cfg);
+    const rNfd = scoreTextRelevance('café vélo', { title: nfdTitle, description: 'Great commuter' }, bm25Cfg);
+    expect(rNfc.bm25).toBeLessThan(0);
+    expect(rNfc).toEqual(rNfd);
+    expect(rNfc.exactMatches.map(m => m.queryTerm)).toEqual(['café', 'vélo']);
+    expect(rNfc.matchField).toBe('title');
+
+    const titleHit = scoreTextRelevance('camera', { title: 'Vintage camera', description: 'Nice item' }, bm25Cfg);
+    const tagHit = scoreTextRelevance('camera', { title: 'Vintage gear', tags: ['camera'], description: 'Nice item' }, bm25Cfg);
+    const bodyHit = scoreTextRelevance('camera', { title: 'Vintage gear', description: 'Includes a working camera lens' }, bm25Cfg);
+    expect(titleHit.bm25).toBeLessThan(tagHit.bm25);
+    expect(tagHit.bm25).toBeLessThan(bodyHit.bm25);
+    expect(bodyHit.bm25).toBeLessThan(0);
+    expect(titleHit.matchField).toBe('title');
+    expect(tagHit.matchField).toBe('tags');
+    expect(bodyHit.matchField).toBe('description');
+  });
+
+  it('recovers single-edit typos on 5+ char tokens while suppressing short fuzzy false positives and low-coverage noise', () => {
+    // Typo recovery (Levenshtein distance 1 on >= 5 chars)
+    const typo = scoreTextRelevance('bicyle', { title: 'Mountain bicycle', description: '21 speed' }, bm25Cfg);
+    expect(typo.bm25).toBeLessThan(0);
+    expect(typo.approximateMatches).toHaveLength(1);
+    expect(typo.approximateMatches[0]).toMatchObject({ queryTerm: 'bicyle', matchedToken: 'bicycle', kind: 'approximate', editDistance: 1 });
+
+    // Prefix match ranks above approximate, below exact
+    const exact = scoreTextRelevance('bicycle', { title: 'Mountain bicycle' }, bm25Cfg);
+    const prefix = scoreTextRelevance('bicyc', { title: 'Mountain bicycle' }, bm25Cfg);
+    expect(exact.bm25).toBeLessThan(prefix.bm25);
+    expect(prefix.bm25).toBeLessThan(typo.bm25);
+
+    // Short token fuzzy match suppressed ("bake" must NOT match "bike", "cat" must NOT match "car")
+    expect(scoreTextRelevance('bake', { title: 'Mountain bike' }, bm25Cfg).bm25).toBe(0);
+    expect(scoreTextRelevance('cat', { title: 'Classic car' }, bm25Cfg).bm25).toBe(0);
+    // Stop-noise-only query suppressed
+    const noiseOnly = scoreTextRelevance('the and a of', { title: 'The art of the deal' }, bm25Cfg);
+    expect(noiseOnly.bm25).toBe(0);
+    expect(noiseOnly.suppressedNoiseTokens.length).toBeGreaterThan(0);
+    // Excessively long prefix expansion suppressed ("car" must NOT match "cartographer")
+    expect(scoreTextRelevance('car', { title: 'Ancient cartographer map' }, bm25Cfg).bm25).toBe(0);
+    // Minimum coverage suppresses partial 1/2 match
+    expect(scoreTextRelevance('vintage camera', { title: 'Vintage sofa' }, bm25Cfg).bm25).toBe(0);
+    // Transposition (edit distance 2) rejected under Levenshtein <= 1
+    expect(scoreTextRelevance('bicycel', { title: 'Mountain bicycle' }, bm25Cfg).bm25).toBe(0);
+  });
+
+  it('demonstrates higher precision and fewer false positives than naive substring matching on a synthetic benchmark', () => {
+    const query = 'electric guitar';
+    const corpus: readonly { id: string; title: string; tags?: string[]; description?: string; relevant: boolean }[] = [
+      { id: 'r1', title: 'Electric Guitar Fender', tags: ['music'], relevant: true },
+      { id: 'r2', title: 'Acoustic & electric guitarr bundle', description: 'Includes amp', relevant: true },
+      { id: 'r3', title: 'Vintage Instrument', tags: ['electric', 'guitar'], relevant: true },
+      { id: 'n1', title: 'Electric kettle', description: 'Fast boiling water', relevant: false },
+      { id: 'n2', title: 'The guitar stand', description: 'Fits acoustic', relevant: false },
+      { id: 'n3', title: 'Dielectric grease', description: 'Spark plug paste', relevant: false },
+      { id: 'n4', title: 'Electrical tape', description: 'Black vinyl', relevant: false },
+      { id: 'n5', title: 'Camping chair', description: 'Folding outdoor seat', relevant: false },
+    ];
+    const queryTokens = query.split(' ');
+    const naiveHits = corpus.filter(d => {
+      const text = `${d.title} ${(d.tags ?? []).join(' ')} ${d.description ?? ''}`.toLowerCase();
+      return queryTokens.some(t => text.includes(t));
+    });
+    const naiveFP = naiveHits.filter(d => !d.relevant).length;
+    const naivePrecision = naiveHits.filter(d => d.relevant).length / naiveHits.length;
+
+    const scoredHits = corpus.filter(d => scoreTextRelevance(query, d, bm25Cfg).bm25 < 0);
+    const scoredFP = scoredHits.filter(d => !d.relevant).length;
+    const scoredTP = scoredHits.filter(d => d.relevant).length;
+    const scoredPrecision = scoredTP / scoredHits.length;
+    const scoredRecall = scoredTP / corpus.filter(d => d.relevant).length;
+
+    expect(naiveFP).toBeGreaterThanOrEqual(3);
+    expect(scoredFP).toBe(0);
+    expect(scoredPrecision).toBe(1);
+    expect(scoredRecall).toBe(1);
+    expect(scoredPrecision).toBeGreaterThan(naivePrecision);
+  });
+
+  it('rankWithApproximateMatch feeds clean scores into explainComponents and deduplicateRankedCandidates keeps best deterministic representative', () => {
+    const cands: ApproximateRankCandidate[] = [
+      { documentId: 'doc-a', firstSeenAt: iso(NOW - 2 * DAY), distanceBucket: 'lt5', title: 'Mountain bicycle', tags: ['bike'], dedupKey: 'dup-bike' },
+      { documentId: 'doc-b', firstSeenAt: iso(NOW - 1 * DAY), distanceBucket: '5_10', title: 'Used bicyle frame', description: 'Steel', dedupKey: 'dup-bike' },
+      { documentId: 'doc-c', firstSeenAt: iso(NOW - 1 * DAY), distanceBucket: 'lt5', title: 'Kitchen toaster', description: 'Two slice' },
+      { documentId: 'doc-d', firstSeenAt: iso(NOW - 3 * DAY), distanceBucket: '10_25', title: 'Touring bicycle', tags: ['bicycle'] },
+    ];
+    const ranked = rankWithApproximateMatch('bicycle', cands, DEFAULT_RANKING_CONFIG, ctx);
+    expect(ranked.ok).toBe(true);
+    if (!ranked.ok) return;
+    // 'Kitchen toaster' suppressed; exact tag+title 'Touring bicycle' and 'Mountain bicycle' outrank approx 'doc-b'
+    expect(ranked.value.map(x => x.documentId)).not.toContain('doc-c');
+    expect(ranked.value.find(x => x.documentId === 'doc-b')?.textMatch.approximateMatches).toHaveLength(1);
+    const deduped = deduplicateRankedCandidates(ranked.value);
+    expect(deduped.map(x => x.documentId)).not.toContain('doc-b');
+    expect(deduped.map(x => x.documentId)).toContain('doc-a');
+    expect(deduped.map(x => x.documentId)).toContain('doc-d');
+
+    // Reordering input yields identical output
+    const reversed = rankWithApproximateMatch('bicycle', [...cands].reverse(), DEFAULT_RANKING_CONFIG, ctx);
+    expect(reversed.ok && deduplicateRankedCandidates(reversed.value).map(x => x.documentId).join()).toBe(deduped.map(x => x.documentId).join());
+    // Duplicate documentId rejected
+    expect(rankWithApproximateMatch('bicycle', [cands[0]!, cands[0]!], DEFAULT_RANKING_CONFIG, ctx).ok).toBe(false);
+    // Noise-only query yields empty result
+    expect(rankWithApproximateMatch('the of', cands, DEFAULT_RANKING_CONFIG, ctx)).toEqual({ ok: true, value: [] });
+  });
+
+  it('validates candidate core and distanceBucket before skipping on bm25 === 0, and bypasses text scoring when hasText is false', () => {
+    const missingDistance: ApproximateRankCandidate = {
+      documentId: 'doc-no-dist', firstSeenAt: iso(NOW - DAY), title: 'Kitchen toaster',
+    };
+    const rDist = rankWithApproximateMatch('bicycle', [missingDistance], DEFAULT_RANKING_CONFIG, ctx);
+    expect(rDist.ok).toBe(false);
+    if (!rDist.ok) expect(rDist.error.code).toBe('VALIDATION_FAILED');
+
+    const badTimestamp: ApproximateRankCandidate = {
+      documentId: 'doc-bad-ts', firstSeenAt: 'not-a-timestamp', distanceBucket: 'lt5', title: 'Kitchen toaster',
+    };
+    const rTs = rankWithApproximateMatch('bicycle', [badTimestamp], DEFAULT_RANKING_CONFIG, ctx);
+    expect(rTs.ok).toBe(false);
+    if (!rTs.ok) expect(rTs.error.code).toBe('VALIDATION_FAILED');
+
+    const extraField = {
+      documentId: 'doc-extra', firstSeenAt: iso(NOW - DAY), distanceBucket: 'lt5', title: 'Kitchen toaster', userId: 'u1',
+    } as unknown as ApproximateRankCandidate;
+    const rExtra = rankWithApproximateMatch('bicycle', [extraField], DEFAULT_RANKING_CONFIG, ctx);
+    expect(rExtra.ok).toBe(false);
+    if (!rExtra.ok) expect(rExtra.error.code).toBe('VALIDATION_FAILED');
+
+    // Noise-only query still validates invalid candidates instead of dropping them
+    const rNoise = rankWithApproximateMatch('the of', [missingDistance], DEFAULT_RANKING_CONFIG, ctx);
+    expect(rNoise.ok).toBe(false);
+    if (!rNoise.ok) expect(rNoise.error.code).toBe('VALIDATION_FAILED');
+
+    // When hasText is false, scoreTextRelevance is completely bypassed (getter on title must not be read)
+    const browseCand: ApproximateRankCandidate = {
+      documentId: 'doc-browse',
+      firstSeenAt: iso(NOW - DAY),
+      distanceBucket: 'lt5',
+      get title(): string { throw new Error('scoreTextRelevance should not run when hasText is false'); },
+    };
+    const browse = rankWithApproximateMatch('bicycle', [browseCand], DEFAULT_RANKING_CONFIG, { ...ctx, hasText: false });
+    expect(browse.ok).toBe(true);
+    if (!browse.ok) return;
+    expect(browse.value).toHaveLength(1);
+    expect(browse.value[0]?.components.text).toBeNull();
+    expect(browse.value[0]?.textMatch.bm25).toBe(0);
+    // Still validates core when hasText is false
+    expect(rankWithApproximateMatch('bicycle', [missingDistance], DEFAULT_RANKING_CONFIG, { ...ctx, hasText: false }).ok).toBe(false);
+  });
+
+  it('fails closed on NaN, negative, or non-finite bm25Config fields including minTermCoverage', () => {
+    const partialDoc = { title: 'Vintage sofa' };
+    expect(scoreTextRelevance('vintage camera', partialDoc, { ...bm25Cfg, minTermCoverage: Number.NaN }).bm25).toBe(0);
+    expect(scoreTextRelevance('vintage camera', partialDoc, { ...bm25Cfg, minTermCoverage: -0.5 }).bm25).toBe(0);
+    expect(scoreTextRelevance('vintage camera', partialDoc, { ...bm25Cfg, minTermCoverage: Number.POSITIVE_INFINITY }).bm25).toBe(0);
+    expect(scoreTextRelevance('vintage camera', partialDoc, { ...bm25Cfg, minTermCoverage: 1.5 }).bm25).toBe(0);
+
+    const exactDoc = { title: 'Vintage camera', tags: ['camera'], description: 'Vintage camera lens' };
+    for (const badCfg of [
+      { ...bm25Cfg, k1: Number.NaN },
+      { ...bm25Cfg, k1: -1 },
+      { ...bm25Cfg, k1: Number.POSITIVE_INFINITY },
+      { ...bm25Cfg, b: Number.NaN },
+      { ...bm25Cfg, b: -0.1 },
+      { ...bm25Cfg, b: 1.1 },
+      { ...bm25Cfg, titleWeight: Number.NaN },
+      { ...bm25Cfg, titleWeight: -1 },
+      { ...bm25Cfg, bodyWeight: Number.NaN },
+      { ...bm25Cfg, bodyWeight: -1 },
+      { ...bm25Cfg, tagWeight: Number.NaN },
+      { ...bm25Cfg, tagWeight: -1 },
+    ]) {
+      expect(scoreTextRelevance('vintage camera', exactDoc, badCfg).bm25, JSON.stringify(badCfg)).toBe(0);
+    }
+  });
+
+  it('uses Unicode code-point lengths for < 2 query noise guard and MIN_FUZZY_TOKEN_LEN with astral characters', () => {
+    // Deseret lowercase letters (U+10428..U+1042D): each is 1 code point but 2 UTF-16 code units.
+    const oneCp = '\u{10428}';
+    const suppressed = scoreTextRelevance(oneCp, { title: oneCp }, bm25Cfg);
+    expect(suppressed.bm25).toBe(0);
+    expect(suppressed.suppressedNoiseTokens).toEqual([oneCp]);
+
+    // 3 code points (6 UTF-16 code units) must NOT fuzzy-match under MIN_FUZZY_TOKEN_LEN = 5
+    const threeCpA = '\u{10428}\u{10429}\u{1042A}';
+    const threeCpB = '\u{10428}\u{10429}\u{1042B}';
+    expect(scoreTextRelevance(threeCpA, { title: threeCpB }, bm25Cfg).bm25).toBe(0);
+
+    // 5 code points (10 UTF-16 code units) SHOULD fuzzy-match at Levenshtein distance 1
+    const fiveCpA = '\u{10428}\u{10429}\u{1042A}\u{1042B}\u{1042C}';
+    const fiveCpB = '\u{10428}\u{10429}\u{1042A}\u{1042B}\u{1042D}';
+    const astralFuzzy = scoreTextRelevance(fiveCpA, { title: fiveCpB }, bm25Cfg);
+    expect(astralFuzzy.bm25).toBeLessThan(0);
+    expect(astralFuzzy.approximateMatches).toHaveLength(1);
+    expect(astralFuzzy.approximateMatches[0]?.editDistance).toBe(1);
   });
 });

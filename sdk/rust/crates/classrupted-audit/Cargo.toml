@@ -1,0 +1,24 @@
+[package]
+name = "classrupted-audit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Offline verifier for hash-chained audit logs, signed checkpoints and portable evidence files. no_std, no network, no clock."
+
+[lints]
+workspace = true
+
+[features]
+default = ["std"]
+# Kept for API stability; the crate is `no_std` and never links std in the library.
+std = []
+
+[dependencies]
+classrupted-types.workspace = true
+classrupted-codec.workspace = true
+classrupted-crypto = { workspace = true, features = ["ed25519"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+proptest.workspace = true

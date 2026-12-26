@@ -97,6 +97,12 @@ function callJson(fn) {
   }
 }
 
+function callWithInput(exported, input) {
+  const inputJson = toJsonString(input, 'input');
+  if (!inputJson.ok) return inputJson;
+  return callJson(() => exported(inputJson.value));
+}
+
 /**
  * Wraps a raw `wasm-bindgen` bindings module into a typed, Result-returning SDK facade.
  *
@@ -294,6 +300,14 @@ export function createClassRuptedWasm(raw) {
       return callJson(() => raw.sign_request(inputJson.value, s.value));
     },
 
+    buildRelayBatch(input, seed) {
+      const inputJson = toJsonString(input, 'input');
+      if (!inputJson.ok) return inputJson;
+      const s = requireBytes(seed, 'seed');
+      if (!s.ok) return s;
+      return callJson(() => raw.build_relay_batch(inputJson.value, s.value));
+    },
+
     discoverCycles(input) {
       const inputJson = toJsonString(input, 'input');
       if (!inputJson.ok) return inputJson;
@@ -305,18 +319,39 @@ export function createClassRuptedWasm(raw) {
       if (!inputJson.ok) return inputJson;
       return callJson(() => raw.match_local_candidates(inputJson.value));
     },
+
+    chainDecide(envelopeText, input, options) {
+      if (typeof envelopeText !== 'string') {
+        return invalidArgument('envelopeText must be a string');
+      }
+      const inputJson = toJsonString(input, 'input');
+      if (!inputJson.ok) return inputJson;
+      const optsJson = toJsonString(options, 'options');
+      if (!optsJson.ok) return optsJson;
+      return callJson(() => raw.chain_decide(envelopeText, inputJson.value, optsJson.value));
+    },
+
+    chainDrain: (input) => callWithInput(raw.chain_drain, input),
+    chainExpired: (input) => callWithInput(raw.chain_expired, input),
+    chainVerify: (input) => callWithInput(raw.chain_verify, input),
+    tombstoneEffect: (input) => callWithInput(raw.tombstone_effect, input),
+    checkRecordTime: (input) => callWithInput(raw.check_record_time, input),
+    recordSupersedes: (input) => callWithInput(raw.record_supersedes, input),
   });
 }
 
 /**
  * Convenience loader for Node.js using a `wasm-bindgen --target nodejs` output directory.
  *
- * @param {string} pkgDir - Directory containing `classrupted_wasm.js` and `classrupted_wasm_bg.wasm`.
+ * @param {string} [pkgDir] - Directory containing `classrupted_wasm.js` and `classrupted_wasm_bg.wasm`.
+ *   Defaults to the output of this package's `build` script.
  */
 export async function loadNodeWasm(pkgDir) {
   const { createRequire } = await import('node:module');
   const { resolve } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
   const require = createRequire(import.meta.url);
-  const raw = require(resolve(pkgDir, 'classrupted_wasm.js'));
+  const dir = pkgDir ?? fileURLToPath(new URL('./dist/node', import.meta.url));
+  const raw = require(resolve(dir, 'classrupted_wasm.js'));
   return createClassRuptedWasm(raw);
 }

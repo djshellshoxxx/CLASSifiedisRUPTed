@@ -4,8 +4,8 @@
 import { appError, boundedString, defineErrors, err, ok, timestamp, z, type AppError, type Result } from '@classrup/kernel';
 
 export const fairnessErrors = defineErrors({
-  FAIRNESS_PROMOTION_NOT_ALLOWED: { status: 422, retryable: false },
-  FAIRNESS_INPUT_UNSORTED: { status: 422, retryable: false },
+  DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED: { status: 422, retryable: false },
+  DISCOVERY_FAIRNESS_INPUT_UNSORTED: { status: 422, retryable: false },
 });
 
 /** Code-level constants; changing one needs a decision record and a library version bump (see the golden test). */
@@ -142,33 +142,246 @@ function explainFor(c: FairnessCandidate, shown: boolean, slot: boolean, onlySel
   return out;
 }
 
+export type FairnessAuditViolationCode =
+  | 'INVALID_ITEM'
+  | 'INVALID_AUDIT_OPTION'
+  | 'PAGE_SIZE_EXCEEDED'
+  | 'DUPLICATE_DOCUMENT'
+  | 'MAX_PER_AUTHOR'
+  | 'PROMOTION_NOT_ALLOWED'
+  | 'PROMOTED_SHARE_EXCEEDED'
+  | 'PROMOTED_UNLABELLED'
+  | 'NEW_AUTHOR_SLOT_UNLABELLED'
+  | 'ONLY_SELLER_UNLABELLED'
+  | 'PROMOTED_IN_NEW_AUTHOR_SLOT';
+
+export interface FairnessAuditViolation {
+  readonly code: FairnessAuditViolationCode;
+  readonly documentId?: string;
+  readonly authorDid?: string;
+  readonly count?: number;
+  readonly limit?: number;
+}
+
+export interface FairnessAuditOptions {
+  readonly maxPageSize?: number;
+  readonly maxPerAuthorPerPage?: number;
+  readonly promotedMaxShare?: number;
+  readonly promotionEnabled?: boolean;
+  /** Requested page size used for promoted-cap calculation when auditing a trailing short page. */
+  readonly pageSize?: number;
+}
+
+export interface FairnessAuditSummary {
+  readonly total: number;
+  readonly uniqueAuthors: number;
+  readonly maxPerAuthor: number;
+  readonly promotedCount: number;
+  readonly newAuthorSlots: number;
+}
+
+export interface FairnessAuditReport {
+  readonly ok: boolean;
+  readonly violations: readonly FairnessAuditViolation[];
+  readonly summary: FairnessAuditSummary;
+}
+
+export interface WindowCarry {
+  /** Next unconsumed global index in the depth-capped (<= 500) candidate snapshot. */
+  readonly nextWindowStart: number;
+  /** Strictly increasing global indices (< nextWindowStart) deferred from earlier windows. */
+  readonly deferredIndices: readonly number[];
+}
+
+export interface WindowedPageParams {
+  readonly pageSize?: number;
+  /** Immutable carry state returned by the prior page; omit for the first page. */
+  readonly carry?: WindowCarry;
+}
+
+export interface WindowedRerankResult {
+  readonly items: readonly RerankedItem[];
+  readonly nextCarry: WindowCarry | null;
+  readonly windowStart: number;
+  readonly stats: FairnessStats;
+}
+
+const MAX_QUERY_DEPTH = 500;
+const ZERO_STATS: FairnessStats = Object.freeze({ authorCapped: 0, newAuthorSlotsFilled: 0, promotedDemoted: 0 });
+
+function validateAndParseInput(
+  candidates: readonly unknown[],
+  pageSizeRaw: number | undefined,
+  options: RerankOptions,
+): Result<{ readonly list: FairnessCandidate[]; readonly pageSize: number }, AppError> {
+  if (!Array.isArray(candidates)) return err(invalid('candidates', 'INVALID_TYPE'));
+  if (!options || typeof options.promotionEnabled !== 'boolean') return err(invalid('promotionEnabled', 'INVALID_TYPE'));
+  if (!Number.isFinite(options.now)) return err(invalid('now', 'NOT_FINITE'));
+  const pageSize = pageSizeRaw ?? C.defaultPageSize;
+  if (!Number.isInteger(pageSize) || pageSize < C.minPageSize || pageSize > C.maxPageSize) return err(invalid('pageSize', 'OUT_OF_RANGE'));
+  const list: FairnessCandidate[] = [];
+  const seen = new Set<string>();
+  for (const [i, raw] of candidates.entries()) {
+    const p = fairnessCandidateSchema.safeParse(raw);
+    if (!p.success) return err(appError('VALIDATION_FAILED', { fields: p.error.issues.map(x => ({ path: ['candidates', i, ...x.path].join('.'), code: x.code })) }));
+    if (seen.has(p.data.documentId)) return err(invalid(`candidates.${i}.documentId`, 'DUPLICATE'));
+    seen.add(p.data.documentId);
+    list.push(p.data);
+  }
+  if (!options.promotionEnabled && list.some(c => c.promoted)) return err(fairnessErrors.make('DISCOVERY_FAIRNESS_PROMOTION_NOT_ALLOWED'));
+  for (let i = 1; i < list.length; i++) if (!before(list[i - 1] as FairnessCandidate, list[i] as FairnessCandidate)) return err(fairnessErrors.make('DISCOVERY_FAIRNESS_INPUT_UNSORTED', { params: { index: i } }));
+  return ok({ list, pageSize });
+}
+
+function toRerankedItems(built: Built): RerankedItem[] {
+  return built.entries.map(({ e, slot }) => {
+    const onlySeller = built.onlySeller;
+    return {
+      documentId: e.c.documentId, authorDid: e.c.authorDid, score: e.c.score,
+      promoted: e.c.promoted, newAuthorSlot: slot, onlySeller,
+      explain: explainFor(e.c, e.c.promoted, slot, onlySeller),
+    };
+  });
+}
+
+function hasExplainKey(item: RerankedItem, key: string): boolean {
+  return item.explain.some(entry => entry.key === key);
+}
+
+function isValidAuditItem(raw: unknown): raw is RerankedItem {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const x = raw as Record<string, unknown>;
+  if (typeof x.documentId !== 'string' || x.documentId.length === 0) return false;
+  if (typeof x.authorDid !== 'string' || x.authorDid.length === 0) return false;
+  if (typeof x.score !== 'number' || !Number.isFinite(x.score) || x.score < 0) return false;
+  if (typeof x.promoted !== 'boolean' || typeof x.newAuthorSlot !== 'boolean' || typeof x.onlySeller !== 'boolean') return false;
+  if (!Array.isArray(x.explain)) return false;
+  return x.explain.every(e => !!e && typeof e === 'object' && !Array.isArray(e)
+    && typeof (e as Record<string, unknown>).key === 'string'
+    && !!(e as Record<string, unknown>).params
+    && typeof (e as Record<string, unknown>).params === 'object'
+    && !Array.isArray((e as Record<string, unknown>).params));
+}
+
+/**
+ * Pure, deterministic verifier for any rendered or relay-returned page against FAIRNESS_CONSTANTS.
+ * Never reorders or mutates the page; reports every rule violation with item/author attribution.
+ */
+export function auditPage(items: readonly RerankedItem[], options: FairnessAuditOptions = {}): FairnessAuditReport {
+  const violations: FairnessAuditViolation[] = [];
+  const optionsValid = options !== null && typeof options === 'object' && !Array.isArray(options);
+  const safeOptions: FairnessAuditOptions = optionsValid ? options : {};
+  if (!optionsValid) {
+    violations.push({ code: 'INVALID_AUDIT_OPTION' });
+  }
+  const rawMaxPageSize = safeOptions.maxPageSize === undefined ? C.maxPageSize : safeOptions.maxPageSize;
+  const validMaxPageSize = optionsValid && typeof rawMaxPageSize === 'number' && Number.isSafeInteger(rawMaxPageSize) && rawMaxPageSize >= 1;
+  if (optionsValid && !validMaxPageSize) violations.push({ code: 'INVALID_AUDIT_OPTION' });
+  const maxPageSize = validMaxPageSize ? rawMaxPageSize : 0;
+
+  const rawMaxPerAuthor = safeOptions.maxPerAuthorPerPage === undefined ? C.maxPerAuthorPerPage : safeOptions.maxPerAuthorPerPage;
+  const validMaxPerAuthor = optionsValid && typeof rawMaxPerAuthor === 'number' && Number.isSafeInteger(rawMaxPerAuthor) && rawMaxPerAuthor >= 0;
+  if (optionsValid && !validMaxPerAuthor) violations.push({ code: 'INVALID_AUDIT_OPTION' });
+  const maxPerAuthorPerPage = validMaxPerAuthor ? rawMaxPerAuthor : 0;
+
+  const rawPromotedMaxShare = safeOptions.promotedMaxShare === undefined ? C.promotedMaxShare : safeOptions.promotedMaxShare;
+  const validPromotedMaxShare = optionsValid && typeof rawPromotedMaxShare === 'number' && Number.isFinite(rawPromotedMaxShare) && rawPromotedMaxShare >= 0 && rawPromotedMaxShare <= 1;
+  if (optionsValid && !validPromotedMaxShare) violations.push({ code: 'INVALID_AUDIT_OPTION' });
+  const promotedMaxShare = validPromotedMaxShare ? rawPromotedMaxShare : 0;
+
+  if (!Array.isArray(items)) {
+    violations.push({ code: 'INVALID_ITEM' });
+    return {
+      ok: false,
+      violations,
+      summary: { total: 0, uniqueAuthors: 0, maxPerAuthor: 0, promotedCount: 0, newAuthorSlots: 0 },
+    };
+  }
+  const hasExplicitPageSize = safeOptions.pageSize !== undefined;
+  const validPageSize = !hasExplicitPageSize || (validMaxPageSize && Number.isInteger(safeOptions.pageSize) && (safeOptions.pageSize as number) >= C.minPageSize && (safeOptions.pageSize as number) <= maxPageSize);
+  const effectiveMaxSize = hasExplicitPageSize && validPageSize ? Math.min(maxPageSize, safeOptions.pageSize as number) : maxPageSize;
+  if (!validPageSize || items.length > effectiveMaxSize) {
+    violations.push({ code: 'PAGE_SIZE_EXCEEDED', count: items.length, limit: effectiveMaxSize });
+  }
+
+  const seenDocs = new Set<string>();
+  const authorCounts = new Map<string, number>();
+  const authorOnlySellerAll = new Map<string, boolean>();
+  let promotedCount = 0;
+  let newAuthorSlots = 0;
+
+  for (const raw of items) {
+    if (!isValidAuditItem(raw)) {
+      violations.push({ code: 'INVALID_ITEM' });
+      continue;
+    }
+    if (seenDocs.has(raw.documentId)) {
+      violations.push({ code: 'DUPLICATE_DOCUMENT', documentId: raw.documentId });
+    } else {
+      seenDocs.add(raw.documentId);
+    }
+    authorCounts.set(raw.authorDid, (authorCounts.get(raw.authorDid) ?? 0) + 1);
+    authorOnlySellerAll.set(raw.authorDid, (authorOnlySellerAll.get(raw.authorDid) ?? true) && raw.onlySeller);
+    if (raw.promoted) {
+      promotedCount++;
+      if (safeOptions.promotionEnabled === false) {
+        violations.push({ code: 'PROMOTION_NOT_ALLOWED', documentId: raw.documentId });
+      }
+      if (!hasExplainKey(raw, EXPLAIN_KEYS.promoted)) {
+        violations.push({ code: 'PROMOTED_UNLABELLED', documentId: raw.documentId });
+      }
+      if (raw.newAuthorSlot) {
+        violations.push({ code: 'PROMOTED_IN_NEW_AUTHOR_SLOT', documentId: raw.documentId });
+      }
+    }
+    if (raw.newAuthorSlot) {
+      newAuthorSlots++;
+      if (!hasExplainKey(raw, EXPLAIN_KEYS.newAuthorSlot)) {
+        violations.push({ code: 'NEW_AUTHOR_SLOT_UNLABELLED', documentId: raw.documentId });
+      }
+    }
+    if (raw.onlySeller && !hasExplainKey(raw, EXPLAIN_KEYS.onlySeller)) {
+      violations.push({ code: 'ONLY_SELLER_UNLABELLED', documentId: raw.documentId });
+    }
+  }
+
+  const uniqueAuthors = authorCounts.size;
+  let maxPerAuthor = 0;
+  const singleSellerPage = uniqueAuthors === 1;
+  for (const [authorDid, count] of authorCounts) {
+    if (count > maxPerAuthor) maxPerAuthor = count;
+    if (count > maxPerAuthorPerPage && !(singleSellerPage && authorOnlySellerAll.get(authorDid) === true)) {
+      violations.push({ code: 'MAX_PER_AUTHOR', authorDid, count, limit: maxPerAuthorPerPage });
+    }
+  }
+
+  const promoBase = hasExplicitPageSize && validPageSize ? (safeOptions.pageSize as number) : items.length;
+  const promoLimit = Math.floor(promoBase * promotedMaxShare + 1e-9);
+  if (promotedCount > promoLimit) {
+    violations.push({ code: 'PROMOTED_SHARE_EXCEEDED', count: promotedCount, limit: promoLimit });
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    summary: { total: items.length, uniqueAuthors, maxPerAuthor, promotedCount, newAuthorSlots },
+  };
+}
+
 /**
  * Re-ranks the top 200 scored candidates into pages and returns the page that starts at windowPosition (0 for the first page; then the
  * previous result's nextWindowPosition). The whole window is laid out deterministically on every call, so paging the same snapshot never
  * repeats or drops a result. Candidates beyond the 200 window are not part of the result.
  */
 export function rerank(candidates: readonly unknown[], pageParams: PageParams, options: RerankOptions): Result<RerankResult, AppError> {
-  if (!Array.isArray(candidates)) return err(invalid('candidates', 'INVALID_TYPE'));
-  if (!options || typeof options.promotionEnabled !== 'boolean') return err(invalid('promotionEnabled', 'INVALID_TYPE'));
   if (!pageParams || typeof pageParams !== 'object' || Array.isArray(pageParams)) return err(invalid('pageParams', 'INVALID_TYPE'));
-  if (!Number.isFinite(options.now)) return err(invalid('now', 'NOT_FINITE'));
-  const pageSize = pageParams.pageSize ?? C.defaultPageSize;
+  const validated = validateAndParseInput(candidates, pageParams.pageSize, options);
+  if (!validated.ok) return validated;
+  const { list, pageSize } = validated.value;
   const position = pageParams.windowPosition ?? 0;
-  if (!Number.isInteger(pageSize) || pageSize < C.minPageSize || pageSize > C.maxPageSize) return err(invalid('pageSize', 'OUT_OF_RANGE'));
   if (!Number.isInteger(position) || position < 0) return err(invalid('windowPosition', 'OUT_OF_RANGE'));
-  const list: FairnessCandidate[] = [];
-  const seen = new Set<string>();
-  for (const [i, raw] of candidates.entries()) {
-    const p = fairnessCandidateSchema.safeParse(raw);
-    if (!p.success) return err(appError('VALIDATION_FAILED', { fields: p.error.issues.map(x => ({ path: [`candidates`, i, ...x.path].join('.'), code: x.code })) }));
-    if (seen.has(p.data.documentId)) return err(invalid(`candidates.${i}.documentId`, 'DUPLICATE'));
-    seen.add(p.data.documentId);
-    list.push(p.data);
-  }
-  if (!options.promotionEnabled && list.some(c => c.promoted)) return err(fairnessErrors.make('FAIRNESS_PROMOTION_NOT_ALLOWED'));
-  for (let i = 1; i < list.length; i++) if (!before(list[i - 1] as FairnessCandidate, list[i] as FairnessCandidate)) return err(fairnessErrors.make('FAIRNESS_INPUT_UNSORTED', { params: { index: i } }));
   const window = list.slice(0, C.windowSize);
-  if (window.length === 0) return position === 0 ? ok({ items: [], nextWindowPosition: null, stats: { authorCapped: 0, newAuthorSlotsFilled: 0, promotedDemoted: 0 } }) : err(invalid('windowPosition', 'OUT_OF_WINDOW'));
+  if (window.length === 0) return position === 0 ? ok({ items: [], nextWindowPosition: null, stats: { ...ZERO_STATS } }) : err(invalid('windowPosition', 'OUT_OF_WINDOW'));
   // Paid scores cannot be made organic by clearing their labels. The caller can rescore
   // with promotion disabled before requesting a page that has no promoted slots.
   if (promotedCap(pageSize) === 0 && window.some(c => c.promoted)) return err(invalid('pageSize', 'PROMOTED_QUOTA_ZERO'));
@@ -177,10 +390,7 @@ export function rerank(candidates: readonly unknown[], pageParams: PageParams, o
   while (pool.length > 0) {
     const built = buildPage(pool, pageSize, options.now);
     if (start === position) {
-      const items = built.entries.map(({ e, slot }) => {
-        const onlySeller = built.onlySeller;
-        return { documentId: e.c.documentId, authorDid: e.c.authorDid, score: e.c.score, promoted: e.c.promoted, newAuthorSlot: slot, onlySeller, explain: explainFor(e.c, e.c.promoted, slot, onlySeller) };
-      });
+      const items = toRerankedItems(built);
       const used = new Set(built.entries.map(x => x.e));
       const next = start + built.entries.length;
       return ok({ items, nextWindowPosition: pool.length - used.size > 0 ? next : null, stats: built.stats });
@@ -191,3 +401,84 @@ export function rerank(candidates: readonly unknown[], pageParams: PageParams, o
   }
   return err(invalid('windowPosition', 'NOT_A_PAGE_START'));
 }
+
+/**
+ * Multi-window sliding-carry re-ranker across windows 0, 200, and 400 up to query depth 500.
+ * Preserves `rerank` unchanged while letting callers page across window boundaries without repeating
+ * or dropping any candidate using immutable deterministic `WindowCarry` state.
+ */
+export function rerankWindowed(
+  candidates: readonly unknown[],
+  pageParams: WindowedPageParams,
+  options: RerankOptions,
+): Result<WindowedRerankResult, AppError> {
+  if (!pageParams || typeof pageParams !== 'object' || Array.isArray(pageParams)) return err(invalid('pageParams', 'INVALID_TYPE'));
+  const validated = validateAndParseInput(candidates, pageParams.pageSize, options);
+  if (!validated.ok) return validated;
+  const { list, pageSize } = validated.value;
+  const depth = Math.min(list.length, MAX_QUERY_DEPTH);
+  const carry = pageParams.carry;
+  if (depth === 0) {
+    if (carry !== undefined) return err(invalid('carry', 'OUT_OF_WINDOW'));
+    return ok({ items: [], nextCarry: null, windowStart: 0, stats: { ...ZERO_STATS } });
+  }
+  if (promotedCap(pageSize) === 0 && list.slice(0, depth).some(c => c.promoted)) {
+    return err(invalid('pageSize', 'PROMOTED_QUOTA_ZERO'));
+  }
+
+  let loadedEnd = 0;
+  let deferredIndices: number[] = [];
+  if (carry !== undefined) {
+    if (!carry || typeof carry !== 'object' || Array.isArray(carry)) return err(invalid('carry', 'INVALID_TYPE'));
+    if (!Number.isSafeInteger(carry.nextWindowStart) || carry.nextWindowStart < 0 || carry.nextWindowStart > depth) {
+      return err(invalid('carry.nextWindowStart', 'OUT_OF_RANGE'));
+    }
+    if (!Array.isArray(carry.deferredIndices) || carry.deferredIndices.length > depth) {
+      return err(invalid('carry.deferredIndices', 'INVALID_TYPE'));
+    }
+    let prev = -1;
+    for (const [i, idx] of carry.deferredIndices.entries()) {
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= carry.nextWindowStart || idx <= prev) {
+        return err(invalid(`carry.deferredIndices.${i}`, 'INVALID_CARRY_INDEX'));
+      }
+      prev = idx;
+    }
+    loadedEnd = carry.nextWindowStart;
+    deferredIndices = [...carry.deferredIndices];
+  }
+
+  let pool: Entry[] = deferredIndices.map(index => ({ c: list[index] as FairnessCandidate, index }));
+  let windowStart = loadedEnd > 0 ? Math.floor((loadedEnd - 1) / C.windowSize) * C.windowSize : 0;
+
+  const shouldOpenNextWindow = (): boolean => {
+    if (loadedEnd >= depth) return false;
+    if (pool.length === 0 || pool.length < pageSize) return true;
+    const firstAuthor = pool[0]?.c.authorDid;
+    if (pool.every(e => e.c.authorDid === firstAuthor)) return true;
+    const preview = buildPage(pool, pageSize, options.now);
+    return preview.entries.length < pageSize;
+  };
+
+  while (shouldOpenNextWindow()) {
+    windowStart = loadedEnd;
+    const nextEnd = Math.min(loadedEnd + C.windowSize, depth);
+    for (let i = loadedEnd; i < nextEnd; i++) {
+      pool.push({ c: list[i] as FairnessCandidate, index: i });
+    }
+    loadedEnd = nextEnd;
+  }
+
+  if (pool.length === 0) {
+    return ok({ items: [], nextCarry: null, windowStart, stats: { ...ZERO_STATS } });
+  }
+
+  const built = buildPage(pool, pageSize, options.now);
+  const items = toRerankedItems(built);
+  const used = new Set(built.entries.map(x => x.e));
+  const remaining = pool.filter(e => !used.has(e)).map(e => e.index);
+  const nextCarry: WindowCarry | null = remaining.length === 0 && loadedEnd >= depth
+    ? null
+    : { nextWindowStart: loadedEnd, deferredIndices: remaining };
+  return ok({ items, nextCarry, windowStart, stats: built.stats });
+}
+

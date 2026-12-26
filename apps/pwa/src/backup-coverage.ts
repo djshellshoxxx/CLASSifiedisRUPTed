@@ -1,4 +1,6 @@
 import type { BackupCoverage, AttachmentCoverage } from '../../../packages/vault/src/index.ts';
+import { t, tp } from './ui-text.ts';
+import { UiError } from './ui-error.ts';
 
 /**
  * These are diagnostic counts, not authenticated attachment evidence. Reject
@@ -82,7 +84,7 @@ export async function readBackupInspection(source: {
         attachments: isCoherentAttachmentCoverage(inspected.attachments) ? inspected.attachments : null,
       };
     } catch {
-      throw new Error('Backup inspection unavailable; saved-record coverage could not be verified.');
+      throw new UiError('backup.unavailable', { retryable: true });
     }
   }
   let records: BackupCoverage;
@@ -90,9 +92,9 @@ export async function readBackupInspection(source: {
     records = await source.backupCoverage();
     if (!isCoherentBackupCoverage(records)) throw new Error('Malformed required coverage');
   } catch {
-    // The PWA reports thrown errors verbatim. Keep database or crypto details out of the DOM.
-    // A failed required read still rejects; it never creates a successful coverage report.
-    throw new Error('Backup inspection unavailable; saved-record coverage could not be verified.');
+    // Keep database or crypto details out of the DOM. A failed required read still
+    // rejects; it never creates a successful coverage report.
+    throw new UiError('backup.unavailable', { retryable: true });
   }
   try {
     const attachments = await source.attachmentCoverage();
@@ -105,12 +107,10 @@ export async function readBackupInspection(source: {
 
 /** Coverage contains counts and type identifiers only; never render record payloads. */
 export function describeBackupCoverage(coverage: BackupCoverage): string {
-  if (coverage.typeLimitExceeded) return 'Backup blocked: too many saved record categories. Open a compatible application version before exporting.';
-  if (coverage.unsupportedRecordTypes.length) return 'Backup blocked: some saved records belong to unsupported features. Open a compatible application version before exporting; those records will not be silently omitted.';
-  if (coverage.recordLimitExceeded) return 'Backup blocked: more than 10,000 saved records. Complete recovery for larger vaults is not available in this alpha.';
-  const records = coverage.recordCount === 1 ? 'record' : 'records';
-  const categories = coverage.recordTypes.length === 1 ? 'category' : 'categories';
-  return `At last check: ${coverage.recordCount} saved ${records} across ${coverage.recordTypes.length} supported ${categories}. Coverage is checked again during export. Record validation and the encrypted file size limit still apply.`;
+  if (coverage.typeLimitExceeded) return t('backup.blocked_types');
+  if (coverage.unsupportedRecordTypes.length) return t('backup.blocked_unsupported');
+  if (coverage.recordLimitExceeded) return t('backup.blocked_records');
+  return t('backup.coverage', { records: tp('backup.records', coverage.recordCount), categories: tp('backup.categories', coverage.recordTypes.length) });
 }
 
 /**
@@ -118,15 +118,15 @@ export function describeBackupCoverage(coverage: BackupCoverage): string {
  * relationships, even when every counted holder has a stored blob row.
  */
 export function describeAttachmentCoverage(coverage: AttachmentCoverage | null): string {
-  const exclusion = 'Attachment bytes and references are excluded from v1 backups. Holder labels are not authenticated and unheld blobs are not inventoried.';
-  if (coverage === null) return `Attachment check unavailable; counts cannot be confirmed. ${exclusion}`;
+  const exclusion = t('backup.attachment_exclusion');
+  if (coverage === null) return `${t('backup.attachment_unavailable')} ${exclusion}`;
   if (coverage.limitExceeded || coverage.referencedBlobs === null || coverage.missingBlobs === null ||
       coverage.excludedStoredReferences === null || coverage.holderRows === null) {
-    return `Attachment check exceeded its 10,000-holder limit; counts are unavailable. ${exclusion}`;
+    return `${t('backup.attachment_limit')} ${exclusion}`;
   }
-  const refs = coverage.referencedBlobs === 1 ? 'reference' : 'references';
-  const missing = coverage.missingBlobs === 1 ? 'missing stored blob' : 'missing stored blobs';
-  const excluded = coverage.excludedStoredReferences === 1 ? 'present but excluded stored blob' : 'present but excluded stored blobs';
-  const holders = coverage.holderRows === 1 ? 'holder row' : 'holder rows';
-  return `Attachment check: ${coverage.referencedBlobs} held ${refs}, ${coverage.missingBlobs} ${missing}, ${coverage.excludedStoredReferences} ${excluded}, and ${coverage.holderRows} ${holders}. ${exclusion}`;
+  const report = t('backup.attachment_report', {
+    refs: tp('backup.refs', coverage.referencedBlobs), missing: tp('backup.missing', coverage.missingBlobs),
+    excluded: tp('backup.excluded', coverage.excludedStoredReferences), holders: tp('backup.holders', coverage.holderRows),
+  });
+  return `${report} ${exclusion}`;
 }

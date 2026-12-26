@@ -6,3 +6,6 @@
 # Vector files participate in manifest SHA-256 and byte-size checks (prevent Windows CRLF checkout mismatch).
 /protocol/test-vectors/** text eol=lf
 /tests/fixtures/federation/** text eol=lf
+
+# Audit evidence vectors are compared byte for byte.
+/sdk/rust/crates/classrupted-audit/tests/vectors/** text eol=lf

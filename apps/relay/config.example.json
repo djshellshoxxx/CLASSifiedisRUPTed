@@ -1,0 +1,18 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 8787 },
+  "inboxUri": "https://relay.example/fed/v1/inbox",
+  "tenantScope": "tenant:relay.example",
+  "databasePath": "data/relay.sqlite",
+  "maintenanceIntervalSeconds": 60,
+  "federationOff": false,
+  "peers": [
+    {
+      "keyId": "peer.example#request-key-1",
+      "relayId": "peer.example",
+      "requestPublicKey": "did:key:REPLACE_WITH_PEER_REQUEST_KEY",
+      "statementKeys": ["did:key:REPLACE_WITH_PEER_STATEMENT_KEY"],
+      "quota": { "windowSeconds": 3600, "maxBatches": 600, "maxEnvelopes": 10000 }
+    }
+  ],
+  "blocklist": { "relayIds": [], "dids": [], "cids": [] }
+}

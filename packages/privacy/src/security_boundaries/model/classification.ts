@@ -25,7 +25,7 @@ export interface ClassificationMap {
 const rawMapSchema = z.strictObject({
   schema: z.string().min(3).max(200),
   libraryMajor: z.int().min(1).optional(),
-  fields: z.record(z.string(), z.strictObject({ class: z.string(), level: z.string().optional(), redact: z.string().optional() })),
+  fields: z.record(z.string().max(512), z.strictObject({ class: z.string().max(256), level: z.string().max(256).optional(), redact: z.string().max(256).optional() })),
 });
 
 const invalid = (path: string, code: string): AppError => appError('VALIDATION_FAILED', { fields: [{ path, code }] });
@@ -49,6 +49,14 @@ export function parseClassificationMap(raw: unknown): Result<ClassificationMap, 
   return ok(Object.freeze({ schema: m.schema, fields: Object.freeze(fields), ...(m.libraryMajor === undefined ? {} : { libraryMajor: m.libraryMajor }) }));
 }
 
+// Anchored on whole field names, so wallet or relay addresses and `exposeExactAddress` flags do not match.
+const HOME_ADDRESS_FIELD_RE = /^(?:(?:home|street|exact|postal|residential)_?address(?:_?line\d*)?|address_?line\d*|street|house_?number|post_?code|postal_?code|zip_?code)$/i;
+
+/** CTR-PRV-001:PRV-3: a path naming a home or street address, at any depth. */
+export function isHomeAddressPath(path: string): boolean {
+  return path.split('.').some((segment) => HOME_ADDRESS_FIELD_RE.test(segment.replace(/\[\]/g, '')));
+}
+
 /** Class of a path; unknown paths default to P3 (fail closed). Array elements inherit the array's entry. */
 export function classOf(path: string, map: ClassificationMap): PrivacyClass {
   return lookup(map, path)?.class ?? 'P3';
@@ -57,7 +65,11 @@ export function classOf(path: string, map: ClassificationMap): PrivacyClass {
 export function lookup(map: ClassificationMap, path: string): FieldClassification | undefined {
   let p = path;
   for (;;) {
-    if (Object.hasOwn(map.fields, p)) return map.fields[p];
+    if (Object.hasOwn(map.fields, p)) {
+      const declared = map.fields[p]!;
+      // PRV-3: no map can place a home address below P3, so it never reaches events, search, federation or others' exports.
+      return isHomeAddressPath(path) ? { ...declared, class: maxClass(declared.class, 'P3') } : declared;
+    }
     if (!p.endsWith('[]')) return undefined;
     p = p.slice(0, -2);
   }

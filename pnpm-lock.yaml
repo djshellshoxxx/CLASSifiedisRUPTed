@@ -315,6 +315,24 @@ importers:
         specifier: workspace:*
         version: link:../security
     devDependencies:
+      '@classrup/bazaar':
+        specifier: workspace:*
+        version: link:../bazaar
+      '@classrup/commerce':
+        specifier: workspace:*
+        version: link:../commerce
+      '@classrup/comms':
+        specifier: workspace:*
+        version: link:../comms
+      '@classrup/discovery':
+        specifier: workspace:*
+        version: link:../discovery
+      '@classrup/mutiny':
+        specifier: workspace:*
+        version: link:../mutiny
+      '@classrup/notify':
+        specifier: workspace:*
+        version: link:../notify
       fake-indexeddb:
         specifier: 6.2.6
         version: 6.2.6

@@ -16,6 +16,12 @@
     "@classrup/federation": "workspace:*"
   },
   "devDependencies": {
+    "@classrup/bazaar": "workspace:*",
+    "@classrup/commerce": "workspace:*",
+    "@classrup/comms": "workspace:*",
+    "@classrup/discovery": "workspace:*",
+    "@classrup/mutiny": "workspace:*",
+    "@classrup/notify": "workspace:*",
     "fake-indexeddb": "6.2.6"
   }
 }

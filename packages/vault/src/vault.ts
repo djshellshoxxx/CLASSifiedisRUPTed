@@ -2,11 +2,12 @@ import { ok, blobRefOf, isBlobRef, MAX_BLOB_BYTES, MAX_VERIFIED_BLOB_BATCH_BYTES
 import { type IndexedDbOptions } from '@classrup/kernel/browser';
 import { openEncryptedStorage } from './encrypted-storage.ts';
 import { createIdentity, unlockIdentity, seal, unseal, IdentityCryptoError, type ProtectedIdentity, type UnlockedIdentity, type Sealed } from '@classrup/identity';
-import { signEnvelope, verifyEnvelope, strictCanonicalJson } from '@classrup/federation';
+import { strictCanonicalJson } from '@classrup/federation';
 import { createUnlockBackoff, type UnlockBackoff } from './session-policy.ts';
 import { copyAttachmentBatchMember, verifySealedAttachmentManifest, verifySealedAttachmentBlobBatch, type VerifiedAttachmentManifestMetadata } from './attachment-manifest.ts';
 
 import { ZERO_REF_TRANSITION_TYPE, verifySealedAttachmentZeroRefTransition, type AttachmentZeroRefTransition } from './attachment-transition.ts';
+import { signVaultEnvelope, unsealVerifiedSigningSeed, verifyVaultEnvelope } from './backup-envelope.ts';
 
 const KEY_TENANT = 'local-vault';
 const KEY_TYPE = 'vault.identity';
@@ -231,9 +232,15 @@ export function vaultFromStorage(
     try { return { format: STORAGE_IDENTITY_FORMAT, sealed: await seal(bytes, passphrase) }; }
     finally { bytes.fill(0); }
   };
+  const activeSecrets = new Set<Uint8Array>();
+  const zeroizeActiveSecrets = (): void => {
+    for (const secret of activeSecrets) secret.fill(0);
+    activeSecrets.clear();
+  };
   const close = (): Promise<void> => {
     if (closeSettlement) return closeSettlement;
     closed = true;
+    zeroizeActiveSecrets();
     session?.identity.lock();
     session = undefined;
     raw.invalidation?.removeEventListener('abort', invalidate);
@@ -328,6 +335,40 @@ export function vaultFromStorage(
       const dataCid = `sha256-${await sha256Hex(strictCanonicalJson(data))}`;
       guard();
       return dataCid;
+    };
+    const withVerifiedSigningSeed = async <T>(
+      passphrase: string,
+      work: (
+        sign: (
+          input: Parameters<typeof signVaultEnvelope>[2],
+          options?: Parameters<typeof signVaultEnvelope>[3],
+        ) => Promise<Awaited<ReturnType<typeof signVaultEnvelope>>>,
+      ) => Promise<T>,
+    ): Promise<T> => {
+      const seed = await unsealVerifiedSigningSeed(protectedIdentity, passphrase, identity.principal);
+      activeSecrets.add(seed);
+      let used = false;
+      const zeroize = (): void => {
+        seed.fill(0);
+        activeSecrets.delete(seed);
+      };
+      try {
+        guard();
+        return await work(async (input, options) => {
+          guard();
+          if (used) throw new Error('Signing seed already consumed');
+          used = true;
+          try {
+            const signed = await signVaultEnvelope(identity.principal, seed, input, options);
+            guard();
+            return signed;
+          } finally {
+            zeroize();
+          }
+        });
+      } finally {
+        zeroize();
+      }
     };
     const unlocked: UnlockedVault = {
       principal: identity.principal, identity, storage,
@@ -477,30 +518,29 @@ export function vaultFromStorage(
         if (typeof type !== 'string' || typeof id !== 'string' || !isBlobRef(ref)) {
           throw new Error('Invalid attachment transition owner');
         }
-        const checked = await unlockIdentity(protectedIdentity, passphrase);
-        checked.lock();
-        guard();
-        const prior = await verifySealedAttachmentManifest(priorManifest, passphrase, identity.principal);
-        guard();
-        const parent = prior.parents.find(candidate => candidate.type === type && candidate.id === id);
-        if (!parent || !parent.refs.includes(ref) || !Number.isSafeInteger(parent.revision + 1)) {
-          throw new Error('Attachment transition prior evidence mismatch');
-        }
-        const currentRevision = parent.revision + 1;
-        const currentDataCid = await zeroRefCurrentDataCid(type, id, currentRevision);
-        guard();
-        if (currentDataCid === parent.dataCid) throw new Error('Invalid attachment transition fields');
-        const payload: AttachmentZeroRefTransition = {
-          principal: identity.principal, type, id, ref, priorRevision: parent.revision,
-          priorDataCid: parent.dataCid, currentRevision, currentDataCid,
-        };
-        const envelope = await signEnvelope(identity, {
-          type: ZERO_REF_TRANSITION_TYPE, createdAt: new Date().toISOString(), seq: 1, prev: null, payload,
+        return withVerifiedSigningSeed(passphrase, async sign => {
+          const prior = await verifySealedAttachmentManifest(priorManifest, passphrase, identity.principal);
+          guard();
+          const parent = prior.parents.find(candidate => candidate.type === type && candidate.id === id);
+          if (!parent || !parent.refs.includes(ref) || !Number.isSafeInteger(parent.revision + 1)) {
+            throw new Error('Attachment transition prior evidence mismatch');
+          }
+          const currentRevision = parent.revision + 1;
+          const currentDataCid = await zeroRefCurrentDataCid(type, id, currentRevision);
+          guard();
+          if (currentDataCid === parent.dataCid) throw new Error('Invalid attachment transition fields');
+          const payload: AttachmentZeroRefTransition = {
+            principal: identity.principal, type, id, ref, priorRevision: parent.revision,
+            priorDataCid: parent.dataCid, currentRevision, currentDataCid,
+          };
+          const envelope = await sign({
+            type: ZERO_REF_TRANSITION_TYPE, createdAt: new Date().toISOString(), seq: 1, prev: null, payload,
+          });
+          guard();
+          const plaintext = encoder.encode(JSON.stringify(envelope));
+          try { const result = await seal(plaintext, passphrase); guard(); return result; }
+          finally { plaintext.fill(0); }
         });
-        guard();
-        const plaintext = encoder.encode(JSON.stringify(envelope));
-        try { const result = await seal(plaintext, passphrase); guard(); return result; }
-        finally { plaintext.fill(0); }
       },
       async verifyAttachmentZeroRefTransition(priorManifest, sealedTransition, passphrase) {
         guard();
@@ -698,142 +738,143 @@ export function vaultFromStorage(
         if (!registeredCodecs.some(codec => codec.attachmentRefs)) {
           throw new Error('No authorized attachment codec');
         }
-        const checked = await unlockIdentity(protectedIdentity, passphrase);
-        checked.lock();
-        guard();
-        // Parent records, codec-derived references and detached stored bytes
-        // MUST originate in the same principal-scoped transaction snapshot.
-        const blobs = new Map<string, MediaBlob>();
-        try {
-          const parents = await storage.read(tx => {
-            const scope = coverage(tx, identity.principal);
-            if (scope.typeLimitExceeded || scope.recordLimitExceeded || scope.unsupportedRecordTypes.length) {
-              throw new Error('Attachment manifest requires complete supported record coverage');
-            }
-            const rowsWithRefs: Array<{ readonly row: StoredRecord; readonly refs: readonly string[] }> = [];
-            let links = 0;
-            let totalBytes = 0;
-            for (const codec of registeredCodecs) {
-              if (!codec.attachmentRefs) continue;
-              if (!codec.recordId) throw new Error('Attachment codec requires a canonical record key');
-              const rows = tx.records.query({ tenant: identity.principal, type: codec.type, filters: [], orderSlot: 0, dir: 'asc', limit: MAX_RECORDS + 1 });
-              for (const row of rows) {
-                const data = codec.parse(structuredClone(row.data));
-                if (codec.recordId(data) !== row.id) throw new Error('Attachment parent key mismatch');
-                const declared = codec.attachmentRefs(structuredClone(data));
-                if (!Array.isArray(declared)) throw new Error('Invalid attachment references');
-                const count = declared.length;
-                if (!Number.isSafeInteger(count) || count < 0 || count > MAX_VERIFIED_BLOB_BATCH_ITEMS
-                  || count > MAX_VERIFIED_BLOB_BATCH_ITEMS - links) throw new Error('Attachment manifest item limit exceeded');
-                const refs: string[] = [];
-                const distinct = new Set<string>();
-                for (let i = 0; i < count; i += 1) {
-                  const ref = declared[i];
-                  if (!isBlobRef(ref) || distinct.has(ref)) throw new Error('Invalid attachment references');
-                  distinct.add(ref);
-                  refs.push(ref);
-                  if (!blobs.has(ref)) {
-                    const found = tx.blobs.get(identity.principal, ref);
-                    if (!found) throw new Error('Attachment manifest references missing bytes');
-                    const { ref: storedRef, size, contentType, privacy, encrypted, createdAt, holders, bytes: sourceBytes } = found;
-                    if (storedRef !== ref
-                      || !Number.isSafeInteger(size) || size < 0 || size > MAX_BLOB_BYTES
-                      || size > MAX_VERIFIED_BLOB_BATCH_BYTES - totalBytes
-                      || (storage.kind === 'sqlite' && privacy !== 'P0' && encrypted !== true)) {
-                      throw new Error('Attachment manifest byte limit or integrity failure');
+        return withVerifiedSigningSeed(passphrase, async sign => {
+          // Parent records, codec-derived references and detached stored bytes
+          // MUST originate in the same principal-scoped transaction snapshot.
+          const blobs = new Map<string, MediaBlob>();
+          try {
+            const parents = await storage.read(tx => {
+              const scope = coverage(tx, identity.principal);
+              if (scope.typeLimitExceeded || scope.recordLimitExceeded || scope.unsupportedRecordTypes.length) {
+                throw new Error('Attachment manifest requires complete supported record coverage');
+              }
+              const rowsWithRefs: Array<{ readonly row: StoredRecord; readonly refs: readonly string[] }> = [];
+              let links = 0;
+              let totalBytes = 0;
+              for (const codec of registeredCodecs) {
+                if (!codec.attachmentRefs) continue;
+                if (!codec.recordId) throw new Error('Attachment codec requires a canonical record key');
+                const rows = tx.records.query({ tenant: identity.principal, type: codec.type, filters: [], orderSlot: 0, dir: 'asc', limit: MAX_RECORDS + 1 });
+                for (const row of rows) {
+                  const data = codec.parse(structuredClone(row.data));
+                  if (codec.recordId(data) !== row.id) throw new Error('Attachment parent key mismatch');
+                  const declared = codec.attachmentRefs(structuredClone(data));
+                  if (!Array.isArray(declared)) throw new Error('Invalid attachment references');
+                  const count = declared.length;
+                  if (!Number.isSafeInteger(count) || count < 0 || count > MAX_VERIFIED_BLOB_BATCH_ITEMS
+                    || count > MAX_VERIFIED_BLOB_BATCH_ITEMS - links) throw new Error('Attachment manifest item limit exceeded');
+                  const refs: string[] = [];
+                  const distinct = new Set<string>();
+                  for (let i = 0; i < count; i += 1) {
+                    const ref = declared[i];
+                    if (!isBlobRef(ref) || distinct.has(ref)) throw new Error('Invalid attachment references');
+                    distinct.add(ref);
+                    refs.push(ref);
+                    if (!blobs.has(ref)) {
+                      const found = tx.blobs.get(identity.principal, ref);
+                      if (!found) throw new Error('Attachment manifest references missing bytes');
+                      const { ref: storedRef, size, contentType, privacy, encrypted, createdAt, holders, bytes: sourceBytes } = found;
+                      if (storedRef !== ref
+                        || !Number.isSafeInteger(size) || size < 0 || size > MAX_BLOB_BYTES
+                        || size > MAX_VERIFIED_BLOB_BATCH_BYTES - totalBytes
+                        || (storage.kind === 'sqlite' && privacy !== 'P0' && encrypted !== true)) {
+                        throw new Error('Attachment manifest byte limit or integrity failure');
+                      }
+                      // Use the same intrinsic-length and fixed-allocation admission
+                      // as import; the signed size and actual view must agree before
+                      // allocating the detached snapshot.
+                      const bytes = copyAttachmentBatchMember(sourceBytes, size,
+                        'Attachment manifest byte limit or integrity failure');
+                      totalBytes += size;
+                      blobs.set(ref, { ref: storedRef, size, contentType, privacy, encrypted, createdAt, holders,
+                        bytes });
                     }
-                    // Use the same intrinsic-length and fixed-allocation admission
-                    // as import; the signed size and actual view must agree before
-                    // allocating the detached snapshot.
-                    const bytes = copyAttachmentBatchMember(sourceBytes, size,
-                      'Attachment manifest byte limit or integrity failure');
-                    totalBytes += size;
-                    blobs.set(ref, { ref: storedRef, size, contentType, privacy, encrypted, createdAt, holders,
-                      bytes });
                   }
+                  links += count;
+                  if (refs.length) rowsWithRefs.push({ row: { ...row, data }, refs });
                 }
-                links += count;
-                if (refs.length) rowsWithRefs.push({ row: { ...row, data }, refs });
+              }
+              return rowsWithRefs;
+            });
+            guard();
+            if (!parents.length) throw new Error('No authenticated attachment parents');
+            // Reuse the signed-record compatibility and canonical-key preflight.
+            // Validation runs after closing the storage snapshot and cannot commit.
+            await preflightRecords(parents.map(parent => parent.row),
+              identity.principal, registeredRecordTypes, guard, true);
+            const blobEntries: Array<{ ref: string; size: number; contentType: string; privacy: string; encrypted: boolean; createdAt: string }> = [];
+            for (const blob of blobs.values()) {
+              const verified = await verifyStoredBlob(blob);
+              try {
+                guard();
+                blobEntries.push({ ref: verified.ref, size: verified.size, contentType: verified.contentType,
+                  privacy: verified.privacy, encrypted: verified.encrypted, createdAt: verified.createdAt });
+              } finally {
+                // A concurrent vault lock or metadata append error must not strand
+                // this second copy after its content address was successfully hashed.
+                verified.bytes.fill(0);
               }
             }
-            return rowsWithRefs;
-          });
-          guard();
-          if (!parents.length) throw new Error('No authenticated attachment parents');
-          // Reuse the signed-record compatibility and canonical-key preflight.
-          // Validation runs after closing the storage snapshot and cannot commit.
-          await preflightRecords(parents.map(parent => parent.row),
-            identity.principal, registeredRecordTypes, guard, true);
-          const blobEntries: Array<{ ref: string; size: number; contentType: string; privacy: string; encrypted: boolean; createdAt: string }> = [];
-          for (const blob of blobs.values()) {
-            const verified = await verifyStoredBlob(blob);
-            try {
+            blobEntries.sort((a, b) => a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0);
+            const parentEntries: Array<{ type: string; id: string; revision: number; dataCid: string; refs: readonly string[] }> = [];
+            for (const parent of parents) {
+              const dataCid = `sha256-${await sha256Hex(strictCanonicalJson(parent.row.data))}`;
               guard();
-              blobEntries.push({ ref: verified.ref, size: verified.size, contentType: verified.contentType,
-                privacy: verified.privacy, encrypted: verified.encrypted, createdAt: verified.createdAt });
-            } finally {
-              // A concurrent vault lock or metadata append error must not strand
-              // this second copy after its content address was successfully hashed.
-              verified.bytes.fill(0);
+              parentEntries.push({ type: parent.row.type, id: parent.row.id, revision: parent.row.revision,
+                dataCid, refs: [...parent.refs] });
             }
-          }
-          blobEntries.sort((a, b) => a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0);
-          const parentEntries: Array<{ type: string; id: string; revision: number; dataCid: string; refs: readonly string[] }> = [];
-          for (const parent of parents) {
-            const dataCid = `sha256-${await sha256Hex(strictCanonicalJson(parent.row.data))}`;
+            parentEntries.sort((a, b) => a.type === b.type
+              ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+              : (a.type < b.type ? -1 : 1));
+            const manifest = await sign({
+              type: 'classrup.vault.attachment_manifest/v1',
+              createdAt: new Date().toISOString(), seq: 1, prev: null,
+              payload: { principal: identity.principal, parents: parentEntries, blobs: blobEntries },
+            });
             guard();
-            parentEntries.push({ type: parent.row.type, id: parent.row.id, revision: parent.row.revision,
-              dataCid, refs: [...parent.refs] });
+            const plaintext = encoder.encode(JSON.stringify(manifest));
+            try { const result = await seal(plaintext, passphrase); guard(); return result; }
+            finally { plaintext.fill(0); }
+          } finally {
+            // The adapter can reject after its callback has already made copies.
+            for (const blob of blobs.values()) blob.bytes.fill(0);
           }
-          parentEntries.sort((a, b) => a.type === b.type
-            ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-            : (a.type < b.type ? -1 : 1));
-          const manifest = await signEnvelope(identity, {
-            type: 'classrup.vault.attachment_manifest/v1',
-            createdAt: new Date().toISOString(), seq: 1, prev: null,
-            payload: { principal: identity.principal, parents: parentEntries, blobs: blobEntries },
-          });
-          guard();
-          const plaintext = encoder.encode(JSON.stringify(manifest));
-          try { const result = await seal(plaintext, passphrase); guard(); return result; }
-          finally { plaintext.fill(0); }
-        } finally {
-          // The adapter can reject after its callback has already made copies.
-          for (const blob of blobs.values()) blob.bytes.fill(0);
-        }
+        });
       },
       async exportBackup(passphrase) {
         guard();
         // Confirm the entered passphrase really decrypts this identity. Never emit an unusable kit.
-        const checked = await unlockIdentity(protectedIdentity, passphrase);
-        checked.lock();
-        guard();
-        const records = await storage.read(tx => {
-          // Recheck against the same snapshot as the export, not an earlier UI inventory.
-          const scope = coverage(tx, identity.principal);
-          if (scope.typeLimitExceeded) throw new Error('Backup record type limit exceeded');
-          if (scope.unsupportedRecordTypes.length) throw new Error('Backup contains unsupported record types. Open a compatible application version before exporting.');
-          if (scope.recordLimitExceeded) throw new Error('Backup record limit exceeded');
-          const out: StoredRecord[] = [];
-          for (const codec of registeredCodecs) {
-            const rows = tx.records.query({ tenant: identity.principal, type: codec.type, filters: [], orderSlot: 0, dir: 'asc', limit: MAX_RECORDS + 1 });
-            for (const row of rows) {
-              const data = codec.parse(row.data);
-              if (codec.recordId && codec.recordId(data) !== row.id) throw new Error('Backup record key mismatch');
-              out.push({ ...row, data });
+        return withVerifiedSigningSeed(passphrase, async sign => {
+          const records = await storage.read(tx => {
+            // Recheck against the same snapshot as the export, not an earlier UI inventory.
+            const scope = coverage(tx, identity.principal);
+            if (scope.typeLimitExceeded) throw new Error('Backup record type limit exceeded');
+            if (scope.unsupportedRecordTypes.length) throw new Error('Backup contains unsupported record types. Open a compatible application version before exporting.');
+            if (scope.recordLimitExceeded) throw new Error('Backup record limit exceeded');
+            const out: StoredRecord[] = [];
+            for (const codec of registeredCodecs) {
+              const rows = tx.records.query({ tenant: identity.principal, type: codec.type, filters: [], orderSlot: 0, dir: 'asc', limit: MAX_RECORDS + 1 });
+              for (const row of rows) {
+                const data = codec.parse(row.data);
+                if (codec.recordId && codec.recordId(data) !== row.id) throw new Error('Backup record key mismatch');
+                out.push({ ...row, data });
+              }
+              if (out.length > MAX_RECORDS) throw new Error('Backup record limit exceeded');
             }
-            if (out.length > MAX_RECORDS) throw new Error('Backup record limit exceeded');
-          }
-          return out;
+            return out;
+          });
+          await preflightRecords(records, identity.principal, registeredRecordTypes, guard, true);
+          const exportedAt = new Date().toISOString();
+          const backupLimits = { maxBytes: MAX_BACKUP_BYTES, maxNodes: 500_000 };
+          const manifest = await sign(
+            { type: 'classrup.vault.alpha_backup/v1', createdAt: exportedAt, seq: 1, prev: null, payload: { principal: identity.principal, protectedIdentity, recordTypes: registeredRecordTypes, records } },
+            backupLimits,
+          );
+          const plaintext = encoder.encode(JSON.stringify(manifest));
+          if (plaintext.length > MAX_BACKUP_BYTES) { plaintext.fill(0); throw new Error('Backup too large'); }
+          try { const result = await seal(plaintext, passphrase); guard(); return result; }
+          finally { plaintext.fill(0); }
         });
-        await preflightRecords(records, identity.principal, registeredRecordTypes, guard, true);
-        const exportedAt = new Date().toISOString();
-        const backupLimits = { maxBytes: MAX_BACKUP_BYTES, maxNodes: 500_000 };
-        const manifest = await signEnvelope(identity, { type: 'classrup.vault.alpha_backup/v1', createdAt: exportedAt, seq: 1, prev: null, payload: { principal: identity.principal, protectedIdentity, recordTypes: registeredRecordTypes, records } }, backupLimits);
-        const plaintext = encoder.encode(JSON.stringify(manifest));
-        if (plaintext.length > MAX_BACKUP_BYTES) { plaintext.fill(0); throw new Error('Backup too large'); }
-        try { const result = await seal(plaintext, passphrase); guard(); return result; }
-        finally { plaintext.fill(0); }
       },
     };
     session = unlocked;
@@ -895,7 +936,7 @@ export function vaultFromStorage(
         if (plaintext.length > MAX_BACKUP_BYTES) throw new Error('Backup too large');
         parsed = JSON.parse(decoder.decode(plaintext)) as unknown;
       } finally { plaintext.fill(0); }
-      const envelope = await verifyEnvelope(parsed, { expectedType: 'classrup.vault.alpha_backup/v1', maxBytes: MAX_BACKUP_BYTES, maxNodes: 500_000 });
+      const envelope = await verifyVaultEnvelope(parsed, { expectedType: 'classrup.vault.alpha_backup/v1', maxBytes: MAX_BACKUP_BYTES, maxNodes: 500_000 });
       const data = envelope.payload as Record<string, unknown>;
       if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).sort().join(',') !== 'principal,protectedIdentity,recordTypes,records' || data.principal !== envelope.author || !Array.isArray(data.records) || data.records.length > MAX_RECORDS || !Array.isArray(data.recordTypes) || data.recordTypes.some(type => typeof type !== 'string' || !byType.has(type)) || new Set(data.recordTypes).size !== data.recordTypes.length || JSON.stringify(data.recordTypes) !== JSON.stringify([...data.recordTypes].sort())) throw new Error('Invalid or unsupported backup scope');
       const identity = await unlockIdentity(data.protectedIdentity, passphrase);

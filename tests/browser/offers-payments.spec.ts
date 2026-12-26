@@ -129,6 +129,8 @@ test('offer, counter-offer, acceptance, payment record and acknowledgement trave
   // The new record types survive an encrypted backup restored into a new, empty vault.
   await seller.locator('#backup-password').fill(password);
   const backup = await downloaded(seller, () => seller.getByRole('button', { name: 'Download encrypted backup' }).click());
+  // Exercises the >64 KiB signed backup envelope path that previously crashed WebKit/libgcrypt.
+  expect(backup.length).toBeGreaterThan(65_536);
   await seller.getByRole('button', { name: 'Lock vault', exact: true }).click();
   await seller.locator('#access details summary').click();
   await seller.locator('[name="restore-name"]').fill('restored');

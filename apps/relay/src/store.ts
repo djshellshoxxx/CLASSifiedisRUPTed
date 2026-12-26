@@ -304,6 +304,15 @@ export function openRelayDatabase(path: string, options: { readonly walArchived?
       );
       return { issuer: Number(row?.['issuer'] ?? 0), tenant: Number(row?.['tenant'] ?? 0) };
     },
+    dropPendingTombstonesForTarget: async (targetCid, excludeAuthor) =>
+      run(
+        `DELETE FROM inbox_tombstone
+         WHERE json_extract(data, '$.pendingTarget') = 1
+           AND json_extract(data, '$.target') = ?
+           AND author <> ?`,
+        targetCid,
+        excludeAuthor,
+      ),
     putDeletion: async (job) => {
       run(
         'INSERT INTO inbox_deletion (cid, data) VALUES (?, ?) ON CONFLICT (cid) DO UPDATE SET data = excluded.data',

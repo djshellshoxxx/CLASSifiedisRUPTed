@@ -124,7 +124,7 @@ export async function startRelay(options: {
 }): Promise<RunningRelay> {
   const { config } = options;
   const clock = options.clock ?? createSystemClock();
-  const correlationIds = createUuidV7Generator();
+  const correlationIds = createUuidV7Generator({ now: () => clock.now() });
   // Lines outside a request or a maintenance pass (startup, shutdown, signals) share one id per relay instance.
   const log = (options.logger ?? noopLogger).child({ module: 'relay', correlationId: correlationIds.next() });
   // Loaded before anything is opened: without them the relay does not start.

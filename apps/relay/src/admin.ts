@@ -102,7 +102,7 @@ export async function runAdminCommand(
       });
     }
     // Suspension first: it must hold even if recording the signal fails. Running the command again records it.
-    const actionId = await db.directory.suspend(first, config.tenantScope, createUuidV7Generator().next());
+    const actionId = await db.directory.suspend(first, config.tenantScope, createUuidV7Generator({ now: () => clock.now() }).next());
     await withSignals((signals) => signals.recordSuspension(first, actionId));
   } finally {
     await db.close();

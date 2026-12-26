@@ -13,7 +13,7 @@ async function main(): Promise<void> {
   const config = loadRelayConfig(path);
   const clock = createSystemClock();
   // Process lifecycle and operator action lines; the relay binds its own ids for requests and passes.
-  const log = createLogger({ sink: consoleSink, clock, bindings: { module: 'relay', correlationId: createUuidV7Generator().next() } });
+  const log = createLogger({ sink: consoleSink, clock, bindings: { module: 'relay', correlationId: createUuidV7Generator({ now: () => clock.now() }).next() } });
   const command = process.argv.slice(3);
   if (command.length > 0) return runAdminCommand(config, command, clock, log);
   const relay = await startRelay({ config, clock, logger: log });

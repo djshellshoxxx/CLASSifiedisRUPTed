@@ -77,7 +77,7 @@ export async function createBackupRuntime(options: BackupRuntimeOptions): Promis
   const log = (options.logger ?? noopLogger).child({ module: 'relay.backups' });
   const key = options.key ?? loadBackupKey();
   const fingerprint = await backupKeyFingerprint(key);
-  const ids = createUuidV7Generator();
+  const ids = createUuidV7Generator({ now: () => clock.now() });
   const runs = options.metrics?.counter({ name: 'classrup_platform_backup_runs_total', help: 'Backup runs by outcome.', labels: ['outcome'] });
   const workDir = dirname(databasePath);
   mkdirSync(directory, { recursive: true, mode: 0o700 });

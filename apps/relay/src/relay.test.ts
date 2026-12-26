@@ -183,7 +183,7 @@ async function seedIdentifier(path: string, clock: ReturnType<typeof createFakeC
     handler: (ctx) =>
       ctx.tx.repo(channels.identifierRepo).put('consent-1', { userDid: alice.did, issuedAt: clock.iso(), sealed: 'x' }, { expectedRevision: 0 }),
   });
-  const bus = createBus({ registry: createRegistry().add(seed), storage, clock, ids: createUuidV7Generator(), authz: { authorize: () => ({ allow: true }) } });
+  const bus = createBus({ registry: createRegistry().add(seed), storage, clock, ids: createUuidV7Generator({ now: () => clock.now() }), authz: { authorize: () => ({ allow: true }) } });
   try {
     unwrap(await bus.dispatch({ actor: { kind: 'system', id: 'test', roles: [] }, tenantId: 'tenant:relay.example' }, seed.name, {}));
   } finally {
@@ -628,7 +628,7 @@ describe('relay operations', () => {
     await runAdminCommand(own, ['suspend', bob.did], clock);
     await runAdminCommand(own, ['unsuspend', bob.did], clock);
 
-    const eventId = createUuidV7Generator().next();
+    const eventId = createUuidV7Generator({ now: () => clock.now() }).next();
     const storage = openSqliteStorage({ path: own.databasePath });
     unwrap(
       await storage.transaction((tx) => {
@@ -704,6 +704,43 @@ describe('relay operations', () => {
       expect(existsSync(target)).toBe(true);
     } finally {
       delete process.env['RELAY_BACKUP_KEY'];
+    }
+  });
+
+  it('CTR-FED-001:FED-9 drops foreign pendingTarget tombstones in SQLite when the real author record arrives, and rejects malformed batches cleanly', async () => {
+    const own = configFor('foreign-tombstone.sqlite');
+    const clock = createFakeClock(NOW);
+    let relay = await startRelay({ config: own, clock });
+    const a1 = listing(1, null, alice);
+    const foreignStone = sign('classrup.federation.tombstone/v1', { target: a1.cid, reason: 'owner' }, 1, null, bob);
+    try {
+      expect(await outcomes(relay, [foreignStone], 'ft-1')).toMatchObject([
+        { status: 'accepted', deletion: { pendingTarget: true } },
+      ]);
+      // Restart to confirm SQLite persistence before target arrives.
+      await relay.close();
+      relay = await startRelay({ config: own, clock });
+
+      expect(await outcomes(relay, [a1], 'ft-2')).toMatchObject([{ status: 'accepted' }]);
+      expect(storedRecord(a1.cid, own.databasePath)).toMatchObject({ status: 'accepted' });
+
+      const db = new DatabaseSync(own.databasePath, { readOnly: true });
+      const remaining = db.prepare('SELECT cid FROM inbox_tombstone WHERE cid = ?').get(foreignStone.cid);
+      db.close();
+      expect(remaining).toBeUndefined();
+
+      // Empty batch and malformed signed JSON body return clean 422 without corrupting state.
+      expect(await post(relay, signed([], 'ft-empty'))).toMatchObject({ status: 422, body: { code: 'VALIDATION_FAILED' } });
+      const badBody = '{bad-json';
+      const badHeaders = unwrap(
+        signRequest({ method: 'POST', targetUri: URI, body: badBody }, peer.sk, 'peer#k1', 'ft-bad', NOW, { profile: 'relay' }),
+      );
+      expect(await post(relay, { method: 'POST', body: badBody, headers: { ...badHeaders } })).toMatchObject({
+        status: 422,
+        body: { code: 'VALIDATION_FAILED' },
+      });
+    } finally {
+      await relay.close();
     }
   });
 });

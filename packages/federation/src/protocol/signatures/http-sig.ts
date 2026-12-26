@@ -1,6 +1,6 @@
 // F11.S01.M03 RFC 9421 HTTP Message Signatures & RFC 9530 Content-Digest (PS-085).
 // Consumes SHA-256, Ed25519, base64 from @classrup/security and federationCryptoOps.
-import { err, ok, type AppError, type Logger, type MetricsRegistry, type Result } from '@classrup/kernel';
+import { err, ok, type AppError, type Counter, type Logger, type MetricsRegistry, type Result } from '@classrup/kernel';
 import { decodeBase64, encodeBase64 } from '@classrup/security';
 import { federationCryptoOps, federationSignatureErrors, type SignableHttpRequestInput } from './envelope.ts';
 
@@ -60,22 +60,28 @@ export interface VerifiedHttpRequest {
   readonly tag?: string;
 }
 
+const SFV_TOKEN_RE = /^[a-zA-Z0-9_.*-]+$/;
+const PARAM_NAME_RE = /^[a-z0-9_*-]+$/;
+const UINT_RE = /^(?:0|[1-9][0-9]*)$/;
+const EMPTY_BYTES = new Uint8Array(0);
+
 function getHeaderCaseInsensitive(headers: Readonly<Record<string, string>> | undefined, name: string): string | undefined {
   if (!headers) return undefined;
   const target = name.toLowerCase();
   let found: string | undefined;
-  for (const [k, v] of Object.entries(headers)) {
+  for (const k in headers) {
+    if (!Object.hasOwn(headers, k)) continue;
     if (k.toLowerCase() === target) {
       if (found !== undefined) return undefined; // reject ambiguous duplicate header keys
-      found = v;
+      found = headers[k];
     }
   }
   return found;
 }
 
 function toBodyBytes(body: Uint8Array | string | undefined): Uint8Array | null {
-  if (body === undefined) return new Uint8Array(0);
-  if (typeof body === 'string') return TEXT_ENCODER.encode(body);
+  if (body === undefined) return EMPTY_BYTES;
+  if (typeof body === 'string') return body.length === 0 ? EMPTY_BYTES : TEXT_ENCODER.encode(body);
   if (body instanceof Uint8Array) return body;
   return null;
 }
@@ -118,13 +124,7 @@ export function verifyContentDigest(headerValue: string, body: Uint8Array | stri
   return diff === 0;
 }
 
-function resolveComponentValue(req: SignableHttpRequestInput, componentId: string): string | undefined {
-  let url: URL;
-  try {
-    url = new URL(req.targetUri);
-  } catch {
-    return undefined;
-  }
+function resolveComponentValue(req: SignableHttpRequestInput, url: URL, componentId: string): string | undefined {
   if (componentId === '@method') {
     if (typeof req.method !== 'string' || req.method.length === 0) return undefined;
     return req.method.toUpperCase();
@@ -152,14 +152,21 @@ export function buildRfc9421SignatureBase(
   if (!Array.isArray(coveredComponents) || coveredComponents.length === 0) {
     return err(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'));
   }
+  let url: URL;
+  try {
+    url = new URL(req.targetUri);
+  } catch {
+    return err(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'));
+  }
   const seen = new Set<string>();
   const lines: string[] = [];
-  for (const comp of coveredComponents) {
+  for (let i = 0; i < coveredComponents.length; i++) {
+    const comp = coveredComponents[i]!;
     if (typeof comp !== 'string' || comp.length === 0 || seen.has(comp) || comp === '@signature-params') {
       return err(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'));
     }
     seen.add(comp);
-    const val = resolveComponentValue(req, comp);
+    const val = resolveComponentValue(req, url, comp);
     if (val === undefined) {
       return err(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'));
     }
@@ -170,15 +177,17 @@ export function buildRfc9421SignatureBase(
 }
 
 function isValidSfvTokenChar(s: string): boolean {
-  return /^[a-zA-Z0-9_.*-]+$/.test(s);
+  return SFV_TOKEN_RE.test(s);
 }
 
 function escapeSfvString(s: string): string | null {
+  let needsEscape = false;
   for (let i = 0; i < s.length; i++) {
     const code = s.charCodeAt(i);
     if (code < 0x20 || code === 0x7f) return null;
+    if (code === 0x5c || code === 0x22) needsEscape = true;
   }
-  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return needsEscape ? s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') : s;
 }
 
 export function signRequest(
@@ -196,6 +205,9 @@ export function signRequest(
     return err(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'));
   }
   if (!Number.isFinite(nowMs) || nowMs < 0) {
+    return err(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'));
+  }
+  if (!req || typeof req.method !== 'string' || req.method.length === 0 || typeof req.targetUri !== 'string') {
     return err(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'));
   }
   try {
@@ -229,31 +241,12 @@ export function signRequest(
   }
 
   const tagPart = profile === 'device' ? `;tag="${RELAY_REQUEST_TAG}"` : '';
-  const covered = ['@method', '@target-uri', 'content-digest'] as const;
   const paramsTail = `("@method" "@target-uri" "content-digest");created=${createdSec}${expiresPart};keyid="${escapedKeyId}";nonce="${escapedNonce}";alg="ed25519"${tagPart}`;
-
-  const cleanedHeaders: Record<string, string> = Object.create(null);
-  if (req.headers) {
-    for (const [k, v] of Object.entries(req.headers)) {
-      if (k.toLowerCase() !== 'content-digest') {
-        cleanedHeaders[k] = v;
-      }
-    }
-  }
-  cleanedHeaders['Content-Digest'] = contentDigest;
-
-  const reqWithDigest: SignableHttpRequestInput = {
-    method: req.method,
-    targetUri: req.targetUri,
-    body: req.body,
-    headers: cleanedHeaders,
-  };
-  const baseRes = buildRfc9421SignatureBase(reqWithDigest, covered, paramsTail);
-  if (!baseRes.ok) return err(baseRes.error);
+  const sigBase = `"@method": ${req.method.toUpperCase()}\n"@target-uri": ${req.targetUri}\n"content-digest": ${contentDigest}\n"@signature-params": ${paramsTail}`;
 
   let sigBytes: Uint8Array;
   try {
-    sigBytes = federationCryptoOps.ed25519Sign(TEXT_ENCODER.encode(baseRes.value), key);
+    sigBytes = federationCryptoOps.ed25519Sign(TEXT_ENCODER.encode(sigBase), key);
   } catch {
     return err(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'));
   }
@@ -344,7 +337,7 @@ function parseSignatureInput(header: string): ParsedSignatureInput | null {
     const nameStart = pos;
     while (pos < tail.length && tail[pos] !== '=' && tail[pos] !== ';') pos++;
     const paramName = tail.slice(nameStart, pos);
-    if (!/^[a-z0-9_*-]+$/.test(paramName) || seenParams.has(paramName)) return null;
+    if (!PARAM_NAME_RE.test(paramName) || seenParams.has(paramName)) return null;
     seenParams.add(paramName);
     if (tail[pos] !== '=') return null;
     pos++;
@@ -359,9 +352,13 @@ function parseSignatureInput(header: string): ParsedSignatureInput | null {
       else if (paramName === 'tag') tag = qs.value;
     } else {
       const numStart = pos;
-      while (pos < tail.length && /[0-9]/.test(tail[pos]!)) pos++;
+      while (pos < tail.length) {
+        const ch = tail.charCodeAt(pos);
+        if (ch < 48 || ch > 57) break;
+        pos++;
+      }
       const numStr = tail.slice(numStart, pos);
-      if (!/^(?:0|[1-9][0-9]*)$/.test(numStr)) return null;
+      if (!UINT_RE.test(numStr)) return null;
       const numVal = Number(numStr);
       if (!Number.isSafeInteger(numVal)) return null;
       if (paramName === 'created') created = numVal;
@@ -410,17 +407,35 @@ function parseSignatureValue(header: string, expectedLabel: string): Uint8Array 
 
 type RequestOutcomeLabel = 'ok' | 'invalid' | 'stale' | 'replayed';
 
+const REQUEST_OUTCOME_LABELS: Record<RequestOutcomeLabel, { readonly outcome: RequestOutcomeLabel }> = {
+  ok: { outcome: 'ok' },
+  invalid: { outcome: 'invalid' },
+  stale: { outcome: 'stale' },
+  replayed: { outcome: 'replayed' },
+};
+
+const REQUEST_METRIC_CACHE = new WeakMap<MetricsRegistry, Counter>();
+
+function getRequestMetricCounter(registry: MetricsRegistry): Counter {
+  let counter = REQUEST_METRIC_CACHE.get(registry);
+  if (!counter) {
+    counter = registry.counter({
+      name: 'classrup_federation_request_signature_total',
+      help: 'Federation RFC 9421 request signature verification outcomes.',
+      labels: ['outcome'],
+    });
+    REQUEST_METRIC_CACHE.set(registry, counter);
+  }
+  return counter;
+}
+
 function recordRequestMetric(
   obs: VerifyRequestOptions['observability'],
   outcome: RequestOutcomeLabel,
 ): void {
-  obs?.metrics
-    ?.counter({
-      name: 'classrup_federation_request_signature_total',
-      help: 'Federation RFC 9421 request signature verification outcomes.',
-      labels: ['outcome'],
-    })
-    .inc({ outcome });
+  const metrics = obs?.metrics;
+  if (!metrics) return;
+  getRequestMetricCounter(metrics).inc(REQUEST_OUTCOME_LABELS[outcome]);
 }
 
 export async function verifyRequest(
@@ -451,8 +466,8 @@ export async function verifyRequest(
     return fail('invalid');
   }
 
-  const compSet = new Set(parsedInput.coveredComponents);
-  if (!compSet.has('@method') || !compSet.has('@target-uri') || !compSet.has('content-digest')) {
+  const comps = parsedInput.coveredComponents;
+  if (!comps.includes('@method') || !comps.includes('@target-uri') || !comps.includes('content-digest')) {
     return fail('invalid');
   }
 

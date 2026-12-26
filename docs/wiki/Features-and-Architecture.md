@@ -14,7 +14,7 @@
 ## Boundaries
 The browser is the primary client; signed files move only when a user chooses to exchange them. The alpha does not provide a public marketplace, central account, configured relay, automatic delivery, payment custody or atomic physical exchange. Local reservations do not coordinate inventory across devices.
 
-The catalog contains 19 features, 150 modules and 568 dependency edges. Specification coverage, source presence and passing domain tests do not establish a complete end-to-end workflow. See the [project status](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/blob/main/docs/status/PROJECT_STATUS.md) and [README](https://github.com/djshellshoxxx/CLASSifiedisRUPTed#implemented-scope-and-limits).
+The catalog contains 19 features, 150 modules and 1,345 dependency edges. Specification coverage, source presence and passing domain tests do not establish a complete end-to-end workflow. See the [project status](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/blob/main/docs/status/PROJECT_STATUS.md) and [README](https://github.com/djshellshoxxx/CLASSifiedisRUPTed#implemented-scope-and-limits).
 
 ## Screenshots
 ![ClassRupted desktop app entry](https://raw.githubusercontent.com/djshellshoxxx/CLASSifiedisRUPTed/main/docs/assets/classrupted-app-desktop.png)

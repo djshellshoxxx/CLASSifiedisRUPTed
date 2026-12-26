@@ -18,9 +18,9 @@ main commit after the documentation-only closeout.
 - Dedicated integration head: `a111eefb907a9f039f56777715e20b4976ea3d87`. Remote source merge `098d970dd9515d6c43b779aee07cab6d696acd8d` retains the original source parents. Local source merge `2401a6cc` is a distinct commit with the same source tree and parents.
 - Fresh [CLI workflow 44474363663](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/actions/runs/44474363663): **success**, first attempt, all six OS/Node jobs. **190 repeated platform assertions passed, zero failed, two intentional Windows POSIX-only skips**. Setup, repeat setup, doctor, production build, real development/preview browser smoke and tracked-file checks passed everywhere.
 - Fresh [Alpha workflow 44474363888](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/actions/runs/44474363888): **success**, first attempt. **701 domain assertions, 27 tooling tests and 72 Chromium/Firefox/WebKit journeys passed**, with zero failed/skipped tests. Typecheck, all 148 specifications, dependency/registry checks, 331 independent money vectors, bundle budget, setup and build passed. Both workflows tested `101265f1fa9dee9e59d177174e4b55bd3ce3bf26`, whose tree is identical to actual main.
-- [Complete combined qualification and nine raw job logs](evidence/20261118/pr54-ci/final-qualification.json) preserve exact checkouts, job identities, counts, byte sizes and SHA-256 digests. [Alpha excerpts](evidence/20261118/pr54-ci/alpha-excerpts.txt) and [CLI excerpts](evidence/20261118/pr54-ci/cli-excerpts.txt) provide concise output. The prior CLI-only checkpoint remains archived separately.
-- Actual main push runs [Alpha 44480107217](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/actions/runs/44480107217) and [CLI 44480107222](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/actions/runs/44480107222): **success**, first attempt, all nine jobs, independently verified from their own `d7c03a28` checkouts and full logs. Main passed **701 domain assertions, 27 tooling tests, all 72 browser journeys, and 190 repeated CLI assertions**, with zero failures and only the two intended Windows POSIX test skips. All static/vector/setup/build/smoke checks passed. [Complete main qualification and nine raw job logs](evidence/20261118/main-ci/final-qualification.json), [main log excerpts](evidence/20261118/main-ci/final-excerpts.txt), and [archive SHA-256 manifest](evidence/20261118/main-ci/SHA256SUMS.txt) preserve the actual post-merge evidence. The [initial queued observation](evidence/20261118/post-integration-state.json) remains a historical checkpoint, not the final result.
-- [Local qualification](evidence/20261118/LOCAL_QUALIFICATION.md): typecheck, 148 specifications, boundaries, registry, vectors/bundle budget, dependency audit, setup/build, 27 tooling tests, 32 CLI tests and ten independent probes passed. The complete domain invocation had 699 passes and two timeouts; both cases subsequently passed individually at the original limits. All 24 local browser cases failed at launch because the command sandbox denied Chromium's socket; zero app journeys ran locally. The standard escalation request was rejected by the environment policy. Initial unsuccessful/incomplete observations remain archived.
+- Archived combined qualification logs (`evidence/20261118/pr54-ci/`) preserve exact checkouts, job identities, counts, byte sizes and SHA-256 digests in git history (see [historical provenance](../archive/HISTORICAL_PROVENANCE.md)). The prior CLI-only checkpoint remains archived in git history.
+- Actual main push runs [Alpha 44480107217](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/actions/runs/44480107217) and [CLI 44480107222](https://github.com/djshellshoxxx/CLASSifiedisRUPTed/actions/runs/44480107222): **success**, first attempt, all nine jobs, independently verified from their own `d7c03a28` checkouts and full logs. Main passed **701 domain assertions, 27 tooling tests, all 72 browser journeys, and 190 repeated CLI assertions**, with zero failures and only the two intended Windows POSIX test skips. All static/vector/setup/build/smoke checks passed. Complete main qualification logs (`evidence/20261118/main-ci/`) and initial queued observation remain archived in git history (see [historical provenance](../archive/HISTORICAL_PROVENANCE.md)).
+- Archived local qualification (`evidence/20261118/LOCAL_QUALIFICATION.md` in git history): typecheck, 148 specifications, boundaries, registry, vectors/bundle budget, dependency audit, setup/build, 27 tooling tests, 32 CLI tests and ten independent probes passed. The complete domain invocation had 699 passes and two timeouts; both cases subsequently passed individually at the original limits. All 24 local browser cases failed at launch because the command sandbox denied Chromium's socket; zero app journeys ran locally. The standard escalation request was rejected by the environment policy. Initial unsuccessful/incomplete observations remain archived.
 
 ### Final branch dispositions
 
@@ -30,7 +30,8 @@ observations. No new partial recovery or source repair is counted; prior
 registry extraction and the prior macOS rerun are historical work. All
 pre-existing remote branches are preserved.
 
-The [completed ref/PR reconciliation](evidence/20261118/final-reconciliation.md)
+The completed ref/PR reconciliation (`evidence/20261118/final-reconciliation.md`
+in git history; see [historical provenance](../archive/HISTORICAL_PROVENANCE.md))
 confirms **52 original cleanup candidates**: the 50 initial D histories plus
 the two newly incorporated A source heads. All 57 original non-main refs
 remain unchanged and no candidate is needed as an open PR source or base.
@@ -63,7 +64,7 @@ discovery denominator. Documentation PR [#55](https://github.com/djshellshoxxx/C
 contains the final post-main evidence. Once its merge is recorded, both new task
 branches may also enter the cleanup review list, giving **54 total candidates
 including the 52 original candidates**. No deletion is performed. The
-[final pre-closeout ref check](evidence/20261118/closeout-ref-check.json) preserves
+archived final pre-closeout ref check (`evidence/20261118/closeout-ref-check.json` in git history; see [historical provenance](../archive/HISTORICAL_PROVENANCE.md)) preserves
 the last original-ref/PR reconciliation before publication; the final merge
 identity and post-closeout observation are recorded in PR #55.
 
@@ -426,7 +427,7 @@ Initial discovery found **17 merged**, **33 closed without direct merge**, and *
 
 This inventory performs read-only Git analysis and source review. It does not itself execute runtime tests, claim deployment, close PRs, rewrite branches or delete remote refs. CI results for candidate PR53 were independently checked by the separate CI reviewer; earlier branch-specific runs are explicitly historical. Main/product test results and final commit SHAs belong to the parent consolidation execution record.
 
-Machine-readable evidence: [complete inventory](evidence/20261118/inventory.json), [compact inventory](evidence/20261118/inventory-summary.json), [PR history](evidence/20261118/pull-request-history.json), [merge simulations](evidence/20261118/merge-tree.json), [initial cleanup candidates](evidence/20261118/cleanup-candidates.json), [CI diagnosis](evidence/20261118/ci-summary.json), [independent CLI review](evidence/20261118/pr53-review.md), [selective recovery](evidence/20261118/recovery-review.md), and [dependency audit](evidence/20261118/dependency-audit.json).
+Machine-readable evidence (`evidence/20261118/inventory.json`, `inventory-summary.json`, `pull-request-history.json`, `merge-tree.json`, `cleanup-candidates.json`, `ci-summary.json`, `pr53-review.md`, `recovery-review.md`, and `dependency-audit.json`) is archived in git history; see [historical provenance](../archive/HISTORICAL_PROVENANCE.md).
 
 ## Publication checkpoint
 
@@ -440,9 +441,9 @@ The dependency audit reported zero advisories across 142 dependency entries.
 Initial concurrent local validation had a typecheck process termination (exit
 137), one CLI subprocess reaching its unchanged 15-second timeout (31 other
 assertions passed), and one tooling file-level child failure (23 assertions
-passed; four inner outcomes were unreported). These failures are preserved in
-[the triage](evidence/20261118/local-qualification-triage.md),
-[initial command outcomes](evidence/20261118/local-initial-checks.json), and the
+passed; four inner outcomes were unreported). These failures are archived in
+git history (`evidence/20261118/local-qualification-triage.md` and
+`local-initial-checks.json`; see [historical provenance](../archive/HISTORICAL_PROVENANCE.md)), along with the
 adjacent logs. A memory-bounded typecheck retry passed without source changes.
 The domain attempts were interrupted without a completed report. Sequential
 validation is in progress; no unfinished result is counted as a pass.

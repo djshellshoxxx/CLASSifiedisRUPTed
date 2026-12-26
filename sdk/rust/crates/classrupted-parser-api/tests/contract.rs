@@ -2063,7 +2063,10 @@ fn alternative_parser_and_stage_implementations_are_cleanly_replaceable() {
 
     assert_eq!(out_default.provenance().parser_id(), "synthetic");
     assert_eq!(out_alt.provenance().parser_id(), "community.alt-text");
-    assert_eq!(out_default.provenance().input_sha256(), out_alt.provenance().input_sha256());
+    assert_eq!(
+        out_default.provenance().input_sha256(),
+        out_alt.provenance().input_sha256()
+    );
     assert_eq!(out_alt.document().kind(), "community.alt-summary/v1");
     assert_eq!(out_alt.document().json(), br#"{"altBytes":11}"#);
 
@@ -2110,4 +2113,3 @@ fn alternative_parser_and_stage_implementations_are_cleanly_replaceable() {
     assert_eq!(pipe_out.stages()[1].stage_id(), "community.alt-extract");
     assert_eq!(pipe_out.document().kind(), "community.alt-extracted/v1");
 }
-

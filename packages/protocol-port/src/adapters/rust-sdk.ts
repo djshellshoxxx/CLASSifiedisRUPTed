@@ -22,7 +22,6 @@ import {
   type PortInfo,
   type PortResult,
   type PortVerifiedEnvelope,
-  type ProtocolPort,
   type RelayBatchInput,
   type SignedEnvelope,
   type SignedRelayBatch,

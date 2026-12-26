@@ -1,4 +1,4 @@
-// Isomorphic encoding, RFC 8785 JCS, strict JSON, strict Ed25519, did:key binding, and domain-separated envelopes.
+// Isomorphic encoding, RFC 8785 JCS, strict JSON, strict Ed25519, and did:key primitives.
 export {
   ED25519_ORDER,
   canonicalizeBytes,
@@ -21,37 +21,6 @@ export {
   type CanonicalizeOptions,
   type StrictJsonOptions,
 } from './primitives.ts';
-
-export {
-  ENVELOPE_FORMAT,
-  INVENTORY_BY_CONTEXT,
-  MAX_PAYLOAD_BYTES,
-  SIGNATURE_HONESTY_NOTES,
-  findPrefixConflicts,
-  inventory,
-  payloadHashOf,
-  securitySignatureErrors,
-  sign,
-  verify,
-  type FreshnessClass,
-  type InventoryEntry,
-  type InventoryEntryKind,
-  type KeyHandle,
-  type KeyRole,
-  type KeyStatusInput,
-  type KeyStatusSource,
-  type KeyStatusValue,
-  type PrefixConflict,
-  type SecurityEnvelope,
-  type SecurityEnvelopeHeader,
-  type SecuritySignatureErrorCode,
-  type SignOptions,
-  type VerifyExpectations,
-  type VerifyFlag,
-  type VerifyObservability,
-  type VerifyOptions,
-  type VerifyResult,
-} from './signatures/index.ts';
 
 export interface StatementSigner {
   readonly principal: string;

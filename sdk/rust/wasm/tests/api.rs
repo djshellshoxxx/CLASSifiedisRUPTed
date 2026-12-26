@@ -777,9 +777,15 @@ fn relay_batch_chain_and_record_rules_work_and_fail_closed() {
         .as_str()
         .unwrap()
         .starts_with(r#"{"batchId":"batch-01","envelopes":[{"#));
-    assert!(built["signatureInput"].as_str().unwrap().starts_with("sig1=("));
+    assert!(built["signatureInput"]
+        .as_str()
+        .unwrap()
+        .starts_with("sig1=("));
     assert!(built["signature"].as_str().unwrap().starts_with("sig1=:"));
-    assert!(built["contentDigest"].as_str().unwrap().starts_with("sha-256=:"));
+    assert!(built["contentDigest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha-256=:"));
 
     let empty_batch = json!({
         "targetUri": "https://relay.example/fed/v1/inbox",
@@ -866,7 +872,10 @@ fn relay_batch_chain_and_record_rules_work_and_fail_closed() {
     })
     .to_string();
     let expired = unwrap_ok(&api::chain_expired(&exp_in));
-    assert_eq!(expired["released"], json!([{ "chainGap": true, "id": "b3" }]));
+    assert_eq!(
+        expired["released"],
+        json!([{ "chainGap": true, "id": "b3" }])
+    );
 
     let verify_in = json!({
         "links": [
@@ -920,4 +929,3 @@ fn relay_batch_chain_and_record_rules_work_and_fail_closed() {
     let dur = huge_res["stats"]["durationMs"].as_f64().unwrap();
     assert!(dur > 1e19, "expected ~1e20, got {dur}");
 }
-

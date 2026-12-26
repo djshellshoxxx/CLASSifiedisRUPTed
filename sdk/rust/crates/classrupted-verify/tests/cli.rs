@@ -562,4 +562,3 @@ fn redacted_purged_and_rotated_key_evidence_files() {
     let v: J = serde_json::from_str(&r.out).unwrap();
     assert_eq!(v["failure"]["code"], "anchor_signer_revoked");
 }
-

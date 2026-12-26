@@ -2,8 +2,7 @@
 // anonymous → public reads only; member → own-resource and participant operations; operator → relay configuration.
 // Grants follow each module's authorization_capabilities.md; where no spec names a role the entry is the most
 // restrictive one its caller can pass. Handlers still re-check the resource relationship inside the transaction (CAP-2).
-import type { CapabilityDefinitionEntry } from './policy.ts';
-import type { Role } from './types.ts';
+import type { CapabilityDefinitionEntry, Role } from './types.ts';
 
 type Surface = CapabilityDefinitionEntry['surface'];
 type Extra = Pick<CapabilityDefinitionEntry, 'allowedRoles' | 'allowWhenSuspended' | 'allowVaultOwnerRead'>;

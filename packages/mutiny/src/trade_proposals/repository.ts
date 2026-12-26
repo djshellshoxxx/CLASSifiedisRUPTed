@@ -1,5 +1,5 @@
 import { appError, defineCommand, defineEvent, defineQuery, defineRepo, err, isUuidV7, ok, z, type CommandContext, intakeQuarantineSchema, quarantiningIntake } from '@classrup/kernel';
-import { verifyEnvelope, type VerifiedEnvelope } from '@classrup/federation';
+import { verifyEnvelope } from '@classrup/federation';
 import { WANT_TYPE, parseWant } from '../cycle_matching/admission.ts';
 import { VALUE_MINOR } from '../cycle_matching/index.ts';
 import { CONSENT_TYPE, PROPOSAL_TYPE, RESERVATION_RELEASE_TYPE, WITHDRAWAL_TYPE, conflictingSubjects, evaluateCoordination, freezeConflict, ingestCoordination, openCoordination, reviseCoordination, type CoordinationState, type Feasibility, type Proposal } from './index.ts';

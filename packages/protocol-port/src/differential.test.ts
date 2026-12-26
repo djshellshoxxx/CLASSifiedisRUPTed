@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createLegacyTsPort, type ProtocolPort } from './index.ts';
-import { PORT_MUTANTS, diffPorts, diffPortsReport, type ConformanceCorpus, type DiffReport } from './testing.ts';
+import { diffPorts, diffPortsReport, type ConformanceCorpus, type DiffReport } from './testing.ts';
 
 const FIXTURES = join(import.meta.dirname, '..', '..', '..', 'tests', 'fixtures', 'federation');
 const fileText = new Map<string, string>(); // read each fixture once per worker; JSON.parse per call keeps every corpus pristine

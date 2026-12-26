@@ -18,7 +18,10 @@ export const ALL_BROWSERS = ['chromium', 'firefox', 'webkit'];
 const SHARED = [/^\.github\/workflows\//, /^tools\/ci\//, /^package\.json$/, /^pnpm-lock\.yaml$/, /^pnpm-workspace\.yaml$/, /^\.npmrc$/, /^playwright\.config\.ts$/];
 const OS_SENSITIVE = [...SHARED, /^tools\/cli\//, /^tests\/cli\//, /^apps\/pwa\/public\//];
 const ENGINE_SENSITIVE = [...SHARED, /^apps\/pwa\//, /^tests\/browser\//, /^tests\/qualification\//, /^tools\/cli\//,
-  /^packages\/(?:vault|identity|security|federation|blindmatch|i18n)\//, /^packages\/kernel\/src\/(?:storage|ids|hash)\//, /^packages\/kernel\/src\/browser\.ts$/];
+  /^packages\/(?:vault|identity|security|federation|blindmatch|i18n)\//, /^packages\/kernel\/src\/(?:storage|ids|hash)\//, /^packages\/kernel\/src\/browser\.ts$/,
+  // These signed-exchange paths directly admit, canonicalize or verify signed statements in the PWA.
+  /^packages\/commerce\/src\/payments\/noncustodial\/(?:schema|ingest)\.ts$/,
+  /^packages\/bazaar\/src\/pricing\/offers\/shared\.ts$/];
 
 const touches = (files, patterns) => files.some((file) => patterns.some((pattern) => pattern.test(file)));
 

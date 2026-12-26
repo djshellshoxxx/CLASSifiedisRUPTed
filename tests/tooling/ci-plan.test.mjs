@@ -56,3 +56,24 @@ test('workflows parse, pin actions by commit, declare least privilege and cancel
     }
   }
 });
+
+for (const path of [
+  'packages/commerce/src/payments/noncustodial/schema.ts',
+  'packages/commerce/src/payments/noncustodial/ingest.ts',
+  'packages/bazaar/src/pricing/offers/shared.ts',
+]) {
+  test(`signed exchange admission requires every browser: ${path}`, () => {
+    const selected = pr(path);
+    assert.deepEqual(selected.browsers, ALL_BROWSERS);
+    assert.deepEqual(selected.os, ['ubuntu-latest']);
+    assert.equal(selected.projects, '--project=chromium --project=firefox --project=webkit');
+  });
+}
+
+test('signed exchange selection normalizes Windows paths and combines with CLI changes', () => {
+  const path = 'packages\\commerce\\src\\payments\\noncustodial\\schema.ts';
+  assert.deepEqual(pr(path).browsers, ALL_BROWSERS);
+  assert.deepEqual(pr(path, 'tools/cli/classrup.mjs').os, ALL_OS);
+  assert.deepEqual(pr(path, 'tools/cli/classrup.mjs').browsers, ALL_BROWSERS);
+  assert.deepEqual(pr('packages/commerce/src/payments/noncustodial/secret-text.ts').browsers, ['chromium']);
+});

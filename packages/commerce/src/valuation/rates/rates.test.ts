@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
-import { allowAllAuthz, appError, createBus, defineCommand, defineQuery, err, ok, unwrap, z, type Actor, type CommandContext, type Result, type StoredRecord } from '@classrup/kernel';
+import { appError, defineCommand, defineQuery, ok, unwrap, z, type Actor } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
 import { canonicalizeBytes, didFromPublicKey, ed25519GetPublicKey, ed25519Sign, encodeBase64url, sha256Base64url } from '@classrup/security';
 import { classification } from '@classrup/privacy';
@@ -18,7 +18,6 @@ import {
   parseDecimalRateToRational,
   parseEcbDailyXml,
   ratesDefinitions,
-  ratesErrors,
   renderRateChip,
   signFxQuoteBody,
   type ApproxFormatPort,

@@ -36,7 +36,7 @@ function setup() {
 
 describe('listing close and scheduled lifecycle', () => {
   it('closes atomically with a chained withdrawal and private owner-asserted completion reference', async () => {
-    const { k, actor, cmd, publish, listing } = setup();
+    const { k, actor, publish, listing } = setup();
     const { listingId, envelope } = await publish();
     const closedWithRef = { type: 'deal', id: k.ids.next() };
     const input = { listingId, expectedRevision: 2, closeReason: 'sold', closedWithRef };

@@ -9,7 +9,6 @@ import { appError, canonicalJson, createUuidV7Generator, err, isUuidV7, noopLogg
 import {
   CHUNK_BYTES,
   ENCRYPTION_ALGORITHM,
-  WAL_ARCHIVE_INTERVAL_MS,
   backupKeyFingerprint,
   backupRecordSchema,
   checkFreeSpace,

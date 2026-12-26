@@ -599,7 +599,6 @@ export const RATE_ROLES: Readonly<Record<string, readonly string[]>> = Object.fr
 });
 
 const policyItem = (id: string, tenantId: string, revision: number, d: RatePolicyData) => ({ id, tenantId, capabilityClass: d.capabilityClass, algorithm: d.algorithm, ratePerMinute: d.ratePerMinute, burst: d.burst, prefixMultiplier: d.prefixMultiplier, failMode: d.failMode, revision, updatedAt: d.updatedAt });
-const viewOf = (d: RatePolicyData): RatePolicyView => ({ capabilityClass: d.capabilityClass, algorithm: d.algorithm, ratePerMinute: d.ratePerMinute, burst: d.burst, prefixMultiplier: d.prefixMultiplier, failMode: d.failMode });
 
 export function rateDefinitions(options: RateDefinitionsOptions) {
   const { limiter } = options;

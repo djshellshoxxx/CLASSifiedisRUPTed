@@ -16,7 +16,6 @@ import {
   type PortResult,
   type PortVerifiedEnvelope,
   type ProtocolPort,
-  type SignedEnvelope,
 } from '../../packages/protocol-port/src/index.ts';
 import { PORT_MUTANTS } from '../../packages/protocol-port/src/testing.ts';
 import { appProtocol } from '../../apps/pwa/src/protocol.ts';

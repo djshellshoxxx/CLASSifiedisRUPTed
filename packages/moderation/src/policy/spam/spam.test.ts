@@ -466,7 +466,7 @@ describe('authorization, chaos, performance, and contracts', () => {
 
     // Member cannot read another vault's folded items
     const readOther = await vault.k.storage.read((tx) =>
-      vault.defs.readOwnFolded({ repo: (d) => ({ get: () => undefined, require: () => { throw new Error('unused'); }, query: () => ok({ items: [] }) }) as never, blobs: tx.blobs as never }, memberActor()),
+      vault.defs.readOwnFolded({ repo: (_d) => ({ get: () => undefined, require: () => { throw new Error('unused'); }, query: () => ok({ items: [] }) }) as never, blobs: tx.blobs as never }, memberActor()),
     );
     expect(readOther.ok).toBe(false);
     if (!readOther.ok) expect(readOther.error.code).toBe('FORBIDDEN');

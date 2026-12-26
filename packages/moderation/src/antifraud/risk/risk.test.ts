@@ -12,7 +12,7 @@ import {
   CONSUMED_EVENT_TYPES, DEFAULT_RISK_THRESHOLDS, MODEL_VERSION, RISK_MODULE, RISK_ROLES, SHADOW_MODEL_VERSION,
   computeLevel, computeNextCrossingAt, computeRiskScore, explainFactors, exportRiskConfig, flushDebouncedRecomputes,
   importRiskConfig, purgeExpiredAssessments, recomputeRiskSubject, riskAssessmentRepo, riskAssessmentSchema,
-  riskDefinitions, riskElevatedEvent, riskErrors, riskLevelEventPayloadSchema, riskLoweredEvent, runCrossingScheduler,
+  riskDefinitions, riskElevatedEvent, riskLevelEventPayloadSchema, riskLoweredEvent, runCrossingScheduler,
   type RiskLevel, type RiskOptions,
 } from './index.ts';
 

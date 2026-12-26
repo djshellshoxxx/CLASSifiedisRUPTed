@@ -125,6 +125,8 @@ describe('signed exact-item alpha graph admission', () => {
     expect(isEngineCompatibleEdge(longOfferingCid)).toBe(false);
     expect(isEngineCompatibleEdge(surrogateBoundaryOk)).toBe(true);
     expect(isEngineCompatibleEdge(surrogateOver)).toBe(false);
+    expect(isEngineCompatibleEdge(null as unknown as MatchEdge)).toBe(false);
+    expect(isEngineCompatibleEdge(undefined as unknown as MatchEdge)).toBe(false);
     const filtered = filterEngineDomainEdges([valid, tooBigMoney, badCurrency, longOfferingCid, surrogateOver]);
     expect(filtered.accepted).toEqual([valid]);
     expect(filtered.rejected).toHaveLength(4);

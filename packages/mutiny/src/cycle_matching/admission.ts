@@ -67,6 +67,7 @@ const isEngineId = (s: unknown): s is string => typeof s === 'string' && s.lengt
 
 /** Checks whether a MatchEdge satisfies the cycle engine's exact money, currency, identity, and AUD-12 CID bounds. */
 export function isEngineCompatibleEdge(edge: MatchEdge): boolean {
+  if (!edge || typeof edge !== 'object') return false;
   if (!isEngineId(edge.giverId) || !isEngineId(edge.receiverId) || !isEngineId(edge.inventoryItemId) || !isEngineId(edge.listingCid) || !isEngineId(edge.wantCid)) return false;
   if (edge.giverId === edge.receiverId) return false;
   if (edge.receiverOfferingListingCid !== undefined && !isEngineId(edge.receiverOfferingListingCid)) return false;

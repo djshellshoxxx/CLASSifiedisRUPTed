@@ -748,3 +748,170 @@ fn verify_returns_canonical_json_and_opt_in_reject_reserved_proto_ordering() {
     assert_eq!(ext_beats_proto["code"], json!("VALIDATION_FAILED"));
     assert_eq!(ext_beats_proto["step"], json!("VS03"));
 }
+
+#[test]
+fn relay_batch_chain_and_record_rules_work_and_fail_closed() {
+    let golden: Value = serde_json::from_str(ENVELOPE_GOLDEN).unwrap();
+    let root_env = &golden["federationEnvelopes"]["rootSigned"];
+    let root_text = serde_json::to_string(root_env).unwrap();
+    let relay_seed = [0x33u8; 32];
+
+    // build_relay_batch builds canonical body and RFC 9421 headers, and rejects empty batches.
+    let batch_in = json!({
+        "targetUri": "https://relay.example/fed/v1/inbox",
+        "keyid": "relay:b#k1",
+        "batchId": "batch-01",
+        "nowMs": 1_793_786_400_000_i64,
+        "expiresInSec": 120,
+        "envelopes": [root_text]
+    })
+    .to_string();
+    let built = unwrap_ok(&api::build_relay_batch(&batch_in, &relay_seed));
+    assert!(built["body"]
+        .as_str()
+        .unwrap()
+        .starts_with(r#"{"batchId":"batch-01","envelopes":[{"#));
+    assert!(built["signatureInput"].as_str().unwrap().starts_with("sig1=("));
+    assert!(built["signature"].as_str().unwrap().starts_with("sig1=:"));
+    assert!(built["contentDigest"].as_str().unwrap().starts_with("sha-256=:"));
+
+    let empty_batch = json!({
+        "targetUri": "https://relay.example/fed/v1/inbox",
+        "keyid": "relay:b#k1",
+        "batchId": "batch-empty",
+        "nowMs": 1_793_786_400_000_i64,
+        "envelopes": []
+    })
+    .to_string();
+    assert_eq!(
+        unwrap_err(&api::build_relay_batch(&empty_batch, &relay_seed))["code"],
+        json!("VALIDATION_FAILED")
+    );
+
+    // chain_decide anchors a valid seq=1 envelope and enforces opt-in rejectReservedProto.
+    let decide_in = json!({
+        "view": { "head": null },
+        "source": "relay:a",
+        "nowMs": 1_793_786_400_000_i64
+    })
+    .to_string();
+    let anchored = unwrap_ok(&api::chain_decide(
+        &root_text,
+        &decide_in,
+        r#"{"profile":"portable","nowMs":1793786400000}"#,
+    ));
+    assert_eq!(anchored["kind"], json!("anchor"));
+    assert_eq!(anchored["cid"], root_env["cid"]);
+
+    let canon_root = unwrap_ok(&api::canonicalize_json(root_text.as_bytes()))["canonical"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let with_proto = format!(r#"{{"__proto__":1,{}"#, &canon_root[1..]);
+    let proto_err = unwrap_err(&api::chain_decide(
+        &with_proto,
+        &decide_in,
+        r#"{"profile":"compat","nowMs":1793786400000,"rejectReservedProto":true}"#,
+    ));
+    assert_eq!(
+        proto_err["code"],
+        json!("FEDERATION_ENVELOPE_NOT_CANONICALIZABLE")
+    );
+    assert_eq!(proto_err["reason"], json!("reserved_member"));
+
+    // chain_drain, chain_expired, chain_verify roundtrips.
+    let drain_in = json!({
+        "head": { "seq": 1, "cid": "sha256-a" },
+        "bufferedEntries": [{
+            "id": "b2",
+            "cid": "sha256-b",
+            "author": "did:a",
+            "signerKey": "did:a",
+            "stream": "pub",
+            "seq": 2,
+            "prev": "sha256-a",
+            "source": "relay:a",
+            "isFreshAuthor": false,
+            "receivedAtMs": 1000,
+            "bufferedUntilMs": 2000
+        }]
+    })
+    .to_string();
+    let drained = unwrap_ok(&api::chain_drain(&drain_in));
+    assert_eq!(drained["accepted"], json!(["b2"]));
+    assert_eq!(drained["head"], json!({ "cid": "sha256-b", "seq": 2 }));
+
+    let exp_in = json!({
+        "bufferedEntries": [{
+            "id": "b3",
+            "cid": "sha256-c",
+            "author": "did:a",
+            "signerKey": "did:a",
+            "stream": "pub",
+            "seq": 3,
+            "prev": "sha256-b",
+            "source": "relay:a",
+            "isFreshAuthor": false,
+            "receivedAtMs": 1000,
+            "bufferedUntilMs": 2000
+        }],
+        "nowMs": 2000,
+        "headSeq": 1
+    })
+    .to_string();
+    let expired = unwrap_ok(&api::chain_expired(&exp_in));
+    assert_eq!(expired["released"], json!([{ "chainGap": true, "id": "b3" }]));
+
+    let verify_in = json!({
+        "links": [
+            { "cid": "sha256-a", "author": "did:a", "signerKey": "did:a", "stream": "pub", "seq": 1, "prev": null },
+            { "cid": "sha256-b", "author": "did:a", "signerKey": "did:a", "stream": "pub", "seq": 2, "prev": "sha256-a" }
+        ]
+    })
+    .to_string();
+    let verified = unwrap_ok(&api::chain_verify(&verify_in));
+    assert_eq!(verified["gaps"], json!([]));
+    assert_eq!(verified["forks"], json!([]));
+
+    // tombstone_effect, check_record_time, record_supersedes.
+    let tomb_unauth = json!({
+        "type": "classrup.federation.tombstone/v1",
+        "author": "did:a",
+        "signerKey": "did:device",
+        "targetAuthor": "did:a",
+        "receiver": "vault"
+    })
+    .to_string();
+    assert_eq!(
+        unwrap_ok(&api::tombstone_effect(&tomb_unauth)),
+        json!({ "error": "FEDERATION_TOMBSTONE_UNAUTHORIZED" })
+    );
+
+    let time_future = json!({ "createdAtMs": 600_001, "nowMs": 0 }).to_string();
+    assert_eq!(
+        unwrap_ok(&api::check_record_time(&time_future)),
+        json!({ "reason": "in_future", "valid": false })
+    );
+
+    let sup_in = json!({
+        "newer": { "author": "did:a", "signerKey": "did:a", "stream": "pub", "seq": 2 },
+        "older": { "author": "did:a", "signerKey": "did:a", "stream": "pub", "seq": 1 }
+    })
+    .to_string();
+    assert_eq!(
+        unwrap_ok(&api::record_supersedes(&sup_in)),
+        json!({ "supersedes": true })
+    );
+
+    // Huge finite clock duration_ms must not saturate to i64::MAX.
+    let huge_clock = json!({
+        "now": 1000,
+        "edges": [],
+        "clock": { "kind": "list", "values": [0.0, 1e20] }
+    })
+    .to_string();
+    let huge_res = unwrap_ok(&api::discover_cycles(&huge_clock));
+    let dur = huge_res["stats"]["durationMs"].as_f64().unwrap();
+    assert!(dur > 1e19, "expected ~1e20, got {dur}");
+}
+

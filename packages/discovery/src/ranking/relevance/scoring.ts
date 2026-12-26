@@ -290,6 +290,13 @@ function splitQueryTerms(query: string): { readonly activeTerms: string[]; reado
  * suppression (stop-noise guard, length guard, and minimum query-term coverage).
  */
 export function scoreTextRelevance(query: string, doc: TextDocument, bm25Config: TextBm25Config): TextRelevanceResult {
+  if (
+    typeof query !== 'string'
+    || !doc || typeof doc !== 'object' || Array.isArray(doc)
+    || !bm25Config || typeof bm25Config !== 'object' || Array.isArray(bm25Config)
+  ) {
+    return EMPTY_TEXT_RESULT([]);
+  }
   const { activeTerms, suppressedNoiseTokens } = splitQueryTerms(query);
   if (activeTerms.length === 0) return EMPTY_TEXT_RESULT(suppressedNoiseTokens);
 
@@ -299,9 +306,22 @@ export function scoreTextRelevance(query: string, doc: TextDocument, bm25Config:
   const b = bm25Config.b === undefined ? 0.75 : bm25Config.b;
   const tagWeight = bm25Config.tagWeight === undefined ? (titleWeight + bodyWeight) / 2 : bm25Config.tagWeight;
   const minCoverage = bm25Config.minTermCoverage === undefined ? DEFAULT_MIN_TERM_COVERAGE : bm25Config.minTermCoverage;
+  const avgLengths = bm25Config.avgFieldLengths;
+  const avgLengthsValid = avgLengths === undefined || (avgLengths !== null && typeof avgLengths === 'object' && !Array.isArray(avgLengths));
+  const avgTitle = avgLengthsValid && avgLengths?.title !== undefined ? avgLengths.title : 5;
+  const avgTags = avgLengthsValid && avgLengths?.tags !== undefined ? avgLengths.tags : 4;
+  const avgDescription = avgLengthsValid && avgLengths?.description !== undefined ? avgLengths.description : 25;
   const isNonNegFinite = (n: number): boolean => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  const isPosFinite = (n: number): boolean => typeof n === 'number' && Number.isFinite(n) && n > 0;
   if (
-    !isNonNegFinite(titleWeight)
+    typeof doc.title !== 'string'
+    || (doc.tags !== undefined && (!Array.isArray(doc.tags) || !doc.tags.every(t => typeof t === 'string')))
+    || (doc.description !== undefined && typeof doc.description !== 'string')
+    || !avgLengthsValid
+    || !isPosFinite(avgTitle)
+    || !isPosFinite(avgTags)
+    || !isPosFinite(avgDescription)
+    || !isNonNegFinite(titleWeight)
     || !isNonNegFinite(bodyWeight)
     || !isNonNegFinite(tagWeight)
     || !isNonNegFinite(k1)
@@ -312,9 +332,9 @@ export function scoreTextRelevance(query: string, doc: TextDocument, bm25Config:
   }
 
   const fields: readonly { readonly name: TextFieldName; readonly tokens: string[]; readonly weight: number; readonly avgLen: number }[] = [
-    { name: 'title', tokens: tokenizeNormalized(doc.title), weight: titleWeight, avgLen: bm25Config.avgFieldLengths?.title ?? 5 },
-    { name: 'tags', tokens: (doc.tags ?? []).flatMap(tokenizeNormalized), weight: tagWeight, avgLen: bm25Config.avgFieldLengths?.tags ?? 4 },
-    { name: 'description', tokens: tokenizeNormalized(doc.description ?? ''), weight: bodyWeight, avgLen: bm25Config.avgFieldLengths?.description ?? 25 },
+    { name: 'title', tokens: tokenizeNormalized(doc.title), weight: titleWeight, avgLen: avgTitle },
+    { name: 'tags', tokens: (doc.tags ?? []).flatMap(tokenizeNormalized), weight: tagWeight, avgLen: avgTags },
+    { name: 'description', tokens: tokenizeNormalized(doc.description ?? ''), weight: bodyWeight, avgLen: avgDescription },
   ];
 
   const matchedTermSet = new Set<string>();
@@ -380,7 +400,9 @@ export function rankWithApproximateMatch(
   config: ScoringConfig,
   ctx: ScoreContext,
 ): Result<ApproximateScoredCandidate[], AppError> {
-  if (!Number.isFinite(ctx.now)) return err(invalid('now', 'NOT_FINITE'));
+  if (!ctx || typeof ctx !== 'object' || Array.isArray(ctx) || !Number.isFinite(ctx.now)) return err(invalid('now', 'NOT_FINITE'));
+  if (!Array.isArray(candidates)) return err(invalid('candidates', 'INVALID_TYPE'));
+  if (ctx.hasText && typeof query !== 'string') return err(invalid('query', 'INVALID_TYPE'));
   const seen = new Set<string>();
   const out: ApproximateScoredCandidate[] = [];
   for (const [i, candidate] of candidates.entries()) {
@@ -401,18 +423,34 @@ export function rankWithApproximateMatch(
     }
     if (seen.has(parsed.data.documentId)) return err(invalid(`candidates.${i}.documentId`, 'DUPLICATE'));
     seen.add(parsed.data.documentId);
-    const textMatch = ctx.hasText
-      ? scoreTextRelevance(query, {
-        title: candidate.title,
-        ...(candidate.tags !== undefined ? { tags: candidate.tags } : {}),
-        ...(candidate.description !== undefined ? { description: candidate.description } : {}),
-      }, config.bm25)
-      : EMPTY_TEXT_RESULT([]);
+    let textMatch: TextRelevanceResult;
+    if (ctx.hasText) {
+      const title = candidate.title;
+      const tags = candidate.tags;
+      const description = candidate.description;
+      if (typeof title !== 'string') return err(invalid(`candidates.${i}.title`, 'INVALID_TYPE'));
+      if (tags !== undefined && (!Array.isArray(tags) || !tags.every(t => typeof t === 'string'))) {
+        return err(invalid(`candidates.${i}.tags`, 'INVALID_TYPE'));
+      }
+      if (description !== undefined && typeof description !== 'string') {
+        return err(invalid(`candidates.${i}.description`, 'INVALID_TYPE'));
+      }
+      textMatch = scoreTextRelevance(query, {
+        title,
+        ...(tags !== undefined ? { tags } : {}),
+        ...(description !== undefined ? { description } : {}),
+      }, config.bm25);
+    } else {
+      textMatch = EMPTY_TEXT_RESULT([]);
+    }
     if (ctx.hasText && textMatch.bm25 === 0) continue;
     const scoreInput = ctx.hasText ? { ...parsed.data, bm25: textMatch.bm25 } : parsed.data;
     const e = explainComponents(scoreInput, config, ctx);
     if (!e.ok) return e;
     const dedupKey = candidate.dedupKey;
+    if (dedupKey !== undefined && typeof dedupKey !== 'string') {
+      return err(invalid(`candidates.${i}.dedupKey`, 'INVALID_TYPE'));
+    }
     out.push({
       ...e.value,
       score: e.value.components.final,

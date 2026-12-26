@@ -289,6 +289,22 @@ export function auditPage(items: readonly RerankedItem[], options: FairnessAudit
   if (optionsValid && !validPromotedMaxShare) violations.push({ code: 'INVALID_AUDIT_OPTION' });
   const promotedMaxShare = validPromotedMaxShare ? rawPromotedMaxShare : 0;
 
+  const validPromotionEnabled = !optionsValid || safeOptions.promotionEnabled === undefined || typeof safeOptions.promotionEnabled === 'boolean';
+  if (optionsValid && !validPromotionEnabled) violations.push({ code: 'INVALID_AUDIT_OPTION' });
+  const promotionDisabled = !optionsValid || !validPromotionEnabled || safeOptions.promotionEnabled === false;
+
+  const hasExplicitPageSize = optionsValid && safeOptions.pageSize !== undefined;
+  const validPageSize = !hasExplicitPageSize || (
+    validMaxPageSize
+    && typeof safeOptions.pageSize === 'number'
+    && Number.isSafeInteger(safeOptions.pageSize)
+    && safeOptions.pageSize >= C.minPageSize
+    && safeOptions.pageSize <= maxPageSize
+  );
+  if (hasExplicitPageSize && !validPageSize) {
+    violations.push({ code: 'INVALID_AUDIT_OPTION' });
+  }
+
   if (!Array.isArray(items)) {
     violations.push({ code: 'INVALID_ITEM' });
     return {
@@ -297,10 +313,8 @@ export function auditPage(items: readonly RerankedItem[], options: FairnessAudit
       summary: { total: 0, uniqueAuthors: 0, maxPerAuthor: 0, promotedCount: 0, newAuthorSlots: 0 },
     };
   }
-  const hasExplicitPageSize = safeOptions.pageSize !== undefined;
-  const validPageSize = !hasExplicitPageSize || (validMaxPageSize && Number.isInteger(safeOptions.pageSize) && (safeOptions.pageSize as number) >= C.minPageSize && (safeOptions.pageSize as number) <= maxPageSize);
   const effectiveMaxSize = hasExplicitPageSize && validPageSize ? Math.min(maxPageSize, safeOptions.pageSize as number) : maxPageSize;
-  if (!validPageSize || items.length > effectiveMaxSize) {
+  if (items.length > effectiveMaxSize) {
     violations.push({ code: 'PAGE_SIZE_EXCEEDED', count: items.length, limit: effectiveMaxSize });
   }
 
@@ -324,7 +338,7 @@ export function auditPage(items: readonly RerankedItem[], options: FairnessAudit
     authorOnlySellerAll.set(raw.authorDid, (authorOnlySellerAll.get(raw.authorDid) ?? true) && raw.onlySeller);
     if (raw.promoted) {
       promotedCount++;
-      if (safeOptions.promotionEnabled === false) {
+      if (promotionDisabled) {
         violations.push({ code: 'PROMOTION_NOT_ALLOWED', documentId: raw.documentId });
       }
       if (!hasExplainKey(raw, EXPLAIN_KEYS.promoted)) {
@@ -356,7 +370,7 @@ export function auditPage(items: readonly RerankedItem[], options: FairnessAudit
   }
 
   const promoBase = hasExplicitPageSize && validPageSize ? (safeOptions.pageSize as number) : items.length;
-  const promoLimit = Math.floor(promoBase * promotedMaxShare + 1e-9);
+  const promoLimit = hasExplicitPageSize && !validPageSize ? 0 : Math.floor(promoBase * promotedMaxShare + 1e-9);
   if (promotedCount > promoLimit) {
     violations.push({ code: 'PROMOTED_SHARE_EXCEEDED', count: promotedCount, limit: promoLimit });
   }

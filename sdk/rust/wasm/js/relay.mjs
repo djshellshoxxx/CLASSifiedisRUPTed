@@ -59,17 +59,32 @@ function resendAfter(problem) {
 }
 
 function isBatchReply(body, batchId, count) {
-  return (
-    isObject(body) &&
-    body.batchId === batchId &&
-    typeof body.relayId === 'string' &&
-    typeof body.replayed === 'boolean' &&
-    Array.isArray(body.results) &&
-    body.results.length === count &&
-    body.results.every(
-      (r) => isObject(r) && Number.isInteger(r.index) && typeof r.cid === 'string' && STATUSES.has(r.status),
-    )
-  );
+  if (
+    !isObject(body) ||
+    body.batchId !== batchId ||
+    typeof body.relayId !== 'string' ||
+    typeof body.replayed !== 'boolean' ||
+    !Array.isArray(body.results) ||
+    body.results.length !== count
+  ) {
+    return false;
+  }
+  const seen = new Set();
+  for (const r of body.results) {
+    if (
+      !isObject(r) ||
+      !Number.isInteger(r.index) ||
+      r.index < 0 ||
+      r.index >= count ||
+      seen.has(r.index) ||
+      typeof r.cid !== 'string' ||
+      !STATUSES.has(r.status)
+    ) {
+      return false;
+    }
+    seen.add(r.index);
+  }
+  return true;
 }
 
 function classify(response, text, batchId, count) {
@@ -138,6 +153,11 @@ function pause(ms, signal) {
  * @param {import('./relay.d.mts').RelaySendOptions} [options]
  */
 export async function sendRelayBatch(url, batch, options = {}) {
+  const invalid = (message) => ({ ...failure('invalid_argument', 'never', message), attempts: 0 });
+  if (!isObject(options)) return invalid('options must be a plain object');
+  if (!(url instanceof URL) && (typeof url !== 'string' || url.trim() === '')) {
+    return invalid('url must be a non-empty string or URL');
+  }
   const {
     fetch: doFetch = globalThis.fetch,
     timeoutMs = 30_000,
@@ -146,7 +166,6 @@ export async function sendRelayBatch(url, batch, options = {}) {
     maxRetryDelayMs = 30_000,
     signal,
   } = options;
-  const invalid = (message) => ({ ...failure('invalid_argument', 'never', message), attempts: 0 });
 
   const fields = [batch?.body, batch?.signatureInput, batch?.signature, batch?.contentDigest];
   if (!fields.every((f) => typeof f === 'string')) return invalid('batch must be the value of buildRelayBatch');
@@ -156,7 +175,15 @@ export async function sendRelayBatch(url, batch, options = {}) {
   }
   if (typeof doFetch !== 'function') return invalid('no fetch implementation');
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1) return invalid('maxAttempts must be 1 or more');
-  if (!(timeoutMs > 0)) return invalid('timeoutMs must be positive');
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return invalid('timeoutMs must be a finite positive number');
+  }
+  if (typeof retryDelayMs !== 'number' || !Number.isFinite(retryDelayMs) || retryDelayMs < 0) {
+    return invalid('retryDelayMs must be a finite non-negative number');
+  }
+  if (typeof maxRetryDelayMs !== 'number' || !Number.isFinite(maxRetryDelayMs) || maxRetryDelayMs < 0) {
+    return invalid('maxRetryDelayMs must be a finite non-negative number');
+  }
 
   const init = {
     method: 'POST',

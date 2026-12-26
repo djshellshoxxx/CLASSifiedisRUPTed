@@ -629,4 +629,44 @@ describe('multi-attribute text relevance, approximate matching and deduplication
     expect(astralFuzzy.approximateMatches).toHaveLength(1);
     expect(astralFuzzy.approximateMatches[0]?.editDistance).toBe(1);
   });
+
+  it('fails closed on invalid avgFieldLengths and returns VALIDATION_FAILED on malformed approximate match inputs', () => {
+    const exactDoc = { title: 'Vintage camera', tags: ['camera'], description: 'Vintage camera lens' };
+    for (const avgFieldLengths of [
+      { title: Number.NaN },
+      { title: 0 },
+      { title: -3 },
+      { title: Number.POSITIVE_INFINITY },
+      { tags: Number.NaN },
+      { description: 0 },
+      null as unknown as { title: number },
+    ]) {
+      const res = scoreTextRelevance('vintage camera', exactDoc, { ...bm25Cfg, avgFieldLengths });
+      expect(Number.isNaN(res.bm25), JSON.stringify(avgFieldLengths)).toBe(false);
+      expect(res.bm25, JSON.stringify(avgFieldLengths)).toBe(0);
+    }
+
+    expect(scoreTextRelevance(null as unknown as string, exactDoc, bm25Cfg).bm25).toBe(0);
+    expect(scoreTextRelevance('camera', { title: 123 as unknown as string }, bm25Cfg).bm25).toBe(0);
+
+    const nonArray = rankWithApproximateMatch('camera', null as unknown as ApproximateRankCandidate[], DEFAULT_RANKING_CONFIG, ctx);
+    expect(nonArray.ok).toBe(false);
+    if (!nonArray.ok) expect(nonArray.error.code).toBe('VALIDATION_FAILED');
+
+    const badQuery = rankWithApproximateMatch(42 as unknown as string, [], DEFAULT_RANKING_CONFIG, ctx);
+    expect(badQuery.ok).toBe(false);
+    if (!badQuery.ok) expect(badQuery.error.code).toBe('VALIDATION_FAILED');
+
+    const base = { documentId: 'doc-1', firstSeenAt: iso(NOW - DAY), distanceBucket: 'lt5' as const };
+    for (const badCand of [
+      { ...base, title: 123 },
+      { ...base, title: 'Vintage camera', tags: ['camera', 42] },
+      { ...base, title: 'Vintage camera', description: 99 },
+      { ...base, title: 'Vintage camera', dedupKey: 7 },
+    ]) {
+      const r = rankWithApproximateMatch('camera', [badCand as unknown as ApproximateRankCandidate], DEFAULT_RANKING_CONFIG, ctx);
+      expect(r.ok, JSON.stringify(badCand)).toBe(false);
+      if (!r.ok) expect(r.error.code).toBe('VALIDATION_FAILED');
+    }
+  });
 });

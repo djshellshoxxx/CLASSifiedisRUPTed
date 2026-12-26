@@ -385,3 +385,181 @@ fn help_and_version() {
         assert!(r.out.contains(word), "{word}");
     }
 }
+
+#[test]
+fn redacted_purged_and_rotated_key_evidence_files() {
+    let d = Dir::new();
+    let log = log(10);
+    let trust_file = d.file("trust", trust());
+
+    // 1. Redacted evidence: verifies with exit 0, reports counts and redacted_records limitation.
+    let mut mixed = disclosed(&log);
+    mixed[2] = redacted_line(&log[2]);
+    mixed[7] = redacted_line(&log[7]);
+    let cps = [
+        checkpoint(&log, 1, 4, RELAY),
+        checkpoint(&log, 5, 10, RELAY),
+    ];
+    let redacted = Evidence::new(mixed, &cps, Some(EXPORTER));
+    let r = cr(&[
+        "evidence",
+        &d.file("redacted", redacted.bytes()),
+        "--trust",
+        &trust_file,
+        "--json",
+    ]);
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(v["verdict"], "verified");
+    assert_eq!(v["counts"]["disclosed"], 8);
+    assert_eq!(v["counts"]["redacted"], 2);
+    assert!(v["limitations"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("redacted_content_unverified")));
+
+    // 2. Purged evidence: signed purgeBoundary matching seq 4 verifies with starts_after_genesis;
+    // a contradicting purgeBoundary fails closed with purge_boundary_invalid.
+    let cp_with_purge = edited(checkpoint(&log, 5, 10, RELAY), RELAY, |c| {
+        c["purgeBoundary"] = json!({ "seq": 4, "entryHash": root(&log, 4) });
+    });
+    let purged = Evidence::new(disclosed(&log[4..]), &[cp_with_purge], Some(EXPORTER));
+    let r = cr(&[
+        "evidence",
+        &d.file("purged", purged.bytes()),
+        "--trust",
+        &trust_file,
+        "--json",
+    ]);
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(v["verdict"], "verified");
+    assert_eq!(v["range"], json!({ "seqFrom": 5, "seqTo": 10 }));
+    assert!(v["limitations"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("starts_after_genesis")));
+
+    let bad_purge_cp = edited(checkpoint(&log, 5, 10, RELAY), RELAY, |c| {
+        c["purgeBoundary"] = json!({ "seq": 4, "entryHash": "f".repeat(64) });
+    });
+    let bad_purge = Evidence::new(disclosed(&log[4..]), &[bad_purge_cp], Some(EXPORTER));
+    let r = cr(&[
+        "evidence",
+        &d.file("bad_purge", bad_purge.bytes()),
+        "--trust",
+        &trust_file,
+        "--json",
+    ]);
+    assert_eq!(r.code, Some(1));
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(v["failure"]["code"], "purge_boundary_invalid");
+
+    // 3. Rotated checkpoint signers: forward rotation succeeds, regression fails, revoked key fails.
+    let rotated_policy = d.file(
+        "rotated_trust",
+        policy(
+            &[
+                json!({ "did": did(RELAY), "retiredAt": "2026-01-06T00:00:00.000Z" }),
+                json!({ "did": did(RELAY_2), "activeFrom": "2026-01-05T00:00:00.000Z" }),
+            ],
+            &[EXPORTER],
+            &[],
+        )
+        .to_string(),
+    );
+    let rotated = Evidence::new(
+        disclosed(&log),
+        &[
+            checkpoint(&log, 1, 4, RELAY),
+            checkpoint(&log, 5, 10, RELAY_2),
+        ],
+        Some(EXPORTER),
+    );
+    let r = cr(&[
+        "evidence",
+        &d.file("rotated", rotated.bytes()),
+        "--trust",
+        &rotated_policy,
+        "--json",
+    ]);
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(v["verdict"], "verified");
+    let mut expected_signers = [did(RELAY), did(RELAY_2)];
+    expected_signers.sort();
+    assert_eq!(v["checkpointSigners"], json!(expected_signers));
+
+    // Regression: old key signs a checkpoint dated earlier than its successor's checkpoint.
+    let regressed_cp = edited(checkpoint(&log, 8, 10, RELAY), RELAY, |c| {
+        c["publishedAt"] = json!("2026-01-06T00:00:00.000Z");
+    });
+    let regressed = Evidence::new(
+        disclosed(&log),
+        &[
+            checkpoint(&log, 1, 3, RELAY),
+            checkpoint(&log, 4, 7, RELAY_2),
+            regressed_cp,
+        ],
+        Some(EXPORTER),
+    );
+    let r = cr(&[
+        "evidence",
+        &d.file("regressed", regressed.bytes()),
+        "--trust",
+        &rotated_policy,
+        "--json",
+    ]);
+    assert_eq!(r.code, Some(1));
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(v["failure"]["code"], "anchor_signer_regressed");
+
+    // Retired past the 7-day grace window fails closed with anchor_signer_retired.
+    let retired_cp = edited(checkpoint(&log, 8, 10, RELAY), RELAY, |c| {
+        c["publishedAt"] = json!("2026-01-14T00:00:00.000Z");
+    });
+    let retired = Evidence::new(
+        disclosed(&log),
+        &[
+            checkpoint(&log, 1, 3, RELAY),
+            checkpoint(&log, 4, 7, RELAY_2),
+            retired_cp,
+        ],
+        Some(EXPORTER),
+    );
+    let r = cr(&[
+        "evidence",
+        &d.file("retired", retired.bytes()),
+        "--trust",
+        &rotated_policy,
+        "--json",
+    ]);
+    assert_eq!(r.code, Some(1));
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(v["failure"]["code"], "anchor_signer_retired");
+
+    // Revoked key fails closed even with a valid signature.
+    let revoked_policy = d.file(
+        "revoked_trust",
+        policy(
+            &[
+                json!({ "did": did(RELAY), "revoked": true }),
+                pinned(RELAY_2),
+            ],
+            &[EXPORTER],
+            &[],
+        )
+        .to_string(),
+    );
+    let r = cr(&[
+        "evidence",
+        &d.file("rotated2", rotated.bytes()),
+        "--trust",
+        &revoked_policy,
+        "--json",
+    ]);
+    assert_eq!(r.code, Some(1));
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(v["failure"]["code"], "anchor_signer_revoked");
+}
+

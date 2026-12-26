@@ -60,4 +60,34 @@ describe('bounded matching primitives', () => {
     expect(result.stats.cyclesFound).toBe(500);
     expect(result.stats.expansions).toBeLessThanOrEqual(100000);
   });
+  it('enforces receiverOfferingListingCid coupling, handles zero-value and 30-digit imbalance permille rounding', async () => {
+    const matched3: MatchEdge[] = [
+      { ...edge('a', 'b'), listingCid: 'cid-a', receiverOfferingListingCid: 'cid-b' },
+      { ...edge('b', 'c'), listingCid: 'cid-b', receiverOfferingListingCid: 'cid-c' },
+      { ...edge('c', 'a'), listingCid: 'cid-c', receiverOfferingListingCid: 'cid-a' },
+    ];
+    expect((await discoverCycles(matched3, options)).suggestions).toHaveLength(1);
+
+    const mismatched3: MatchEdge[] = [
+      matched3[0]!,
+      { ...matched3[1]!, receiverOfferingListingCid: 'cid-wrong' },
+      matched3[2]!,
+    ];
+    expect((await discoverCycles(mismatched3, options)).suggestions).toHaveLength(0);
+    expect(() => canonicalRing(mismatched3)).toThrow('Want offer does not match next leg');
+
+    // All-zero value legs produce 0 permille imbalance without division-by-zero
+    const zeroRing = ring('a', 'b').map(e => ({ ...e, valueMinor: '0' }));
+    const zeroRes = await discoverCycles(zeroRing, options);
+    expect(zeroRes.suggestions[0]?.score.imbalancePermille).toBe(0);
+
+    // 30-digit BigInt values preserve exact ceiling permille rounding: diff=1, max=10^29 -> ceil(1000/10^29) = 1
+    const bigA = `1${'0'.repeat(29)}`;
+    const bigB = `${'9'.repeat(29)}`;
+    const bigRes = await discoverCycles(
+      [{ ...edge('a', 'b'), valueMinor: bigA }, { ...edge('b', 'a'), valueMinor: bigB }],
+      options,
+    );
+    expect(bigRes.suggestions[0]?.score.imbalancePermille).toBe(1);
+  });
 });

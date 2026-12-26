@@ -10,7 +10,7 @@ use crate::EVIDENCE_SCHEMA;
 use alloc::vec::Vec;
 use classrupted_codec::{parse_strict_bytes, Object, ParseOptions, Value};
 
-const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
+pub(crate) const BYTE_ORDER_MARK: &[u8; 3] = b"\xEF\xBB\xBF";
 
 /// Size limits of an evidence file. A caller may tighten them; a value above the default is
 /// treated as the default, so that no verifier accepts a file another one must refuse.
@@ -51,6 +51,7 @@ pub(crate) struct RawLine<'a> {
     pub(crate) is_blank: bool,
     pub(crate) terminated: bool,
     pub(crate) has_cr: bool,
+    pub(crate) has_bom: bool,
     pub(crate) too_long: bool,
 }
 
@@ -89,11 +90,13 @@ impl Container {
                 Some((line, tail)) => (line, tail, true),
                 None => (rest, &[] as &[u8], false),
             };
+            let has_bom = container.lines == 0 && bytes.starts_with(BYTE_ORDER_MARK);
             container.accept(&RawLine {
                 bytes,
                 is_blank: bytes.is_empty(),
                 terminated,
                 has_cr: bytes.contains(&b'\r'),
+                has_bom,
                 too_long: bytes.len() > container.limits.max_line_bytes,
             })?;
             rest = tail;
@@ -122,8 +125,7 @@ impl Container {
     }
 
     fn accept_numbered(&mut self, line: &RawLine<'_>, number: u64) -> Result<(), FailureCode> {
-        let has_bom = number == 1 && line.bytes.starts_with(BYTE_ORDER_MARK);
-        if !line.terminated || line.has_cr || has_bom || line.is_blank {
+        if !line.terminated || line.has_cr || line.has_bom || line.is_blank {
             return Err(FailureCode::LineFramingInvalid);
         }
         if line.too_long {

@@ -2,7 +2,7 @@
 
 use crate::chain::{Origin, Segment};
 use crate::code::{EvidenceFormat, FailureCode};
-use crate::container::{split_line, Container, EvidenceLimits, RawLine};
+use crate::container::{split_line, Container, EvidenceLimits, RawLine, BYTE_ORDER_MARK};
 use crate::manifest::Manifest;
 use crate::policy::TrustPolicy;
 use crate::report::{Failure, Report};
@@ -84,6 +84,9 @@ pub struct EvidenceVerifier {
     /// Length of the current line so far; larger than what `received` holds once it is too long.
     line_len: usize,
     line_has_cr: bool,
+    /// First three bytes of line 1, kept unconditionally so BOM framing precedes `LineTooLong`.
+    first_three: [u8; 3],
+    first_three_len: u8,
     /// Where line 2 starts in `received`.
     body_start: usize,
 }
@@ -119,6 +122,8 @@ impl EvidenceVerifier {
             line_start: 0,
             line_len: 0,
             line_has_cr: false,
+            first_three: [0; 3],
+            first_three_len: 0,
             body_start: 0,
         }
     }
@@ -161,6 +166,16 @@ impl EvidenceVerifier {
     }
 
     fn extend_line(&mut self, bytes: &[u8]) {
+        if self.line_start == 0 && self.first_three_len < 3 {
+            for &b in bytes {
+                if let Some(slot) = self.first_three.get_mut(usize::from(self.first_three_len)) {
+                    *slot = b;
+                    self.first_three_len += 1;
+                } else {
+                    break;
+                }
+            }
+        }
         self.line_has_cr |= bytes.contains(&b'\r');
         self.line_len = self.line_len.saturating_add(bytes.len());
         // A line that is too long fails whatever it contains, so there is no need to keep it. The
@@ -173,11 +188,15 @@ impl EvidenceVerifier {
     fn end_line(&mut self, terminated: bool) -> Result<(), Failure> {
         let too_long = self.line_len > self.container.max_line_bytes();
         let kept = self.received.get(self.line_start..).unwrap_or(&[]);
+        let has_bom = self.line_start == 0
+            && self.first_three_len == 3
+            && &self.first_three == BYTE_ORDER_MARK;
         let result = self.container.accept(&RawLine {
             bytes: kept,
             is_blank: self.line_len == 0,
             terminated,
             has_cr: self.line_has_cr,
+            has_bom,
             too_long,
         });
         if let Err(failure) = result {

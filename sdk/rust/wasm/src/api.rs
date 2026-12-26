@@ -1081,7 +1081,10 @@ fn match_result_to_json(r: &MatchResult) -> String {
             },
         })
         .collect();
-    let duration_ms = if r.stats.duration_ms.is_finite() && r.stats.duration_ms.fract() == 0.0 {
+    let duration_ms = if r.stats.duration_ms.is_finite()
+        && r.stats.duration_ms.fract() == 0.0
+        && (-9_007_199_254_740_991.0..=9_007_199_254_740_991.0).contains(&r.stats.duration_ms)
+    {
         serde_json::json!(r.stats.duration_ms as i64)
     } else if r.stats.duration_ms.is_finite() {
         serde_json::json!(r.stats.duration_ms)

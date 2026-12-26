@@ -31,9 +31,12 @@ impl Hash {
         if text.len() != SHA256_LEN * 2 {
             return None;
         }
-        for (byte, pair) in out.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
-            let [high, low] = pair else { return None };
-            *byte = (nibble(*high)? << 4) | nibble(*low)?;
+        let (pairs, remainder) = text.as_bytes().as_chunks::<2>();
+        if !remainder.is_empty() {
+            return None;
+        }
+        for (byte, &[high, low]) in out.iter_mut().zip(pairs) {
+            *byte = (nibble(high)? << 4) | nibble(low)?;
         }
         Some(Self(out))
     }

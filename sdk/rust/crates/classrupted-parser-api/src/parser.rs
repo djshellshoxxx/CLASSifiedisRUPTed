@@ -569,6 +569,12 @@ where
         return Err(ParseError::InvalidOutput);
     }
     document.check_json_bounds(limits)?;
+    if ctx.steps() > limits.max_steps {
+        return Err(ParseError::StepBudgetExceeded);
+    }
+    if ctx.memory_bytes() > ctx.max_memory_bytes() {
+        return Err(ParseError::MemoryBudgetExceeded);
+    }
     ctx.check_time()?;
 
     let output_sha256 = digest(document.json());

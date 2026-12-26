@@ -328,6 +328,12 @@ where
             return Err(ParseError::InvalidOutput);
         }
         doc.check_json_bounds(&limits.parse_limits)?;
+        if ctx.steps() > limits.parse_limits.max_steps {
+            return Err(ParseError::StepBudgetExceeded);
+        }
+        if ctx.memory_bytes() > ctx.max_memory_bytes() {
+            return Err(ParseError::MemoryBudgetExceeded);
+        }
         ctx.check_time()?;
         if idx + 1 < stages.len() && doc.json().len() > limits.parse_limits.max_input_bytes {
             return Err(ParseError::InputTooLarge);

@@ -56,20 +56,24 @@ function toJsonString(input, label) {
   return invalidArgument(`${label} must be a JSON string or plain object`);
 }
 
+function malformedEnvelope(message = 'WASM binding returned an unexpected envelope shape') {
+  return {
+    ok: false,
+    error: {
+      code: 'INTERNAL',
+      reason: 'malformed_wasm_envelope',
+      message,
+    },
+  };
+}
+
 function parseEnvelope(rawJson) {
   try {
     const parsed = JSON.parse(rawJson);
     if (parsed && typeof parsed === 'object' && typeof parsed.ok === 'boolean') {
       return parsed;
     }
-    return {
-      ok: false,
-      error: {
-        code: 'INTERNAL',
-        reason: 'malformed_wasm_envelope',
-        message: 'WASM binding returned an unexpected envelope shape',
-      },
-    };
+    return malformedEnvelope();
   } catch {
     return {
       ok: false,
@@ -80,6 +84,13 @@ function parseEnvelope(rawJson) {
       },
     };
   }
+}
+
+function bytesField(value, field) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value[field])) {
+    return null;
+  }
+  return Uint8Array.from(value[field]);
 }
 
 function callJson(fn) {
@@ -153,10 +164,12 @@ export function createClassRuptedWasm(raw) {
       }
       const res = callJson(() => raw.base64url_decode(text, maxBytes));
       if (!res.ok) return res;
+      const bytes = bytesField(res.value, 'bytes');
+      if (bytes === null) return malformedEnvelope();
       return {
         ok: true,
         value: {
-          bytes: Uint8Array.from(res.value.bytes),
+          bytes,
           length: res.value.length,
           hex: res.value.hex,
         },
@@ -175,10 +188,12 @@ export function createClassRuptedWasm(raw) {
       }
       const res = callJson(() => raw.did_key_decode(did));
       if (!res.ok) return res;
+      const publicKey = bytesField(res.value, 'publicKey');
+      if (publicKey === null) return malformedEnvelope();
       return {
         ok: true,
         value: {
-          publicKey: Uint8Array.from(res.value.publicKey),
+          publicKey,
           publicKeyHex: res.value.publicKeyHex,
           publicKeyBase64url: res.value.publicKeyBase64url,
         },
@@ -191,10 +206,12 @@ export function createClassRuptedWasm(raw) {
       }
       const res = callJson(() => raw.did_key_decode_strict(did));
       if (!res.ok) return res;
+      const publicKey = bytesField(res.value, 'publicKey');
+      if (publicKey === null) return malformedEnvelope();
       return {
         ok: true,
         value: {
-          publicKey: Uint8Array.from(res.value.publicKey),
+          publicKey,
           publicKeyHex: res.value.publicKeyHex,
           publicKeyBase64url: res.value.publicKeyBase64url,
         },
@@ -206,10 +223,12 @@ export function createClassRuptedWasm(raw) {
       if (!s.ok) return s;
       const res = callJson(() => raw.ed25519_public_key(s.value));
       if (!res.ok) return res;
+      const publicKey = bytesField(res.value, 'publicKey');
+      if (publicKey === null) return malformedEnvelope();
       return {
         ok: true,
         value: {
-          publicKey: Uint8Array.from(res.value.publicKey),
+          publicKey,
           publicKeyHex: res.value.publicKeyHex,
           publicKeyBase64url: res.value.publicKeyBase64url,
           did: res.value.did,
@@ -224,10 +243,12 @@ export function createClassRuptedWasm(raw) {
       if (!msg.ok) return msg;
       const res = callJson(() => raw.ed25519_sign(s.value, msg.value));
       if (!res.ok) return res;
+      const signature = bytesField(res.value, 'signature');
+      if (signature === null) return malformedEnvelope();
       return {
         ok: true,
         value: {
-          signature: Uint8Array.from(res.value.signature),
+          signature,
           signatureHex: res.value.signatureHex,
           signatureBase64url: res.value.signatureBase64url,
         },

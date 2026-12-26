@@ -1,11 +1,12 @@
 import { defineErrors, err, ok, type AppError, type Result } from '@classrup/kernel';
+import type { CryptoClaimStatus, CryptoMatchResult, FinalityPolicyId } from '../noncustodial/index.ts';
+
+export type { CryptoClaimStatus, CryptoMatchResult, FinalityPolicyId };
 
 export const CRYPTO_MODULE = 'F09.S01.M03' as const;
 
 export const DEFAULT_CHAIN_IDS = ['bitcoin-mainnet', 'ethereum-mainnet'] as const;
 export type DefaultChainId = (typeof DEFAULT_CHAIN_IDS)[number];
-
-export type FinalityPolicyId = 'btc-6-conf' | 'evm-finalized-tag';
 
 export interface ChainFinalityPolicy {
   readonly chainId: string;
@@ -105,23 +106,6 @@ export function createUnconfiguredChainVerifier(): ChainVerifierPort {
     },
   };
 }
-
-export type CryptoMatchResult =
-  | 'none'
-  | 'match'
-  | 'underpaid'
-  | 'wrong_address'
-  | 'wrong_asset'
-  | 'before_request'
-  | 'reverted'
-  | 'absent';
-
-export type CryptoClaimStatus =
-  | 'claimed'
-  | 'pending_confirmation'
-  | 'confirmed'
-  | 'final'
-  | 'failed';
 
 export interface EvaluateChainFinalityInput {
   readonly chainId: string;

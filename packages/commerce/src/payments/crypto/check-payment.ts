@@ -1,34 +1,14 @@
 // One read-only look at the chain for one expected payment (CTR-COM-001:COM-5, COM-7).
 import { err, ok, type AppError, type Result } from '@classrup/kernel';
+import type { ChainCheck, ChainCheckRequest } from '../noncustodial/index.ts';
 import {
   evaluateChainFinality,
   getChainFinalityPolicy,
   type ChainVerifierPort,
-  type EvaluateChainFinalityResult,
 } from './chain-verifier.ts';
 import { verifierFailure } from './transport.ts';
 
-export interface ChainCheckRequest {
-  readonly chainId: string;
-  readonly txid: string;
-  /** From the payee's payment request, never from the payer's claim. */
-  readonly expectedAddress: string;
-  /** Asset minor units. */
-  readonly expectedAmount: string;
-  readonly expectedAsset: string;
-  readonly expectedContract?: string;
-  readonly chainTipAtCreation?: number;
-}
-
-export interface ChainCheck extends EvaluateChainFinalityResult {
-  readonly request: ChainCheckRequest;
-  readonly verifierVersion: string;
-  /** The chain tip this answer was read against. */
-  readonly tipHeight?: number;
-  /** Inclusion block of the transaction, when it is mined. */
-  readonly blockHeight?: number;
-  readonly blockHash?: string;
-}
+export type { ChainCheck, ChainCheckRequest };
 
 /**
  * Any verifier error is returned as an error: the caller changes nothing. The transaction is read

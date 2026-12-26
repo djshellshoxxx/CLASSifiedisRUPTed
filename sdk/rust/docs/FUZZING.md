@@ -56,7 +56,7 @@ BOM / top-level `__proto__`):
 
 ```sh
 cd sdk/rust/fuzz
-cargo test --locked --no-default-features --release     # ~1.5–4 s over 5,635 inputs (8 tests)
+cargo test --locked --no-default-features --release     # ~1.5–4 s over 5,638 inputs (9 tests)
 cargo test --locked --no-default-features               # debug profile: slower, same coverage
 ```
 
@@ -182,6 +182,11 @@ drops a corpus entry. Current entries:
 | --- | --- |
 | `regressions/codec_parse/huge-integer-canonical-has-fraction` | `reject_floats` accepts a 22-digit integer literal, whose canonical text is `1.2345678901234568e+21`; see finding F1 |
 | `regressions/request_verify/oversized-nonce-signs-but-does-not-verify` | a 4000-byte nonce makes `sign_request` emit a `Signature-Input` over 4096 UTF-16 units that `verify_request` rejects; see finding F2 |
+| `regressions/parser_registry/sleeper-depth-zero-wins-over-time-budget` | `run_parser` checks the depth of the returned document, then its node count, before the final time check; the `parser_registry` oracle for the never-charging `sleeper` expects `DepthExceeded` for `max_depth` 0 (and `max_nodes` 100) although the time budget is also 0; Phase 5 finding R2-match-F1 |
+| `regressions/parser_registry/sleeper-node-limit-zero-wins-over-time-budget` | same oracle, `max_depth` 32 and `max_nodes` 0: expects `NodeLimitExceeded` before `TimeBudgetExceeded` |
+| `regressions/parser_registry/sleeper-depth-and-nodes-zero-depth-reported-first` | same oracle, both bounds 0: expects `DepthExceeded` (depth is checked before the node count) |
+
+The three `sleeper-*` inputs are also built by `tests/replay.rs` (`sleeper_oracle_depth_and_node_branches_are_replayed`), which checks against the real executor that each lands in the branch it is named for. The oracle was already correct at the head the reviewer started from (commit `bbcd0a3` fixed it after `a9e0f20` had been red in the CI step "Fuzz corpus replay"); what was missing was an input per branch, so the corpus hitting them was luck.
 
 ## Results
 
@@ -242,6 +247,8 @@ Re-verified on 2026-12-17 (`rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo test -
   6. `codec_surrogates_bom_depth_dup_keys_and_kd04_raw_limit` (lone high/low/reversed surrogates, valid surrogate pair, UTF-8 BOM rejection/strip, depth 32 / `ABSOLUTE_MAX_DEPTH = 256` / 10,000 iterative stack-safety, duplicate keys including escaped forms, KD-04 byte vs UTF-16 raw limit)
   7. `request_verify_replay_uri_binding_and_fail_closed_store` (cross-URI replay rejected without burning nonce, duplicate `Signature-Input` rejected, failing nonce store returns `DependencyUnavailable`, replay rejected with `RequestReason::Replay`)
   8. `envelope_depth_bom_and_proto_security_invariants` (BOM accepted in `Compat` / rejected in `Portable`, nesting depth 33 rejected, top-level `__proto__` ordinary-member behavior pinned per `OD-34` / `IR-014`)
+
+**Phase 6 follow-up tree (measured in the documentation pass, `x86_64`, `rustc 1.97.0`, `cargo test --locked --offline --no-default-features --release -- --nocapture`):** 9 passed, 0 failed, 0 ignored in 1.61 s; `corpus_and_regressions_replay` printed `replayed 5638 inputs` (5,633 corpus files + 5 regression files: the two above plus the three `sleeper-*` inputs). The ninth test is `sleeper_oracle_depth_and_node_branches_are_replayed`. The 8-test, 5,635-input figures above are the earlier tree.
 
 Unit of work caveat: `envelope_verify`, `request_verify`, `cycle_discover` and `ed25519_verify` do
 heavy work per input (Ed25519 verification, both profiles, graph search), so low exec/s is

@@ -131,8 +131,33 @@ def clean(s: Any, lo: int, hi: int) -> bool:
     return True
 
 
-def did(s: Any, lo: int = 9) -> bool:
-    return wf(s) and s.startswith("did:key:") and lo <= cp(s) <= 128
+_BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_BASE58_INDEX = {ch: idx for idx, ch in enumerate(_BASE58_ALPHABET)}
+_RE_DID_KEY = re.compile(r"did:key:z[1-9A-HJ-NP-Za-km-z]{46,48}")
+
+
+def _encode_did_key(key_bytes: bytes) -> str:
+    n = int.from_bytes(b"\xed\x01" + key_bytes, "big")
+    chars = []
+    while n > 0:
+        n, rem = divmod(n, 58)
+        chars.append(_BASE58_ALPHABET[rem])
+    return "did:key:z" + "".join(reversed(chars))
+
+
+def did(s: Any) -> bool:
+    """Did (CRP-DID-002 / DIV-06): structurally decodable Ed25519 did:key."""
+    if not wf(s) or _RE_DID_KEY.fullmatch(s) is None:
+        return False
+    n = 0
+    for ch in s[9:]:
+        n = n * 58 + _BASE58_INDEX[ch]
+    if n == 0:
+        return False
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    if len(raw) != 34 or raw[0] != 0xED or raw[1] != 0x01:
+        return False
+    return _encode_did_key(raw[2:]) == s
 
 
 def member(v: Any, allowed: frozenset) -> bool:
@@ -238,7 +263,7 @@ def valid_projection(p: Any):
         return None
     ok = (
         full(_RE_UUID7, p["listingId"])
-        and wf(p["ownerId"]) and p["ownerId"].startswith("did:key:") and cp(p["ownerId"]) <= 128
+        and did(p["ownerId"])
         and sint(p["revision"], 1, MAX_SAFE)
         and member(p["kind"], KINDS)
         and clean(p["title"], 3, 120)

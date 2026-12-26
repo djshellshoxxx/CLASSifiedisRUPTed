@@ -96,19 +96,29 @@ function action(fn: () => Promise<void>, options?: ActionOptions): Promise<void>
   return queueAction(async () => {
     const startedSession = unlocked;
     hideError();
+    const activeEl = document.activeElement;
+    const focused = typeof HTMLButtonElement !== 'undefined' && activeEl instanceof HTMLButtonElement ? activeEl : null;
     // BlindMatch owns its independent cancellation and mutation controls; an open dialog stays usable.
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('button')]
       .filter(button => !button.closest('#blindmatch, .a11y-dialog')).map(button => ({ button, disabled: button.disabled }));
     buttons.forEach(({ button }) => { button.disabled = true; });
     try { await fn(); } catch (error) {
-      if (error instanceof UiError && error.messageKey === 'error.conflict' && unlocked === startedSession) await refresh().catch(() => {});
+      if (error instanceof UiError && (error.messageKey === 'error.conflict' || error.messageKey === 'market.listing_changed') && unlocked === startedSession) {
+        await refresh().catch(() => {});
+      }
       // An automatic lock may revoke an in-flight action. Keep its private result
       // and any obsolete error out of the newly locked (or replaced) session.
       if (!startedSession || unlocked === startedSession) {
         report(error, options?.retry ? () => { if (unlocked === startedSession) void action(fn, options); } : undefined);
       }
     }
-    finally { buttons.forEach(({ button, disabled }) => { button.disabled = disabled; }); }
+    finally {
+      buttons.forEach(({ button, disabled }) => { button.disabled = disabled; });
+      if (focused && buttons.some(entry => entry.button === focused) && focused.isConnected && !focused.disabled
+        && !focused.closest('[hidden], [inert]') && (!document.activeElement || document.activeElement === document.body)) {
+        focused.focus();
+      }
+    }
   });
 }
 const vaultAction = bindActionsToSession(action, () => unlocked);
@@ -124,6 +134,8 @@ async function command(name: string, input: unknown): Promise<unknown> {
     const refusal = !result.ok && result.error.code === 'COMMERCE_CLAIM_METHOD_RULE' ? String(result.error.params?.['code'] ?? result.error.code) : undefined;
     if (!result.ok) throw result.error.code === 'BAZAAR_ARCHIVE_HOLD_ACTIVE'
       ? new UiError('error.archive_hold')
+      : result.error.code === 'CONFLICT_STATE' && result.error.params?.['state'] === 'listing_changed'
+        ? new UiError('market.listing_changed')
       // UX-2: the record moved on under this view; action() reloads it before reporting.
       : result.error.code === 'CONFLICT_REVISION' || result.error.code === 'CONFLICT_STATE' ? new UiError('error.conflict')
       : refusedError(result.error, 'error.command_rejected', refusal);
@@ -177,6 +189,44 @@ async function query(name: string, input: unknown): Promise<unknown> {
 function download(session: UnlockedVault, name: string, content: unknown): void {
   downloadBlob(session, name, new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
 }
+let fallbackDownloadUrl: string | undefined;
+const pendingDownloadRevocations = new Map<string, ReturnType<typeof setTimeout>>();
+function scheduleDownloadRevoke(url: string): void {
+  if (pendingDownloadRevocations.has(url)) return;
+  pendingDownloadRevocations.set(url, setTimeout(() => {
+    pendingDownloadRevocations.delete(url);
+    URL.revokeObjectURL(url);
+  }, 10000));
+}
+function clearDownloadFallback(): void {
+  const bar = document.getElementById('download-fallback');
+  if (bar) { bar.hidden = true; bar.replaceChildren(); }
+  if (fallbackDownloadUrl) { URL.revokeObjectURL(fallbackDownloadUrl); fallbackDownloadUrl = undefined; }
+  for (const [url, timer] of pendingDownloadRevocations) { clearTimeout(timer); URL.revokeObjectURL(url); }
+  pendingDownloadRevocations.clear();
+}
+function showDownloadFallback(name: string, url: string): void {
+  const bar = document.getElementById('download-fallback');
+  if (!bar) { scheduleDownloadRevoke(url); return; }
+  const previous = fallbackDownloadUrl;
+  fallbackDownloadUrl = url;
+  if (previous && previous !== url) scheduleDownloadRevoke(previous);
+  const hint = node('span', t('shell.download_fallback'));
+  const direct = node('a', t('shell.download_save', { name }));
+  direct.href = url;
+  direct.download = name;
+  direct.className = 'a11y-target download-link';
+  const dismiss = node('button', t('shell.dismiss'));
+  dismiss.type = 'button';
+  dismiss.className = 'secondary';
+  dismiss.addEventListener('click', () => {
+    const returnFocus = document.activeElement === dismiss;
+    clearDownloadFallback();
+    if (returnFocus) document.getElementById('vault-title')?.focus();
+  });
+  bar.replaceChildren(hint, direct, dismiss);
+  bar.hidden = false;
+}
 function downloadBlob(session: UnlockedVault, name: string, content: Blob): void {
   if (unlocked !== session) throw new UiError('error.session_ended_export');
   const url = URL.createObjectURL(content);
@@ -185,8 +235,8 @@ function downloadBlob(session: UnlockedVault, name: string, content: Blob): void
   link.download = name;
   link.hidden = true;
   document.body.append(link);
-  try { link.click(); } finally { link.remove(); }
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  try { link.click(); } catch { /* direct fallback link below remains available */ } finally { link.remove(); }
+  showDownloadFallback(name, url);
 }
 async function readFile(file: File | undefined, maxBytes: number): Promise<unknown> {
   if (!file) throw new UiError('error.choose_file');
@@ -206,7 +256,7 @@ function destructiveButton(text: string, request: Parameters<typeof confirmDestr
   const output = node('button', text);
   output.addEventListener('click', () => {
     if (unlocked !== session) return;
-    void confirmDestructive(request).then(confirmed => { if (confirmed && unlocked === session) void vaultAction(fn); });
+    void confirmDestructive({ ...request, trigger: output }).then(confirmed => { if (confirmed && unlocked === session) void vaultAction(fn); });
   });
   return output;
 }
@@ -215,7 +265,8 @@ function destructiveButton(text: string, request: Parameters<typeof confirmDestr
 const listingCurrency = { code: 'CAD' } as const;
 function card(title: string, description: string, detail: string, value?: MoneyValue) {
   const article = node('article'); article.className = 'card';
-  article.append(node('h3', title), node('p', description));
+  const heading = node('h3', title); heading.tabIndex = -1;
+  article.append(heading, node('p', description));
   if (value) {
     const spec = isoSpecOf(value.currency);
     const formatted = spec ? formatMoney(value, spec, navigator.language, { display: 'code' }) : undefined;
@@ -225,6 +276,13 @@ function card(title: string, description: string, detail: string, value?: MoneyV
   }
   article.append(node('p', detail));
   return article;
+}
+function focusListing(listingId: string): void {
+  const list = document.getElementById('listings');
+  const heading = list?.querySelector<HTMLElement>(`article[data-listing-id="${listingId}"] h3`);
+  if (heading?.isConnected) { heading.focus(); return; }
+  const fallback = list?.closest('section')?.querySelector<HTMLElement>('h2');
+  if (fallback) { if (fallback.tabIndex < 0) fallback.tabIndex = -1; fallback.focus(); }
 }
 function refreshListings(): Promise<void> { return whileLoading(element('listings'), loadListings); }
 async function loadListings(): Promise<void> {
@@ -241,6 +299,7 @@ async function loadListings(): Promise<void> {
       : { hasUnsentChanges: false, unsentFields: [] as string[], publishedCid: null };
     if (unlocked !== session) return;
     const article = card(item.data.title, item.data.description, t('listings.detail', { status: label('status', item.data.status), revision: item.revision, barter: t(item.data.barterOptIn ? 'listings.barter_on' : 'listings.barter_off') }), item.data.value);
+    article.dataset.listingId = item.id;
     if (unsent.hasUnsentChanges) {
       const notice = node('p', t('listings.unsent', { fields: unsent.unsentFields.map(field => label('field', field)).join(', ') }));
       notice.setAttribute('role', 'status');
@@ -252,7 +311,8 @@ async function loadListings(): Promise<void> {
       : item.data.status === 'published' && unsent.hasUnsentChanges ? 'republish' as const : undefined;
     const recall = publishAction ? publishRecallWarning(document, publishAction, item.id) : undefined;
     if (item.data.status === 'draft' || item.data.status === 'unpublished' || item.data.status === 'published') {
-      actions.append(button(t('listings.edit'), async () => { listingEditor?.open(item); }));
+      const editBtn = button(t('listings.edit'), async () => { listingEditor?.open(item, editBtn); });
+      actions.append(editBtn);
     }
     if (recall && publishAction === 'publish') actions.append(recall.describe(button(t('listings.publish'), async () => {
       const response = z.object({ envelope: z.unknown() }).parse(await command('bazaar.listing.publish', { listingId: item.id, expectedRevision: item.revision }));
@@ -274,6 +334,7 @@ async function loadListings(): Promise<void> {
       if (result.envelope) download(session, `withdraw-listing-${item.id}.json`, result.envelope);
       message(t(result.envelope ? 'listings.archived_share' : 'listings.archived', { date: formatWhen(result.restoreUntil) }));
       await refresh();
+      focusListing(item.id);
     }));
     if (item.data.status === 'archived') actions.append(button(t('listings.restore'), async () => {
       const records = z.object({ items: z.array(z.object({ id: z.string(), revision: z.int().positive(), data: archiveRecordRepo.schema })) }).parse(await query('bazaar.archive_record.list_mine', { listingId: item.id, status: 'archived' }));
@@ -412,7 +473,7 @@ async function connect(session: UnlockedVault): Promise<void> {
   market = mountMarket({ container: element('market'), me: session.principal, command, query, action: vaultAction, message: sessionMessage,
     download: (name, content) => download(session, name, content) });
   listingEditor?.destroy();
-  listingEditor = mountListingEditor({ container: element('listing-editor'), command, action: vaultAction, message: sessionMessage, saved: refresh });
+  listingEditor = mountListingEditor({ container: element('listing-editor'), command, action: vaultAction, message: sessionMessage, saved: refresh, onClose: focusListing });
   locationPreferences?.destroy();
   const locationView = mountLocationPreferences({ container: element('location-preferences'), command, query, action: vaultAction, message: sessionMessage,
     geolocation: navigator.geolocation,
@@ -476,6 +537,7 @@ function clearVaultViews(): void {
   // Invalidate queued actions and hide private DOM before waiting for persistence.
   unlocked = undefined; bus = undefined;
   dismissConfirmations();
+  clearDownloadFallback();
   passphrases.hideAll();
   barter?.destroy(); barter = undefined;
   market?.destroy(); market = undefined;

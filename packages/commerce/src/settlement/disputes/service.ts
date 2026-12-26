@@ -60,7 +60,6 @@ import {
   disputeDeletionCompletedView,
   deriveDisputeCaseId,
   disputeCaseRepo,
-  disputeCaseSchema,
   disputeContextRefSchema,
   disputeDispositionSchema,
   disputeEvidenceAddedEvent,

@@ -33,10 +33,11 @@ interface EditorPorts {
   command(name: string, input: unknown): Promise<unknown>;
   saved(): Promise<void>;
   message(text: string): void;
+  onClose?(listingId: string, trigger?: HTMLElement | null): void;
 }
 export function mountListingEditor(ports: EditorPorts) {
   let active = true;
-  let editing: { row: EditableListing; currency: string; hadValue: boolean; latestSubmission: number } | undefined;
+  let editing: { row: EditableListing; currency: string; hadValue: boolean; latestSubmission: number; trigger?: HTMLElement | null } | undefined;
   const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] => {
     const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item;
   };
@@ -81,7 +82,7 @@ export function mountListingEditor(ports: EditorPorts) {
   form.append(localNotice);
   const buttons = node('div'); buttons.className = 'actions';
   const save = node('button', t('editor.save')); save.type = 'submit';
-  const cancel = node('button', t('editor.cancel')); cancel.type = 'button';
+  const cancel = node('button', t('editor.cancel')); cancel.type = 'button'; cancel.className = 'secondary';
   buttons.append(save, cancel); form.append(buttons);
   const clear = () => {
     editing = undefined; form.reset(); amount.disabled = false; amount.required = false;
@@ -89,7 +90,18 @@ export function mountListingEditor(ports: EditorPorts) {
     localNotice.textContent = t('editor.notes_local');
     ports.container.hidden = true;
   };
-  cancel.addEventListener('click', clear);
+  const closeAndRestoreFocus = () => {
+    const current = editing;
+    clear();
+    if (!current) return;
+    const { trigger, row } = current;
+    if (trigger && trigger.isConnected && !trigger.hidden && !trigger.closest('[hidden], [inert]') && !(trigger as HTMLButtonElement).disabled) {
+      trigger.focus();
+    } else {
+      ports.onClose?.(row.id, trigger);
+    }
+  };
+  cancel.addEventListener('click', closeAndRestoreFocus);
   form.addEventListener('submit', event => {
     event.preventDefault(); const edit = editing; const data = new FormData(form);
     const submittedInputs = JSON.stringify([...data]);
@@ -113,19 +125,27 @@ export function mountListingEditor(ports: EditorPorts) {
       // the submitted draft; later submissions use the confirmed new revision.
       if (submission === edit.latestSubmission && JSON.stringify([...new FormData(form)]) === submittedInputs) {
         const wasPublished = saved.data.status === 'published';
+        const trigger = edit.trigger;
         clear();
+        ports.onClose?.(saved.id, trigger);
         ports.message(t(wasPublished ? 'editor.saved_published' : 'editor.saved'));
       } else ports.message(t('editor.saved_newer'));
     });
   });
+  form.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && editing) closeAndRestoreFocus();
+  });
   ports.container.replaceChildren(title, form); clear();
   return {
-    open(row: EditableListing) {
+    open(row: EditableListing, trigger?: HTMLElement | null) {
       if (!active) return;
       if (row.data.status !== 'draft' && row.data.status !== 'unpublished' && row.data.status !== 'published') {
         throw new UiError('editor.not_editable');
       }
-      editing = { row: structuredClone(row), currency: row.data.value?.currency ?? 'CAD', hadValue: !!row.data.value, latestSubmission: 0 };
+      const activeEl = document.activeElement;
+      const fallbackTrigger = trigger !== undefined ? trigger
+        : (typeof HTMLElement !== 'undefined' && activeEl instanceof HTMLElement ? activeEl : null);
+      editing = { row: structuredClone(row), currency: row.data.value?.currency ?? 'CAD', hadValue: !!row.data.value, latestSubmission: 0, trigger: fallbackTrigger };
       title.textContent = t(row.data.status === 'published' ? 'editor.title_published' : 'editor.title');
       localNotice.textContent = t(row.data.status === 'published' ? 'editor.notes_published' : 'editor.notes_local');
       name.value = row.data.title; description.value = row.data.description; condition.value = row.data.condition ?? '';

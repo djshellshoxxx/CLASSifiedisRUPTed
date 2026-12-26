@@ -1,6 +1,6 @@
 # Security findings tracker
 
-**Status:** OPEN. Tracks every finding in the five root `SECURITY_*.md` audits dated 2026-11-15. All findings are design or readiness gaps, not confirmed runtime vulnerabilities (per each audit's scope). No finding is closed, verified or approved.
+**Status:** OPEN. Tracks every finding in the five `SECURITY_*.md` audits dated 2026-11-15 (moved from repo root to `docs/audits/20261115/`). All findings are design or readiness gaps, not confirmed runtime vulnerabilities (per each audit's scope). No finding is closed, verified or approved.
 
 **Total findings: 51** (BT 12, CR 13, S3 12, S4 6, TD 8). Table rows: 51 (verified by command, see Verification).
 
@@ -8,11 +8,11 @@
 
 | Code | File |
 |---|---|
-| BT | `SECURITY_BLUE_TEAM_AUDIT_2026-11-15.md` |
-| CR | `SECURITY_RED_TEAM_AUDIT_2026-11-15_PASS2.md` |
-| S3 | `SECURITY_SENSITIVE_SURFACES_AUDIT_2026-11-15_PASS3.md` |
-| S4 | `SECURITY_CROSS_MODULE_SENSITIVE_AUDIT_2026-11-15_PASS4.md` |
-| TD | `SECURITY_TOP_DOWN_ARCHITECTURE_AUDIT_2026-11-15.md` |
+| BT | `docs/audits/20261115/SECURITY_BLUE_TEAM_AUDIT_2026-11-15.md` |
+| CR | `docs/audits/20261115/SECURITY_RED_TEAM_AUDIT_2026-11-15_PASS2.md` |
+| S3 | `docs/audits/20261115/SECURITY_SENSITIVE_SURFACES_AUDIT_2026-11-15_PASS3.md` |
+| S4 | `docs/audits/20261115/SECURITY_CROSS_MODULE_SENSITIVE_AUDIT_2026-11-15_PASS4.md` |
+| TD | `docs/audits/20261115/SECURITY_TOP_DOWN_ARCHITECTURE_AUDIT_2026-11-15.md` |
 
 ## Gate rule (PROVISIONAL, unapproved)
 
@@ -25,7 +25,7 @@ ASSUMPTION: gate assignment follows severity. Lead to confirm.
 ## Conventions
 
 - **Severity** is taken from each audit. BT, CR, S3, S4 and TD headings or severity lines are the source.
-- **Owner role** uses the role list in `planning/metaprompts/` (Identity&Trust, Privacy, Security, Commerce, Marketplace, Platform, Trust&Safety, Accessibility, QA, Governance). Provisional until the owner is confirmed (review M-08, S3-11).
+- **Owner role** uses the initial planning role list (Identity&Trust, Privacy, Security, Commerce, Marketplace, Platform, Trust&Safety, Accessibility, QA, Governance). Provisional until the owner is confirmed (review M-08, S3-11).
 - **Owning module IDs** are full `F-S-M` IDs matched from each audit's file paths and from `INDEX.md`. Feature-level IDs (`F07`) are used where the audit names no single module. Slugs reused across features (review B-06) are listed under the ID the audit path names; canonical-owner resolution is pending.
 - **Test ID** is a tracker-level placeholder, `TEST-SEC-<finding ID>`. ASSUMPTION: these map to `TEST-<PS-ID>-nn` once Stage 3 writes the process specs.
 
@@ -87,7 +87,7 @@ ASSUMPTION: gate assignment follows severity. Lead to confirm.
 
 ## Notes
 
-- **CR-01 to CR-08 are absent.** The red-team audit (CR) starts at CR-09. CR-01 to CR-08 do not appear in that file or elsewhere in the repo. No rows are created for them and the existing numbering is kept. Tracked as review finding B-10 in `planning/REVIEW_2026-11-16.md`.
+- **CR-01 to CR-08 are absent.** The red-team audit (CR) starts at CR-09. CR-01 to CR-08 do not appear in that file or elsewhere in the repo. No rows are created for them and the existing numbering is kept. Tracked as review finding B-10 in `docs/security-planning/20261116/planning/REVIEW_2026-11-16.md`.
 
 ## Verification
 

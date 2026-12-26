@@ -28,7 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - `classrupted-matching`: bounded elementary barter cycle discovery (`CR-PROTO-0004`) and deterministic BlindMatch local candidate matcher (`CR-PROTO-0005`) with committed Unicode 17.0.0 case/ignorable/format tables (`protocol/tools/gen-rust-unicode-tables.mjs --check`) and optional `nfc` feature (`unicode-normalization`).
   - `classrupted-parser-api`: `no_std` trait contracts and synthetic test parser only (`CRP-IP-001`, zero parsing algorithms).
   - `classrupted-sdk`: semver facade crate (`std`, `ed25519`, `matching`, `parser-api`, `nfc` features), CRP-IP-004 host-side strict parser validation bridge (`run_and_validate_parser`, `validate_parse_outcome`, `ParseValidationError`, `ValidatedDocument`), and 4 standalone non-ClassRupted integration examples (`generic_signed_document`, `http_request_auth`, `custom_parser_pipeline`, `resource_exchange_matching`).
-  - `classrupted-conformance`: `cr-conformance` CLI harness covering the built-in suites plus external adapter execution (TypeScript, Python, WASM Node).
+  - `classrupted-conformance`: `cr-conformance` CLI harness covering 18 suites (16 that belong to a class and the advisory `envelope-reasons` and `chain-order` suites; the profiled suites run once per profile, so a builtin run without `--suite all` is 21 non-advisory suite runs) plus external adapter execution (TypeScript, Python, WASM Node, WASM Browser).
   - `classrupted-bench`: Criterion benchmarks for codec, crypto, envelope, and matching paths.
 - **Standalone WebAssembly binding (`sdk/rust/wasm/`, `classrupted-wasm`):**
   - `wasm-bindgen = "=0.2.130"` bindings exporting plain-JSON `Result` functions with zero exported class handles requiring `.free()` and zero throws/panics for protocol failures.
@@ -38,6 +38,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **API evolution hardening (`AUD-11`):**
   - `#[non_exhaustive]` added to `UnknownErrorCode`, `BomPolicy`, `FieldIssue`, `PayloadPresence`, `ParseValidationError`, `MatchLimits`, `MatchOptions`, `MatchStats`, `MatchResult`, `CycleSuggestion`, `CycleScore`, `Truncation`, `LocalMatchOptions`, `LocalMatchSuggestion`, `Kind`, `Condition`, `Capabilities`, `ParseRequest`, `ParserInfo`, and `ParseLimits` (in addition to previously annotated error, policy, and envelope enums).
   - `Limits`, `ParseOptions`, `CanonOptions`, and `MatchEdge` remain intentionally literal-constructible in `0.1.0` and are tracked for pre-publication `0.2.0` review.
+
+### Changed (Phase 5 and 6 follow-up to the merged protocol and SDK pull request)
+
+No release exists, so none of this is a break of a published API; it is listed because it changes what a conformance claim or an error code means.
+
+- **Conformance suites (claim-affecting):** the suite `ts-constants` is split. `ts-constants` stays in class CC-3 and checks the envelope constants (`MAX_PROTOCOL_ENVELOPE_BYTES`, `MAX_PROTOCOL_ENVELOPE_DEPTH`, `MAX_EXT_BYTES`, `MAX_CRIT_ITEMS`, `MAX_PAYLOAD_BYTES`, `ENVELOPE_FORMAT`) and every wire error code except `FEDERATION_REQUEST_SIGNATURE_INVALID`; the new suite `ts-constants-request` is in class CC-5 and checks `REQUEST_WINDOW_SEC`, `NONCE_TTL_SEC`, `RELAY_REQUEST_TAG` and that one code. Both read `crypto/ts-constants.json`; the adapter operations (`constants.get`, `errors.describe`) are unchanged. A CC-5 claim now needs `ts-constants-request`; a CC-3 claim no longer depends on request constants. Attempted cases on the builtin adapter: 29 and 2 (measured). A vector member that neither suite owns is an error.
+- **Error order (`classrupted-core`):** an invalid locally built `Limits` (`max_depth` 0 or above 256, `max_envelope_bytes` 0) is reported as `INTERNAL` before the nesting guard in `verify_envelope`, `Envelope::to_canonical_json`, `cid_of`, `signing_bytes` and the payload guard of `sign_envelope` (CRP-SER-017 (1)); a hostile deep value no longer turns an options error into a depth error. `sign_envelope` with an invalid `max_depth` and an `ext` still reports `VALIDATION_FAILED` / `ext` (`OD-36`).
+- **Builtin conformance adapter:** every integer option (`maxBytes`, `maxDepth`, `maxRawBytes`, base64 `max_bytes`, `expires_in_sec`) accepts an integer-valued number in float spelling (`1000.0`, `1e3`), as `ADAPTER-PROTOCOL.md` section 3 requires; fractional, negative, out-of-range, string and `null` values are still refused.
+- **`Content-Digest` algorithm name** is matched ASCII case-insensitively instead of with the full Unicode lower-casing (verdict-identical for every scalar value; an exhaustive test pins it).
+- **`classrupted-matching` API:** `MatchError::ts_message()` and `MatchError::ts_kind()` return `Option` (`None` for `MatchError::Internal`, which has no TypeScript counterpart). This differs from the earlier draft of the same unreleased `0.1.0`; all callers in the workspace were updated.
+- **Documentation only (rustdoc, no behaviour change):** measured stack-overflow depths of hand-built `Value`s and the worst-case stack at depth 256 (`Value`, `ABSOLUTE_MAX_DEPTH`, `Limits::max_depth`); `generate_nonce` deliberately accepts an all-zero draw; `run_parser` does not catch panics; `MatchOptions::new` defaults are not clamped to a tightened `MatchLimits`; case folding of request methods and header names depends on the toolchain's Unicode tables (`KD-65`, `OD-35`).
+- **Fuzz:** three regression inputs for the `parser_registry` oracle (`sleeper-*`) and a replay test that pins the depth-before-nodes-before-time order of `run_parser`.
 
 ### Verification
 
@@ -65,4 +77,7 @@ See `protocol/specifications/OWNER-DECISIONS.md` and `docs/AUDIT_REPORT.md` §8:
 - **`OD-30`:** Pinning `unicode-normalization = "=0.1.25"` (Unicode 17.0 NFC) vs retaining `0.1.26` (Unicode 18.0 NFC).
 - **`OD-31` / `AUD-09`:** Signer-side and quoted-string strictness for RFC 9421 request signatures.
 - **`OD-34` / `AUD-06`:** Reserving top-level `"__proto__"` across `CR-PROTO-0003`, Rust SDK, and TypeScript federation.
+- **`OD-35`:** Whether request method and header-name case mapping becomes ASCII-only (`KD-65`; today it follows the toolchain's Unicode tables).
+- **`OD-36`:** `INTERNAL` instead of `VALIDATION_FAILED` for `sign_envelope` with an invalid `max_depth` and an `ext`.
+- **`OD-37`:** Iterative `Drop` (and `Clone`, `==`, `Debug`) for hand-built `Value`s, or a fallible builder.
 - **External audit (`CR-PROTO-0007` §11):** Independent third-party cryptographic audit required prior to production deployment.

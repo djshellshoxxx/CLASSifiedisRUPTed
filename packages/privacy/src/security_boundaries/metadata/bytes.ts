@@ -43,12 +43,6 @@ export function startsWithAscii(b: Uint8Array, at: number, text: string): boolea
   return true;
 }
 
-export function asciiAt(b: Uint8Array, at: number, n: number): string {
-  let s = '';
-  for (let i = 0; i < n; i++) s += String.fromCharCode(rd8(b, at + i));
-  return s;
-}
-
 /** True when the ASCII needle occurs anywhere in b (linear, no allocation). */
 export function containsAscii(b: Uint8Array, needle: string): boolean {
   const n = needle.length;

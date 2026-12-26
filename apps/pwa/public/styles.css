@@ -7,7 +7,7 @@ html{scroll-padding-top:var(--scroll-pad-top,0px);scroll-padding-bottom:var(--sc
 /* CTR-UX-001 UX-2, UX-5: loading line, retry control, reveal toggle and dialog actions. */
 @media (scripting: none){#shell-loading{display:none}}
 #retry{margin-block:8px 0}
-.reveal{margin-block:-6px 8px}
+.reveal{display:block;margin-block:-6px 12px}
 .a11y-dialog-actions button:first-child{background:transparent;color:var(--cdl-accent)}
 .a11y-dialog-actions button:first-child:hover{background:var(--cdl-panel)}
 /* CTR-PRV-001 PRV-6: visible pre-publish recall warning, logical properties only. */
@@ -16,7 +16,7 @@ html{scroll-padding-top:var(--scroll-pad-top,0px);scroll-padding-bottom:var(--sc
 #blindmatch{overflow-wrap:anywhere}#blindmatch button{max-inline-size:100%;overflow-wrap:anywhere}
 
 /* Keyboard operability primitives: dialog, roving controls, single-pointer alternatives. */
-.a11y-dialog{background:var(--cdl-panel);color:var(--cdl-text);border:2px solid var(--cdl-border);border-radius:12px;padding:24px;max-inline-size:min(92vw,34rem);min-inline-size:min(92vw,18rem)}
+.a11y-dialog{background:var(--cdl-panel);color:var(--cdl-text);border:2px solid var(--cdl-border);border-radius:12px;padding:24px;max-inline-size:min(92vw,34rem);min-inline-size:min(92vw,18rem);max-block-size:min(90vh,90dvb);overflow-y:auto;overflow-wrap:anywhere}
 .a11y-dialog::backdrop{background:rgba(0,0,0,.65)}
 .a11y-dialog-title{margin-block:0 12px}
 .a11y-dialog-actions{margin-block-start:18px;justify-content:end}
@@ -37,3 +37,15 @@ html{scroll-padding-top:var(--scroll-pad-top,0px);scroll-padding-bottom:var(--sc
 @media print { .cdl-home { color: #111; background: #fff; border-color: #555; } }
 /* CTR-IOX-001 IOX-6: an overdue backup stands out without relying on colour alone. */
 .note.warning{color:var(--cdl-text);font-weight:650;border-inline-start:3px solid var(--cdl-accent);padding-inline-start:10px}
+/* Mobile 320px/390px zero-overflow, material-change terms diff and direct download fallback (logical CSS only). */
+section,.card,.columns>*,details{min-inline-size:0;overflow-wrap:anywhere}
+#error,#status,.badge{max-inline-size:100%;overflow-wrap:anywhere}
+button,input,select,textarea,summary{max-inline-size:100%;overflow-wrap:anywhere}
+.card ol,.card ul{padding-inline-start:20px}
+.card>button{margin-block-start:10px}
+.terms-diff{margin-block:8px 12px;padding-block:8px;padding-inline:12px;border-inline-start:3px solid var(--cdl-accent);background:var(--cdl-bg);border-radius:6px;list-style-position:inside;overflow-wrap:anywhere}
+.download-fallback{background:var(--cdl-panel);border:1px solid var(--cdl-border);border-radius:8px;padding:14px 18px;margin-block:14px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;overflow-wrap:anywhere}
+.download-link{display:inline-flex;align-items:center;min-inline-size:var(--target-min);min-block-size:var(--target-min);max-inline-size:100%;padding:10px 14px;border:1px solid var(--cdl-accent);border-radius:6px;color:var(--cdl-accent);text-decoration:none;font-weight:650;overflow-wrap:anywhere}
+.download-link:hover{background:var(--cdl-bg)}
+@media(max-width:540px){.a11y-dialog{padding:18px}}
+@media(max-width:420px){header,main,footer{padding:14px}section,.card{padding:14px}}

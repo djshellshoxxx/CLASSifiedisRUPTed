@@ -1,13 +1,13 @@
 # Implementation work remaining
 
-Current evidence: [project status](docs/status/PROJECT_STATUS.md), [generated feature inventory](docs/status/FEATURE_STATUS.md), and [security/consolidation review](docs/status/SECURITY_REVIEW_20261116.md). Specifications describe intended behavior; their presence does not establish implemented features.
+Current evidence: [project status](docs/status/PROJECT_STATUS.md), [generated feature inventory](docs/status/FEATURE_STATUS.md), and [protocol compliance report](docs/compliance/COMPLIANCE_REPORT.md). Specifications describe intended behavior; their presence does not establish implemented features.
 
 ## Current flagship work: BlindMatch
 
 - [x] Implement the experimental local foundation: private intent lifecycle, owner/session guards, exact local filtering, erasure without identifying deletion history, and inactive backup restore. See [scope and remaining gates](packages/blindmatch/README.md).
 - [x] Define F19 / PS-149 / PS-150 canonical module ownership and preserve the published broader [specification](docs/blindmatch/SPEC.md), [diagrams](docs/blindmatch/DIAGRAMS.md) and [roadmap](docs/blindmatch/ROADMAP.md), with the local privacy contract taking precedence.
-- [x] Implement the bounded authenticated retained-public-candidate adapter; source and focused acceptance are recorded in the [November 27 analysis](docs/development/cycles/20261127-blindmatch-view/ANALYSIS.md). This does not establish combined browser or release qualification.
-- [x] Implement the gated local editor/results UI, authenticated bounded discovery adapter and vault/view lifecycle cancellation. See the [continuation handoff](docs/development/cycles/20261127-blindmatch-view/HANDOFF.md); implementation is not activation approval.
+- [x] Implement the bounded authenticated retained-public-candidate adapter; provenance and qualification receipts are recorded in [historical provenance](docs/archive/HISTORICAL_PROVENANCE.md). This does not establish combined browser or release qualification.
+- [x] Implement the gated local editor/results UI, authenticated bounded discovery adapter and vault/view lifecycle cancellation (see [historical provenance](docs/archive/HISTORICAL_PROVENANCE.md); implementation is not activation approval).
 - [ ] Complete current-source browser, real-device resource and manual accessibility qualification before activating F19. Production launch remains false.
 - [ ] Qualify the unchanged-CSP browser harness in Chromium, Firefox and WebKit, then complete real mobile/manual accessibility acceptance. Keep production activation false until the relevant gates pass.
 - [ ] Complete cross-domain erasure, consent/disclosure and identity/recovery composition as independent milestones.
@@ -31,7 +31,8 @@ Current evidence: [project status](docs/status/PROJECT_STATUS.md), [generated fe
 - [ ] Complete remaining encrypted-storage load/rotation/recovery contracts after the implemented row-encryption and migration slice.
 - [ ] Finish canonical identity/device rotation, revocation and recovery contracts.
 - [x] Implement vault-local domain editing of published listings: no signing, material-change revisions/events, and fail-closed refusal under holds or from expiry.
-- [ ] Specify and implement sending unsent published edits, expose published editing in the PWA, and implement material-change offer reconfirmation; complete kind-specific terms, quantity/variant inventory and media workflows.
+- [x] Expose vault-local published editing, **Publish changes**, and material-change buyer offer reconfirmation UI (`bazaar.offer.reconfirm`, `PS-011-04.R03`) in the PWA.
+- [ ] Complete kind-specific terms, quantity/variant inventory and media workflows.
 - [ ] Implement purchase offers, negotiations, payment claims, settlement evidence and receipts.
 - [ ] Finish barter matching profiles, execution, handover and recovery beyond signed coordination evidence.
 - [ ] Implement private messaging, consent capture/revocation and safe-meetup workflows.
@@ -41,4 +42,4 @@ Current evidence: [project status](docs/status/PROJECT_STATUS.md), [generated fe
 - [ ] Reconcile historical security findings with runtime controls and negative tests; none are closed solely by preserving their reports.
 - [ ] Complete requirement-level acceptance, fuzz/security testing and manual accessibility qualification.
 
-The generated inventory measures source paths, interfaces and passing mapped tests; it is not a completion percentage or evidence that all requirements in those modules are met. Continue from current `main` and the [comprehensive consolidation record](docs/development/BRANCH_CONSOLIDATION.md), using the prioritized [remaining-work register](docs/development/REMAINING_WORK.md). The [parallel integration handoff](docs/handoffs/20261116-parallel-integration.md) and its source `bdd2971` remain historical evidence. PR #42 itself was closed without a direct merge; its later source was preserved through subsequent integration. Neither that earlier checkpoint nor the current consolidation establishes full-product completion.
+The generated inventory measures source paths, interfaces and passing mapped tests; it is not a completion percentage or evidence that all requirements in those modules are met. Continue from current `main`, [AGENTS.md](AGENTS.md), and the [comprehensive consolidation record](docs/development/BRANCH_CONSOLIDATION.md), using the prioritized [remaining-work register](docs/development/REMAINING_WORK.md). Historical parallel-integration checkpoints (`bdd2971`, PR #42) are summarized in [historical provenance](docs/archive/HISTORICAL_PROVENANCE.md). Neither earlier checkpoints nor the current consolidation establish full-product completion.

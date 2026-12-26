@@ -1,6 +1,6 @@
 // F18.S01.M03 Goods taxonomy (PS-144): signed taxonomy packs, a read-only mirror per vault, and the
 // publisher-side authoring commands. Configuration, not law; ADR-0016: no central authority.
-import { appError, canonicalJson, defineCommand, defineQuery, err, ok, timestamp, uuidv7, z, type CommandContext, type QueryContext, type Result, type AppError } from '@classrup/kernel';
+import { appError, canonicalJson, defineCommand, defineQuery, err, ok, timestamp, uuidv7, z, type CommandContext, type Result, type AppError } from '@classrup/kernel';
 import {
   applyValidatedPack, loadPublisherState, receivePack, validatePackAgainstMirror,
   type ApplyPackInput, type ApplyPackOutput, type GoodsOptions,
@@ -233,7 +233,7 @@ export function goodsDefinitions(options: GoodsOptions) {
       return r ? ok({ category: { id: r.id, revision: r.revision, ...r.data } }) : err(appError('NOT_FOUND'));
     },
   });
-  const present = (ctx: QueryContext, locale: string | undefined, rows: ReturnType<typeof collectAll<ReturnType<typeof categoryRepo.schema.parse>, 'key' | 'parent' | 'status' | 'publisher'>>) =>
+  const present = (locale: string | undefined, rows: ReturnType<typeof collectAll<ReturnType<typeof categoryRepo.schema.parse>, 'key' | 'parent' | 'status' | 'publisher'>>) =>
     rows.map((r) => ({ id: r.id, revision: r.revision, ...r.data, name: pickName(r.data.names, locale) }));
   const byOrder = <T extends { sortOrder: number; key: string }>(a: { data: T }, b: { data: T }) => a.data.sortOrder - b.data.sortOrder || a.data.key.localeCompare(b.data.key);
 
@@ -253,7 +253,7 @@ export function goodsDefinitions(options: GoodsOptions) {
         slot = `${active}|root`;
       }
       const rows = collectAll(repo, { parent: slot }).filter((r) => r.data.status === 'active' || (input.includeDeprecated === true && r.data.status === 'deprecated')).sort(byOrder);
-      return ok({ items: present(ctx, input.locale, rows) });
+      return ok({ items: present(input.locale, rows) });
     },
   });
 
@@ -274,7 +274,7 @@ export function goodsDefinitions(options: GoodsOptions) {
       const ordered: typeof rows = [];
       const walk = (slot: string): void => { for (const r of (kids.get(slot) ?? []).sort(byOrder)) { ordered.push(r); walk(r.id); } };
       walk('root');
-      return ok({ packVersion: state?.appliedVersion ?? 0, packCid: state?.appliedCid ?? null, items: present(ctx, input.locale, ordered) });
+      return ok({ packVersion: state?.appliedVersion ?? 0, packCid: state?.appliedCid ?? null, items: present(input.locale, ordered) });
     },
   });
 

@@ -23,11 +23,9 @@ import {
   DEAL_COMPLETION_EXPORT_FORMAT,
   DEAL_COMPLETION_SCHEMA,
   DEAL_SCHEMA,
-  NONCUSTODIAL_MODULE,
   PAYMENT_ACK_SCHEMA,
   PAYMENT_CLAIM_SCHEMA,
   PAYMENT_DISPUTE_SCHEMA,
-  POSITIVE_MONEY_38_RE,
   UUID_ANY_RE,
   cancelModeSchema,
   cancelReasonSchema,
@@ -67,13 +65,11 @@ import {
   type PaymentClaim,
   type PeerSyncState,
   type StoredStatementEnvelope,
-  type UnilateralCancelReason,
   toContractClaim,
 } from './schema.ts';
 import { assertSameCurrency } from '../../valuation/precision/index.ts';
 import { looksLikeSecretTxRef } from './secret-text.ts';
-import type { ChainCheck } from '../crypto/index.ts';
-import { chainCheckMatchesClaim } from './chain-check.ts';
+import { chainCheckMatchesClaim, type ChainCheck } from './chain-check.ts';
 import {
   checkListingFeeInvariants,
   createQuarantineState,

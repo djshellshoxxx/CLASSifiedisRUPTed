@@ -4,13 +4,13 @@ This register accompanies the [comprehensive branch consolidation](BRANCH_CONSOL
 It is based on the current runtime, retained unique branch changes, actual test
 coverage and existing contracts. Specifications and generated source-path counts
 do not establish completion. The owner has authorized continued incomplete-
-feature work and successive independent audits. See the [current continuation
-checkpoint](cycles/20261127-feature-continuation/CHECKPOINT.md).
+feature work and successive independent audits. See the [historical provenance
+record](../archive/HISTORICAL_PROVENANCE.md).
 
 ## Current execution checkpoint — December 2, 2026 (Pacific)
 
-Use the [current handoff](cycles/20261201-reviewed-alpha/HANDOFF.md) and
-[qualification receipt](cycles/20261201-reviewed-alpha/QUALIFICATION.md).
+Use the [historical provenance record](../archive/HISTORICAL_PROVENANCE.md) (archived
+`20261201-reviewed-alpha` handoff and qualification receipt).
 Starting main was `a36c69bb`; 10 open PRs and 193 remote branches were inspected.
 PR #184 merged normally as `f54c51a7`, with the exact qualified tree. Its six
 donor PRs #177/#179–#183 are now marked merged and their exact heads were
@@ -47,7 +47,7 @@ expected-head guards. No branch was deleted and unique historical work remains.
 
 The current inspected main is `39cb2c7e35778ea74d8c30935f9a07b41a483262`,
 after normal integration of record-incarnation #162 and blocked-open #163.
-The [current PR census](cycles/20261127-feature-continuation/CURRENT_PR_CENSUS.json)
+The [archived PR census](../archive/HISTORICAL_PROVENANCE.md) (`20261127-feature-continuation`)
 finds 97 open PRs: 89 exact heads already in main, six qualification candidates,
 one paused reference (#8), and one rehearsal (#167). Historical pending-gate
 statements below are dated evidence, not the current integration queue.
@@ -91,37 +91,37 @@ must not be substituted for the new PR #64–#68 consolidation's qualification.
   isolation and stable submitted barter selections. Its actual main merge is
   `137d88e36cc6b1611b062daa33cf84c3d29c86b3`; separate main-push Alpha
   `44671014883` and CLI `44671014863` workflows both completed successfully.
-  Original candidate evidence remains in the
-  [engineering cycle](cycles/20261119/HANDOFF.md).
+  Original candidate evidence remains archived in git history (see
+  [historical provenance](../archive/HISTORICAL_PROVENANCE.md), `20261119`).
 - Draft PR #58 extracts the unchanged production PWA backup-codec registry and
   adds mixed-record, generated legacy-subset, and rollback/retry acceptance.
   Its qualification is separate from PR #57; see the
-  [round 4 handoff](cycles/20261120/HANDOFF-ROUND4.md).
-- The separate [notification/barter recovery candidate](cycles/20261120-next-recovery/HANDOFF.md)
+  [historical provenance record](../archive/HISTORICAL_PROVENANCE.md) (`20261120/HANDOFF-ROUND4.md`).
+- The separate [notification/barter recovery candidate](../archive/HISTORICAL_PROVENANCE.md) (`20261120-next-recovery`)
   adds continued local inbox recovery, signed barter recovery with manual
   review, canonical want/coordination keys and accurate freeze explanations.
   Its integrated source passed 127 selected cases plus compiler/static/build
   checks. The three realistic recovery scenarios populate the union of all
   15 production codec types in separate archives. Hosted qualification is
   pending; this does not establish complete database or device recovery.
-- The [freeze-reason continuation](cycles/20261120-freeze-reasons/QUALIFICATION.md)
+- The [freeze-reason continuation](../archive/HISTORICAL_PROVENANCE.md) (`20261120-freeze-reasons`)
   preserves the distinct expired-reservation and lost-local-hold explanations
   through reconstruction. Full TypeScript, 39 selected persistence/recovery
   cases, setup and build passed at its own source. Hosted qualification remains
   separate. Two existing lifecycle cases gained repeated-refresh/reopen and
   normalization assertions; no case count or timeout changed.
-- The [historical readiness reconciliation](cycles/20261120-readiness/READINESS-RECONCILIATION.md)
+- The [historical readiness reconciliation](../archive/HISTORICAL_PROVENANCE.md) (`20261120-readiness`)
   maps all 51 existing findings to inspected current controls, unresolved
   boundaries and next acceptance steps. All 51 remain OPEN; original audits,
   severities, provisional gates and owner roles are unchanged.
-- The [combined freeze-recovery candidate](cycles/20261120-combined-freeze/QUALIFICATION.md)
+- The [combined freeze-recovery candidate](../archive/HISTORICAL_PROVENANCE.md) (`20261120-combined-freeze`)
   retains both PR #60 and PR #61 histories, the reviewed production implementation,
   both test sets and both original handoffs. Its own source passed TypeScript,
   the 39 affected cases, setup and build, including ordinary owner hold loss,
   separate peer expiry and authenticated withdrawal precedence. This is a new
   source-specific qualification of overlapping cases, not an increased distinct
   test total or hosted/browser completion.
-- The [full-registry recovery acceptance](cycles/20261120-full-registry-recovery/QUALIFICATION.md)
+- The [full-registry recovery acceptance](../archive/HISTORICAL_PROVENANCE.md) (`20261120-full-registry-recovery`)
   now exercises all 15 current production record types together in one archive,
   with real accepted barter evidence driving local notifications. Complete
   records and ordinary readers survive restore/reopen under the two documented
@@ -137,7 +137,7 @@ Effort is an engineering estimate, not measured duration or a commitment: S = a 
 
 | Priority | Work item and affected components | Dependencies / next concrete step | Estimated effort |
 |---|---|---|---|
-| P1 flagship | BlindMatch private local discovery, then separately qualified confidential modes (vault, discovery, consent; LocalBazaar/LocalMutiny later products) | F19 ownership and disabled private-intent/matcher foundation exist in #169; the November 27 continuation adds authenticated bounded public-candidate loading and works on the gated local view. Complete current-source browser, session, real mobile and accessibility acceptance before activation. Cross-domain erasure, disclosure consent and confidential bilateral/price/cycle protocols remain separate work; no mandatory provider, identifying deletion history or plaintext fallback. [Current analysis](cycles/20261127-blindmatch-view/ANALYSIS.md), [public spec](../blindmatch/SPEC.md), [diagrams](../blindmatch/DIAGRAMS.md), [roadmap](../blindmatch/ROADMAP.md). | M for bounded local composition/qualification; XL for remaining protocols |
+| P1 flagship | BlindMatch private local discovery, then separately qualified confidential modes (vault, discovery, consent; LocalBazaar/LocalMutiny later products) | F19 ownership and disabled private-intent/matcher foundation exist in #169; the November 27 continuation adds authenticated bounded public-candidate loading and works on the gated local view. Complete current-source browser, session, real mobile and accessibility acceptance before activation. Cross-domain erasure, disclosure consent and confidential bilateral/price/cycle protocols remain separate work; no mandatory provider, identifying deletion history or plaintext fallback. [Historical provenance](../archive/HISTORICAL_PROVENANCE.md) (`20261127-blindmatch-view`), [public spec](../blindmatch/SPEC.md), [diagrams](../blindmatch/DIAGRAMS.md), [roadmap](../blindmatch/ROADMAP.md). | M for bounded local composition/qualification; XL for remaining protocols |
 | P1 | Native WebKit identity import compatibility (`packages/identity`, vault, `tests/compat/browser-crypto`) | Current bounded new-key generation retries mitigate creation availability only. Requalify reviewed upstream fixed-width engine repair using the unchanged leading-zero/all-zero import vectors, deterministic signatures and native stress probe; then validate create/unlock/restore in product. Never rotate existing identity on unlock failure. | M plus external engine availability |
 | P1 | Encrypted-storage recovery/rotation/load and backup completeness (`packages/vault`, kernel storage) | Record coverage and shared recovery preflight are qualified through merged PR #57. Full-registry recovery merged through PR #63 with passing main-push qualification. Complete the later combined PR #72 current-head hosted gates; its attachment diagnostic and persisted-state rejection acceptance do not supply portable attachment recovery. Local acceptance now populates all 15 codec types together in one archive with real barter-to-inbox routing and ordinary post-recovery actions. Attachment/reference recovery, delivery/lease rules, rotation, whole-database rollback and actual interrupted-device/load acceptance remain separate. | L |
 | P1 | Canonical identity/device/recovery authority (`packages/identity`, federation, consent) | Resolve root/device roles, authenticated delegation, revocation and recovery/notice/dispute contracts; implement real owner-authorized handlers and end-to-end adversarial tests before depending on recovered signature helpers. | XL |
@@ -147,7 +147,7 @@ Effort is an engineering estimate, not measured duration or a commitment: S = a 
 | P2 | Consent production composition (`packages/comms`, owning domains, PWA, backup) | Implement trusted subject/revision resolver, immutable wording UI and confirmation, key validity, codec validation and revocation-preserving backup; add dependency quarantine/replay before enabling new consent domain for users. | L; identity/federation dependencies for delegated mode |
 | P2 | Currency registry PWA composition (`commerce/valuation`, PWA, vault) | Provide authentic signed release snapshot with documented authority, production vault/usage adapters, migration/preflight and immutable binding tests. Do not invent the missing authenticated snapshot. | M after snapshot is available |
 | P2 | Money and matching target-device qualification (`commerce/precision`, matching worker) | Run the specified performance workloads on the actual target hardware, profile memory/latency at full caps, preserve existing limits and cancellation assertions. Pure arithmetic/vector and host tests do not establish mobile budgets. | M plus device availability |
-| P2 | Listings, inventory and publication completion (`packages/bazaar`, PWA) | Owner history and explicit local value removal are implemented. Add published editing and material-change reconsent, quantity/variants, kind-specific terms, media admission, renewal/conflict recovery and real signed reservation release as distinct tested slices. | L/XL; consent/attachment boundaries needed |
+| P2 | Listings, inventory and publication completion (`packages/bazaar`, PWA) | Owner history, explicit local value removal, published local editing (**Publish changes**), and buyer material-change offer reconfirmation (`bazaar.offer.reconfirm` + PWA offers UI) are implemented. Add quantity/variants, kind-specific terms, media admission, renewal/conflict recovery and real signed reservation release as distinct tested slices. | L/XL; consent/attachment boundaries needed |
 | P2 | Broader public CLI distribution and retained-cache access (`tools/cli`, retained public discovery) | F1a verification, F1b explicit-file listing/show/search and unreleased checkout version reporting are implemented. A packaged executable and a supported persisted retained-cache adapter remain separate; do not read browser IndexedDB implicitly. Private phases remain below. | M |
 | P2 | Feature settings/activation (`platform/configuration`, PWA) | Use recovered immutable registry but keep runtime availability separate; implement real per-user flags, dependency closure, disabled path checks and backup unknown-module diagnostics. | M |
 | P2 | Public-ID privacy migration (PR #8 helpers, kernel, public records) | Define new-public-record boundary and compatibility for prior signatures/references. Then integrate tested hour precision without using public IDs as private order. | M; contract/migration decision first |
@@ -165,7 +165,7 @@ PR #8 remains the source for selectively reusable IDs, canonical signatures,
 relay-secret adapters and storage/settings proposals. The already recovered
 registry must not be counted again as a new recovery. The remaining runtime
 checkpoint has incompatible contracts and missing dependencies; use the
-[selective recovery review](evidence/20261118/recovery-review.md) to define one
+[historical provenance record](../archive/HISTORICAL_PROVENANCE.md) (`evidence/20261118/recovery-review.md` in git history) to define one
 complete, tested slice at a time.
 
 Keep `claude/busy-cerf-vg3hz3`, `claude/happy-newton-4yttpa`,
@@ -189,7 +189,7 @@ persisted restore-rejection proof. Both histories and their contributed source
 blobs are preserved. The combined source passed 30 selected integration cases,
 TypeScript/static checks, 27 tooling tests, 46 CLI tests and setup/build. Added
 browser assertions remain unexecuted locally. Complete actual current-head
-hosted qualification before merge; the [publication checkpoint](cycles/20261120-pwa-recovery-consolidation/PUBLICATION.md)
+hosted qualification before merge; the [historical provenance record](../archive/HISTORICAL_PROVENANCE.md) (`20261120-pwa-recovery-consolidation`)
 records its exact source and dated queued workflow observations.
 
 Preceding PR #69 combines independent codec compatibility candidates
@@ -197,7 +197,7 @@ Preceding PR #69 combines independent codec compatibility candidates
 a tenant-indexed holder query and ordinary acceptance for rollback, encrypted
 reopen, lock revocation and compatible retry into a previously rejected restore
 destination. Complete this candidate's exact-source qualification before merge.
-The [attachment source inventory](cycles/20261120-recovery-consolidation/ATTACHMENT-SOURCE-INVENTORY.md)
+The [archived attachment source inventory](../archive/HISTORICAL_PROVENANCE.md) (`20261120-recovery-consolidation`)
 identifies the next substantive dependencies: an owning media domain with a
 canonical authenticated parent/revision contract, production admission and
 retention, followed by a separately versioned portable format and atomic

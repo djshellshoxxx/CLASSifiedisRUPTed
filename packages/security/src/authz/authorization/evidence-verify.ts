@@ -22,7 +22,7 @@ import {
   type AuditEvidenceManifest,
   type AuditEvidenceRecord,
   type RedactedAuditRecord,
-} from './evidence.ts';
+} from './evidence-format.ts';
 import { AUDIT_GENESIS_PREV_HASH, type AuditEntry, type AuditPurgeBoundary } from './types.ts';
 
 export const AUDIT_TRUST_SCHEMA = 'classrup.security.audit_trust/v1';

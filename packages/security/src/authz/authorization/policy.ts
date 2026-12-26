@@ -25,39 +25,16 @@ import {
   MAX_ROLE_CACHE_TTL_MS,
   ROLE_RANK,
   ROLES,
-  type AuditCategory,
-  type CapabilitySurface,
+  type CapabilityDefinitionEntry,
   type KeyStatusPort,
+  type MinCapabilityRole,
   type Role,
   type RoleResolverPort,
   type StatementAuthzOutcome,
   type SuspensionResolverPort,
 } from './types.ts';
 
-export type MinCapabilityRole = 'anonymous' | Role;
-
-export interface CapabilityDefinitionEntry {
-  readonly name: string;
-  readonly module: string;
-  readonly surface: CapabilitySurface;
-  readonly minRole: MinCapabilityRole;
-  readonly auditCategory: AuditCategory;
-  /** Optional explicit allowed roles (e.g. ['relay_operator', 'admin'] excludes tenant 'operator'). */
-  readonly allowedRoles?: readonly Role[];
-  /** Optional scope requirement ('relay' | 'tenant' | 'either'). */
-  readonly scopeConstraint?: 'relay' | 'tenant' | 'either';
-  readonly allowOwner?: boolean;
-  /** When true, only the resource owner (actorId === ownerId) may invoke this capability (CTR-CAP-001:CAP-4). */
-  readonly ownerOnly?: boolean;
-  /** When true, suspended members retain own-resource access on relay surface (CTR-CAP-001:CAP-5). */
-  readonly allowWhenSuspended?: boolean;
-  readonly allowVaultOwnerRead?: boolean;
-  readonly allowSystem?: boolean;
-  readonly requiresApproval?: boolean;
-  readonly hiddenOverRemote?: boolean;
-  readonly rateLimitBucket?: string;
-  readonly description?: string;
-}
+export type { CapabilityDefinitionEntry, MinCapabilityRole };
 
 /** CTR-CAP-001:CAP-1 capability id: <featureSlug>.<resource>.<action>. */
 export const CAPABILITY_ID_RE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;

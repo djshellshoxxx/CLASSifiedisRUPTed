@@ -1,6 +1,6 @@
 // F01.S04.M01 Purchase offers. Domain layer only: every external authority arrives through PricingPorts.
 import {
-  appError, defineCommand, defineEvent, defineQuery, defineSubscriber, err, ok, quarantiningIntake, receivedFrom, timestamp, uuidv7, z,
+  appError, defineCommand, defineEvent, defineQuery, defineSubscriber, err, ok, quarantiningIntake, receivedFrom, uuidv7, z,
   type AppError, type CommandContext, type Result, type StoredRecord,
 } from '@classrup/kernel';
 import { deriveDealId, type StoredStatementEnvelope } from '@classrup/commerce';

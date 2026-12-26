@@ -91,12 +91,12 @@ export function mountNotifications(ports: InboxPorts) {
   const securityLabel = node('label', t('inbox.security')); securityLabel.className = 'check';
   const security = node('input'); security.type = 'checkbox'; security.checked = true; security.disabled = true; securityLabel.prepend(security);
   const save = node('button', t('inbox.save')); save.type = 'submit';
-  const reset = node('button', t('inbox.reset')); reset.type = 'button';
+  const reset = node('button', t('inbox.reset')); reset.type = 'button'; reset.className = 'secondary';
   reset.addEventListener('click', () => {
     if (!active) return;
     const draft = preferenceDraft;
     void (ports.confirm ?? confirmDestructive)({ id: 'reset-notification-preferences', title: t('inbox.reset_title'),
-      body: t('inbox.reset_body'), confirmLabel: t('inbox.reset_confirm') }).then(confirmed => {
+      body: t('inbox.reset_body'), confirmLabel: t('inbox.reset_confirm'), trigger: reset }).then(confirmed => {
       if (!confirmed) return;
       run(async () => {
         const result = await ports.command('notify.preference.reset', { confirm: true });
@@ -106,7 +106,8 @@ export function mountNotifications(ports: InboxPorts) {
       });
     });
   });
-  settings.append(settingsTitle, cycleLabel, securityLabel, save, reset);
+  const settingsActions = node('div'); settingsActions.className = 'actions'; settingsActions.append(save, reset);
+  settings.append(settingsTitle, cycleLabel, securityLabel, settingsActions);
   let cycleRevision = 1;
   let cycleOwner: string | undefined;
   settings.addEventListener('submit', event => {

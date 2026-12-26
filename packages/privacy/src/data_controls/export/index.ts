@@ -1,31 +1,12 @@
 // F10.S01.M03 Data export: the orchestrator of CTR-IOX-001 IOX-5. Each module owns its export section; this
 // composes them into one signed classrup-export/v1 JSON Lines bundle. It never yields a partial bundle.
 // Not built yet: the ExportJob state machine, encrypted 7-day storage, media parts and import (IOX-2).
-import { appError, canonicalJson, defineErrors, err, ok, sha256Hex, type AppError, type Result } from '@classrup/kernel';
-import { redactForExport, type ClassificationMap } from '../../security_boundaries/model/index.ts';
+import { appError, canonicalJson, err, ok, sha256Hex, type AppError, type Result } from '@classrup/kernel';
+import { redactForExport } from '../../security_boundaries/model/index.ts';
+import { exportErrors, type ExportSectionPort } from './registry.ts';
 
 export const EXPORT_MODULE = 'F10.S01.M03';
 export const EXPORT_FORMAT = 'classrup-export/v1';
-
-export const exportErrors = defineErrors({
-  PRIVACY_EXPORT_SECTION_FAILED: { status: 500, retryable: true },
-});
-
-export interface ExportSectionInfo {
-  readonly name: string;
-  readonly moduleId: string;
-  /** Every schema the section may emit, each with a classification map. */
-  readonly schemas: readonly string[];
-  readonly media: boolean;
-  readonly classifications: Readonly<Record<string, ClassificationMap['fields']>>;
-}
-
-/** The read side of ExportSectionPort. The module that owns the records implements it. */
-export interface ExportSectionPort {
-  section(): ExportSectionInfo;
-  lines(snapshot: { readonly tenantId: string; readonly exportedAt: string },
-    ctx: { readonly includeMedia: boolean; readonly ownerDid: string }): AsyncIterable<{ readonly schema: string; readonly record: unknown }>;
-}
 
 export interface ExportManifest {
   readonly format: typeof EXPORT_FORMAT;
@@ -87,4 +68,4 @@ export async function buildExportBundle(sections: readonly ExportSectionPort[], 
   return ok({ manifest, text: `${canonicalJson({ ...manifest, signature })}\n${body.join('')}` });
 }
 
-export { recordSection, registerExportSection, userExportSections, REQUIRED_EXPORT_SECTIONS, type ExportRecordContext, type ExportRecordSpec, type ExportSectionDefinition } from './registry.ts';
+export { exportErrors, recordSection, registerExportSection, userExportSections, REQUIRED_EXPORT_SECTIONS, type ExportRecordContext, type ExportRecordSpec, type ExportSectionDefinition, type ExportSectionInfo, type ExportSectionPort } from './registry.ts';

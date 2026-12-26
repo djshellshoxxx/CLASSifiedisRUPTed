@@ -1,7 +1,7 @@
 // Inbound statement verification, pending hold, supersession, selection upgrade check and relay hosting (F18.S01.M01).
 import {
   appError,
-  canonicalJson,
+  canonicalUtf8Length as utf8Length,
   err,
   ok,
   type AppError,
@@ -82,9 +82,7 @@ export interface ReceiveOutput {
   readonly selectionState?: 'current' | 'upgrade_pending';
 }
 
-export function utf8Length(value: unknown): number {
-  return new TextEncoder().encode(canonicalJson(value)).length;
-}
+export { utf8Length };
 
 const nowIso = (ctx: Pick<ApplyScope, 'clock'>): string => new Date(ctx.clock.now()).toISOString();
 

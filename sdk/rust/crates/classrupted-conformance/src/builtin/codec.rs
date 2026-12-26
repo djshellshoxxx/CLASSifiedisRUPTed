@@ -1,6 +1,6 @@
 //! `json.*`, `jcs.*` and `base64*` operations.
 
-use super::{bad, ok, In, R};
+use super::{bad, json_u64, ok, In, R};
 use crate::protocol::Answer;
 use crate::util::hex_encode;
 use classrupted_codec::{
@@ -18,8 +18,10 @@ fn codec_err(e: CodecError) -> Answer {
     Answer::err_with(CODEC_REJECTED, extra)
 }
 
+/// A size option or limit. Read like every other integer of the adapter protocol (`1` and `1.0` are
+/// the same number, ADAPTER-PROTOCOL.md section 3), so `1000.0` and `1e3` are accepted.
 fn usize_of(v: &Value, name: &str) -> R<usize> {
-    match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+    match json_u64(v).and_then(|n| usize::try_from(n).ok()) {
         Some(n) => Ok(n),
         None => bad(format!("option `{name}` is not a size")),
     }

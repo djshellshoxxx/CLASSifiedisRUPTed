@@ -407,6 +407,127 @@ describe('rust-sdk adapter contract & fail-closed unit tests (no WASM binary req
     expect(res.ok).toBe(true);
     expect(seenUnderstood).toEqual(['okExt', 'alsoOk']);
   });
+
+  it('extension operations fail closed on absent bindings, unmapped tombstone errors, malformed values, and lone-surrogate inputs', async () => {
+    const barePort = createRustSdkPort(makeStubBindings());
+    const validTombstone = {
+      type: 'classrup.federation.tombstone/v1',
+      author: 'did:a',
+      signerKey: 'did:a',
+      targetAuthor: 'did:a',
+      receiver: 'vault' as const,
+    };
+    const u1 = await barePort.tombstoneEffect(validTombstone);
+    expect(u1.ok === false && u1.error.code).toBe('PORT_UNSUPPORTED');
+    const u2 = await barePort.checkRecordTime({ createdAtMs: 0, nowMs: 0 });
+    expect(u2.ok === false && u2.error.code).toBe('PORT_UNSUPPORTED');
+    const u3 = await barePort.recordSupersedes({
+      newer: { author: 'did:a', signerKey: 'did:a', stream: 'pub', seq: 2 },
+      older: { author: 'did:a', signerKey: 'did:a', stream: 'pub', seq: 1 },
+    });
+    expect(u3.ok === false && u3.error.code).toBe('PORT_UNSUPPORTED');
+
+    const badRespPort = createRustSdkPort(
+      makeStubBindings({
+        tombstoneEffect: () => ({ ok: true, value: { error: 'FUTURE_UNKNOWN_TOMBSTONE_ERROR' } }),
+        checkRecordTime: () => ({ ok: true, value: { valid: 'yes' } }),
+        recordSupersedes: () => ({ ok: true, value: {} }),
+        chainVerify: () => ({
+          ok: false,
+          error: { code: 'CODEC_REJECTED', reason: 'lone_surrogate', message: 'lone surrogate' },
+        }),
+      }),
+    );
+    const tBadErr = await badRespPort.tombstoneEffect(validTombstone);
+    expect(tBadErr.ok === false && tBadErr.error.code).toBe('PORT_INTERNAL');
+    const crBad = await badRespPort.checkRecordTime({ createdAtMs: 0, nowMs: 0 });
+    expect(crBad.ok === false && crBad.error.code).toBe('PORT_INTERNAL');
+    const rsBad = await badRespPort.recordSupersedes({
+      newer: { author: 'did:a', signerKey: 'did:a', stream: 'pub', seq: 2 },
+      older: { author: 'did:a', signerKey: 'did:a', stream: 'pub', seq: 1 },
+    });
+    expect(rsBad.ok === false && rsBad.error.code).toBe('PORT_INTERNAL');
+
+    const badEffectPort = createRustSdkPort(
+      makeStubBindings({
+        tombstoneEffect: () => ({ ok: true, value: { effect: 'unknown_effect' } }),
+      }),
+    );
+    const tBadEffect = await badEffectPort.tombstoneEffect(validTombstone);
+    expect(tBadEffect.ok === false && tBadEffect.error.code).toBe('PORT_INTERNAL');
+
+    const loneSurrogateChain = await badRespPort.chainVerify({
+      links: [{ cid: 'sha256-a', author: 'did:\uD800', signerKey: 'did:a', stream: 'pub', seq: 1, prev: null }],
+    });
+    expect(loneSurrogateChain.ok === false && loneSurrogateChain.error.code).toBe('PORT_INVALID_INPUT');
+  });
+
+  it('wasm JS wrappers (index.mjs, relay.mjs, builders.mjs) fail closed on malformed bindings, invalid options, and unsafe bounds', async () => {
+    const indexMod = (await import(WASM_JS_WRAPPER_URL)) as {
+      createClassRuptedWasm(raw: Record<string, unknown>): {
+        base64urlDecode(text: string, maxBytes: number): { ok: boolean; error?: { code: string; reason: string } };
+        didKeyDecode(did: string): { ok: boolean; error?: { code: string; reason: string } };
+        ed25519PublicKey(seed: Uint8Array): { ok: boolean; error?: { code: string; reason: string } };
+        ed25519Sign(seed: Uint8Array, msg: Uint8Array): { ok: boolean; error?: { code: string; reason: string } };
+      };
+    };
+    const brokenRaw = {
+      sdk_info: () => JSON.stringify({ ok: true, value: {} }),
+      base64url_decode: () => JSON.stringify({ ok: true, value: {} }),
+      did_key_decode: () => JSON.stringify({ ok: true, value: null }),
+      ed25519_public_key: () => JSON.stringify({ ok: true, value: { publicKey: 'not-an-array' } }),
+      ed25519_sign: () => JSON.stringify({ ok: true, value: {} }),
+    };
+    const wrapped = indexMod.createClassRuptedWasm(brokenRaw);
+    expect(wrapped.base64urlDecode('AA', 16)).toMatchObject({ ok: false, error: { code: 'INTERNAL', reason: 'malformed_wasm_envelope' } });
+    expect(wrapped.didKeyDecode('did:key:z1')).toMatchObject({ ok: false, error: { code: 'INTERNAL', reason: 'malformed_wasm_envelope' } });
+    expect(wrapped.ed25519PublicKey(SAMPLE_SEED)).toMatchObject({ ok: false, error: { code: 'INTERNAL', reason: 'malformed_wasm_envelope' } });
+    expect(wrapped.ed25519Sign(SAMPLE_SEED, new Uint8Array(0))).toMatchObject({ ok: false, error: { code: 'INTERNAL', reason: 'malformed_wasm_envelope' } });
+
+    const relayUrl = pathToFileURL(resolve(REPO_ROOT, 'sdk/rust/wasm/js/relay.mjs')).href;
+    const relayMod = (await import(relayUrl)) as {
+      sendRelayBatch(url: unknown, batch: unknown, options?: unknown): Promise<{ ok: boolean; attempts: number; error?: { kind: string } }>;
+    };
+    const validBatch = { body: '{"batchId":"b","envelopes":[{}]}', signatureInput: 'i', signature: 's', contentDigest: 'd' };
+    const noopFetch = async () => Response.json({ batchId: 'b', relayId: 'r', replayed: false, results: [{ index: 0, cid: 'c', status: 'accepted' }] });
+    expect(await relayMod.sendRelayBatch('https://r.example/fed/v1/inbox', validBatch, null)).toMatchObject({ ok: false, attempts: 0, error: { kind: 'invalid_argument' } });
+    expect(await relayMod.sendRelayBatch('', validBatch, { fetch: noopFetch })).toMatchObject({ ok: false, attempts: 0, error: { kind: 'invalid_argument' } });
+    expect(await relayMod.sendRelayBatch('https://r.example/fed/v1/inbox', validBatch, { fetch: noopFetch, timeoutMs: Number.POSITIVE_INFINITY })).toMatchObject({ ok: false, attempts: 0, error: { kind: 'invalid_argument' } });
+    expect(await relayMod.sendRelayBatch('https://r.example/fed/v1/inbox', validBatch, { fetch: noopFetch, retryDelayMs: Number.NaN })).toMatchObject({ ok: false, attempts: 0, error: { kind: 'invalid_argument' } });
+    expect(await relayMod.sendRelayBatch('https://r.example/fed/v1/inbox', validBatch, { fetch: noopFetch, maxRetryDelayMs: -1 })).toMatchObject({ ok: false, attempts: 0, error: { kind: 'invalid_argument' } });
+    const badIndexReply = await relayMod.sendRelayBatch('https://r.example/fed/v1/inbox', validBatch, {
+      fetch: async () => Response.json({ batchId: 'b', relayId: 'r', replayed: false, results: [{ index: 99, cid: 'c', status: 'accepted' }] }),
+      maxAttempts: 1,
+    });
+    expect(badIndexReply).toMatchObject({ ok: false, attempts: 1, error: { kind: 'unexpected_response' } });
+
+    const buildersUrl = pathToFileURL(resolve(REPO_ROOT, 'sdk/rust/wasm/js/builders.mjs')).href;
+    const buildersMod = (await import(buildersUrl)) as {
+      buildTombstone(input: unknown, options?: unknown): { ok: boolean; error?: { code: string; issues: { path: string; reason: string }[] } };
+    };
+    const baseTomb = {
+      author: VALID_DRAFT.author,
+      previous: null,
+      createdAt: '2026-11-04T10:00:00.000Z',
+      target: 'listing-1',
+      reason: 'withdrawn',
+    };
+    // Invalid options.now must fail closed instead of bypassing record-time checks
+    const nanNow = buildersMod.buildTombstone(baseTomb, { now: Number.NaN });
+    expect(nanNow.ok).toBe(false);
+    expect(nanNow.error?.issues.some((i) => i.path === 'options.now')).toBe(true);
+    // createdAt: null must be rejected instead of silently defaulting to publicHour(now)
+    const nullCreated = buildersMod.buildTombstone({ ...baseTomb, createdAt: null }, { now: Date.parse('2026-11-04T10:00:00.000Z') });
+    expect(nullCreated.ok).toBe(false);
+    expect(nullCreated.error?.issues.some((i) => i.path === 'createdAt' && i.reason === 'invalid_time')).toBe(true);
+    // previous.seq at MAX_SAFE_INTEGER must be rejected so next seq never overflows safe integer range
+    const maxSeq = buildersMod.buildTombstone(
+      { ...baseTomb, previous: { seq: Number.MAX_SAFE_INTEGER, cid: `sha256-${'A'.repeat(43)}` } },
+      { now: Date.parse('2026-11-04T10:00:00.000Z') },
+    );
+    expect(maxSeq.ok).toBe(false);
+    expect(maxSeq.error?.issues.some((i) => i.path === 'previous.seq')).toBe(true);
+  });
 });
 
 interface InteropFixtures {

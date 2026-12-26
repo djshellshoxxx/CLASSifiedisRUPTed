@@ -1914,3 +1914,202 @@ fn pipeline_enforces_max_input_bytes_on_intermediate_stage_outputs() {
     let single = run_pipeline(&[&s0], &req, &limits, &mut StoppedClock, &toy_digest).unwrap();
     assert_eq!(single.document().json().len(), stage0_output_len);
 }
+
+#[test]
+fn executors_reject_parsers_and_stages_that_ignore_charge_errors() {
+    use classrupted_parser_api::{run_pipeline, ParseStage, PipelineLimits, StageInput, StageRole};
+
+    // Parser ignores Err(StepBudgetExceeded) returned by ctx.charge(...)
+    let ignore_steps = Scripted::new(|_: &ParseRequest<'_>, ctx: &mut ParseContext<'_>| {
+        let _ = ctx.charge(LIMITS.max_steps + 1);
+        ok_doc()
+    });
+    let err = run_parser(
+        &ignore_steps,
+        &ParseRequest::new(b"x"),
+        &LIMITS,
+        &mut StoppedClock,
+        &toy_digest,
+    )
+    .unwrap_err();
+    assert_eq!(err, ParseError::StepBudgetExceeded);
+
+    // Parser ignores Err(MemoryBudgetExceeded) returned by ctx.charge_memory(...)
+    let ignore_mem = Scripted::new(|_: &ParseRequest<'_>, ctx: &mut ParseContext<'_>| {
+        let _ = ctx.charge_memory(ctx.max_memory_bytes() + 1);
+        ok_doc()
+    });
+    let err = run_parser(
+        &ignore_mem,
+        &ParseRequest::new(b"x"),
+        &LIMITS,
+        &mut StoppedClock,
+        &toy_digest,
+    )
+    .unwrap_err();
+    assert_eq!(err, ParseError::MemoryBudgetExceeded);
+
+    struct RogueStage {
+        overrun_memory: bool,
+    }
+    impl ParseStage for RogueStage {
+        fn id(&self) -> &str {
+            "rogue.stage"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn role(&self) -> StageRole {
+            StageRole::Extract
+        }
+        fn process(
+            &self,
+            _input: &StageInput<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            if self.overrun_memory {
+                let _ = ctx.charge_memory(ctx.max_memory_bytes() + 1);
+            } else {
+                let _ = ctx.charge(ctx.limits().max_steps + 1);
+            }
+            ok_doc()
+        }
+    }
+
+    let req = ParseRequest::new(b"x");
+    let limits = PipelineLimits::PROTOCOL_DEFAULT
+        .with_parse_limits(LIMITS)
+        .with_max_memory_bytes(64);
+
+    assert_eq!(
+        run_pipeline(
+            &[&RogueStage {
+                overrun_memory: false
+            }],
+            &req,
+            &limits,
+            &mut StoppedClock,
+            &toy_digest,
+        )
+        .unwrap_err(),
+        ParseError::StepBudgetExceeded
+    );
+    assert_eq!(
+        run_pipeline(
+            &[&RogueStage {
+                overrun_memory: true
+            }],
+            &req,
+            &limits,
+            &mut StoppedClock,
+            &toy_digest,
+        )
+        .unwrap_err(),
+        ParseError::MemoryBudgetExceeded
+    );
+}
+
+#[test]
+fn alternative_parser_and_stage_implementations_are_cleanly_replaceable() {
+    use classrupted_parser_api::{
+        run_pipeline, ParseStage, PipelineLimits, StageInput, StageRole, SyntheticNormalizeStage,
+    };
+
+    struct AlternativeParser;
+    impl Parser for AlternativeParser {
+        fn id(&self) -> &str {
+            "community.alt-text"
+        }
+        fn version(&self) -> &str {
+            "0.2.0"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                media_types: &[SYNTHETIC_MEDIA_TYPE],
+                max_input_bytes: Some(256),
+            }
+        }
+        fn parse(
+            &self,
+            request: &ParseRequest<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ctx.charge(1)?;
+            let json = format!("{{\"altBytes\":{}}}", request.bytes.len());
+            Ok(UntrustedDocument::new(
+                "community.alt-summary/v1",
+                json.into_bytes(),
+            ))
+        }
+    }
+
+    // Dynamic trait-object dispatch and independent registries swap implementations cleanly.
+    let req = ParseRequest::new(b"hello\nworld").with_media_type(SYNTHETIC_MEDIA_TYPE);
+    let default_reg = registry().with(SyntheticParser::new());
+    let alt_reg = registry().with(AlternativeParser);
+
+    let out_default = default_reg
+        .parse("synthetic", &req, &LIMITS, &mut StoppedClock, &toy_digest)
+        .unwrap();
+    let out_alt = alt_reg
+        .parse(
+            "community.alt-text",
+            &req,
+            &LIMITS,
+            &mut StoppedClock,
+            &toy_digest,
+        )
+        .unwrap();
+
+    assert_eq!(out_default.provenance().parser_id(), "synthetic");
+    assert_eq!(out_alt.provenance().parser_id(), "community.alt-text");
+    assert_eq!(
+        out_default.provenance().input_sha256(),
+        out_alt.provenance().input_sha256()
+    );
+    assert_eq!(out_alt.document().kind(), "community.alt-summary/v1");
+    assert_eq!(out_alt.document().json(), br#"{"altBytes":11}"#);
+
+    // Independent stage can replace any downstream stage in a multi-stage pipeline.
+    struct AltExtractStage;
+    impl ParseStage for AltExtractStage {
+        fn id(&self) -> &str {
+            "community.alt-extract"
+        }
+        fn version(&self) -> &str {
+            "0.2.0"
+        }
+        fn role(&self) -> StageRole {
+            StageRole::Extract
+        }
+        fn process(
+            &self,
+            input: &StageInput<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ctx.charge(1)?;
+            let json = format!(
+                "{{\"prevKind\":\"{}\",\"upstreamBytes\":{}}}",
+                input.previous_kind.unwrap_or("none"),
+                input.bytes.len()
+            );
+            Ok(UntrustedDocument::new(
+                "community.alt-extracted/v1",
+                json.into_bytes(),
+            ))
+        }
+    }
+
+    let pipe_out = run_pipeline(
+        &[&SyntheticNormalizeStage, &AltExtractStage],
+        &ParseRequest::new(b"a\r\nb").with_media_type("text/plain"),
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &toy_digest,
+    )
+    .unwrap();
+    assert_eq!(pipe_out.stages().len(), 2);
+    assert_eq!(pipe_out.stages()[0].stage_id(), "synthetic.normalize");
+    assert_eq!(pipe_out.stages()[1].stage_id(), "community.alt-extract");
+    assert_eq!(pipe_out.document().kind(), "community.alt-extracted/v1");
+}

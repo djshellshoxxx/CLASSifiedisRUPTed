@@ -58,7 +58,7 @@ Clock protocol (matters for injected test clocks and is part of the vectors): on
 * search: depth-first, stack at most `lmax` deep, at most `expansion_budget` (<= 100 000) edge examinations, at most 500 retained candidates (`Truncation::Results`), time via the injected clock (`Truncation::Time`), `Truncation::Expansions`. Memory `O(edges + nodes + 500 * lmax)`; time `O(edges log edges)` for sort and hashing plus the bounded search. Truncation never hangs and never returns an error; the partial candidate set is ranked as usual.
 * no SCC pruning and no reverse-BFS depth pruning (the specification describes them, the reference code has neither; code wins).
 
-Tests: 804 differential vectors (`tests/cycle_vectors.rs`), a brute-force permutation oracle plus proptest on random graphs of up to 7 parties (`tests/oracle.rs`), budget/size/5 000-edge tests (`tests/resources.rs`).
+Tests: the differential vectors of `cycle-discovery.json` (806 cases in `manifest.json`; `tests/cycle_vectors.rs`), a brute-force permutation oracle plus proptest on random graphs of up to 7 parties (`tests/oracle.rs`), budget/size/5 000-edge tests (`tests/resources.rs`).
 
 ### Quirks preserved from the reference (do not "fix" without a protocol decision)
 
@@ -87,7 +87,7 @@ Output is sorted ascending by **Unicode code point sequence** of `ownerId`, then
 
 ### Length rules (kept per field, verified on astral characters)
 
-`title`, `description`, `tags` count Unicode code points (kernel `boundedString`). `query` has an explicit 120 UTF-16 unit check. `ownerId`, `cid`, `locale` use zod 4's `string().min/max`, which counts UTF-16 units but **switches to code points when the unit count crosses a bound** (zod 4.6.7 `checks.js`); implemented as `units_between` and pinned by vectors.
+`title`, `description`, `tags` count Unicode code points (kernel `boundedString`). `query` has an explicit 120 UTF-16 unit check. `cid` and `locale` use zod 4.6.7's `string().min/max`, which counts **code points** (CRP-LOC-020/021, KD-36; an earlier description of this rule as "UTF-16 units, switching to code points near a bound" was wrong). zod's own code (`checks.js`) takes the UTF-16 length as a shortcut only where it cannot change the outcome, and `units_between` copies that code, so the observable rule is the code point count; pinned by vectors (astral boundary cases, e.g. `candidate-cid-200-points-astral-ok`, `candidate-locale-35-points-astral-ok`). `ownerId` enforces canonical Ed25519 `did:key` (`CRP-DID-002`, always 56 ASCII characters `did:key:z6Mk...`). Only `query` is measured in UTF-16 units.
 
 ### Unicode and the `nfc` feature
 

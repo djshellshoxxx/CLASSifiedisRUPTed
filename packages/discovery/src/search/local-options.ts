@@ -1,7 +1,21 @@
 import { appError, err, minorAmountPattern, ok, uuidv7, z, type AppError, type Result } from '@classrup/kernel';
 import { bucketBetween, cellsForRadius } from '../geoprivacy/coarse/index.ts';
 import { DEFAULT_RANKING_CONFIG, rankCandidates } from '../ranking/relevance/scoring.ts';
-import type { PublicListingProjection, RetainedListing } from './index.ts';
+
+export interface LocalSearchProjection {
+  readonly categoryId: string;
+  readonly kind: 'sell' | 'wanted' | 'giveaway';
+  readonly condition?: 'new' | 'like_new' | 'good' | 'fair' | 'poor' | 'for_parts' | undefined;
+  readonly value?: { readonly amount: string; readonly currency: string } | undefined;
+  readonly regionCell: string;
+}
+
+export interface LocalSearchRetainedListing {
+  readonly ownerId: string;
+  readonly listingId: string;
+  readonly observedAt: string;
+  readonly projection: LocalSearchProjection | null;
+}
 
 const amount = z.string().regex(minorAmountPattern({ sign: 'nonNegative' }));
 /** Local-cache filters: exact categories, declared minor units, and approximate cell overlap. */
@@ -21,7 +35,7 @@ export const localSearchOptionsSchema = z.strictObject({
 }).refine(o => o.distanceKm === undefined || o.centerCell !== undefined);
 export type LocalSearchOptions = z.output<typeof localSearchOptionsSchema>;
 
-export function localSearchPredicate(options: LocalSearchOptions, now: number): Result<(r: RetainedListing) => boolean, AppError> {
+export function localSearchPredicate(options: LocalSearchOptions, now: number): Result<(r: LocalSearchRetainedListing) => boolean, AppError> {
   let cells: string[] | undefined;
   if (options.distanceKm !== undefined && options.centerCell !== undefined) {
     const covered = cellsForRadius(options.centerCell, options.distanceKm);
@@ -42,12 +56,12 @@ export function localSearchPredicate(options: LocalSearchOptions, now: number): 
 }
 
 /** No FTS index exists here: rank matching records by local first observation and optional coarse distance only. */
-export function rankRetainedListings(items: RetainedListing[], options: LocalSearchOptions, now: number): Result<RetainedListing[], AppError> {
+export function rankRetainedListings<T extends LocalSearchRetainedListing>(items: T[], options: LocalSearchOptions, now: number): Result<T[], AppError> {
   if (options.sort !== 'ranked') return ok(items);
   const byId = new Map(items.map(r => [`${r.ownerId}/${r.listingId}`, r]));
   const candidates = [];
   for (const [documentId, r] of byId) {
-    const p = r.projection as PublicListingProjection;
+    const p = r.projection as LocalSearchProjection;
     const distance = options.centerCell ? bucketBetween(p.regionCell, options.centerCell) : undefined;
     if (distance && !distance.ok) return distance;
     candidates.push({ documentId, firstSeenAt: r.observedAt, ...(distance?.ok ? { distanceBucket: distance.value } : {}) });
@@ -56,7 +70,7 @@ export function rankRetainedListings(items: RetainedListing[], options: LocalSea
     now, hasText: false, hasDistance: options.centerCell !== undefined, promotionEnabled: false,
   });
   if (!ranked.ok) return ranked;
-  const result: RetainedListing[] = [];
+  const result: T[] = [];
   for (const candidate of ranked.value) {
     const record = byId.get(candidate.documentId);
     if (!record) return err(appError('VALIDATION_FAILED'));

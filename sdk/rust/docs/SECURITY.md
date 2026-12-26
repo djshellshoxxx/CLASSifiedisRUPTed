@@ -125,9 +125,13 @@ The Rust API additionally has typed entry points (`Ed25519Verifier::verify(&Publ
 
 ## Evidence
 
-Everything below is reproducible; vectors are synthetic (RFC 8032 keys and the repo's
+Everything in the table below is reproducible; vectors are synthetic (RFC 8032 keys and the repo's
 `000102…1f` golden seeds) and generated deterministically from the TS code by
 `protocol/test-vectors/crypto/gen/*.mjs` (Node ≥ 22.18, no network, no clock, no OS randomness).
+Two measurements quoted elsewhere in this file are **not** reproducible from the repository: the
+one-off Node differential of 4,003 byte-path boundary cases (row "Raw size unit" below; the script
+was not committed) and the stack-depth thresholds of hand-built `Value`s (first bullet of "What is
+NOT guaranteed"; the program is not committed either).
 
 | Suite | File | Cases | Checked by |
 |---|---|---|---|
@@ -237,17 +241,41 @@ and OS/process/Wasm isolation for untrusted parser implementations (CRP-IP-005, 
   `SecretSeed::from_bytes`), moves, stack spills, swap, core dumps and hibernation images are out of
   scope.
 * **Entropy quality** is the caller's: the library cannot tell a CSPRNG from a counter (tests use a
-  counter RNG on purpose); it only refuses an all-zero seed draw.
+  counter RNG on purpose); it only refuses an all-zero **seed** draw. `generate_nonce` does not
+  refuse an all-zero draw, on purpose (table "Deliberate differences": a nonce is public and only a
+  replay key, a stuck generator shows up as a replay, and one draw cannot expose a constant
+  stream).
 * **Hand-built `Value`s are not bounded.** The parser never nests deeper than its `max_depth`
-  (at most 256), but a `Value` you assemble yourself can be nested a million levels deep, and
-  cloning, comparing (`==`), `Debug`-printing or dropping such a value recurses once per level and
-  aborts the process on a stack overflow. This crate cannot fix that for a value that already
-  exists (a custom `Drop` would forbid moving fields out of the enum). What it does: every public
-  entry that accepts a caller-built value (`canonicalize*`, `verify_envelope`, `sign_envelope`,
-  `Envelope::to_canonical_json`, `cid_of`, `signing_bytes`) refuses nesting beyond 256 with the
-  ordinary depth error **before** it clones or recurses (`Value::check_nesting`, iterative, 256
-  frames of memory). Build values from untrusted data only through the parser, or call
-  `check_nesting` as you build.
+  (at most 256), but a `Value` you assemble yourself can be nested far deeper, and cloning,
+  comparing (`==`), `Debug`-printing or dropping such a value recurses once per level and aborts
+  the process on a stack overflow. How deep is "too deep" depends on the stack of the thread and is
+  far below what an 8 MiB main stack suggests. Measured on x86_64 Linux, release build,
+  bisection about +-5 % (debug builds abort sooner), approximate abort depths at an 8 MiB main
+  stack / a 2 MiB thread / a 256 KiB thread:
+
+  | operation | 8 MiB (main) | 2 MiB | 256 KiB |
+  |---|---|---|---|
+  | drop (arrays / objects) | about 85,000 / 133,000 | about 21,500 / 33,000 | about 2,700 / 4,000 |
+  | `clone` | about 48,000 | about 12,000 | about 1,500 |
+  | `==` (arrays / objects) | about 266,000 / 180,000 | about 65,000 / 44,000 | about 8,000 / 5,000 |
+  | `{:?}` (arrays / objects) | about 25,000 / 11,000 | about 6,400 / 2,800 | about 1,000 |
+
+  Only a depth of at most 256 (`ABSOLUTE_MAX_DEPTH`) is safe on a small stack. These numbers are
+  the reviewer's measurements as written into the `Value` rustdoc; the program is not committed,
+  and two points were measured again in the Phase 6 follow-up (release, x86_64: dropping at 2 MiB
+  survived a depth of 30,000 and aborted at 40,000; the depth-256 operations below needed 64 KiB of
+  stack and overflowed on 48 KiB). This crate cannot fix the abort for a value that already exists
+  (a manual `Drop` would forbid moving fields out of the enum; an iterative `Drop` is a deferred
+  API-shaping option, OD-37), and that includes dropping a value that `Value::check_nesting` has
+  just rejected: the library refuses it, but the owner's `Drop` still runs. What the library does:
+  every public entry that accepts a caller-built value (`canonicalize*`, `verify_envelope`,
+  `sign_envelope`, `Envelope::to_canonical_json`, `cid_of`, `signing_bytes`) refuses nesting beyond
+  256 with the ordinary depth error **before** it clones or recurses (`Value::check_nesting`,
+  iterative, 256 frames of memory). At the largest legal depth (256) the recursive library
+  operations (parse, canonicalize, sign, verify) need about 64 KiB of stack in a release build and
+  about 512 KiB in a debug build (x86_64); at the default depth of 32 far less. Build values from
+  untrusted data only through the parser, or enforce a depth of at most 256 (better, your
+  `max_depth`) as you build.
 * **A `did:key` has no checksum.** A single changed character usually decodes to a different valid
   key; the did-key vectors contain many such accepted mutations. A DID is an identifier, never an
   integrity proof.
@@ -265,11 +293,13 @@ and OS/process/Wasm isolation for untrusted parser implementations (CRP-IP-005, 
 | Topic | TS | Rust | Why |
 |---|---|---|---|
 | UTF-8 BOM | the envelope byte parser (`TextDecoder`, `fatal`) silently strips one leading BOM; `parseStrictJson` on a string rejects U+FEFF | `parse_strict_bytes` rejects a BOM by default (`BomPolicy::Reject`); `BomPolicy::Strip` reproduces the TS envelope path. **`classrupted-core` defaults to `Profile::Compat`, which strips** (KD-01, OD-10); `Profile::Portable` rejects (reason `bom`) | a stripped BOM means two different byte strings carry the same envelope; rejecting is safer, parity is one option away. New integrators choose `Portable` |
-| Nesting depth | no hard cap beyond the caller's `maxDepth` | `ABSOLUTE_MAX_DEPTH = 256`; larger `max_depth` is `InvalidOption`. The parser is iterative (1,000,000 `[` returns `DepthExceeded` without stack growth). Hand-built values over 256 deep are refused before any clone (`Value::check_nesting`) | defends embedders that pass a huge limit, and hostile hand-built values. Tiny reason-slug difference: a hand-built value deeper than 256 that also holds an earlier non-finite number reports `depth_exceeded`, not `number_non_finite` (same wire code) |
-| Raw size unit | string input: JS `string.length` (UTF-16 code units). Byte input (`parseStrictRaw`): `bytes.length > 4 * 262144` is rejected **before** UTF-8 decoding (the later UTF-16 check is implied) | string entry points (`parse_strict`, `verify_envelope_text`): UTF-16 units, parity. **Byte entry points (`parse_strict_bytes`, `verify_envelope_bytes`, `Envelope::parse_bytes`): bytes, BOM included, checked before decoding or any scan**, so an oversize invalid-UTF-8 input is `raw_too_large`, not `invalid_utf8` | CRP-SER-003, CRP-LIM-001, KD-04. A byte input that is within the limit in UTF-16 units but over it in bytes (3-byte characters, padding) was accepted by an earlier revision of this crate and is now `raw_too_large`, as in TS. Pinned by crate tests (`strict_json.rs`, `hardening.rs`). A one-off Node differential of 4,003 generated boundary cases against the TS byte path agreed; its script is not committed, because the vector schema carries text, not bytes, for valid UTF-8 (so the two `maxRaw-utf16-units-*` string vectors are run through the text entry point in `differential.rs`) |
+| Nesting depth | no hard cap beyond the caller's `maxDepth` | `ABSOLUTE_MAX_DEPTH = 256`; larger `max_depth` is `InvalidOption`. The parser is iterative (1,000,000 `[` returns `DepthExceeded` without stack growth). Hand-built values over 256 deep are refused before any clone (`Value::check_nesting`) | defends embedders that pass a huge limit, and hostile hand-built values. Tiny reason-slug difference: a hand-built value deeper than 256 that also holds an earlier non-finite number reports `depth_exceeded`, not `number_non_finite` (same wire code). Order with invalid options (CRP-SER-017 (1), "invalid options first"): a locally built invalid `Limits` (`max_depth` 0 or above 256, `max_envelope_bytes` 0) is reported as `INTERNAL` **before** the nesting guard in `verify_envelope`, `Envelope::to_canonical_json`, `cid_of`, `signing_bytes` and the payload guard of `sign_envelope`, so a hostile deep value cannot turn an options error into a depth error. One quirk remains: `sign_envelope` with an invalid `max_depth` **and** an `ext` in the draft reports `VALIDATION_FAILED` with field `ext` / `NOT_CANONICALIZABLE`, not `INTERNAL` (`max_envelope_bytes` 0 gives `INTERNAL` there too; no wire input reaches either, both fail closed; OD-36). Stack need at the largest legal depth (256): about 64 KiB release, about 512 KiB debug (x86_64); the default 32 needs far less, so a small-stack thread keeps `max_depth` low |
+| Raw size unit | string input: JS `string.length` (UTF-16 code units). Byte input (`parseStrictRaw`): `bytes.length > 4 * 262144` is rejected **before** UTF-8 decoding (the later UTF-16 check is implied) | string entry points (`parse_strict`, `verify_envelope_text`): UTF-16 units, parity. **Byte entry points (`parse_strict_bytes`, `verify_envelope_bytes`, `Envelope::parse_bytes`): bytes, BOM included, checked before decoding or any scan**, so an oversize invalid-UTF-8 input is `raw_too_large`, not `invalid_utf8` | CRP-SER-003, CRP-LIM-001, KD-04. A byte input that is within the limit in UTF-16 units but over it in bytes (3-byte characters, padding) was accepted by an earlier revision of this crate and is now `raw_too_large`, as in TS. Pinned by crate tests (`strict_json.rs`, `hardening.rs`). A one-off Node differential of 4,003 generated boundary cases against the TS byte path agreed. **Its script is not committed, so that count cannot be reproduced from this repository** (the vector schema carries text, not bytes, for valid UTF-8, so the two `maxRaw-utf16-units-*` string vectors are run through the text entry point in `differential.rs`); what the repository does contain is the crate tests above and the three `maxRaw-utf16-units-*` vectors |
 | `sign_request` size | no bound on the `Signature-Input` it emits; its own verifier refuses > 4096 UTF-16 units | same (parity; documented on `sign_request`, pinned by `tests/hardening.rs`) | a `keyid` + `nonce` over ~3.9 KiB yields a request no verifier accepts; keep both short (`generate_nonce` gives 22 characters) |
-| `Signature-Input` component list | `"(" *SP [ item *( 1*SP item ) *SP ] ")"` (RFC 8941 inner list): several spaces, a space after `(` or before `)` are accepted | same (pinned both ways by `tests/hardening.rs`) | CRP-SIG-046 says "single spaces"; the code follows RFC 9421/8941 and the spec text is to be relaxed. The list is signed verbatim, so the spacing cannot be altered in transit |
+| `Signature-Input` component list | `"(" *SP [ item *( 1*SP item ) *SP ] ")"` (RFC 8941 inner list): several spaces, a space after `(` or before `)` are accepted | same (pinned both ways by `tests/hardening.rs`) | CRP-SIG-046 gives the verifier the RFC 8941 `sf-inner-list` grammar of RFC 9421 section 4.1 (CRP-SIG-045: signers emit single spaces), which is what the code does. The list is signed verbatim, so the spacing cannot be altered in transit |
 | `SecretSeed::generate` all-zero draw | n/a (no TS equivalent) | `CryptoError::Rng` | a zero seed is a public key; cheap to refuse, consistent with CRP-SEC-051 |
+| `generate_nonce` all-zero draw | n/a (TS `signRequest` takes the nonce as an argument, CRP-SIG-045a) | **accepted**, on purpose (no check; documented in the rustdoc of `generate_nonce`) | a nonce is not a secret: it travels in `Signature-Input` and is only the replay key `(keyid, nonce)`; the all-zero value is a valid nonce (2^-128 from a CSPRNG); a stuck generator is fail-closed (the second request with the same pair is a replay, RS12) and one draw cannot expose a constant stream (a constant `0x41` stream passes any single-draw test). A zero seed, by contrast, is a private key anybody can recompute |
+| Case folding of `@method` and header names (request signatures) | `toUpperCase` / `toLowerCase` of the engine (full Unicode mapping of the engine's Unicode version) | `str::to_uppercase` / `to_lowercase` of the toolchain's `std` (full Unicode mapping, **not pinned**): the same function, so the same dependence | 56 code points (lower U+A7CE, U+A7D2, U+A7D4, U+16EA0..U+16EB8; upper U+A7CF, U+A7D3, U+A7D5, U+16EBB..U+16ED3) are mapped by rustc 1.97 and Node 22.23.5 (Unicode 17) and not by rustc 1.88 (Unicode 16); none maps to or from ASCII, and the code points that fold into ASCII (lower U+212A to `k`; upper `ß`, `ı`, `ſ`, U+FB00..U+FB06) are the same in every version and in TS. Effect: a validly signed request that covers such a non-ASCII header or method verifies differently across toolchains (fail closed, different signature base; availability and interoperability, never a forgery). Valid HTTP carries only ASCII tokens; **reject a non-ASCII method or header name before you call the library** (KD-65, OD-35). The `Content-Digest` algorithm name is matched ASCII case-insensitively (proved verdict-identical to the full fold by an exhaustive test over all scalar values) |
 
 <a id="integrator-obligations"></a>
 ## Integrator obligations
@@ -298,19 +328,30 @@ therefore yours. Each is also in the rustdoc of the item concerned.
    a proxy reports: the sender chooses all of them, and a verifier that trusts them verifies a
    request signed for any other relay.
 4. **Key your `NonceStore` on the pair, not on a concatenation.** `keyid` and `nonce` are
-   attacker-chosen text; they are only required to be non-empty and within the header size, so
-   control characters and every separator character can occur in either. Use a tuple or a
-   length-prefixed encoding. `("a", "b:c")` and `("a:b", "c")` collide under `"{keyid}:{nonce}"`,
-   which lets one signer's nonce suppress another signer's request. Make check-and-insert atomic,
-   bound the store and fail closed when it is full (CRP-SIG-062). A restart empties an in-memory
-   store: requests captured in the last 300 s are replayable afterwards (CRP-SEC-031).
+   chosen by the signer; they are only required to be non-empty and within the header size, so
+   control characters and every separator character can occur in either. They are not input from
+   an arbitrary network sender: the store sees the nonce only after the signature verified and
+   `keyid` resolved (RS11 before RS12, CRP-SIG-061), so a collision needs a holder of a key your
+   resolver accepts, which is anyone if the resolver accepts arbitrary `keyid` values. Keying on
+   the pair is the right advice either way. Use a tuple or a length-prefixed encoding.
+   `("a", "b:c")` and `("a:b", "c")` collide under `"{keyid}:{nonce}"`, which lets one signer's
+   nonce suppress another signer's request. Make check-and-insert atomic, bound the store and fail
+   closed when it is full (CRP-SIG-062). A restart empties an in-memory store: a captured request
+   stays replayable until its `created` window closes (`created` + 300 s, CRP-SEC-031), that is
+   about 300 s after capture for an honest clock and up to about 600 s after capture for a request
+   whose `created` lay up to 300 s in your future, which RS07 accepts.
 5. **Supply a CSPRNG** to `SecretSeed::generate` and `generate_nonce` (CRP-SEC-051). The library
-   cannot tell. It refuses only an all-zero seed draw.
+   cannot tell. It refuses only an all-zero **seed** draw; `generate_nonce` accepts an all-zero
+   draw (see the table above), so a stubbed generator is not caught there either, and shows up
+   only as a replay of the second request.
 6. **Never build deep `Value`s by hand without bounding them.** See the first bullet of
-   "What is NOT guaranteed" for what the library does and does not do about hand-built nesting.
-   Dropping, cloning, comparing or printing a value nested hundreds of thousands of levels deep
-   aborts the process; no entry point of this crate can prevent that for a value that already
-   exists.
+   "What is NOT guaranteed" for the measured thresholds and for what the library does about
+   hand-built nesting. Enforce a depth of at most 256 (better, at most the `max_depth` you pass to
+   the library) when you build the value, or build values only through the parser; a self-chosen
+   cap such as 10,000 is not safe on a small stack (on a 2 MiB thread dropping aborts at about
+   33,000 levels, on a 256 KiB thread at about 4,000). Dropping, cloning, comparing or printing a
+   deeper value aborts the process, including a value that `check_nesting` has just rejected; no
+   entry point of this crate can prevent that for a value that already exists.
 7. **Keep `keyid` and `nonce` short when signing requests.** `sign_request` does not bound the
    `Signature-Input` header (parity with TS) and `verify_request` refuses more than 4096 UTF-16
    units, so a ~4 KB `nonce` produces a request that signs and then fails everywhere, including
@@ -330,6 +371,19 @@ therefore yours. Each is also in the rustdoc of the item concerned.
     `UntrustedDocument::json()` bytes to signing, hashing, storage, or transmission directly; always
     cross the strict codec boundary via `classrupted_sdk::parser_api::validate_parse_outcome` (or
     `run_and_validate_parser`) and then apply your application's schema for `doc.kind()`.
+11. **Isolate a parser you do not trust.** `run_parser` does not catch panics (the crate is
+    `no_std` and has no `catch_unwind`): a parser that panics unwinds into the host, or aborts the
+    process under `panic = "abort"`. Its steps and time budget are cooperative. Run an untrusted
+    parser behind a process, thread or WebAssembly boundary (CRP-IP-005, CRP-IP-006).
+12. **Set matching options explicitly when you tighten `MatchLimits`.** The defaults of
+    `MatchOptions::new` (`lmax` 5, expansion budget 100,000, time budget 250 ms, 500 suggestions)
+    are not clamped to a tightened `MatchLimits`: the call then fails closed with the matching
+    `Invalid*` error (for example `InvalidLmax`) instead of silently using a smaller value.
+13. **Reject non-ASCII request methods and header names before the library, and pass well-formed
+    text.** `@method` and header names are case-folded with the toolchain's Unicode tables, which
+    differ between Unicode releases for a few code points (KD-65, OD-35, table above); and a TS
+    signer substitutes U+FFFD for an unpaired surrogate in a string, which a Rust `&str` cannot
+    hold (KD-66). Valid HTTP has neither. Pass bytes or well-formed text.
 
 ## Reproduce
 

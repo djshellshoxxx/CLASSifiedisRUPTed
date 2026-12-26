@@ -41,7 +41,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("rfc8032", 24),
     ("ed25519-strict", 354),
     ("did-key", 427),
-    ("ts-constants", 30),
+    ("ts-constants", 29),
     ("created-at-differential", 3387),
     ("envelope-golden", 3),
     ("envelope-golden-sign", 3),
@@ -49,6 +49,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("envelope-sign-differential", 364),
     ("rfc9421", 8),
     ("rfc9421-differential", 2086),
+    ("ts-constants-request", 2),
     ("mutiny-cycle-discovery", 806),
     ("blindmatch-local-matcher", 603),
     ("envelope-reasons", 56),
@@ -93,6 +94,7 @@ conformance_tests! {
     envelope_sign_differential => "envelope-sign-differential",
     rfc9421_golden => "rfc9421",
     rfc9421_differential => "rfc9421-differential",
+    ts_constants_request => "ts-constants-request",
     mutiny_cycle_discovery => "mutiny-cycle-discovery",
     blindmatch_local_matcher => "blindmatch-local-matcher",
     envelope_reasons_advisory => "envelope-reasons",
@@ -133,6 +135,88 @@ fn every_class_names_existing_suites_and_every_suite_belongs_to_a_class() {
     let (cc3, cc4) = (class_suites("CC-3").unwrap(), class_suites("CC-4").unwrap());
     assert!(cc3.iter().all(|id| cc4.contains(id)));
     assert!(!cc3.contains(&"envelope-golden-sign") && !cc3.contains(&"envelope-sign-differential"));
+}
+
+/// R2S-10: the request-signature constants (`REQUEST_WINDOW_SEC`, `NONCE_TTL_SEC`,
+/// `RELAY_REQUEST_TAG`, CRP-SIG-064) are CC-5 material (CRP-VER-001: CC-3 = envelope rules, CC-5 =
+/// request rules), so they live in their own suite that CC-5 needs and CC-3/CC-4 do not.
+#[test]
+fn request_constants_are_a_cc5_suite_and_the_envelope_constants_stay_cc3() {
+    use classrupted_conformance::suites::{class_suites, find_suite};
+    assert_eq!(find_suite("ts-constants").unwrap().class, "CC-3");
+    assert_eq!(find_suite("ts-constants-request").unwrap().class, "CC-5");
+    assert_eq!(
+        find_suite("ts-constants-request").unwrap().specs,
+        ["CR-PROTO-0008"]
+    );
+    for class in ["CC-3", "CC-4"] {
+        let ids = class_suites(class).unwrap();
+        assert!(ids.contains(&"ts-constants"), "{class}");
+        assert!(!ids.contains(&"ts-constants-request"), "{class}");
+    }
+    let cc5 = class_suites("CC-5").unwrap();
+    assert!(cc5.contains(&"ts-constants-request"));
+    assert!(!cc5.contains(&"ts-constants"));
+}
+
+/// Wraps the SDK and hides parts of the constants an adapter reports.
+struct Without {
+    limits: &'static [&'static str],
+    strings: &'static [&'static str],
+    code: Option<&'static str>,
+}
+
+impl Adapter for Without {
+    fn call(&mut self, r: &Request) -> Result<Answer, CallError> {
+        if r.op == "errors.describe" && r.input["code"].as_str() == self.code {
+            return Ok(Answer::err("UNKNOWN_ERROR_CODE"));
+        }
+        let a = BuiltinAdapter.call(r)?;
+        if r.op != "constants.get" {
+            return Ok(a);
+        }
+        let Answer::Ok(mut v) = a else {
+            return Ok(a);
+        };
+        for (section, names) in [("limits", self.limits), ("strings", self.strings)] {
+            for n in names {
+                v[section].as_object_mut().unwrap().remove(*n);
+            }
+        }
+        Ok(Answer::Ok(v))
+    }
+}
+
+#[test]
+fn an_envelope_only_implementation_passes_the_cc3_constants_and_fails_the_cc5_ones() {
+    let envelope_only = || Without {
+        limits: &["REQUEST_WINDOW_SEC", "NONCE_TTL_SEC"],
+        strings: &["RELAY_REQUEST_TAG"],
+        code: Some("FEDERATION_REQUEST_SIGNATURE_INVALID"),
+    };
+    let cc3 = run_suite("ts-constants", &mut envelope_only(), true);
+    assert!(cc3.ok(), "{}", cc3.to_text());
+    let cc5 = run_suite("ts-constants-request", &mut envelope_only(), true);
+    assert!(!cc5.ok() && cc5.reports.iter().all(|r| r.failed > 0));
+}
+
+#[test]
+fn a_request_only_implementation_passes_the_cc5_constants_and_fails_the_cc3_ones() {
+    let request_only = || Without {
+        limits: &[
+            "MAX_PROTOCOL_ENVELOPE_BYTES",
+            "MAX_PROTOCOL_ENVELOPE_DEPTH",
+            "MAX_EXT_BYTES",
+            "MAX_CRIT_ITEMS",
+            "MAX_PAYLOAD_BYTES",
+        ],
+        strings: &["ENVELOPE_FORMAT"],
+        code: Some("FED_SIGNATURE_INVALID"),
+    };
+    let cc5 = run_suite("ts-constants-request", &mut request_only(), true);
+    assert!(cc5.ok(), "{}", cc5.to_text());
+    let cc3 = run_suite("ts-constants", &mut request_only(), true);
+    assert!(!cc3.ok() && cc3.reports.iter().all(|r| r.failed > 0));
 }
 
 #[test]

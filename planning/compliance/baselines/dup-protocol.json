@@ -54,16 +54,6 @@
       "symbol": "bytesToBase64url"
     },
     {
-      "file": "packages/moderation/src/antifraud/risk/index.ts",
-      "kind": "sha256-helper",
-      "symbol": "hmacSha256Hex"
-    },
-    {
-      "file": "packages/moderation/src/antifraud/risk/index.ts",
-      "kind": "sha256-helper",
-      "symbol": "sha256HexSync"
-    },
-    {
       "file": "packages/moderation/src/policy/spam/heuristics.ts",
       "kind": "canonical-json",
       "symbol": "canonicalizeForHash"
@@ -92,11 +82,6 @@
       "file": "packages/platform/src/configuration/feature/rules.ts",
       "kind": "base64url-codec",
       "symbol": "hexToBase64url"
-    },
-    {
-      "file": "packages/privacy/src/security_boundaries/metadata/image.ts",
-      "kind": "sha256-helper",
-      "symbol": "sha256Hex"
     },
     {
       "file": "packages/protocol-port/src/adapters/legacy-ts.ts",

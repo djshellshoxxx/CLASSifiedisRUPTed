@@ -523,3 +523,28 @@ ALTER TABLE security_audit_anchor ADD COLUMN purge_boundary_entry_hash TEXT;
     `.trim(),
   },
 ]);
+
+export type MinCapabilityRole = 'anonymous' | Role;
+
+export interface CapabilityDefinitionEntry {
+  readonly name: string;
+  readonly module: string;
+  readonly surface: CapabilitySurface;
+  readonly minRole: MinCapabilityRole;
+  readonly auditCategory: AuditCategory;
+  /** Optional explicit allowed roles (e.g. ['relay_operator', 'admin'] excludes tenant 'operator'). */
+  readonly allowedRoles?: readonly Role[];
+  /** Optional scope requirement ('relay' | 'tenant' | 'either'). */
+  readonly scopeConstraint?: 'relay' | 'tenant' | 'either';
+  readonly allowOwner?: boolean;
+  /** When true, only the resource owner (actorId === ownerId) may invoke this capability (CTR-CAP-001:CAP-4). */
+  readonly ownerOnly?: boolean;
+  /** When true, suspended members retain own-resource access on relay surface (CTR-CAP-001:CAP-5). */
+  readonly allowWhenSuspended?: boolean;
+  readonly allowVaultOwnerRead?: boolean;
+  readonly allowSystem?: boolean;
+  readonly requiresApproval?: boolean;
+  readonly hiddenOverRemote?: boolean;
+  readonly rateLimitBucket?: string;
+  readonly description?: string;
+}

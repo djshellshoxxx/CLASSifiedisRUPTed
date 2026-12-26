@@ -7,7 +7,6 @@ import { sha512 } from '@noble/hashes/sha2.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ED25519_ORDER as L, ed25519GetPublicKey, ed25519Sign, ed25519VerifyStrict, ed25519VerifyStrictAsync } from './index.ts';
 
-type Point = ReturnType<typeof ed25519.Point.fromBytes>;
 const hex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], b => Number.parseInt(b, 16));
 const leBig = (b: Uint8Array): bigint => b.reduceRight((n, x) => (n << 8n) | BigInt(x), 0n);
 const leBytes = (v: bigint): Uint8Array => { const o = new Uint8Array(32); for (let i = 0, t = v; i < 32; i++, t >>= 8n) o[i] = Number(t & 0xffn); return o; };

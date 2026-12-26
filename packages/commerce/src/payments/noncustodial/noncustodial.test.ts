@@ -13,8 +13,6 @@ import {
   unwrap,
   z,
   type Actor,
-  type AppError,
-  type Result,
   type WriteScope,
 } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
@@ -47,9 +45,7 @@ import {
   computeDealCid,
   dealCompletedEvent,
   dealOpenedEvent,
-  dealCancelledEvent,
   dealRecordSchema,
-  dealRepo,
   deriveDealId,
   deriveDealStream,
   noncustodialDefinitions,
@@ -59,7 +55,6 @@ import {
   paymentClaimRepo,
   paymentClaimedEvent,
   paymentDisputedEvent,
-  paymentExpiredEvent,
   type ContextTermsPort,
   type Deal,
   type DealObligation,

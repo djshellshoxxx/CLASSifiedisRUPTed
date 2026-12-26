@@ -53,6 +53,7 @@ MUTANTS = [
 
 # name -> reason; these are expected to survive and are reported, not failures
 SURVIVORS = {
+    'loc-sort-utf16': 'under CRP-DID-002 (DIV-06 closure), every valid ownerId is a canonical 56-character ASCII Ed25519 did:key and every valid listingId is a 36-character ASCII UuidV7, so UTF-16 code-unit order and Unicode code-point order coincide on all valid inputs (CR-PROTO-0005 section 6)',
     'loc-abort-checked-late': 'check L5 (cancellation after option validation, before the first candidate) is not separately observable: the per-candidate check L6 and the final check L7 produce the same result for every committed input (CR-PROTO-0005 section 4)',
 }
 

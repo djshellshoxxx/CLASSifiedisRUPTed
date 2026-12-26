@@ -11,20 +11,39 @@ use alloc::vec::Vec;
 /// # Nesting of hand-built values
 ///
 /// The parser ([`crate::parse_strict`]) never produces nesting deeper than its `max_depth`
-/// (at most [`ABSOLUTE_MAX_DEPTH`]). A `Value` you assemble yourself has no such bound, and the
-/// derived [`Clone`], [`PartialEq`], [`Debug`](core::fmt::Debug) and, above all, the compiler
-/// generated `Drop` of this type recurse once per nesting level, so a value nested hundreds of
-/// thousands of levels deep overflows the stack and **aborts the process** when it is cloned,
-/// compared, printed or dropped. This crate cannot prevent that for a value that already exists
-/// (implementing `Drop` would forbid moving fields out of the enum).
+/// (at most [`ABSOLUTE_MAX_DEPTH`], 256). A `Value` you assemble yourself has no such bound, and
+/// the derived [`Clone`], [`PartialEq`], [`Debug`](core::fmt::Debug) and, above all, the compiler
+/// generated `Drop` of this type recurse once per nesting level, so a deep enough value
+/// overflows the stack and **aborts the process** when it is cloned, compared, printed or
+/// dropped. "Deep enough" depends on the stack of the thread, not on this crate, and it is far
+/// below what a default 8 MiB main stack suggests. Measured on x86_64 Linux, release build,
+/// approximate depths at which the operation aborts (debug builds abort sooner):
+///
+/// | operation | 8 MiB (main thread) | 2 MiB thread | 256 KiB thread |
+/// |---|---|---|---|
+/// | drop (arrays / objects) | about 85,000 / 133,000 | about 21,500 / 33,000 | about 2,700 / 4,000 |
+/// | `clone` | about 48,000 | about 12,000 | about 1,500 |
+/// | `==` (arrays / objects) | about 266,000 / 180,000 | about 65,000 / 44,000 | about 8,000 / 5,000 |
+/// | `{:?}` (arrays / objects) | about 25,000 / 11,000 | about 6,400 / 2,800 | about 1,000 |
+///
+/// Only a depth of at most [`ABSOLUTE_MAX_DEPTH`] is safe on a small stack. A value that is
+/// already too deep cannot be made safe by this crate (implementing `Drop` would forbid moving
+/// fields out of the enum), and that includes dropping a value that
+/// [`Value::check_nesting`] has just rejected: it is the caller's value, so the caller's `Drop`
+/// aborts. An integrator therefore has to enforce a depth of at most 256 (better, at most the
+/// `max_depth` it passes to this library) **at construction**, or build `Value`s only through the
+/// parser; a self-chosen cap such as 10,000 is not safe on a small stack.
 ///
 /// What this crate does guarantee: [`crate::canonicalize`] checks `max_depth` (at most
 /// [`ABSOLUTE_MAX_DEPTH`]) before it descends, so it never recurses deeper than that; and every
 /// function of `classrupted-core` that accepts a caller-built value (`verify_envelope`,
 /// `sign_envelope`, `Envelope::to_canonical_json`, `cid_of`, `signing_bytes`) first walks it
 /// iteratively ([`Value::check_nesting`]) and fails closed with [`CodecError::DepthExceeded`]
-/// before it clones or recurses. So: build values from untrusted data only through the parser, or
-/// call [`Value::check_nesting`] while you build, and never construct nesting you did not bound.
+/// before it clones or recurses. At the largest legal depth (256) those operations need about
+/// 64 KiB of stack in a release build and about 512 KiB in a debug build (x86_64); with the
+/// default `max_depth` of 32 far less. So: build values from untrusted data only through the
+/// parser, or call [`Value::check_nesting`] while you build, and never construct nesting you did
+/// not bound.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     /// `null`
@@ -116,7 +135,8 @@ impl Value {
     ///     v = Value::Array(vec![v]);
     /// }
     /// assert_eq!(v.check_nesting(), Err(CodecError::DepthExceeded));
-    /// // Dropping `v` would recurse 1,000 levels; deeper values must be `mem::forget`-ten.
+    /// // Dropping `v` would recurse 1,000 levels; deeper values must be `mem::forget`-ten (a
+    /// // value this guard rejected is still dropped by its owner, see the `Value` docs).
     /// ```
     pub fn check_nesting(&self) -> Result<(), CodecError> {
         match self {

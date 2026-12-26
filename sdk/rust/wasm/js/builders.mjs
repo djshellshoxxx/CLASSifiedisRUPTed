@@ -248,7 +248,11 @@ const profileFields = object({
 
 /* ---- envelopes ----------------------------------------------------------------------------------------------- */
 
-const previousRef = object({ seq: integer(1), cid: text({ pattern: CID_RE, hint: 'must be the cid of a signed envelope' }) });
+const previousSeq = (v, path, fail) =>
+  Number.isSafeInteger(v) && v >= 1 && v < Number.MAX_SAFE_INTEGER
+    ? v
+    : fail(path, 'type', `must be a whole number between 1 and ${Number.MAX_SAFE_INTEGER - 1}`);
+const previousRef = object({ seq: previousSeq, cid: text({ pattern: CID_RE, hint: 'must be the cid of a signed envelope' }) });
 
 /**
  * Checks the header shared by all three, lets `payloadOf` build the payload, and assembles the draft.
@@ -275,6 +279,10 @@ function build(type, maxAgeDays, bodyKeys, input, options, payloadOf) {
       header('input', 'type', 'must be a plain object');
       return refused();
     }
+    if (!isPlain(options)) {
+      header('options', 'type', 'must be a plain object');
+      return refused();
+    }
     const known = new Set(['author', 'previous', 'createdAt', ...bodyKeys]);
     for (const key of Object.keys(input)) {
       if (input[key] !== undefined && !known.has(key)) header(key, 'field_not_allowed', `is not an input of this builder`);
@@ -285,9 +293,14 @@ function build(type, maxAgeDays, bodyKeys, input, options, payloadOf) {
       header('previous', 'required', "is required: null for the author's first envelope, else {seq, cid} of the last one");
     } else if (previous !== null) previousRef(previous, 'previous', header);
 
-    const now = options.now ?? Date.now();
-    const createdAt = hourTime(input.createdAt ?? publicHour(now), 'createdAt', fail);
-    if (createdAt !== undefined) {
+    const now = options.now === undefined ? Date.now() : options.now;
+    const validNow = typeof now === 'number' && Number.isFinite(now);
+    if (!validNow) {
+      header('options.now', 'invalid_time', 'must be a finite epoch millisecond timestamp');
+    }
+    const rawCreatedAt = input.createdAt === undefined ? (validNow ? publicHour(now) : undefined) : input.createdAt;
+    const createdAt = rawCreatedAt === undefined ? undefined : hourTime(rawCreatedAt, 'createdAt', fail);
+    if (validNow && createdAt !== undefined) {
       const age = now - Date.parse(createdAt);
       if (-age > MAX_FUTURE_SKEW_MS) late('createdAt', 'in_future', 'is in the future');
       if (maxAgeDays !== null && age > maxAgeDays * DAY_MS) late('createdAt', 'too_old', `is older than ${maxAgeDays} days`);

@@ -4,7 +4,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
-import { createFakeClock, createUuidV7Generator, defineCommand, ok, z, type CommandContext } from '../../packages/kernel/src/index.ts';
+import { createFakeClock, createUuidV7Generator, defineCommand, z, type CommandContext } from '../../packages/kernel/src/index.ts';
 import { didFromPublicKey } from '../../packages/identity/src/index.ts';
 import { createHourlyPublicUuidV7, isHourlyPublicUuidV7 } from '../../packages/identity/src/accounts/recovery/index.ts';
 import { signEnvelope, verifyEnvelope } from '../../packages/federation/src/index.ts';
@@ -24,7 +24,7 @@ import { maintenanceDefinitions, type MaintenanceDue } from '../../apps/pwa/src/
 import { CURRENCY_CODES, CURRENCY_SNAPSHOT, decimalsOf } from '../../apps/pwa/src/market-currency.ts';
 import { createMarketRuntime } from '../../apps/pwa/src/market-runtime.ts';
 import { createStatementSigning } from '../../apps/pwa/src/market-statements.ts';
-import { claimState } from '../../apps/pwa/src/market.ts';
+import { claimState, describeListingTermChanges, exportStatementsForOffer, type ReconfirmContext } from '../../apps/pwa/src/market.ts';
 import { listingListDefinitions } from '../../apps/pwa/src/listing-list.ts';
 import { refusedError } from '../../apps/pwa/src/ui-error.ts';
 
@@ -273,4 +273,117 @@ describe('PWA labels and local schemas', () => {
     expect(matchEdgeSchema.safeParse(edge).success).toBe(true);
     expect(matchEdgeSchema.safeParse({ ...edge, valueMinor: '1'.repeat(31) }).success).toBe(false);
   });
+
+  it('PS-011-04.R03 buyer material-change offer reconfirmation detects term diffs, orders withdrawal before replacement, and lets the seller accept', async () => {
+    const seller = await app('reconfirm-seller');
+    const buyer = await app('reconfirm-buyer');
+    await seller.command('market.pwa.prepare', {});
+    await buyer.command('market.pwa.prepare', {});
+
+    const listingId = createHourlyPublicUuidV7(seller.clock.now());
+    await seller.command('bazaar.listing.create', { ...listing(listingId), value: { amount: '12500', currency: 'CAD' } });
+    const pub1 = await seller.command('bazaar.listing.publish', { listingId, expectedRevision: 1 }) as { envelope: { cid: string } };
+    await buyer.command('discovery.listing.retain', { envelope: pub1.envelope });
+
+    const first = await buyer.command('bazaar.offer.make', {
+      listingId, listingCid: pub1.envelope.cid, amount: { amount: '11000', currency: 'CAD' },
+    }) as { offerId: string };
+    type ReconfirmOverview = {
+      offers: {
+        id: string; revision: number;
+        data: { localRole: 'buyer' | 'seller'; listingId: string; sellerId: string; status: string; streamId: string; expiresAt: string; withdrawalCid?: string; listingTerms: { categoryId: string; condition?: string; value?: { amount: string; currency: string } }; amount: { amount: string; currency: string } };
+        reconfirm?: ReconfirmContext;
+        sellerTermsChanged?: boolean;
+      }[];
+      deals: { id: string; revision: number; data: { contextRef: { id: string } } }[];
+      statements: { stream: string; envelope: { cid: string; type: string; seq: number; createdAt: string } }[];
+    };
+    const readOverview = async (h: typeof seller): Promise<ReconfirmOverview> => {
+      const result = await h.query('market.pwa.overview', {});
+      if (!result.ok) throw new Error(result.error.code);
+      return result.value.value as ReconfirmOverview;
+    };
+
+    const initialStatements = exportStatementsForOffer(await readOverview(buyer) as never, first.offerId, undefined, buyer.clock.now());
+    expect(initialStatements.map(s => s.type)).toEqual(['classrup.bazaar.offer/v1']);
+    await seller.command('bazaar.offer.receive', { envelope: initialStatements[0] });
+
+    const listingRev = async () => {
+      const got = await seller.query('bazaar.listing.get', { listingId });
+      if (!got.ok) throw new Error(got.error.code);
+      return (got.value.value as { revision: number }).revision;
+    };
+
+    // Non-material edit (title/description only) must not trigger reconfirmation or block seller acceptance.
+    await seller.command('bazaar.listing.edit', {
+      listingId, expectedRevision: await listingRev(), title: 'Updated bicycle title', description: 'A working bicycle for local pickup, cleaned.',
+      categoryId: CATEGORY, condition: 'good', regionCell: 'c2b2', value: { amount: '12500', currency: 'CAD' }, barterOptIn: false,
+    });
+    const pubNonMaterial = await seller.command('bazaar.listing.publish', { listingId, expectedRevision: await listingRev() }) as { envelope: { cid: string } };
+    await buyer.command('discovery.listing.retain', { envelope: pubNonMaterial.envelope });
+    expect((await readOverview(seller)).offers[0]!.sellerTermsChanged).toBeUndefined();
+    expect((await readOverview(buyer)).offers[0]!.reconfirm).toBeUndefined();
+
+    // Material edit (condition + declared value) blocks seller acceptance and surfaces buyer reconfirmation once republished.
+    await seller.command('bazaar.listing.edit', {
+      listingId, expectedRevision: await listingRev(), title: 'Updated bicycle title', description: 'A working bicycle for local pickup, cleaned.',
+      categoryId: CATEGORY, condition: 'fair', regionCell: 'c2b2', value: { amount: '15000', currency: 'CAD' }, barterOptIn: false,
+    });
+    const sellerAfterMaterial = (await readOverview(seller)).offers[0]!;
+    expect(sellerAfterMaterial.sellerTermsChanged).toBe(true);
+    await expect(seller.command('bazaar.offer.accept', {
+      offerId: first.offerId, expectedRevision: sellerAfterMaterial.revision, readConfirmed: true,
+    })).rejects.toThrow('CONFLICT_STATE');
+
+    const pub2 = await seller.command('bazaar.listing.publish', { listingId, expectedRevision: await listingRev() }) as { envelope: { cid: string; payload: { revision: number } } };
+    await buyer.command('discovery.listing.retain', { envelope: pub2.envelope });
+
+    const buyerBeforeReconfirm = (await readOverview(buyer)).offers[0]!;
+    expect(buyerBeforeReconfirm.reconfirm).toEqual({
+      listingCid: pub2.envelope.cid,
+      listingRevision: pub2.envelope.payload.revision,
+      currentTerms: { categoryId: CATEGORY, condition: 'fair', value: { amount: '15000', currency: 'CAD' } },
+      available: true,
+    });
+    const diff = describeListingTermChanges(buyerBeforeReconfirm.data.listingTerms, buyerBeforeReconfirm.reconfirm!.currentTerms);
+    expect(diff).toHaveLength(2);
+    expect(diff[0]).toBe('Condition: Good → Fair');
+    expect(diff[1]!.replace(/\s/g, ' ')).toContain('125.00');
+    expect(diff[1]!.replace(/\s/g, ' ')).toContain('150.00');
+    expect(diff[1]).toContain('CAD');
+
+    // Buyer reconfirms with an adjusted amount; both withdrawal and new offer share the same fake-clock timestamp.
+    const reconfirmed = await buyer.command('bazaar.offer.reconfirm', {
+      offerId: first.offerId,
+      expectedRevision: buyerBeforeReconfirm.revision,
+      listingCid: pub2.envelope.cid,
+      amount: { amount: '10500', currency: 'CAD' },
+    }) as { offerId: string };
+    expect(reconfirmed.offerId).not.toBe(first.offerId);
+
+    const buyerAfter = await readOverview(buyer);
+    const ordered = exportStatementsForOffer(buyerAfter as never, reconfirmed.offerId, first.offerId, buyer.clock.now());
+    expect(ordered.map(s => s.type)).toEqual([
+      'classrup.bazaar.offer/v1',
+      'classrup.bazaar.offer_withdrawal/v1',
+      'classrup.bazaar.offer/v1',
+    ]);
+    // Withdrawal of the old offer must strictly precede the replacement offer regardless of createdAt ties.
+    for (const envelope of ordered) {
+      await seller.command('bazaar.offer.receive', { envelope });
+    }
+
+    const sellerAfterImport = await readOverview(seller);
+    const oldOnSeller = sellerAfterImport.offers.find(row => row.id === first.offerId)!;
+    const newOnSeller = sellerAfterImport.offers.find(row => row.id === reconfirmed.offerId)!;
+    expect(oldOnSeller.data.status).toBe('withdrawn');
+    expect(newOnSeller.data.status).toBe('made');
+    expect(newOnSeller.data.amount).toEqual({ amount: '10500', currency: 'CAD' });
+    expect(newOnSeller.sellerTermsChanged).toBeUndefined();
+
+    const accepted = await seller.command('bazaar.offer.accept', {
+      offerId: newOnSeller.id, expectedRevision: newOnSeller.revision, readConfirmed: true,
+    }) as { dealId: string };
+    expect(accepted.dealId).toBeTruthy();
+  }, 60_000);
 });

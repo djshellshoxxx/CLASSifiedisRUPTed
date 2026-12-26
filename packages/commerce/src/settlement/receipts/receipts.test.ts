@@ -3,8 +3,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  appError,
-  err,
   ok,
   unwrap,
   type Actor,
@@ -53,10 +51,8 @@ import {
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const FIXED_NOW_ISO = '2026-11-04T10:00:00.000Z';
-const FIXED_NOW_MS = Date.parse(FIXED_NOW_ISO);
 const VAULT_ID = '0192f3a0-0000-7000-8000-000000000001';
 const DEAL_ID = '0192f3a1-0000-8000-8000-000000000001';
-const DEAL_ID_2 = '0192f3a1-0000-8000-8000-000000000002';
 const CLAIM_ID = '0192f3a7-0000-7000-8000-000000000001';
 const CLAIM_ID_2 = '0192f3a7-0000-7000-8000-000000000002';
 const CONTEXT_CID = `sha256-${'C'.repeat(43)}`;

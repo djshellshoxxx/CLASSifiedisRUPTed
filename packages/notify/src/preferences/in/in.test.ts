@@ -155,7 +155,7 @@ describe('F13.S02.M04 in-app notification preferences', () => {
     seen.push(await stateNow());
     let up = false;
     const sender = createSyncSender({ storage: e.vault.storage, clock: e.vault.clock, random: () => 0.5,
-      transport: { send: async (destination, envelope) => {
+      transport: { send: async (_destination, envelope) => {
         if (!up) return err(appError('DEPENDENCY_UNAVAILABLE'));
         const r = await e.relay.cmd(envelope.type === PREFERENCE_MIRROR_STATEMENT ? 'notify.preference.mirror' : 'notify.channel.register', { statement: envelope }, { actor: e.relayActor });
         return r.ok ? ok({ receipt: r.value.value }) : err(r.error);

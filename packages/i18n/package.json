@@ -7,8 +7,7 @@
     "node": ">=22.18.0"
   },
   "dependencies": {
-    "@classrup/kernel": "workspace:*",
-    "zod": "4.6.7"
+    "@classrup/kernel": "workspace:*"
   },
   "description": "Locale negotiation, translation and exact currency display for ClassRup.",
   "exports": {

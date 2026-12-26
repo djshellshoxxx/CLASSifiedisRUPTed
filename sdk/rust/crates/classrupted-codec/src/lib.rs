@@ -35,7 +35,14 @@ pub use parse::{parse_strict, parse_strict_bytes, BomPolicy, ParseOptions};
 pub use value::{Object, Value};
 
 /// Hard upper bound for `max_depth` options. The TS implementation has no such bound (it is
-/// limited only by the JS stack); this crate bounds it so that recursive code paths (canonical
-/// emission, `Value` drop) have a known worst-case stack use. Larger values yield
-/// [`CodecError::InvalidOption`].
+/// limited only by the JS stack); this crate bounds it so that recursive code paths (parsing,
+/// canonical emission, signing, verification) have a known worst-case stack use. Larger values
+/// yield [`CodecError::InvalidOption`].
+///
+/// "Known" means measured, not tiny: at depth 256 those operations need about 64 KiB of stack in
+/// a release build and about 512 KiB in a debug build (x86_64), so a thread with a smaller stack
+/// must keep `max_depth` lower (the default is 32). The bound does not cover the derived `Drop`,
+/// `Clone`, `PartialEq` and `Debug` of a hand-built [`Value`]: only a depth of at most 256 is safe
+/// for them on a small stack, and the caller has to enforce that when it builds the value (see
+/// the "Nesting of hand-built values" section of [`Value`]).
 pub const ABSOLUTE_MAX_DEPTH: usize = 256;

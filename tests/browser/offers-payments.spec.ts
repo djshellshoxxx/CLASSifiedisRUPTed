@@ -197,3 +197,105 @@ test('CTR-UX-001:UX-2 a payment dispute, a mutual deal cancellation and a paymen
   for (const card of [clock, offerCard(buyer, 'Crypto clock')]) await expect(card).toContainText(/Payment request .*: cancelled/);
   for (const page of [seller, buyer]) await expect(page.locator('#error')).toBeHidden();
 });
+
+test('PS-011-04.R03 buyer inspects materially changed listing terms, reconfirms with signed file, and seller accepts', async ({ browser }) => {
+  const seller = await (await browser.newContext()).newPage();
+  const buyer = await (await browser.newContext()).newPage();
+  for (const page of [seller, buyer]) await page.goto('/');
+  await open(seller, 'reconfirm-seller', 'Create a new vault');
+  await open(buyer, 'reconfirm-buyer', 'Create a new vault');
+
+  const listing = await publishListing(seller, 'Vintage guitar');
+  await buyer.locator('#peer-file').setInputFiles(file(listing));
+  await expect(buyer.locator('#peers')).toContainText('Vintage guitar');
+
+  // Buyer makes an initial offer on revision 1; seller imports it.
+  await give(seller, await makeOffer(buyer, 'Vintage guitar', '11000', 'CAD'));
+  const sellerInitial = offerCard(seller, 'Vintage guitar');
+  await expect(sellerInitial).toContainText('waiting for an answer');
+  await expect(sellerInitial.getByRole('button', { name: 'Accept offer', exact: true })).toBeEnabled();
+
+  // Seller materially edits condition (Good -> Fair) and declared value (12500 -> 15000).
+  const sellerListing = seller.locator('#listings article').filter({ has: seller.getByRole('heading', { name: 'Vintage guitar', exact: true }) });
+  await sellerListing.getByRole('button', { name: 'Edit listing', exact: true }).click();
+  const editor = seller.locator('#listing-editor');
+  await expect(editor).toBeVisible();
+  await editor.getByLabel('Edit condition', { exact: true }).selectOption('fair');
+  await editor.getByLabel('Edit declared value (minor units)', { exact: true }).fill('15000');
+  await editor.getByRole('button', { name: 'Save listing changes', exact: true }).click();
+  await expect(editor).toBeHidden();
+  // Focus returns cleanly to the saved listing card heading rather than dropping to <body>.
+  await expect(sellerListing.getByRole('heading', { name: 'Vintage guitar', exact: true })).toBeFocused();
+
+  // Seller's open offer is flagged and Accept is disabled until buyer reconfirms.
+  await expect(sellerInitial).toContainText('The listing changed after this offer.');
+  const sellerAccept = sellerInitial.getByRole('button', { name: 'Accept offer', exact: true });
+  await expect(sellerAccept).toBeDisabled();
+  await expect(sellerAccept).toHaveAttribute('aria-describedby', /market-changed-/);
+
+  // Seller republishes the updated signed listing; buyer imports it.
+  const republished = await downloaded(seller, () => sellerListing.getByRole('button', { name: 'Publish changes', exact: true }).click());
+  await buyer.locator('#peer-file').setInputFiles(file(republished));
+
+  const buyerOffer = offerCard(buyer, 'Vintage guitar');
+  await expect(buyerOffer).toContainText(/The listing terms changed after your offer \(revision \d+ to \d+\)\./);
+  await expect(buyerOffer).toContainText('Condition: Good → Fair');
+  await expect(buyerOffer).toContainText(/Declared value: .*125\.00.*→.*150\.00/);
+
+  // Invalid reconfirm amount reports an accessible alert and focuses #error without opening a dialog.
+  const reconfirmInput = buyerOffer.getByLabel('Offer amount to reconfirm (CAD, minor units)');
+  await expect(reconfirmInput).toHaveValue('11000');
+  await reconfirmInput.fill('0');
+  const reconfirmBtn = buyerOffer.getByRole('button', { name: 'Reconfirm offer', exact: true });
+  await reconfirmBtn.click();
+  await expect(buyer.locator('#error')).toBeVisible();
+  await expect(buyer.locator('#error')).toBeFocused();
+  await expect(buyer.locator('.a11y-dialog')).toHaveCount(0);
+
+  // Valid adjusted amount opens confirmation dialog; Escape and Cancel both restore focus cleanly to the trigger button.
+  await reconfirmInput.fill('10500');
+  await reconfirmBtn.click();
+  const dialog = buyer.locator('.a11y-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Condition: Good → Fair');
+  await expect(dialog).toContainText('105.00');
+  await buyer.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(reconfirmBtn).toBeFocused();
+
+  await reconfirmBtn.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(reconfirmBtn).toBeFocused();
+
+  // Confirming withdraws the old offer, creates the replacement offer, and exports one ordered signed file.
+  await reconfirmBtn.click();
+  const reconfirmFile = await confirm(buyer, 'Reconfirm offer');
+  await expect(buyer.locator('#status')).toContainText('Previous offer withdrawn and new offer saved');
+  await expect(buyer.locator('#market article').filter({ hasText: 'Status: withdrawn' })).toHaveCount(1);
+  const buyerReplacement = buyer.locator('#market article').filter({ hasText: '105.00' });
+  await expect(buyerReplacement).toHaveCount(1);
+  await expect(buyerReplacement).toContainText('Status: waiting for an answer');
+  await expect(buyerReplacement.getByRole('heading', { name: 'Vintage guitar', exact: true })).toBeFocused();
+  await expect(buyer.locator('#download-fallback')).toBeVisible();
+
+  // Seller imports the single reconfirmation file: old offer withdraws and new offer is ready to accept with zero failures.
+  await give(seller, reconfirmFile);
+  await expect(seller.locator('#status')).toHaveText('File processed.');
+  await expect(seller.locator('#market article').filter({ hasText: 'Status: withdrawn' })).toHaveCount(1);
+  const sellerReplacement = seller.locator('#market article').filter({ hasText: '105.00' });
+  await expect(sellerReplacement).toHaveCount(1);
+  await expect(sellerReplacement).toContainText('Status: waiting for an answer');
+  const acceptReplacement = sellerReplacement.getByRole('button', { name: 'Accept offer', exact: true });
+  await expect(acceptReplacement).toBeEnabled();
+  await acceptReplacement.click();
+  const accepted = await confirm(seller, 'Accept offer');
+  await expect(sellerReplacement).toContainText('Status: accepted');
+  await expect(sellerReplacement).toContainText('Agreement for');
+
+  await give(buyer, accepted);
+  await expect(buyerReplacement).toContainText('Status: accepted');
+  await expect(buyerReplacement).toContainText('Agreement for');
+  for (const page of [seller, buyer]) await expect(page.locator('#error')).toBeHidden();
+});

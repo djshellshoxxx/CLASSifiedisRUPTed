@@ -22,7 +22,6 @@ import {
   type PortInfo,
   type PortResult,
   type PortVerifiedEnvelope,
-  type ProtocolPort,
   type RelayBatchInput,
   type SignedEnvelope,
   type SignedRelayBatch,
@@ -617,13 +616,22 @@ const TOMBSTONE_REFUSALS: Readonly<Record<string, TombstoneEffectOutcome['effect
   VALIDATION_FAILED: 'refused_invalid',
   RATE_LIMITED: 'refused_pending_limit',
 });
+const VALID_TOMBSTONE_EFFECTS: ReadonlySet<string> = new Set([
+  'delete',
+  'pending_target',
+  'remove_from_index',
+  'advisory',
+]);
 
 function mapChainError(error: RustSdkError, operation: ChainOperation): ExtensionErrorCode {
   if (typeof error.step === 'string') return mapSdkError(error, 'verify');
   if (error.code === 'FEDERATION_BUFFER_FULL') return 'PORT_BUFFER_FULL';
   // Chain state is validated before the call, so for chainDecide this is the envelope's chain metadata.
   if (error.code === 'VALIDATION_FAILED') return operation === 'chainDecide' ? 'PORT_ENVELOPE_INVALID' : 'PORT_INVALID_INPUT';
-  if (error.code === 'CODEC_REJECTED' && error.reason !== null && LIMIT_REASONS.has(error.reason)) return 'PORT_LIMIT_EXCEEDED';
+  if (error.code === 'CODEC_REJECTED' && error.reason !== null) {
+    if (LIMIT_REASONS.has(error.reason)) return 'PORT_LIMIT_EXCEEDED';
+    if (VALUE_DOMAIN_REASONS.has(error.reason)) return 'PORT_INVALID_INPUT';
+  }
   return 'PORT_INTERNAL';
 }
 
@@ -964,7 +972,10 @@ export function createRustSdkPort(bindings: RustSdkWasmBindings, options: RustSd
       const snap = snapshotChainInput(operation, input);
       if (!snap.ok) return extensionErr(snap.code, snap.message);
       const res = readValue(call.call(bindings, JSON.stringify(snap.value)), operation, (e) => mapChainError(e, operation));
-      return res.ok ? { ok: true, value: deepFreeze(convert(res.value)) as T } : res;
+      if (!res.ok) return res;
+      const converted = convert(res.value);
+      if (converted === null) return extensionErr('PORT_INTERNAL', `rust-sdk ${operation} returned malformed value`);
+      return { ok: true, value: deepFreeze(converted) as T };
     });
   }
 
@@ -989,11 +1000,21 @@ export function createRustSdkPort(bindings: RustSdkWasmBindings, options: RustSd
     chainExpired: (input) => runChain('chainExpired', input),
     chainVerify: (input) => runChain('chainVerify', input),
     tombstoneEffect: (input) =>
-      runChain('tombstoneEffect', input, (v) => ({
-        effect: typeof v['error'] === 'string' ? (TOMBSTONE_REFUSALS[v['error']] ?? 'refused_invalid') : v['effect'],
-      })),
-    checkRecordTime: (input) => runChain('checkRecordTime', input),
-    recordSupersedes: (input) => runChain('recordSupersedes', input),
+      runChain('tombstoneEffect', input, (v) => {
+        if (typeof v['error'] === 'string') {
+          const mapped = TOMBSTONE_REFUSALS[v['error']];
+          return mapped === undefined ? null : { effect: mapped };
+        }
+        return typeof v['effect'] === 'string' && VALID_TOMBSTONE_EFFECTS.has(v['effect']) ? { effect: v['effect'] } : null;
+      }),
+    checkRecordTime: (input) =>
+      runChain('checkRecordTime', input, (v) => {
+        if (typeof v['valid'] !== 'boolean') return null;
+        if (v['reason'] !== undefined && v['reason'] !== 'in_future' && v['reason'] !== 'too_old') return null;
+        return v;
+      }),
+    recordSupersedes: (input) =>
+      runChain('recordSupersedes', input, (v) => (typeof v['supersedes'] === 'boolean' ? v : null)),
     info: runInfo,
     canonicalize: runCanonicalize,
     sha256Base64url: runHash,

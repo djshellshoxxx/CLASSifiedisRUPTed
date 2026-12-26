@@ -420,6 +420,38 @@ describe('auditPage', () => {
 
     expect(auditPage([], { maxPerAuthorPerPage: 0 }).ok).toBe(true);
     expect(auditPage([mkItem()], { maxPerAuthorPerPage: 0 }).ok).toBe(false);
+
+    for (const pageSize of [Number.NaN, 0, -2, 2.5, Number.POSITIVE_INFINITY, 51, '20' as unknown as number]) {
+      const emptyRep = auditPage([], { pageSize });
+      expect(emptyRep.ok, `empty pageSize=${String(pageSize)}`).toBe(false);
+      expect(emptyRep.violations.some(v => v.code === 'INVALID_AUDIT_OPTION')).toBe(true);
+      expect(emptyRep.violations.some(v => v.code === 'PAGE_SIZE_EXCEEDED')).toBe(false);
+
+      const promoRep = auditPage(pageWithOnePromo, { promotionEnabled: true, pageSize });
+      expect(promoRep.ok, `promo pageSize=${String(pageSize)}`).toBe(false);
+      expect(promoRep.violations.some(v => v.code === 'INVALID_AUDIT_OPTION')).toBe(true);
+      expect(promoRep.violations).toContainEqual({ code: 'PROMOTED_SHARE_EXCEEDED', count: 1, limit: 0 });
+    }
+
+    for (const promotionEnabled of ['false', 1, null] as unknown as boolean[]) {
+      const rep = auditPage(pageWithOnePromo, { promotionEnabled });
+      expect(rep.ok, `promotionEnabled=${String(promotionEnabled)}`).toBe(false);
+      expect(rep.violations.some(v => v.code === 'INVALID_AUDIT_OPTION')).toBe(true);
+      expect(rep.violations).toContainEqual({ code: 'PROMOTION_NOT_ALLOWED', documentId: 'p1' });
+    }
+  });
+
+  it('re-exports PR #254 fairness & approximate relevance APIs from @classrup/discovery package barrel', async () => {
+    const barrel = await import('../../index.ts');
+    expect(barrel.auditPage).toBe(auditPage);
+    expect(barrel.rerankWindowed).toBe(rerankWindowed);
+    expect(barrel.FAIRNESS_CONSTANTS).toBe(FAIRNESS_CONSTANTS);
+    expect(barrel.EXPLAIN_KEYS).toBe(EXPLAIN_KEYS);
+    expect(barrel.fairnessErrors).toBe(fairnessErrors);
+    expect(barrel.newAuthorSlotPositions).toBe(newAuthorSlotPositions);
+    expect(typeof barrel.scoreTextRelevance).toBe('function');
+    expect(typeof barrel.rankWithApproximateMatch).toBe('function');
+    expect(typeof barrel.deduplicateRankedCandidates).toBe('function');
   });
 });
 

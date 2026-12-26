@@ -342,8 +342,9 @@ impl ParseOutcome {
 ///
 /// An implementation MUST be a pure function of `(request, limits)` (CRP-IP-003): no network, file
 /// or environment access, no wall clock or randomness, no global mutable state. It MUST return a
-/// complete result or a [`ParseError`], MUST NOT panic, and MUST honour the limits it sees through
-/// the [`ParseContext`] (CRP-IP-005, CRP-IP-006). The trait is object safe; whether to dispatch
+/// complete result or a [`ParseError`], MUST NOT panic (the executor [`run_parser`] does not catch a
+/// panic), and MUST honour the limits it sees through the [`ParseContext`] (CRP-IP-005,
+/// CRP-IP-006). The trait is object safe; whether to dispatch
 /// statically (see [`crate::Registry`]) or dynamically is the host's choice.
 pub trait Parser {
     /// Stable identifier, `[a-z0-9][a-z0-9._-]{0,63}` (e.g. `"acme.invoice"`).
@@ -488,6 +489,11 @@ fn scan_json_bounds(bytes: &[u8], max_depth: usize, max_nodes: usize) -> Result<
 ///   not the memory it uses while working.
 /// * **Not done here:** JSON validation. The host re-parses the document with the strict codec
 ///   (CRP-IP-004) before using it.
+/// * **Not caught here:** panics. `run_parser` contains no `catch_unwind` (this crate is `no_std`),
+///   so a parser that panics unwinds through `run_parser` into the host, or aborts the process
+///   under `panic = "abort"`; the "MUST NOT panic" of [`Parser`] is a requirement on the parser,
+///   not something the executor turns into a [`ParseError`] (CRP-IP-006). A host that has to
+///   survive a faulty parser isolates it as above (process, thread or WebAssembly boundary).
 ///
 /// `digest` is injected because this crate depends only on `classrupted-types`: hosts pass
 /// `classrupted_crypto::sha256`. It MUST be SHA-256; the crate cannot check that.
@@ -569,6 +575,12 @@ where
         return Err(ParseError::InvalidOutput);
     }
     document.check_json_bounds(limits)?;
+    if ctx.steps() > limits.max_steps {
+        return Err(ParseError::StepBudgetExceeded);
+    }
+    if ctx.memory_bytes() > ctx.max_memory_bytes() {
+        return Err(ParseError::MemoryBudgetExceeded);
+    }
     ctx.check_time()?;
 
     let output_sha256 = digest(document.json());

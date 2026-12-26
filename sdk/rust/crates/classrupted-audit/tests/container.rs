@@ -165,6 +165,30 @@ fn the_line_length_limit_is_exact() {
         Some(4),
     );
     assert_fails(line(70_000).as_bytes(), F::LineFramingInvalid, Some(1));
+    // UTF-8 BOM on an overlong line 1 must still report LineFramingInvalid (not LineTooLong)
+    // across both one-shot and streaming chunk boundaries, including tightened max_line_bytes < 3.
+    let bom_overlong = format!("\u{feff}{}\n", line(70_000));
+    assert_fails(bom_overlong.as_bytes(), F::LineFramingInvalid, Some(1));
+    for chunk_size in [1, 2, 3, 70_005] {
+        let mut v = EvidenceVerifier::new();
+        for chunk in bom_overlong.as_bytes().chunks(chunk_size) {
+            if v.push(chunk).is_err() {
+                break;
+            }
+        }
+        let failure = v.finish(&full_trust()).failure.expect("must fail");
+        assert_eq!(
+            (failure.code, failure.line),
+            (F::LineFramingInvalid, Some(1)),
+            "bom_overlong chunk_size={chunk_size}"
+        );
+    }
+    let mut tiny = EvidenceVerifier::with_limits(EvidenceLimits {
+        max_line_bytes: 2,
+        max_lines: 10,
+    });
+    let err = tiny.push(b"\xEF\xBB\xBF{}\n").unwrap_err();
+    assert_eq!((err.code, err.line), (F::LineFramingInvalid, Some(1)));
 }
 
 #[test]

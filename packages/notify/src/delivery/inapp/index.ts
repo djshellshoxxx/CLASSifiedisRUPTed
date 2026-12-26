@@ -5,7 +5,7 @@ import { appError, defineCommand, defineEvent, defineQuery, defineRepo, defineSu
   decodableDid,
 } from '@classrup/kernel';
 import { inAppEnabled, preferenceChanged } from '../../preferences/in/index.ts';
-import { CATEGORIES, REF_TYPES, ROUTES, ROUTE_BY_TYPE, TEMPLATE_KEYS, URGENT_TEMPLATES, type NotifyCategory, type Route } from './routing.ts';
+import { CATEGORIES, REF_TYPES, ROUTES, ROUTE_BY_TYPE, TEMPLATE_KEYS, URGENT_TEMPLATES, type NotifyCategory } from './routing.ts';
 
 export { CATEGORIES, REF_TYPES, ROUTES, ROUTE_BY_TYPE, TEMPLATE_KEYS, URGENT_TEMPLATES, type NotifyCategory, type Route } from './routing.ts';
 export const MODULE = 'F13.S01.M03';

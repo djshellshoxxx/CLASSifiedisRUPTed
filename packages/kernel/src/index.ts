@@ -18,7 +18,7 @@ export { andThen, err, mapResult, ok, unwrap, type Err, type Ok, type Result } f
 export { appError, AppErrorException, defineErrors, isAppError, messageKeyFor, type AppError, type AppErrorExtra, type ErrorRegistry, type FieldIssue } from './errors/app-error.ts';
 export { COMMON_ERRORS, PLATFORM_ERRORS, type CommonCode, type ErrorSpec, type PlatformCode } from './errors/codes.ts';
 export { PROBLEM_CONTENT_TYPE, toProblemJson, type ProblemJson } from './errors/problem.ts';
-export { canonicalJson, digestBytes, requestHash, sha256Hex } from './hash/canonical.ts';
+export { canonicalJson, canonicalUtf8Length, deepFreeze, digestBytes, requestHash, sha256Hex } from './hash/canonical.ts';
 export { base64urlToBytes, bytesToBase64url } from './storage/base64url.ts';
 export { didFromPublicKey, isDecodableDid, publicKeyFromDid } from './ids/did-key.ts';
 export { deterministicId, uuidV8FromDigest } from './ids/uuidv8.ts';

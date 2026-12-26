@@ -8,12 +8,8 @@
   },
   "dependencies": {
     "@classrup/kernel": "workspace:*",
-    "zod": "4.6.7",
     "@classrup/security": "workspace:*",
-    "@classrup/privacy": "workspace:*",
-    "@classrup/platform": "workspace:*",
-    "@classrup/i18n": "workspace:*",
-    "@classrup/governance": "workspace:*"
+    "@classrup/privacy": "workspace:*"
   },
   "description": "Explicit signed consent core with owner-supplied subject and wording adapters; other communication modules remain specified.",
   "exports": {

@@ -11,18 +11,11 @@
   },
   "dependencies": {
     "@classrup/kernel": "workspace:*",
-    "zod": "4.6.7",
-    "@classrup/security": "workspace:*",
     "@classrup/privacy": "workspace:*",
-    "@classrup/platform": "workspace:*",
-    "@classrup/i18n": "workspace:*",
-    "@classrup/governance": "workspace:*",
-    "@classrup/identity": "workspace:*",
-    "@classrup/commerce": "workspace:*",
     "@classrup/discovery": "workspace:*",
-    "@classrup/comms": "workspace:*",
-    "@classrup/notify": "workspace:*",
-    "@classrup/moderation": "workspace:*",
     "@classrup/federation": "workspace:*"
+  },
+  "devDependencies": {
+    "@classrup/identity": "workspace:*"
   }
 }

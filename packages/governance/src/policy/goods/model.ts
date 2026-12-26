@@ -203,9 +203,7 @@ export function validateTree(nodes: readonly TreeNode[]): Result<void, AppError>
   return ok(undefined);
 }
 
-export function utf8Length(value: unknown): number {
-  return new TextEncoder().encode(canonicalJson(value)).length;
-}
+export { canonicalUtf8Length as utf8Length } from '@classrup/kernel';
 
 /** Fields that define a category's meaning; provenance and bookkeeping are excluded. */
 export function comparable(e: PackEntry | (StagedData & { id: string }) | (CategoryData & { id: string })): string {

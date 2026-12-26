@@ -157,9 +157,7 @@ export function normalizeKeywords(raw: readonly string[]): string[] | undefined 
 
 export const wordCount = (normalizedPhrase: string): number => normalizedPhrase.split(' ').length;
 
-export function utf8Length(value: unknown): number {
-  return new TextEncoder().encode(canonicalJson(value)).length;
-}
+export { canonicalUtf8Length as utf8Length } from '@classrup/kernel';
 
 /** Fields that define a rule's behaviour in a pack, used to detect "same version, different content". */
 export function entryComparable(e: RuleEntry): string {

@@ -21,7 +21,10 @@ const ENGINE_SENSITIVE = [...SHARED, /^apps\/pwa\//, /^tests\/browser\//, /^test
   /^packages\/(?:vault|identity|security|federation|blindmatch|i18n)\//, /^packages\/kernel\/src\/(?:storage|ids|hash)\//, /^packages\/kernel\/src\/browser\.ts$/,
   // These signed-exchange paths directly admit, canonicalize or verify signed statements in the PWA.
   /^packages\/commerce\/src\/payments\/noncustodial\/(?:schema|ingest)\.ts$/,
-  /^packages\/bazaar\/src\/pricing\/offers\/shared\.ts$/];
+  /^packages\/bazaar\/src\/pricing\/offers\/shared\.ts$/,
+  /^packages\/comms\/src\/negotiation\/consent\//,
+  /^packages\/bazaar\/src\/pricing\/negotiation\//,
+  /^packages\/commerce\/src\/payments\/crypto\/(?:payment-request|request-schema)\.ts$/];
 
 const touches = (files, patterns) => files.some((file) => patterns.some((pattern) => pattern.test(file)));
 

@@ -165,6 +165,8 @@ export interface RelayInboxTx {
   putTombstone(tombstone: InboxTombstone): Promise<void>;
   /** Unexpired `pendingTarget` tombstones: those of this author, and all of this relay tenant. */
   countPendingTombstones(author: string, nowMs: number): Promise<{ readonly issuer: number; readonly tenant: number }>;
+  /** Drops `pendingTarget` tombstones targeting `targetCid` whose author is not `excludeAuthor`. */
+  dropPendingTombstonesForTarget?(targetCid: string, excludeAuthor: string): Promise<number>;
   putDeletion(job: InboxDeletionJob): Promise<void>;
   listDeletions(): Promise<readonly InboxDeletionJob[]>;
   /** Removes the content and every derived copy for this cid, keeps the stub, and clears its deletion job. */

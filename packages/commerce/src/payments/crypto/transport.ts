@@ -109,13 +109,21 @@ export function createChainEndpoint(options: ChainEndpointOptions, pathsAppended
           return verifierFailure('too_large');
         }
         return ok(response);
-      } catch {
+      } catch (caught) {
+        if (caught instanceof ChainResponseTooLargeError) return verifierFailure('too_large');
         return verifierFailure(controller.signal.aborted ? 'timeout' : 'transport');
       } finally {
         clearTimeout(timer);
       }
     },
   };
+}
+
+class ChainResponseTooLargeError extends Error {
+  constructor() {
+    super('chain response too large');
+    this.name = 'ChainResponseTooLargeError';
+  }
 }
 
 /**
@@ -145,7 +153,7 @@ export function createFetchChainTransport(fetchImpl: typeof fetch): ChainTranspo
       bytes += chunk.value.byteLength;
       if (bytes > request.maxResponseBytes) {
         await reader.cancel();
-        throw new Error('chain response too large');
+        throw new ChainResponseTooLargeError();
       }
       body += decoder.decode(chunk.value, { stream: true });
     }

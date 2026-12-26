@@ -52,6 +52,7 @@ async function vault(seed: number, world: World) {
   const actor = { kind: 'user' as const, id: who.did, roles: ['member'] };
   const sent: StoredStatementEnvelope[] = [];
   const faults = { deal: false };
+  const blocked = new Set<string>();
   let seq = 0;
   const publisher: StatementPublisherPort = {
     publish(_tx, request) {
@@ -73,7 +74,7 @@ async function vault(seed: number, world: World) {
     verifyProjection: verify });
   const ports = {
     localPrincipal: () => who.did, publisher, verifyStatement: verify, contextTerms: terms,
-    conflicts: { isFrozen: () => ok({ frozen: false }) }, blocks: { isBlockedEither: () => false },
+    conflicts: { isFrozen: () => ok({ frozen: false }) }, blocks: { isBlockedEither: (a: string, b: string) => blocked.has(a) || blocked.has(b) },
     maxAmount: (currency: string) => (currency === 'EUR' ? 10n ** 12n : undefined),
     sellTerms: () => ({ acceptedCurrencies: ['EUR'], minOffer: { amount: '3500', currency: 'EUR' }, negotiable: true, paymentMethods: ['cash' as const] }),
     listingView: () => world.view,
@@ -129,7 +130,7 @@ async function vault(seed: number, world: World) {
     }
     delivered = from.sent.length;
   }
-  return { who, k, actor, sent, faults, run, code, read, receive, offer: (id: string) => read<Offer>(offerRepo.type, id), chain: (id: string) => read<Negotiation>('bazaar.negotiation', id) };
+  return { who, k, actor, sent, faults, blocked, run, code, read, receive, offer: (id: string) => read<Offer>(offerRepo.type, id), chain: (id: string) => read<Negotiation>('bazaar.negotiation', id) };
 }
 
 async function market() {
@@ -328,5 +329,55 @@ describe('price negotiation', () => {
     await seller.run('test.deal.complete', { dealId: agreed.dealId });
     expect((await seller.read('bazaar.inventory_hold', agreed.holdId!))?.data).toMatchObject({ state: 'converted' });
     expect((await seller.offer(late.offerId))?.data).toMatchObject({ status: 'expired', decisionReason: 'listing_unavailable' });
+  });
+
+  it('refuses already-expired inbound offers, deduplicates offer replay, suppresses blocked receiveConfirm, and filters/paginates negotiation.list_mine', async () => {
+    const { world, seller, buyer, listingId, makeInput } = await market();
+    const rival = await vault(3, world);
+
+    // 1. Already-expired inbound offer is refused with EXPIRED and emits no offer.made notification.
+    const expiredMade = await rival.run<{ offerId: string }>('bazaar.offer.make', { ...makeInput('4200'), expiresInMs: 3_600_000 });
+    seller.k.clock.advance(3_600_000);
+    const eventsBefore = seller.k.events.length;
+    expect(await seller.code('bazaar.offer.receive', { envelope: rival.sent[0] })).toBe('EXPIRED');
+    expect(await seller.offer(expiredMade.offerId)).toBeUndefined();
+    expect(seller.k.events.length).toBe(eventsBefore);
+
+    // 2. Duplicate valid offer replay is idempotent without duplicating records or events.
+    buyer.k.clock.advance(3_600_000);
+    const valid = await buyer.run<{ offerId: string }>('bazaar.offer.make', makeInput('4400'));
+    const validEnv = buyer.sent.at(-1)!;
+    expect(await seller.run('bazaar.offer.receive', { envelope: validEnv })).toMatchObject({ offerId: valid.offerId, accepted: true, status: 'made' });
+    const afterFirst = seller.k.events.filter((e) => e.type === 'bazaar.offer.made').length;
+    expect(await seller.run('bazaar.offer.receive', { envelope: validEnv })).toEqual({ accepted: false, quarantineReason: 'duplicate' });
+    expect(seller.k.events.filter((e) => e.type === 'bazaar.offer.made').length).toBe(afterFirst);
+
+    // 3. negotiation.list_mine filters by status/listingId, paginates cleanly, and hides non-local records;
+    //    receiveConfirm silently drops confirmation from a blocked seller.
+    const counter = await seller.run<{ negotiationId: string }>('bazaar.negotiation.counter', { offerId: valid.offerId, amount: { amount: '4800', currency: 'EUR' } });
+    await buyer.receive(seller);
+    const openChain = (await buyer.chain(counter.negotiationId))!;
+    await buyer.run('bazaar.negotiation.accept', {
+      negotiationId: counter.negotiationId, expectedRevision: openChain.revision, roundNo: 1,
+      roundCid: openChain.data.lastRoundCid, listingRevision: openChain.data.listingRevision, readConfirmed: true,
+    });
+    await seller.receive(buyer);
+
+    // Verify list_mine returns local negotiation with pagination & filter support.
+    const listed = await buyer.k.ask('bazaar.negotiation.list_mine', { status: 'accept_sent', listingId, limit: 1 }, { actor: buyer.actor });
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      const page = listed.value.value as { items: Array<{ id: string }>; nextCursor?: string };
+      expect(page.items.map((r) => r.id)).toEqual([counter.negotiationId]);
+      expect(page.nextCursor).toBeUndefined();
+    }
+    expect((await buyer.k.ask('bazaar.negotiation.list_mine', { cursor: 'bad-cursor' }, { actor: buyer.actor })).ok).toBe(false);
+
+    // Block seller before delivering seller's confirmation: buyer drops it silently and stays in accept_sent.
+    buyer.blocked.add(seller.who.did);
+    const confirmEnv = seller.sent.find((s) => s.type === 'classrup.bazaar.negotiation_confirm/v1')!;
+    expect(confirmEnv).toBeDefined();
+    expect(await buyer.run('bazaar.negotiation.receive', { envelope: confirmEnv })).toEqual({ accepted: false });
+    expect((await buyer.chain(counter.negotiationId))?.data.status).toBe('accept_sent');
   });
 });

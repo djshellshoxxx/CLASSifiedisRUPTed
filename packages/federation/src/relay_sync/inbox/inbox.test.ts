@@ -283,4 +283,101 @@ describe('relay inbox per-envelope pipeline', () => {
     expect(store.records.get(r1.cid)?.status).toBe('accepted');
     expect(store.records.get(r1.cid)?.envelope).toBeDefined();
   });
+
+  it('CTR-FED-001:FED-9 drops foreign pendingTarget tombstones once the real author record arrives (directly, via drain, or via maintenance)', async () => {
+    const { deps, store, clock } = setup();
+    const a1 = listing(alice, 1, null);
+    const a2 = listing(alice, 2, a1.cid);
+    const a3 = listing(alice, 3, a2.cid);
+    const a5 = listing(alice, 5, listing(alice, 4, a3.cid).cid);
+
+    const foreignDirect = sign(mallory, 'classrup.federation.tombstone/v1', { target: a1.cid, reason: 'owner' }, 1, null);
+    const foreignDrained = sign(mallory, 'classrup.federation.tombstone/v1', { target: a3.cid, reason: 'owner' }, 2, foreignDirect.cid);
+    const foreignReleased = sign(mallory, 'classrup.federation.tombstone/v1', { target: a5.cid, reason: 'owner' }, 3, foreignDrained.cid);
+    const foreignByRecordKey = sign(mallory, 'classrup.federation.tombstone/v1', { target: 'listing-1', reason: 'owner' }, 4, foreignReleased.cid);
+
+    expect(await send(deps, [foreignDirect, foreignDrained, foreignReleased, foreignByRecordKey], 'f-1')).toMatchObject([
+      { status: 'accepted', deletion: { pendingTarget: true } },
+      { status: 'accepted', deletion: { pendingTarget: true } },
+      { status: 'accepted', deletion: { pendingTarget: true } },
+      { status: 'accepted', deletion: { pendingTarget: true } },
+    ]);
+    expect(await store.transaction((tx) => tx.countPendingTombstones(mallory.did, clock.now()))).toEqual({ issuer: 4, tenant: 4 });
+
+    // Direct acceptance of a1 drops foreignDirect, but keeps foreignByRecordKey (recordKey is author-scoped).
+    expect(await send(deps, [a1], 'f-2')).toMatchObject([{ status: 'accepted' }]);
+    expect(store.tombstones.has(foreignDirect.cid)).toBe(false);
+    expect(store.tombstones.has(foreignByRecordKey.cid)).toBe(true);
+    expect(await store.transaction((tx) => tx.countPendingTombstones(mallory.did, clock.now()))).toEqual({ issuer: 3, tenant: 3 });
+
+    // Resending foreignDirect now fails immediately as unauthorized because a1 is stored.
+    expect(await send(deps, [foreignDirect], 'f-2b')).toMatchObject([{ status: 'rejected', code: 'FEDERATION_TOMBSTONE_UNAUTHORIZED' }]);
+
+    // Buffering a3 keeps foreignDrained until a2 arrives and drains a3 into accepted.
+    expect(await send(deps, [a3, a5], 'f-3')).toMatchObject([{ status: 'buffered' }, { status: 'buffered' }]);
+    expect(store.tombstones.has(foreignDrained.cid)).toBe(true);
+    expect(await send(deps, [a2], 'f-4')).toMatchObject([{ status: 'accepted' }]);
+    expect(store.tombstones.has(foreignDrained.cid)).toBe(false);
+
+    // Maintenance gap release of a5 drops foreignReleased.
+    clock.ms += 24 * HOUR;
+    const swept = await runRelayInboxMaintenance(deps);
+    expect(swept.released).toEqual([a5.cid]);
+    expect(store.tombstones.has(foreignReleased.cid)).toBe(false);
+    expect(store.tombstones.has(foreignByRecordKey.cid)).toBe(true);
+    expect(await store.transaction((tx) => tx.countPendingTombstones(mallory.did, clock.now()))).toEqual({ issuer: 1, tenant: 1 });
+  });
+
+  it('CTR-FED-001:FED-10 allows idempotent retry of a batch after RATE_LIMITED or retryable item failure, and refuses malformed/killed batches', async () => {
+    const { deps, clock } = setup({ maxEnvelopes: 1 });
+    const r1 = listing(alice, 1, null);
+    const r2 = listing(alice, 2, r1.cid);
+    expect(await send(deps, [r1], 'q-1')).toMatchObject([{ status: 'accepted' }]);
+
+    // Quota exhausted: same batchId can be retried once the window rolls over without FEDERATION_BATCH_REPLAYED.
+    const blockedReq = request([r2], 'q-2', clock.now());
+    expect(await code(blockedReq, deps)).toBe('RATE_LIMITED');
+    clock.ms += HOUR;
+    const retryAfterQuota = unwrap(await ingestRelayBatch(request([r2], 'q-2', clock.now()), deps));
+    expect(retryAfterQuota).toMatchObject({ replayed: false, results: [{ index: 0, cid: r2.cid, status: 'accepted' }] });
+    const cachedReplay = unwrap(await ingestRelayBatch(request([r2], 'q-2', clock.now()), deps));
+    expect(cachedReplay).toMatchObject({ replayed: true, results: retryAfterQuota.results });
+
+    // Retryable item failure leaves batch ledger open so a retry reprocesses cleanly (earlier accepted item becomes duplicate).
+    let failSecond = true;
+    const r3 = listing(alice, 3, r2.cid);
+    const r4 = listing(alice, 4, r3.cid);
+    const flakyDeps: RelayInboxDeps = {
+      ...setup().deps,
+      blocklist: {
+        isBlocked: (subject) => {
+          if (failSecond && subject.cid === r4.cid) throw new Error('transient');
+          return false;
+        },
+      },
+    };
+    const firstTry = unwrap(await ingestRelayBatch(request([r3, r4], 'flaky-1', NOW), flakyDeps));
+    expect(firstTry.replayed).toBe(false);
+    expect(firstTry.results).toMatchObject([
+      { index: 0, cid: r3.cid, status: 'accepted' },
+      { index: 1, status: 'rejected', code: 'DEPENDENCY_UNAVAILABLE', retryable: true },
+    ]);
+    failSecond = false;
+    const secondTry = unwrap(await ingestRelayBatch(request([r3, r4], 'flaky-1', NOW), flakyDeps));
+    expect(secondTry.replayed).toBe(false);
+    expect(secondTry.results).toMatchObject([
+      { index: 0, cid: r3.cid, status: 'duplicate' },
+      { index: 1, cid: r4.cid, status: 'accepted' },
+    ]);
+    const thirdTry = unwrap(await ingestRelayBatch(request([r3, r4], 'flaky-1', NOW), flakyDeps));
+    expect(thirdTry).toMatchObject({ replayed: true, results: secondTry.results });
+
+    // Malformed / empty batch and federation kill-switch fail closed before ingest.
+    const emptyReq = request([], 'empty-1', NOW);
+    expect(await code(emptyReq, setup().deps)).toBe('VALIDATION_FAILED');
+    const badJsonBody = '{not-json';
+    const badJsonHeaders = unwrap(signRequest({ method: 'POST', targetUri: URI, body: badJsonBody }, relayB.sk, 'relay:b#k1', 'bad-json', NOW, { profile: 'relay' }));
+    expect(await code({ method: 'POST', targetUri: URI, body: badJsonBody, headers: { ...badJsonHeaders } }, setup().deps)).toBe('VALIDATION_FAILED');
+    expect(await code(request([r1], 'killed-1', NOW), { ...setup().deps, federationKilled: () => true })).toBe('FEATURE_DISABLED');
+  });
 });

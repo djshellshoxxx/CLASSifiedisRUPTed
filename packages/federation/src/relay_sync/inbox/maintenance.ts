@@ -1,7 +1,7 @@
 // Time-driven half of the inbox, for a relay scheduler: release expired gaps (FED-3/FED-8), finish deletions that
 // failed at receipt (FED-4, 24 h), and drop tombstone stubs and quarantine rows past retention.
 import { expired, planMissingRanges, type ChainKey, type ExpiredChainFetch } from '../dedup/index.ts';
-import { drainChain, quarantineBuffered, refuseBuffered, unique, type IsBlocked } from './chain.ts';
+import { acceptRecord, drainChain, quarantineBuffered, refuseBuffered, unique, type IsBlocked } from './chain.ts';
 import type { RelayInboxDeps } from './ports.ts';
 
 const QUARANTINE_TTL_MS = 30 * 86_400_000;
@@ -62,7 +62,7 @@ export async function runRelayInboxMaintenance(
         continue;
       }
       if (record.status === 'buffered') {
-        await tx.putRecord({ ...record, status: 'accepted', chainGap: true });
+        await acceptRecord(tx, { ...record, status: 'accepted', chainGap: true });
         released.push(record.cid);
       }
       if (entry.seq > (state?.head?.seq ?? 0)) await drainChain(tx, key, { seq: entry.seq, cid: entry.cid }, nowMs, suspended.has(entry.author), isBlocked);

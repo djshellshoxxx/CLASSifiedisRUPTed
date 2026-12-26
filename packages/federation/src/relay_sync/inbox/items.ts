@@ -186,6 +186,7 @@ export async function ingestItem(
         if (!pendingTarget) continue;
         await tx.putTombstone({ ...applied, retainUntilMs: Math.max(applied.retainUntilMs, nowMs + retentionFor([type])) });
       }
+      await tx.dropPendingTombstonesForTarget?.(cid, author);
       return refuse(cid, 'FEDERATION_TOMBSTONED');
     }
     if (await tx.getRecord(cid)) return { cid, status: 'duplicate' };

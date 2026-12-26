@@ -33,7 +33,7 @@ const GRACE_MS = DAY_MS;
 const DEAL_DAYS = 7;
 
 /** Intake refusals that leave a CAP-8 record; transient failures (dependencies, a stale revision) do not. */
-const REFUSED_INTAKE: readonly AppError['code'][] = ['VALIDATION_FAILED', 'UNSUPPORTED_SCHEMA_VERSION', 'CONFLICT_STATE', 'RATE_LIMITED',
+const REFUSED_INTAKE: readonly AppError['code'][] = ['VALIDATION_FAILED', 'UNSUPPORTED_SCHEMA_VERSION', 'CONFLICT_STATE', 'RATE_LIMITED', 'EXPIRED',
   'BAZAAR_LISTING_NOT_OFFERABLE', 'BAZAAR_OFFER_CURRENCY_NOT_ACCEPTED', 'BAZAAR_OFFER_SELF', 'BAZAAR_OFFER_DUPLICATE'];
 
 export const listingEditedView = defineEvent('bazaar.listing.edited', 1, 'P1', z.object({ listingId: z.string().max(512), material: z.boolean() }));
@@ -244,6 +244,7 @@ export function offerDefinitions(options: OfferOptions) {
     const { currency } = statement.amount;
     if (!kit.withinLimit(statement.amount)) return err(appError('VALIDATION_FAILED'));
     if (!sell.acceptedCurrencies.includes(currency)) return err(offerErrors.make('BAZAAR_OFFER_CURRENCY_NOT_ACCEPTED'));
+    if (Date.parse(statement.expiresAt) <= now) return err(appError('EXPIRED'));
     if (Date.parse(statement.expiresAt) > now + 7 * DAY_MS + 600_000) return err(appError('VALIDATION_FAILED'));
     const held = allRows((cursor) => ctx.tx.repo(inventoryHoldRepo).query({ where: { listing: listing.id, state: 'active' }, limit: 500, ...(cursor ? { cursor } : {}) }))
       .some((hold) => Date.parse(hold.data.expiresAt) > now);

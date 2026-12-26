@@ -67,7 +67,8 @@ async function ingestBatch(
   if (request?.method !== 'POST' || request.targetUri !== deps.inboxUri || body === undefined) {
     return err(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'));
   }
-  if (body.length > MAX_INBOX_BODY_BYTES) {
+  const bodyBytes = typeof body === 'string' ? new TextEncoder().encode(body).byteLength : body.byteLength;
+  if (bodyBytes > MAX_INBOX_BODY_BYTES) {
     return err(appError('PAYLOAD_TOO_LARGE', { params: { limitBytes: MAX_INBOX_BODY_BYTES } }));
   }
 

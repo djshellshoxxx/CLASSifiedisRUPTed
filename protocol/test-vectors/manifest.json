@@ -23,9 +23,9 @@
       "suite": "blindmatch-local-matcher",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "c8becb71e93aeacd97ad39f32f15bae300a86e1318b98f4ea3c5d10513586fb8",
-      "bytes": 2143484,
-      "caseCount": 579,
+      "sha256": "33dd98e7b00e15ad305d25587a6c3749833a2bf85444c757b0bb96e7fad9d140",
+      "bytes": 2734914,
+      "caseCount": 603,
       "caseCountBasis": "cases.length",
       "specRefs": [
         "CRP-LOC-001",
@@ -85,6 +85,7 @@
         "packages/blindmatch/src/intents/local/index.ts",
         "packages/blindmatch/src/local_matching/matcher/index.ts",
         "packages/discovery/src/search/index.ts",
+        "packages/kernel/src/ids/did-key.ts",
         "packages/kernel/src/ids/uuidv7.ts",
         "packages/kernel/src/validation/schemas.ts"
       ]

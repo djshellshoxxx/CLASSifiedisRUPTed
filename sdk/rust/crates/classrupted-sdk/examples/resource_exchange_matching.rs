@@ -172,10 +172,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         }}"#
     );
 
+    let bob_did = "did:key:z6Mkiy91ihsy7NC45bNG2MRrjZQVJQF2URADdmUVDMGZakdA";
+    let carol_did = "did:key:z6MkuothXCx2qUzbeyTdWfux7kZxaRqN1BCtMXJTErCM9J5k";
+    let alice_did = "did:key:z6MkfL1FCFFMpYPMVQQttKkr1trS3UerRnrSpGkRWoqyeDAo";
+
     let candidates_json = format!(
         r#"[
             {{
-                "ownerId": "did:key:z6MkBobLibraryMember0000000000000000000000000001",
+                "ownerId": "{bob_did}",
                 "listingId": "0193a5b0-1001-7000-8000-000000000001",
                 "remoteRevision": 1,
                 "cid": "sha256-book-ddia-cid",
@@ -185,7 +189,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "evidenceCids": ["sha256-book-ddia-cid"],
                 "projection": {{
                     "listingId": "0193a5b0-1001-7000-8000-000000000001",
-                    "ownerId": "did:key:z6MkBobLibraryMember0000000000000000000000000001",
+                    "ownerId": "{bob_did}",
                     "revision": 1,
                     "kind": "sell",
                     "title": "Designing Data-Intensive Applications",
@@ -202,7 +206,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 }}
             }},
             {{
-                "ownerId": "did:key:z6MkCarolLibraryMember00000000000000000000000002",
+                "ownerId": "{carol_did}",
                 "listingId": "0193a5b0-1002-7000-8000-000000000002",
                 "remoteRevision": 1,
                 "cid": "sha256-book-out-of-budget-cid",
@@ -212,7 +216,7 @@ fn run() -> Result<(), Box<dyn Error>> {
                 "evidenceCids": ["sha256-book-out-of-budget-cid"],
                 "projection": {{
                     "listingId": "0193a5b0-1002-7000-8000-000000000002",
-                    "ownerId": "did:key:z6MkCarolLibraryMember00000000000000000000000002",
+                    "ownerId": "{carol_did}",
                     "revision": 1,
                     "kind": "sell",
                     "title": "Rare Signed Distributed Systems Anthology",
@@ -235,7 +239,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     let criteria = parse_strict(&criteria_json, &parse_opts)?;
     let candidates = parse_strict(&candidates_json, &parse_opts)?;
     let local_opts = LocalMatchOptions {
-        owner_id: "did:key:z6MkAliceLibraryMember00000000000000000000000000",
+        owner_id: alice_did,
         now: now_ms,
         blocked_owners: None,
     };

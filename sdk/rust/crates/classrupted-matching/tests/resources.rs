@@ -555,9 +555,9 @@ fn adversarial_sigma_combining_marks_lowercases_in_linear_time() {
     let desc = "\u{03A3}\u{0307}".repeat(2500);
     let criteria_json = r#"{"query":"σ̇"}"#;
     let candidate_json = format!(
-        r#"[{{"ownerId":"did:key:zOwner001","listingId":"0195aaaa-0000-7000-8000-000000000001","remoteRevision":1,"cid":"cid-1","envelopes":[{{"synthetic":true}}],"projection":{{"listingId":"0195aaaa-0000-7000-8000-000000000001","ownerId":"did:key:zOwner001","revision":1,"kind":"sell","title":"Greek","description":"{desc}","categoryId":"0195aaaa-0000-7000-8000-000000000384","condition":"good","tags":["sigma"],"locale":"en","regionCell":"u4pru","barterOptIn":false,"availability":"available","value":{{"amount":"100","currency":"CAD"}},"expiresAt":"2026-11-26T00:01:00.000Z"}},"observedAt":"2026-11-25T23:59:59.000Z","conflicted":false,"evidenceCids":["cid-1"]}}]"#
+        r#"[{{"ownerId":"did:key:z6Mksc7brbKC2S7Z6QXneTd8bZuG35yAvvQuPdVUC1y6cEyG","listingId":"0195aaaa-0000-7000-8000-000000000001","remoteRevision":1,"cid":"cid-1","envelopes":[{{"synthetic":true}}],"projection":{{"listingId":"0195aaaa-0000-7000-8000-000000000001","ownerId":"did:key:z6Mksc7brbKC2S7Z6QXneTd8bZuG35yAvvQuPdVUC1y6cEyG","revision":1,"kind":"sell","title":"Greek","description":"{desc}","categoryId":"0195aaaa-0000-7000-8000-000000000384","condition":"good","tags":["sigma"],"locale":"en","regionCell":"u4pru","barterOptIn":false,"availability":"available","value":{{"amount":"100","currency":"CAD"}},"expiresAt":"2026-11-26T00:01:00.000Z"}},"observedAt":"2026-11-25T23:59:59.000Z","conflicted":false,"evidenceCids":["cid-1"]}}]"#
     );
-    let options_json = r#"{"ownerId":"did:key:me","now":1795651200000}"#;
+    let options_json = r#"{"ownerId":"did:key:z6MkpgmJy4swaHSV2wBR9oiWbfcMKMQmjj5ZXYcE8Hw9H6r2","now":1795651200000}"#;
 
     let criteria = parse_strict(criteria_json, &ParseOptions::default()).unwrap();
     let candidates = parse_strict(&candidate_json, &ParseOptions::default()).unwrap();

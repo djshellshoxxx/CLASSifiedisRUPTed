@@ -2,7 +2,7 @@
 //!
 //! Covers:
 //! * order-independence of input candidates for non-error sets (and typed vs JSON-value options parity),
-//! * strict Unicode code-point sorting of results (including BMP >= U+E000 vs astral >= U+10000),
+//! * strict code-point sorting across valid decodable Ed25519 `did:key` values (and rejection of undecodable/non-ASCII `did:key` values),
 //! * query lowercasing idempotence / case-insensitivity and exact UTF-16 `MAX_QUERY_UNITS` boundary,
 //! * exact 78-digit minor-unit price comparison monotonicity and bound tightening,
 //! * deterministic cooperative cancellation and error precedence,
@@ -46,22 +46,22 @@ const OBSERVED_TS: &str = "2026-11-25T12:00:00.000Z";
 const CAT_A: &str = "019a0000-0000-7000-8000-000000000001";
 const CAT_B: &str = "019a0000-0000-7000-8000-000000000002";
 
-const OWNER_SELF: &str = "did:key:zSelfOwner001";
-const OWNER_BLOCKED: &str = "did:key:zBlockedOwner1";
+const OWNER_SELF: &str = "did:key:z6MkpaJWG1AMBv5Z73MwbGdsL9VY6ajnvPFvbCZn9ajDzN2S";
+const OWNER_BLOCKED: &str = "did:key:z6Mkm1hcqNCriut41nat29QiQtvBYypiznsEGjdKYnxkDPkb";
 
-/// Owner pool spanning ASCII, prefixes, BMP >= U+E000 and astral >= U+10000 so UTF-16 order and
-/// Unicode code-point order diverge (`U+E000 < U+10000` in code-point order, opposite in UTF-16).
+/// Owner pool of valid decodable Ed25519 `did:key` values (CRP-DID-002 / DIV-06) spanning
+/// distinct base58btc lexicographic prefixes (digits, uppercase, and lowercase).
 const OWNERS: [&str; 10] = [
     OWNER_SELF,
     OWNER_BLOCKED,
-    "did:key:a",
-    "did:key:aa",
-    "did:key:zAlpha01",
-    "did:key:zBeta02",
-    "did:key:\u{E000}bmp",
-    "did:key:\u{FF5E}wide",
-    "did:key:\u{10000}astral",
-    "did:key:\u{1F600}emoji",
+    "did:key:z6MkeTG3bFFSLYVU7VqhgZxqr6YzpaGrQtFMh1uvqGy1vDnP",
+    "did:key:z6MkgH6GK5JxjJhG2bMWhNWeqmLqSSihsturYiVZWc9nEs6p",
+    "did:key:z6MkksJVri7KCnULPjRw6nutBqABFKG2ycyd5DbTddCrsZgs",
+    "did:key:z6MknBbbyZ2r8R3Vji7UJRJzTRkCDrx4UJq4LHDS2encf7iJ",
+    "did:key:z6MkpjCoVcXn7S3WqNEVTCJYB5Rh6E563XrCGoFcZeCd4ZJw",
+    "did:key:z6MkrYy7VerdqwCURfsY4PFbjqsACxgd8yrEzD59zrzFxiAE",
+    "did:key:z6Mksc7brbKC2S7Z6QXneTd8bZuG35yAvvQuPdVUC1y6cEyG",
+    "did:key:z6MkwgaR63138bEEgad7uk993KMX54vBA6KTB4sFhCPnSB2e",
 ];
 
 const REGIONS: [&str; 5] = ["dpz8", "dpz83", "dpz89", "f244", "u4pr"];
@@ -553,29 +553,30 @@ proptest! {
         }
     }
 
-    /// 2. Strict Unicode code-point sorting (BMP U+E000..U+FFFF MUST sort before astral U+10000+).
+    /// 2. Strict code-point sorting across distinct valid decodable Ed25519 `did:key` values
+    ///    (plus rejection of non-ASCII / undecodable `did:key` values including BMP >= U+E000
+    ///    and astral >= U+10000).
     #[test]
-    fn results_strictly_sorted_by_unicode_code_point_not_utf16(
+    fn results_strictly_sorted_by_code_point_and_undecodable_dids_rejected(
+        extra_indices in vec(2usize..OWNERS.len(), 0..10),
+        reverse in any::<bool>(),
         bmp_suffix in "[a-z]{1,4}",
         astral_suffix in "[a-z]{1,4}",
-        extra_owners in vec(prop_oneof![
-            Just("did:key:a".to_owned()),
-            Just("did:key:aa".to_owned()),
-            Just("did:key:\u{E000}x".to_owned()),
-            Just("did:key:\u{FF5E}x".to_owned()),
-            Just("did:key:\u{10000}x".to_owned()),
-            Just("did:key:\u{1F600}x".to_owned()),
-        ], 0..10),
-        reverse in any::<bool>(),
     ) {
-        let owner_bmp = format!("did:key:\u{E000}{bmp_suffix}");
-        let owner_astral = format!("did:key:\u{10000}{astral_suffix}");
+        let low_owner = OWNERS[2];
+        let high_owner = OWNERS[OWNERS.len() - 1];
         let mut items = vec![
-            make_single_listing(&owner_astral, 1, "Astral Item", "100", "CAD"),
-            make_single_listing(&owner_bmp, 2, "BMP Item", "100", "CAD"),
+            make_single_listing(high_owner, 1, "High Owner Item", "100", "CAD"),
+            make_single_listing(low_owner, 2, "Low Owner Item", "100", "CAD"),
         ];
-        for (i, o) in extra_owners.iter().enumerate() {
-            items.push(make_single_listing(o, (i as u32) + 10, "Extra Item", "100", "CAD"));
+        for (i, &idx) in extra_indices.iter().enumerate() {
+            items.push(make_single_listing(
+                OWNERS[idx],
+                (i as u32) + 10,
+                "Extra Item",
+                "100",
+                "CAD",
+            ));
         }
         if reverse {
             items.reverse();
@@ -588,10 +589,57 @@ proptest! {
             &TestNfc,
         )?;
         assert_strictly_code_point_sorted(&res);
-        let pos_bmp = res.iter().position(|s| s.owner_id == owner_bmp).unwrap();
-        let pos_astral = res.iter().position(|s| s.owner_id == owner_astral).unwrap();
-        // U+E000 (0xE000) < U+10000 (0x10000) in code-point order, whereas in UTF-16 U+10000 starts with 0xD800 < 0xE000.
-        prop_assert!(pos_bmp < pos_astral);
+        let pos_low = res.iter().position(|s| s.owner_id == low_owner).unwrap();
+        let pos_high = res.iter().position(|s| s.owner_id == high_owner).unwrap();
+        prop_assert!(pos_low < pos_high);
+
+        // Non-ASCII / undecodable did:key values (CRP-DID-002 / DIV-06) must be rejected in
+        // candidate, options.ownerId, and options.blockedOwners.
+        for bad_did in [
+            format!("did:key:\u{E000}{bmp_suffix}"),
+            format!("did:key:\u{10000}{astral_suffix}"),
+        ] {
+            let bad_cand = Value::Array(vec![make_single_listing(&bad_did, 99, "Bad", "100", "CAD")]);
+            prop_assert_eq!(
+                match_local_candidates_value(
+                    &obj(vec![]),
+                    &bad_cand,
+                    &default_options_value(),
+                    &NeverCancelled,
+                    &TestNfc,
+                ),
+                Err(LocalMatchError::ValidationFailed)
+            );
+            let bad_opts = obj(vec![
+                ("ownerId", Value::String(bad_did.clone())),
+                ("now", Value::Number(NOW_MS as f64)),
+            ]);
+            prop_assert_eq!(
+                match_local_candidates_value(
+                    &obj(vec![]),
+                    &Value::Array(Vec::new()),
+                    &bad_opts,
+                    &NeverCancelled,
+                    &TestNfc,
+                ),
+                Err(LocalMatchError::ValidationFailed)
+            );
+            let bad_blocked = obj(vec![
+                ("ownerId", Value::String(OWNER_SELF.into())),
+                ("now", Value::Number(NOW_MS as f64)),
+                ("blockedOwners", Value::Array(vec![Value::String(bad_did)])),
+            ]);
+            prop_assert_eq!(
+                match_local_candidates_value(
+                    &obj(vec![]),
+                    &Value::Array(Vec::new()),
+                    &bad_blocked,
+                    &NeverCancelled,
+                    &TestNfc,
+                ),
+                Err(LocalMatchError::ValidationFailed)
+            );
+        }
     }
 
     /// 3. Query UTF-16 boundary (MAX_QUERY_UNITS = 120) and case-insensitive matching idempotence.
@@ -611,7 +659,7 @@ proptest! {
             // Idempotence: matching a listing containing the query yields the same result for upper and lower ASCII.
             if !query.is_empty() && expected_units <= 80 {
                 let listing = make_single_listing(
-                    "did:key:zOwnerQuery1",
+                    "did:key:z6MkuC9qxXHGR7h2mpbtRrYwWaY5RQgtfkAPWUsRpcQm1vu4",
                     1,
                     &format!("Pre {} Post", query.to_ascii_lowercase()),
                     "500",
@@ -653,11 +701,16 @@ proptest! {
         sorted.sort_by(|x, y| oracle_cmp_decimal(x, y));
         let [lo, mid, hi] = sorted;
 
+        let owner_lo = "did:key:z6MkgH6GK5JxjJhG2bMWhNWeqmLqSSihsturYiVZWc9nEs6p";
+        let owner_mid = "did:key:z6MkkU1Vs37rmZ8ztoBzYNW9Ly9X6vYT1JBgGDXmiCjmrLxz";
+        let owner_hi = "did:key:z6Mkpxx1wLpzgPDqtRmwwtmkUa8HQXZXVNYkh7MeR5darXuQ";
+        let owner_usd = "did:key:z6MknXzkkkUtUfFLxMobfDB7uCCAYfcqayGVPbp2BSnbfgTQ";
+
         let listings = Value::Array(vec![
-            make_single_listing("did:key:zPriceOwner1", 1, "Item Lo", &lo, "CAD"),
-            make_single_listing("did:key:zPriceOwner2", 2, "Item Mid", &mid, "CAD"),
-            make_single_listing("did:key:zPriceOwner3", 3, "Item Hi", &hi, "CAD"),
-            make_single_listing("did:key:zPriceOwner4", 4, "Item Other Cur", &mid, "USD"),
+            make_single_listing(owner_lo, 1, "Item Lo", &lo, "CAD"),
+            make_single_listing(owner_mid, 2, "Item Mid", &mid, "CAD"),
+            make_single_listing(owner_hi, 3, "Item Hi", &hi, "CAD"),
+            make_single_listing(owner_usd, 4, "Item Other Cur", &mid, "USD"),
         ]);
         let opts = default_options_value();
 
@@ -683,7 +736,7 @@ proptest! {
 
         // All 3 CAD items match [lo, hi]; the USD item never matches.
         prop_assert_eq!(r_wide.len(), 3);
-        prop_assert!(r_wide.iter().all(|s| s.owner_id != "did:key:zPriceOwner4"));
+        prop_assert!(r_wide.iter().all(|s| s.owner_id != owner_usd));
 
         // Tightening [lo, hi] -> [mid, mid] always produces a subset containing at least Item Mid.
         let wide_ids: BTreeSet<&str> = r_wide.iter().map(|s| s.listing_id.as_str()).collect();

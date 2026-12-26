@@ -5,7 +5,7 @@
 //! - All 806 cycle vectors (`cycle-discovery.json`) through `PreparedGraph` vs `discover_cycles_with`
 //! - Incremental `PreparedGraph::apply_delta` parity against full `discover_cycles_with` (proptest)
 //! - Advancing `now` O(1) timestamp validation and `CycleCancellation` cooperative stop
-//! - All 579 local matcher vectors (`local-matcher.json`) through `PreparedCandidates` and
+//! - All local matcher vectors (`local-matcher.json`) through `PreparedCandidates` and
 //!   `match_local_candidates_with_expiry_value` vs `match_local_candidates_value`
 //! - Deterministic `cycle::wire` roundtrips and RFC 8785 JCS canonical JSON output (proptest)
 #![allow(
@@ -675,7 +675,7 @@ fn prepared_graph_enforces_max_estimated_bytes_matching_discover_cycles() {
 }
 
 #[test]
-fn prepared_candidates_matches_local_matcher_on_all_579_vectors_and_expiry() {
+fn prepared_candidates_matches_local_matcher_on_all_vectors_and_expiry() {
     let doc: J = serde_json::from_str(LOCAL_VECTORS).unwrap();
     let cases = doc["cases"].as_array().unwrap();
     assert_eq!(cases.len(), doc["caseCount"].as_u64().unwrap() as usize);

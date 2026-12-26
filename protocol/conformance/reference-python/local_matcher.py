@@ -96,8 +96,32 @@ def clean(s, lo, hi):                                   # CleanText (CRP-LOC-022
             and not any(unicodedata.category(c) in ('Cc', 'Cf') for c in s))
 
 
-def did(s):                                             # Did
-    return is_str(s) and s.startswith('did:key:') and 9 <= cp(s) <= 128
+_BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+_BASE58_INDEX = {ch: idx for idx, ch in enumerate(_BASE58_ALPHABET)}
+_DID_KEY = re.compile(r'did:key:z[1-9A-HJ-NP-Za-km-z]{46,48}')
+
+
+def _encode_did_key(key_bytes):
+    n = int.from_bytes(b'\xed\x01' + key_bytes, 'big')
+    chars = []
+    while n > 0:
+        n, rem = divmod(n, 58)
+        chars.append(_BASE58_ALPHABET[rem])
+    return 'did:key:z' + ''.join(reversed(chars))
+
+
+def did(s):                                             # Did (CRP-DID-002 / DIV-06)
+    if not is_str(s) or _DID_KEY.fullmatch(s) is None:
+        return False
+    n = 0
+    for ch in s[9:]:
+        n = n * 58 + _BASE58_INDEX[ch]
+    if n == 0:
+        return False
+    raw = n.to_bytes((n.bit_length() + 7) // 8, 'big')
+    if len(raw) != 34 or raw[0] != 0xED or raw[1] != 0x01:
+        return False
+    return _encode_did_key(raw[2:]) == s
 
 
 def cid(s):
@@ -173,7 +197,7 @@ def valid_projection(p):
     if not is_obj(p) or not set(p) <= PROJECTION_KEYS or not PROJECTION_REQUIRED <= set(p):
         return None
     ok = (full(UUID7, p['listingId'])
-          and is_str(p['ownerId']) and p['ownerId'].startswith('did:key:') and cp(p['ownerId']) <= 128
+          and did(p['ownerId'])
           and sint(p['revision'], 1, MAX_SAFE) and in_enum(p['kind'], KINDS)
           and clean(p['title'], 3, 120)
           and is_str(p['description']) and 10 <= cp(p['description']) <= 5000

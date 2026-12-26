@@ -115,8 +115,8 @@
       "suite": "codec-differential",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "517e5a0c182d3bcf9e15a0cb73c4c321f2d0da7fb13c9a5df44fe1cc5a1f709f",
-      "bytes": 694906,
+      "sha256": "f4bca22a4f0e5fa1ff750ee2f444c7b4cda598606b88d5ea398481e861514d79",
+      "bytes": 694048,
       "caseCount": 7264,
       "caseCountBasis": "strict_json + jcs_numbers + base64url.{encode,decode} + base64_std.{encode,decode}",
       "specRefs": [
@@ -270,7 +270,7 @@
       "suite": "chain-order",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "c3c77927b8a79d3ab9eacaf8f90b3729e7a9734edbcd1b0fcd550cb432123be0",
+      "sha256": "f80ee7765741ee529bc27fa54f1743eb9dbeb187582f5fcc49a970ab2008af9c",
       "bytes": 53622,
       "caseCount": 47,
       "caseCountBasis": "cases.length",
@@ -563,8 +563,8 @@
       "suite": "mutiny-cycle-discovery",
       "kind": "oracle-derived",
       "synthetic": true,
-      "sha256": "2dd33d670dd03fb8be2cd925712f85d3c6b6971a9546839155eadaf67d7df8eb",
-      "bytes": 2608128,
+      "sha256": "1813a538e275bf0d04f82756cef5fb42ae919ef840db00f5060f70ebe8fd13cc",
+      "bytes": 2608385,
       "caseCount": 806,
       "caseCountBasis": "cases.length",
       "specRefs": [
@@ -642,6 +642,8 @@
       "oracle": "the TypeScript sources in oracleFiles, recorded verbatim by the generator",
       "oracleFiles": [
         "packages/kernel/src/hash/canonical.ts",
+        "packages/kernel/src/storage/base64url.ts",
+        "packages/kernel/src/validation/schemas.ts",
         "packages/mutiny/src/cycle_matching/index.ts"
       ]
     }

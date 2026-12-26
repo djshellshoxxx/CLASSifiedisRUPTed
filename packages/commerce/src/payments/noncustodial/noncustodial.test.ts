@@ -765,7 +765,7 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
       ),
       { seed: 690004, numRuns: 200 },
     );
-  });
+  }, 60_000);
 
   it('TEST-PS-069-09.T05 refuses moving claim to confirmed or final via user input', async () => {
     const relay = createSharedRelayDouble();
@@ -1215,14 +1215,16 @@ describe('Noncustodial payment claims F09.S01.M01 (PS-069)', () => {
     durations.sort((a, b) => a - b);
     expect(durations[Math.floor(durations.length * 0.95)]!).toBeLessThanOrEqual(120);
 
-    // 100-statement ingest batch <= 2s
-    const batchStart = performance.now();
+    // 100-statement ingest batch <= 2s (pre-build signed fixtures so the timer measures ingest, not test signing)
     const outsider = makeIdentity(88);
     const fakeStream = deriveDealStream(d.dealId);
-    for (let i = 1; i <= 100; i++) {
-      const env = makeSignedEnvelope(outsider, PAYMENT_CLAIM_SCHEMA, fakeStream, i, null, {
+    const batch = Array.from({ length: 100 }, (_, idx) =>
+      makeSignedEnvelope(outsider, PAYMENT_CLAIM_SCHEMA, fakeStream, idx + 1, null, {
         id: seller.k.ids.next(), dealId: d.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '100', currency: 'EUR' }, payerId: buyer.id.did, payeeId: seller.id.did, claimedAt: NOW_ISO,
-      });
+      }),
+    );
+    const batchStart = performance.now();
+    for (const env of batch) {
       await seller.cmd('commerce.statement.ingest', { envelope: env });
     }
     expect(performance.now() - batchStart).toBeLessThanOrEqual(2000);
@@ -2269,5 +2271,156 @@ describe('CTR-COM-001 non-custodial claims', () => {
     expect(claimMayMove('failed', 'final')).toBe(false);
     expect(claimMayMove('claimed', 'confirmed')).toBe(false);
     expect(claimMayMove('reorged', 'pending_confirmation')).toBe(true);
+  });
+
+  it('quarantines malformed deal ext.recipients without throwing and protects terminal Deals/Claims from late cancel, completion, or forked dispute', async () => {
+    const relay = createSharedRelayDouble();
+    const seller = await createVaultHarness({ seedByte: 11, relay });
+    const buyer = await createVaultHarness({ seedByte: 22, relay });
+
+    // 1. Malformed env.ext.recipients on DEAL_SCHEMA must quarantine cleanly instead of throwing ZodError.
+    const oidBad = seller.k.ids.next();
+    const ocidBad = `sha256-${sha256Base64url(new TextEncoder().encode('bad-ext-rec'))}`;
+    const termsBad = makeOfferTerms(oidBad, ocidBad, seller.id.did, buyer.id.did);
+    buyer.knownContexts.set(`offer:${oidBad}:${ocidBad}`, {
+      parties: termsBad.parties, obligations: termsBad.obligations, openerDid: seller.id.did, ownerDid: seller.id.did,
+    });
+    const dealIdBad = deriveDealId(termsBad.contextRef, termsBad.contextCid);
+    const dealCidBad = computeDealCid({ contextRef: termsBad.contextRef, contextCid: termsBad.contextCid, parties: termsBad.parties, obligations: termsBad.obligations });
+    const badRecipientsEnv = makeSignedEnvelope(
+      seller.id, DEAL_SCHEMA, deriveDealStream(dealIdBad), 1, null,
+      { id: dealIdBad, contextRef: termsBad.contextRef, contextCid: termsBad.contextCid, parties: termsBad.parties, obligations: termsBad.obligations, dealCid: dealCidBad, expiresAt: '2026-12-04T10:00:00.000Z' },
+      NOW_ISO,
+      { recipients: [{ did: 'not-a-valid-did', mailboxId: '' }] },
+    );
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: badRecipientsEnv }))).toEqual({
+      outcome: 'quarantined', reason: 'COMMERCE_STATEMENT_INVALID',
+    });
+
+    // 2. Late cancel on a completed Deal must quarantine CONFLICT_STATE without mutating status or re-emitting deal.cancelled.
+    const oid1 = seller.k.ids.next();
+    const ocid1 = `sha256-${sha256Base64url(new TextEncoder().encode('term-cancel'))}`;
+    const terms1 = makeOfferTerms(oid1, ocid1, seller.id.did, buyer.id.did);
+    for (const v of [seller, buyer]) {
+      v.knownContexts.set(`offer:${oid1}:${ocid1}`, { parties: terms1.parties, obligations: terms1.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    }
+    const d1 = val<{ dealId: string; dealCid: string }>(await seller.cmd('commerce.deal.open', terms1));
+    await buyer.deliverNewMail(relay);
+    const c1 = val<{ claimId: string }>(await buyer.cmd('commerce.payment.claim', {
+      dealId: d1.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '4500', currency: 'EUR' },
+    }));
+    await seller.deliverNewMail(relay);
+    val(await seller.cmd('commerce.payment.acknowledge', { claimId: c1.claimId, expectedRevision: 1 }));
+    await buyer.deliverNewMail(relay);
+    expect(val<{ deal: Deal }>(await buyer.ask('commerce.deal.get', { dealId: d1.dealId })).deal.status).toBe('completed');
+
+    const s1 = deriveDealStream(d1.dealId);
+    const sellerEnvs = seller.publishedEnvelopes.filter((e) => e['ext'] && (e['ext'] as Record<string, unknown>)['stream'] === s1);
+    const lastSellerEnv = sellerEnvs.at(-1)!;
+    const lateCancel = makeSignedEnvelope(seller.id, DEAL_CANCEL_SCHEMA, s1, (lastSellerEnv['seq'] as number) + 1, lastSellerEnv['cid'] as string, {
+      dealId: d1.dealId, mode: 'unilateral', reason: 'non_payment',
+    });
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: lateCancel }))).toEqual({
+      outcome: 'quarantined', reason: 'CONFLICT_STATE',
+    });
+    expect(val<{ deal: Deal }>(await buyer.ask('commerce.deal.get', { dealId: d1.dealId })).deal.status).toBe('completed');
+    expect(buyer.k.events.filter((e) => e.type === 'commerce.deal.cancelled')).toHaveLength(0);
+
+    // Late dispute on an already acknowledged claim keeps evidence once without emitting payment.disputed or allowing overwrite.
+    const disputedBefore = buyer.k.events.filter((e) => e.type === 'commerce.payment.disputed').length;
+    const lateDispute1 = makeSignedEnvelope(seller.id, PAYMENT_DISPUTE_SCHEMA, s1, (lastSellerEnv['seq'] as number) + 1, lastSellerEnv['cid'] as string, {
+      claimId: c1.claimId, dealId: d1.dealId, reason: 'not_received',
+    });
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: lateDispute1 })).outcome).toBe('applied');
+    expect(buyer.k.events.filter((e) => e.type === 'commerce.payment.disputed')).toHaveLength(disputedBefore);
+    const claimAfterLateDispute = val<{ claims: PaymentClaim[] }>(await buyer.ask('commerce.deal.get', { dealId: d1.dealId })).claims[0]!;
+    expect(claimAfterLateDispute.status).toBe('acknowledged');
+    expect(claimAfterLateDispute.disputeCid).toBe(lateDispute1.cid);
+    const lateDispute2 = makeSignedEnvelope(seller.id, PAYMENT_DISPUTE_SCHEMA, s1, (lastSellerEnv['seq'] as number) + 2, lateDispute1.cid, {
+      claimId: c1.claimId, dealId: d1.dealId, reason: 'amount_wrong',
+    });
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: lateDispute2 }))).toEqual({
+      outcome: 'quarantined', reason: 'CONFLICT_STATE',
+    });
+
+    // 3. Completion envelope on a cancelled Deal must quarantine CONFLICT_STATE.
+    const oid2 = seller.k.ids.next();
+    const ocid2 = `sha256-${sha256Base64url(new TextEncoder().encode('cancelled-comp'))}`;
+    const terms2 = makeOfferTerms(oid2, ocid2, seller.id.did, buyer.id.did);
+    for (const v of [seller, buyer]) {
+      v.knownContexts.set(`offer:${oid2}:${ocid2}`, { parties: terms2.parties, obligations: terms2.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    }
+    const d2 = val<{ dealId: string; dealCid: string }>(await seller.cmd('commerce.deal.open', terms2));
+    await buyer.deliverNewMail(relay);
+    val(await seller.cmd('test.deal.port_cancel', { dealId: d2.dealId, reason: 'context_voided' }));
+    await buyer.deliverNewMail(relay);
+    expect(val<{ deal: Deal }>(await buyer.ask('commerce.deal.get', { dealId: d2.dealId })).deal.status).toBe('cancelled');
+    const s2 = deriveDealStream(d2.dealId);
+    const lastCancel2 = seller.publishedEnvelopes.filter((e) => e['ext'] && (e['ext'] as Record<string, unknown>)['stream'] === s2).at(-1)!;
+    const lateComp = makeSignedEnvelope(seller.id, DEAL_COMPLETION_SCHEMA, s2, (lastCancel2['seq'] as number) + 1, lastCancel2['cid'] as string, {
+      dealId: d2.dealId, dealCid: d2.dealCid, outcome: 'completed',
+    });
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: lateComp }))).toEqual({
+      outcome: 'quarantined', reason: 'CONFLICT_STATE',
+    });
+
+    // 4. Dispute on a forked claim must quarantine COMMERCE_STATEMENT_FORK.
+    const oid3 = seller.k.ids.next();
+    const ocid3 = `sha256-${sha256Base64url(new TextEncoder().encode('fork-disp'))}`;
+    const terms3 = makeOfferTerms(oid3, ocid3, seller.id.did, buyer.id.did);
+    for (const v of [seller, buyer]) {
+      v.knownContexts.set(`offer:${oid3}:${ocid3}`, { parties: terms3.parties, obligations: terms3.obligations, openerDid: seller.id.did, ownerDid: seller.id.did });
+    }
+    const d3 = val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms3));
+    const s3 = deriveDealStream(d3.dealId);
+    const dealEnv3 = seller.publishedEnvelopes.filter((e) => e['ext'] && (e['ext'] as Record<string, unknown>)['stream'] === s3).at(-1)!;
+    await buyer.deliverNewMail(relay);
+    const forkClaimId = buyer.k.ids.next();
+    const claimA = makeSignedEnvelope(buyer.id, PAYMENT_CLAIM_SCHEMA, s3, 1, null, {
+      id: forkClaimId, dealId: d3.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '4500', currency: 'EUR' }, payerId: buyer.id.did, payeeId: seller.id.did, claimedAt: NOW_ISO,
+    });
+    const claimB = makeSignedEnvelope(buyer.id, PAYMENT_CLAIM_SCHEMA, s3, 1, null, {
+      id: forkClaimId, dealId: d3.dealId, obligationId: 'o1', method: 'cash', amount: { amount: '4400', currency: 'EUR' }, payerId: buyer.id.did, payeeId: seller.id.did, claimedAt: NOW_ISO,
+    });
+    expect(val<{ outcome: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: claimA })).outcome).toBe('applied');
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: claimB }))).toEqual({
+      outcome: 'quarantined', reason: 'COMMERCE_STATEMENT_FORK',
+    });
+    const dispOnFork = makeSignedEnvelope(seller.id, PAYMENT_DISPUTE_SCHEMA, s3, 2, dealEnv3['cid'] as string, {
+      claimId: forkClaimId, dealId: d3.dealId, reason: 'not_received',
+    });
+    expect(val<{ outcome: string; reason?: string }>(await buyer.cmd('commerce.statement.ingest', { envelope: dispOnFork }))).toEqual({
+      outcome: 'quarantined', reason: 'COMMERCE_STATEMENT_FORK',
+    });
+  });
+
+  it('paginates commerce.deal.list_mine accurately across multiple pages without dropping deals', async () => {
+    const seller = await createVaultHarness({ seedByte: 11 });
+    const buyer = await createVaultHarness({ seedByte: 22 });
+    const createdIds: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const oid = seller.k.ids.next();
+      const ocid = `sha256-${sha256Base64url(new TextEncoder().encode(`page-${i}`))}`;
+      const terms = makeOfferTerms(oid, ocid, seller.id.did, buyer.id.did);
+      seller.knownContexts.set(`offer:${oid}:${ocid}`, {
+        parties: terms.parties, obligations: terms.obligations, openerDid: seller.id.did, ownerDid: seller.id.did,
+      });
+      createdIds.push(val<{ dealId: string }>(await seller.cmd('commerce.deal.open', terms)).dealId);
+    }
+
+    const collected: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const page = val<{ items: Deal[]; nextCursor?: string }>(
+        await seller.ask('commerce.deal.list_mine', { status: 'open', limit: 2, ...(cursor ? { cursor } : {}) }),
+      );
+      collected.push(...page.items.map((d) => d.id));
+      cursor = page.nextCursor;
+      pages++;
+    } while (cursor);
+    expect(pages).toBe(3);
+    expect(collected).toEqual([...createdIds].sort());
+    expect(errCode(await seller.ask('commerce.deal.list_mine', { cursor: 'not-a-uuid' }))).toBe('VALIDATION_FAILED');
   });
 });

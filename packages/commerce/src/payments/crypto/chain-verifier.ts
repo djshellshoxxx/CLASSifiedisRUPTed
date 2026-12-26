@@ -355,13 +355,14 @@ export function evaluateChainFinality(input: EvaluateChainFinalityInput): Evalua
     };
   }
   return {
-    status: 'confirmed',
+    status: confirmations > 0 ? 'confirmed' : 'pending_confirmation',
     verificationSource: 'chain',
     finalityPolicy: policy.finalityPolicy,
     confirmations,
     requiredConfirmations: 0,
     matchResult: 'match',
-    label: 'awaiting finalized checkpoint',
+    ...paid,
+    label: confirmations > 0 ? 'awaiting finalized checkpoint' : 'pending confirmation',
   };
 }
 

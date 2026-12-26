@@ -60,6 +60,8 @@ async function assertMobileViewportClean(page: Page, label: string) {
     for (const el of document.querySelectorAll(selector)) {
       const htmlEl = el as HTMLElement;
       if (htmlEl.closest('[hidden]') || htmlEl.hidden) continue;
+      const closedDetails = htmlEl.closest('details:not([open])');
+      if (closedDetails && htmlEl.closest('summary')?.parentElement !== closedDetails) continue;
       const style = getComputedStyle(htmlEl);
       if (style.display === 'none' || style.visibility === 'hidden') continue;
       if (htmlEl.classList.contains('skip') && document.activeElement !== htmlEl) continue;

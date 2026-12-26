@@ -38,7 +38,7 @@ html{scroll-padding-top:var(--scroll-pad-top,0px);scroll-padding-bottom:var(--sc
 /* CTR-IOX-001 IOX-6: an overdue backup stands out without relying on colour alone. */
 .note.warning{color:var(--cdl-text);font-weight:650;border-inline-start:3px solid var(--cdl-accent);padding-inline-start:10px}
 /* Mobile 320px/390px zero-overflow, material-change terms diff and direct download fallback (logical CSS only). */
-section,.card,.columns>*{min-inline-size:0;overflow-wrap:anywhere}
+section,.card,.columns>*,details{min-inline-size:0;overflow-wrap:anywhere}
 #error,#status,.badge{max-inline-size:100%;overflow-wrap:anywhere}
 button,input,select,textarea,summary{max-inline-size:100%;overflow-wrap:anywhere}
 .card ol,.card ul{padding-inline-start:20px}

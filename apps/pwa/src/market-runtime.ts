@@ -2,8 +2,8 @@
 // verifier: claims stay unverified, and every statement for the other party is a signed file.
 import { defineCommand, defineQuery, ok, z, type CommandContext, type ReadScope, type RepoDef, type StoredRecord, type WriteScope } from '../../../packages/kernel/src/index.ts';
 import {
-  allRows, listingRepo, negotiationConsentSubject, negotiationConsentWording, negotiationDefinitions, negotiationRepo,
-  offerConsentSubject, offerConsentWording, offerDefinitions, offerRepo, createOfferContextTerms, consentPortFrom, roundRepo,
+  allRows, listingRepo, listingTerms, negotiationConsentSubject, negotiationConsentWording, negotiationDefinitions, negotiationRepo,
+  offerConsentSubject, offerConsentWording, offerDefinitions, offerRepo, createOfferContextTerms, consentPortFrom, roundRepo, termsDiffer,
   NEGOTIATION_CONSENT_KEY, OFFER_CONSENT_KEY, type ListingView, type PricingPorts,
 } from '../../../packages/bazaar/src/index.ts';
 import {
@@ -204,6 +204,7 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
 
   const overview = defineQuery({ name: 'market.pwa.overview', module: 'F01.S04.M01', capability: 'market.pwa.read', input: z.strictObject({}),
     handler(ctx) {
+      const now = ctx.clock.now();
       const retained = rowsOf(ctx.tx, retainedListingRepo);
       const title = (listingId: string, sellerId: string) => (sellerId === me ? ctx.tx.repo(listingRepo).get(listingId)?.data.title
         : retained.find((row) => row.data.ownerId === sellerId && row.data.listingId === listingId)?.data.projection?.title) ?? listingId;
@@ -214,10 +215,34 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
         listings: retained.flatMap(({ data }) => {
           const listing = data.projection;
           return listing && !data.conflicted && data.ownerId !== me && !isBlocked(data.ownerId) && listing.kind === 'sell'
-            && listing.availability === 'available' && Date.parse(listing.expiresAt) > Date.now()
+            && listing.availability === 'available' && Date.parse(listing.expiresAt) > now
             ? [{ listingId: data.listingId, listingCid: data.cid, title: listing.title, currency: listing.value?.currency ?? 'CAD' }] : [];
         }),
-        offers: offerRows.map((row) => ({ ...numbered(row), title: title(row.data.listingId, row.data.sellerId) })),
+        offers: offerRows.map((row) => {
+          const offer = row.data;
+          let reconfirm: { listingCid: string; listingRevision: number; currentTerms: ReturnType<typeof listingTerms>; available: boolean } | undefined;
+          let sellerTermsChanged = false;
+          if (offer.status === 'made' && offer.localRole === 'buyer') {
+            const view = listingView(ctx.tx, offer.listingId, { sellerId: offer.sellerId });
+            if (view) {
+              const currentTerms = listingTerms(view);
+              if (view.revision > offer.listingRevisionAtOffer && termsDiffer(offer.listingTerms, currentTerms)) {
+                const available = view.kind === 'sell' && !view.tombstoned && view.inStock
+                  && Date.parse(view.expiresAt) > now && view.acceptedCurrencies.includes(offer.amount.currency);
+                reconfirm = { listingCid: view.listingCid, listingRevision: view.revision, currentTerms, available };
+              }
+            }
+          } else if (offer.status === 'made' && offer.localRole === 'seller') {
+            const owned = ctx.tx.repo(listingRepo).get(offer.listingId);
+            sellerTermsChanged = !!owned && termsDiffer(offer.listingTerms, listingTerms(owned.data));
+          }
+          return {
+            ...numbered(row),
+            title: title(offer.listingId, offer.sellerId),
+            ...(reconfirm ? { reconfirm } : {}),
+            ...(sellerTermsChanged ? { sellerTermsChanged } : {}),
+          };
+        }),
         negotiations: rowsOf(ctx.tx, negotiationRepo).map((row) => ({ ...numbered(row),
           rounds: allRows((cursor) => ctx.tx.repo(roundRepo).query({ where: { negotiation: row.id }, limit: 500, ...(cursor ? { cursor } : {}) }))
             .map((round) => round.data).sort((a, b) => a.roundNo - b.roundNo) })),

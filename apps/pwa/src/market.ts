@@ -1,6 +1,6 @@
 // Offers, counter-offers and payment records between two people. Everything leaves as a signed file the user sends.
 import { minorAmountPattern, uuidv7, createUuidV7Generator, z } from '../../../packages/kernel/src/index.ts';
-import type { Negotiation, NegotiationRound, Offer } from '../../../packages/bazaar/src/index.ts';
+import type { ListingTerms, Negotiation, NegotiationRound, Offer } from '../../../packages/bazaar/src/index.ts';
 import {
   deriveDealStream, storedStatementEnvelopeSchema, verifyStatementSignature,
   type CryptoPaymentRequest, type Deal, type PaymentClaim, type StoredStatementEnvelope,
@@ -31,9 +31,15 @@ const REJECTIONS: Readonly<Record<string, ShellKey>> = {
 };
 
 interface Row<T> { readonly id: string; readonly revision: number; readonly data: T }
+export interface ReconfirmContext {
+  readonly listingCid: string;
+  readonly listingRevision: number;
+  readonly currentTerms: ListingTerms;
+  readonly available: boolean;
+}
 interface Overview {
   readonly listings: readonly { listingId: string; listingCid: string; title: string; currency: string }[];
-  readonly offers: readonly (Row<Offer> & { title: string })[];
+  readonly offers: readonly (Row<Offer> & { readonly title: string; readonly reconfirm?: ReconfirmContext; readonly sellerTermsChanged?: boolean })[];
   readonly negotiations: readonly (Row<Negotiation> & { rounds: readonly NegotiationRound[] })[];
   readonly deals: readonly Row<Deal>[];
   readonly claims: readonly Row<PaymentClaim>[];
@@ -57,13 +63,75 @@ function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTM
   return element;
 }
 const short = (did: string) => `…${did.slice(-8)}`;
-const money = (value: { readonly amount: string; readonly currency: string }): string => {
+const exactAmount = (value: { readonly amount: string; readonly currency: string }): string => {
   const spec = isoSpecOf(value.currency);
-  const formatted = spec ? formatMoney(value, spec, navigator.language, { display: 'code' }) : undefined;
-  const amount = formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
-  // UX-4: these are the exact figures both people sign, never a quote or a conversion.
-  return t('money.signed_exact', { amount });
+  const locale = typeof navigator === 'object' && navigator.language ? navigator.language : 'en';
+  const formatted = spec ? formatMoney(value, spec, locale, { display: 'code' }) : undefined;
+  return formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
 };
+const money = (value: { readonly amount: string; readonly currency: string }): string =>
+  // UX-4: these are the exact figures both people sign, never a quote or a conversion.
+  t('money.signed_exact', { amount: exactAmount(value) });
+const conditionLabel = (value: string | undefined): string => {
+  if (!value) return t('market.term_none');
+  const key = `shell.condition_${value}`;
+  return hasShellKey(key) ? t(key) : value;
+};
+/** Summarizes every material listing term difference between the offer snapshot and the updated listing. */
+export function describeListingTermChanges(before: ListingTerms, after: ListingTerms): string[] {
+  const changes: string[] = [];
+  if ((before.condition ?? '') !== (after.condition ?? '')) {
+    changes.push(t('market.term_condition', { before: conditionLabel(before.condition), after: conditionLabel(after.condition) }));
+  }
+  if ((before.value?.amount ?? '') !== (after.value?.amount ?? '') || (before.value?.currency ?? '') !== (after.value?.currency ?? '')) {
+    changes.push(t('market.term_value', {
+      before: before.value ? exactAmount(before.value) : t('market.term_none'),
+      after: after.value ? exactAmount(after.value) : t('market.term_none'),
+    }));
+  }
+  if (before.categoryId !== after.categoryId) {
+    changes.push(t('market.term_category', { before: before.categoryId, after: after.categoryId }));
+  }
+  return changes;
+}
+const streamsOfOffer = (data: Pick<Overview, 'deals'>, offer: Row<Offer>) => new Set([offer.data.streamId,
+  ...data.deals.filter((deal) => deal.data.contextRef.id === offer.id).map((deal) => deriveDealStream(deal.id))]);
+/**
+ * Orders every signed statement needed for one offer. When a buyer reconfirmed after a material listing change,
+ * the prior withdrawn offer's stream is placed strictly before the replacement offer so the seller always processes
+ * the withdrawal before the new offer even when both were signed within the same millisecond.
+ */
+export function exportStatementsForOffer(
+  data: Pick<Overview, 'offers' | 'deals' | 'statements'>,
+  offerId: string,
+  priorOfferId?: string,
+  now = Date.now(),
+): StoredStatementEnvelope[] {
+  const offer = data.offers.find((row) => row.id === offerId);
+  if (!offer) return [];
+  const priorStreams = new Set<string>();
+  if (offer.data.localRole === 'buyer') {
+    for (const prior of data.offers) {
+      if (prior.id === offer.id || prior.data.localRole !== 'buyer') continue;
+      if (prior.data.listingId !== offer.data.listingId || prior.data.sellerId !== offer.data.sellerId) continue;
+      if (prior.data.status !== 'withdrawn' || !prior.data.withdrawalCid) continue;
+      if (prior.id === priorOfferId || Date.parse(prior.data.expiresAt) > now) priorStreams.add(prior.data.streamId);
+    }
+  }
+  const currentStreams = streamsOfOffer(data, offer);
+  const prior = data.statements
+    .filter((item) => priorStreams.has(item.stream))
+    .sort((a, b) => a.stream.localeCompare(b.stream) || a.envelope.seq - b.envelope.seq);
+  const current = data.statements.filter((item) => currentStreams.has(item.stream));
+  const seen = new Set<string>();
+  const ordered: StoredStatementEnvelope[] = [];
+  for (const item of [...prior, ...current]) {
+    if (seen.has(item.envelope.cid)) continue;
+    seen.add(item.envelope.cid);
+    ordered.push(item.envelope);
+  }
+  return ordered;
+}
 const state = (prefix: 'state' | 'claim' | 'deal' | 'request', value: string): string => {
   const key = `market.${prefix}_${value}`;
   return hasShellKey(key) ? t(key) : value;
@@ -111,8 +179,9 @@ export function mountMarket(options: MarketMountOptions) {
     try { return await options.command(name, input); } catch (error) { throw rejected(error); }
   };
   const run = (fn: () => Promise<void>, actionOptions?: ActionOptions) => { void options.action(async () => { if (!destroyed) await fn(); }, actionOptions); };
-  const button = (text: string, fn: () => void): HTMLButtonElement => {
-    const element = node('button', text); element.type = 'button'; element.addEventListener('click', fn); return element;
+  const button = (text: string, fn: (trigger: HTMLButtonElement) => void, secondary = false): HTMLButtonElement => {
+    const element = node('button', text); element.type = 'button'; if (secondary) element.className = 'secondary';
+    element.addEventListener('click', () => fn(element)); return element;
   };
   const labelled = <E extends HTMLElement>(text: string, control: E): { label: HTMLLabelElement; control: E } => {
     const label = node('label', text); label.append(control); return { label, control };
@@ -122,6 +191,28 @@ export function mountMarket(options: MarketMountOptions) {
     const amount = input.value.trim();
     if (!OFFER_AMOUNT.test(amount)) throw new UiError('error.market_amount');
     return { amount, currency };
+  };
+  const actionRow = (...elements: HTMLElement[]): HTMLDivElement => {
+    const row = node('div'); row.className = 'actions'; row.append(...elements); return row;
+  };
+  const copyAddress = async (value: string, source: HTMLElement): Promise<void> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        if (!destroyed) options.message(t('market.address_copied'));
+        return;
+      }
+    } catch { /* fall through to manual selection fallback */ }
+    try {
+      const selection = window.getSelection?.();
+      if (selection && document.createRange) {
+        const range = document.createRange();
+        range.selectNodeContents(source);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+    } catch { /* selection fallback is best-effort */ }
+    if (!destroyed) options.message(t('market.copy_fallback'));
   };
 
   const root = node('section');
@@ -140,28 +231,35 @@ export function mountMarket(options: MarketMountOptions) {
   container.replaceChildren(root);
 
   async function load(): Promise<Overview> { return await options.query('market.pwa.overview', {}) as Overview; }
-  const streamsOf = (data: Overview, offer: Row<Offer>) => new Set([offer.data.streamId,
-    ...data.deals.filter((deal) => deal.data.contextRef.id === offer.id).map((deal) => deriveDealStream(deal.id))]);
+  const focusOffer = (offerId: string): void => {
+    if (destroyed) return;
+    const heading = offers.querySelector<HTMLElement>(`article[data-offer-id="${offerId}"] h3`);
+    if (heading?.isConnected) heading.focus();
+  };
 
   /** Everything this vault has signed for one offer, so a single file always brings the other side up to date. */
-  async function exportFile(offerId: string): Promise<void> {
+  async function exportFile(offerId: string, priorOfferId?: string): Promise<void> {
     const data = await load();
-    const offer = data.offers.find((row) => row.id === offerId);
-    if (!offer || destroyed) return;
-    const streams = streamsOf(data, offer);
-    const statements = data.statements.filter((item) => streams.has(item.stream)).map((item) => item.envelope);
+    if (destroyed) return;
+    const statements = exportStatementsForOffer(data, offerId, priorOfferId);
     if (statements.length) options.download(`classrup-offer-${offerId.slice(-12)}.json`, { format: EXCHANGE_FORMAT, statements });
   }
   /** Runs one change, shows it, and hands the user the file to send. */
   const change = (offerId: string, fn: () => Promise<unknown>) => run(async () => {
-    await fn(); await refresh(); await exportFile(offerId); options.message(t('market.send_file'));
+    await fn(); await refresh(); await exportFile(offerId); focusOffer(offerId); options.message(t('market.send_file'));
   });
-  const confirmed = (id: string, title: string, body: string, confirmLabel: string, fn: () => void, cancelLabel?: string) => {
-    void confirmDestructive({ id, title, body, confirmLabel, ...(cancelLabel ? { cancelLabel } : {}) }).then((yes) => { if (yes && !destroyed) fn(); });
+  const confirmed = (id: string, title: string, body: string, confirmLabel: string, fn: () => void, cancelLabel?: string, trigger?: HTMLElement | null) => {
+    void confirmDestructive({ id, title, body, confirmLabel, ...(cancelLabel ? { cancelLabel } : {}), ...(trigger ? { trigger } : {}) })
+      .then((yes) => { if (yes && !destroyed) fn(); });
   };
   /** UX-2: offline-pending and conflict states are spelled out on the record they belong to. */
-  const notice = (card: HTMLElement, key: ShellKey) => {
-    const line = node('p', t(key)); line.className = 'note'; line.setAttribute('role', 'status'); card.append(line);
+  const notice = (card: HTMLElement, text: string, warning = false, id?: string): HTMLParagraphElement => {
+    const line = node('p', text);
+    line.className = warning ? 'note warning' : 'note';
+    line.setAttribute('role', 'status');
+    if (id) line.id = id;
+    card.append(line);
+    return line;
   };
 
   form.addEventListener('submit', (event) => {
@@ -173,7 +271,7 @@ export function mountMarket(options: MarketMountOptions) {
       const input = amountInput(); input.value = value;
       const made = z.object({ offerId: uuidv7() }).parse(await command('bazaar.offer.make', {
         listingId: target.listingId, listingCid: target.listingCid, amount: amountOf(input, code) }));
-      form.reset(); await refresh(); await exportFile(made.offerId); options.message(t('market.send_file'));
+      form.reset(); await refresh(); await exportFile(made.offerId); focusOffer(made.offerId); options.message(t('market.send_file'));
     });
   });
 
@@ -209,7 +307,7 @@ export function mountMarket(options: MarketMountOptions) {
         const data = await load();
         const replies = data.statements.filter((item) => !known.has(item.envelope.cid));
         for (const offer of data.offers) {
-          const streams = streamsOf(data, offer);
+          const streams = streamsOfOffer(data, offer);
           if (replies.some((item) => streams.has(item.stream))) await exportFile(offer.id);
         }
         if (!applied && failure) throw failure;
@@ -228,22 +326,22 @@ export function mountMarket(options: MarketMountOptions) {
     card.append(rounds);
     if (current.status === 'accept_sent') card.append(node('p', t('market.waiting_confirm')));
     if (current.status !== 'open') return;
-    if (current.awaiting !== me) notice(card, 'market.pending');
+    if (current.awaiting !== me) notice(card, t('market.pending'));
     const actions = node('div'); actions.className = 'actions';
     const base = { negotiationId: chain.id, expectedRevision: chain.revision };
     if (current.awaiting === me) {
       const latest = chain.rounds.find((round) => round.statementCid === current.lastRoundCid);
-      if (latest) actions.append(button(t('market.accept_round'), () => confirmed(`market-round-${chain.id}`, t('market.accept_round_title'),
+      if (latest) actions.append(button(t('market.accept_round'), (trigger) => confirmed(`market-round-${chain.id}`, t('market.accept_round_title'),
         t('market.confirm_amount', { wording: consentWording('negotiation'), amount: money(latest.amount) }), t('market.accept_round'),
         () => change(offer.id, () => command('bazaar.negotiation.accept', { ...base, roundNo: current.lastRoundNo,
-          roundCid: current.lastRoundCid, listingRevision: current.listingRevision, readConfirmed: true })))));
+          roundCid: current.lastRoundCid, listingRevision: current.listingRevision, readConfirmed: true })), undefined, trigger)));
       const counter = labelled(t('market.counter_amount'), amountInput());
       card.append(counter.label);
       actions.append(button(t('market.counter'), () => change(offer.id, () => command('bazaar.negotiation.counter',
         { ...base, amount: amountOf(counter.control, current.currency) }))));
-      actions.append(button(t('market.reject_round'), () => change(offer.id, () => command('bazaar.negotiation.reject', base))));
+      actions.append(button(t('market.reject_round'), () => change(offer.id, () => command('bazaar.negotiation.reject', base)), true));
     } else {
-      actions.append(button(t('market.withdraw_round'), () => change(offer.id, () => command('bazaar.negotiation.withdraw', base))));
+      actions.append(button(t('market.withdraw_round'), () => change(offer.id, () => command('bazaar.negotiation.withdraw', base)), true));
     }
     card.append(actions);
   }
@@ -261,46 +359,51 @@ export function mountMarket(options: MarketMountOptions) {
       card.append(node('p', t('market.request_line', { chain: request.data.chainId, amount: money(request.data.amount), state: state('request', request.data.status) })));
       const address = node('p', t('market.request_address', { address: request.data.address })); address.className = 'mono';
       card.append(address, node('p', t('market.unverified')));
+      const requestActions = actionRow(button(t('market.copy_address'), () => { void copyAddress(request.data.address, address); }, true));
       if (open && request.data.status === 'open' && request.data.payeeId === me && request.data.origin === 'local') {
-        card.append(button(t('market.cancel_request'), () => confirmed(`market-request-${request.id}`, t('market.cancel_request_title'),
+        requestActions.append(button(t('market.cancel_request'), (trigger) => confirmed(`market-request-${request.id}`, t('market.cancel_request_title'),
           t('market.cancel_request_body'), t('market.cancel_request'),
           () => change(offer.id, () => command('commerce.crypto_request.cancel', { requestId: request.id, expectedRevision: request.revision })),
-          t('market.keep'))));
+          t('market.keep'), trigger)));
       }
+      card.append(requestActions);
     }
     for (const claim of claims) {
       card.append(node('p', t('market.claim_line', { method: methodName(claim.data.method), amount: money(claim.data.amount), state: claimState(claim.data, me) })));
-      if (claim.data.txRef) card.append(node('p', t('market.claim_ref', { ref: claim.data.txRef })));
-      if (claim.data.forkDetected) notice(card, 'market.conflict');
-      else if (claim.data.status === 'claimed' && claim.data.payerId === me && open) notice(card, 'market.pending');
+      if (claim.data.txRef) {
+        const ref = node('p', t('market.claim_ref', { ref: claim.data.txRef })); ref.className = 'mono';
+        card.append(ref);
+      }
+      if (claim.data.forkDetected) notice(card, t('market.conflict'), true);
+      else if (claim.data.status === 'claimed' && claim.data.payerId === me && open) notice(card, t('market.pending'));
       if (claim.data.payeeId === me && open && claim.data.method !== 'crypto' && claim.data.status === 'claimed') {
-        card.append(button(t('market.acknowledge'), () => confirmed(`market-ack-${claim.id}`, t('market.acknowledge_title'),
+        card.append(actionRow(button(t('market.acknowledge'), (trigger) => confirmed(`market-ack-${claim.id}`, t('market.acknowledge_title'),
           t('market.acknowledge_body', { amount: money(claim.data.amount) }), t('market.acknowledge'),
-          () => change(offer.id, () => command('commerce.payment.acknowledge', { claimId: claim.id, expectedRevision: claim.revision })))));
+          () => change(offer.id, () => command('commerce.payment.acknowledge', { claimId: claim.id, expectedRevision: claim.revision })), undefined, trigger))));
       }
       if (claim.data.payeeId === me && open && claim.data.status === 'claimed' && !claim.data.forkDetected && !claim.data.sendHold) {
         const reason = labelled(t('market.dispute_reason'), node('select'));
         for (const value of ['not_received', 'amount_wrong', 'other'] as const) {
           const option = node('option', t(`market.dispute_${value}`)); option.value = value; reason.control.append(option);
         }
-        card.append(reason.label, button(t('market.dispute'), () => {
+        card.append(reason.label, actionRow(button(t('market.dispute'), (trigger) => {
           const chosen = reason.control.value;
           confirmed(`market-dispute-${claim.id}`, t('market.dispute_title'), t('market.dispute_body', { amount: money(claim.data.amount) }), t('market.dispute'),
-            () => change(offer.id, () => command('commerce.payment.dispute', { claimId: claim.id, expectedRevision: claim.revision, reason: chosen })));
-        }));
+            () => change(offer.id, () => command('commerce.payment.dispute', { claimId: claim.id, expectedRevision: claim.revision, reason: chosen })), undefined, trigger);
+        })));
       }
     }
     if (!open) return;
     // A mutual cancellation needs both signatures, and no payment record may still be live.
     const asked = deal.data.cancelSigners.includes(me);
-    if (asked) { notice(card, 'market.cancel_waiting'); notice(card, 'market.pending'); }
+    if (asked) { notice(card, t('market.cancel_waiting')); notice(card, t('market.pending')); }
     else {
       const theyAsked = deal.data.cancelSigners.length > 0;
-      if (theyAsked) notice(card, 'market.cancel_asked');
+      if (theyAsked) notice(card, t('market.cancel_asked'));
       if (claims.every((claim) => claim.data.status === 'failed' || claim.data.status === 'expired')) {
         const text = t(theyAsked ? 'market.agree_cancel' : 'market.cancel_deal');
-        card.append(button(text, () => confirmed(`market-deal-${deal.id}`, t('market.cancel_deal_title'), t('market.cancel_deal_body'), text,
-          () => change(offer.id, () => command('commerce.deal.cancel', { dealId: deal.id, expectedRevision: deal.revision })), t('market.keep'))));
+        card.append(actionRow(button(text, (trigger) => confirmed(`market-deal-${deal.id}`, t('market.cancel_deal_title'), t('market.cancel_deal_body'), text,
+          () => change(offer.id, () => command('commerce.deal.cancel', { dealId: deal.id, expectedRevision: deal.revision })), t('market.keep'), trigger))));
       }
     }
     const active = claims.some((claim) => !['failed', 'expired', 'disputed'].includes(claim.data.status));
@@ -313,21 +416,21 @@ export function mountMarket(options: MarketMountOptions) {
       const reference = labelled(t('market.reference'), node('input')); reference.control.maxLength = 140;
       card.append(method.label, reference.label);
       const attested = node('input'); attested.type = 'checkbox';
-      if (crypto) { const label = node('label'); label.append(attested, ` ${t('market.txid_attest')}`); card.append(label); }
-      card.append(node('p', t('market.record_note')), button(t('market.record_sent'), () => {
+      if (crypto) { const label = node('label'); label.className = 'check'; label.append(attested, ` ${t('market.txid_attest')}`); card.append(label); }
+      card.append(node('p', t('market.record_note')), actionRow(button(t('market.record_sent'), () => {
         const chosen = method.control.value; const txRef = reference.control.value.trim(); const txidAttested = attested.checked;
         change(offer.id, () => command('commerce.payment.claim', { dealId: deal.id, obligationId: obligation.obligationId,
           method: chosen, amount: obligation.amount, ...(txRef ? { txRef } : {}), ...(crypto ? { txidAttested } : {}) }));
-      }));
+      })));
     }
     const asset = obligation.asset;
     if (!payer && crypto && asset?.chainId && !requests.some((request) => request.data.status === 'open' || request.data.status === 'claimed')) {
       const address = labelled(t('market.address'), node('input')); address.control.maxLength = 400; address.control.autocomplete = 'off';
-      card.append(address.label, button(t('market.create_request'), () => {
+      card.append(address.label, actionRow(button(t('market.create_request'), () => {
         const value = address.control.value.trim();
         change(offer.id, () => command('commerce.crypto_request.create', { dealId: deal.id, obligationId: obligation.obligationId,
           chainId: asset.chainId, asset: asset.code, address: value, amount: obligation.amount }));
-      }));
+      })));
     }
   }
 
@@ -342,33 +445,78 @@ export function mountMarket(options: MarketMountOptions) {
     for (const offer of data.offers) {
       const current = offer.data;
       const seller = current.localRole === 'seller';
-      const card = node('article'); card.className = 'card';
-      card.append(node('h3', offer.title),
+      const card = node('article'); card.className = 'card'; card.dataset.offerId = offer.id;
+      const heading = node('h3', offer.title); heading.tabIndex = -1;
+      card.append(heading,
         node('p', t(seller ? 'market.role_seller' : 'market.role_buyer', { other: short(seller ? current.buyerId : current.sellerId) })),
         node('p', t('market.offer_line', { amount: money(current.amount), state: state('state', current.decisionReason === 'countered' ? 'countered' : current.status) })));
       if (current.status === 'made') {
-        if (current.listingChangedSinceOffer) card.append(node('p', t('market.listing_changed')));
         const actions = node('div'); actions.className = 'actions';
         const base = { offerId: offer.id, expectedRevision: offer.revision };
         if (seller) {
-          actions.append(button(t('market.accept'), () => confirmed(`market-offer-${offer.id}`, t('market.accept_title'),
+          const changedNotice = current.listingChangedSinceOffer || offer.sellerTermsChanged
+            ? notice(card, t('market.listing_changed'), true, `market-changed-${offer.id}`) : undefined;
+          const acceptButton = button(t('market.accept'), (trigger) => confirmed(`market-offer-${offer.id}`, t('market.accept_title'),
             t('market.confirm_amount', { wording: consentWording('offer'), amount: money(current.amount) }), t('market.accept'),
-            () => change(offer.id, () => command('bazaar.offer.accept', { ...base, readConfirmed: true })))));
-          actions.append(button(t('market.decline'), () => change(offer.id, () => command('bazaar.offer.reject', base))));
+            () => change(offer.id, () => command('bazaar.offer.accept', { ...base, readConfirmed: true })), undefined, trigger));
+          if (offer.sellerTermsChanged) {
+            acceptButton.disabled = true;
+            if (changedNotice) acceptButton.setAttribute('aria-describedby', changedNotice.id);
+          }
+          actions.append(acceptButton);
+          actions.append(button(t('market.decline'), () => change(offer.id, () => command('bazaar.offer.reject', base)), true));
           const counter = labelled(t('market.counter_amount'), amountInput());
           card.append(counter.label);
           actions.append(button(t('market.counter'), () => change(offer.id, () => command('bazaar.negotiation.counter',
             { offerId: offer.id, expectedRevision: offer.revision, amount: amountOf(counter.control, current.amount.currency) }))));
         } else {
-          notice(card, 'market.pending');
-          actions.append(button(t('market.withdraw'), () => change(offer.id, () => command('bazaar.offer.withdraw', base))));
+          const reconfirm = offer.reconfirm;
+          if (reconfirm) {
+            const changes = describeListingTermChanges(current.listingTerms, reconfirm.currentTerms);
+            notice(card, reconfirm.available
+              ? t('market.listing_changed_buyer', { from: current.listingRevisionAtOffer, to: reconfirm.listingRevision })
+              : t('market.listing_changed_unavailable'), true);
+            if (changes.length) {
+              card.append(node('p', t('market.changed_terms_heading')));
+              const diffList = node('ul'); diffList.className = 'terms-diff';
+              for (const item of changes) diffList.append(node('li', item));
+              card.append(diffList);
+            }
+            if (reconfirm.available) {
+              const reconfirmAmount = labelled(t('market.reconfirm_amount', { currency: current.amount.currency }), amountInput());
+              reconfirmAmount.control.value = current.amount.amount;
+              card.append(reconfirmAmount.label);
+              actions.append(button(t('market.reconfirm'), (trigger) => {
+                let nextAmount: { amount: string; currency: string };
+                try { nextAmount = amountOf(reconfirmAmount.control, current.amount.currency); }
+                catch (error) { run(async () => { throw error; }); return; }
+                confirmed(`market-reconfirm-${offer.id}`, t('market.reconfirm_title'),
+                  t('market.reconfirm_body', { amount: money(nextAmount), changes: changes.join('; ') }), t('market.reconfirm'),
+                  () => run(async () => {
+                    const made = z.object({ offerId: uuidv7() }).parse(await command('bazaar.offer.reconfirm', {
+                      offerId: offer.id, expectedRevision: offer.revision, listingCid: reconfirm.listingCid, amount: nextAmount,
+                    }));
+                    await refresh();
+                    await exportFile(made.offerId, offer.id);
+                    focusOffer(made.offerId);
+                    options.message(t('market.reconfirmed'));
+                  }), undefined, trigger);
+              }));
+            }
+          } else if (current.listingChangedSinceOffer) {
+            notice(card, t('market.listing_changed'), true);
+          } else {
+            notice(card, t('market.pending'));
+          }
+          actions.append(button(t('market.withdraw'), () => change(offer.id, () => command('bazaar.offer.withdraw', base)), true));
         }
         card.append(actions);
       }
       for (const chain of data.negotiations.filter((item) => item.data.rootOfferId === offer.id)) negotiationBlock(card, offer, chain);
       for (const deal of data.deals.filter((item) => item.data.contextRef.id === offer.id)) dealBlock(card, data, offer, deal);
-      const streams = streamsOf(data, offer);
-      if (data.statements.some((item) => streams.has(item.stream))) card.append(button(t('market.download'), () => run(() => exportFile(offer.id), { retry: true })));
+      if (exportStatementsForOffer(data, offer.id).length) {
+        card.append(actionRow(button(t('market.download'), () => run(() => exportFile(offer.id), { retry: true }), true)));
+      }
       cards.push(card);
     }
     offers.replaceChildren(...(cards.length ? cards : [node('p', t('market.none'))]));

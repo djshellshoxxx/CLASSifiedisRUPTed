@@ -57,3 +57,12 @@ Sign case: `{id, seed_hex, signer_key?, draft, expect:{ok,canonical|canonical_le
 RFC 9421 cases are described in the `source.notes` of `rfc9421-differential.json`; cases whose target URI is not
 in WHATWG normal form carry `uri_failclosed` (KD-14: Rust fails closed instead of re-implementing the URL
 parser) and cases that feed TypeScript an out-of-type value carry `type_violation`.
+
+* A `uri_failclosed` case records the **TypeScript** verdict only; the file does not record the fail-closed
+  expectation. A harness applies it by the rule in CR-PROTO-0008 KD-14 and
+  `protocol/conformance/ADAPTER-PROTOCOL.md` section 4.4 (`signature_base` and `sign`: `ok:false`, no reason;
+  `verify` step: the recorded verdict when it fails at or before RS10, otherwise `ok:false`, outcome `invalid`,
+  no reason). In the committed file 28 of the 38 `signature_base` cases that carry the flag record `ok: true`.
+* In a `sign` case a JSON `null` in `options.expires_in_sec` or in `now_ms` stands for a JavaScript `NaN`
+  (JSON has none): the option was given and is not a whole number, so signing fails; an absent member means
+  "not given" (CR-PROTO-0008 CRP-SIG-045a).

@@ -46,7 +46,7 @@ Set `CLASSRUPTED_ROOT` when launching outside the repository checkout.
 
 ### 1. `--profile compat` (lenient annotations, default for `--adapter`)
 
-**Result: `PASS` (exit 0) — 15/15 non-advisory suites pass (18,578 passed, 201 annotated, 0 failed, 2 excluded `type_violation`).**
+**Result: `PASS` (exit 0) — 16/16 non-advisory suites pass (18,579 passed, 201 annotated, 0 failed, 2 excluded `type_violation`).**
 
 | Suite | Class | Profile | Total | Pass | Fail | Skipped | Annotated | Status |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -55,7 +55,8 @@ Set `CLASSRUPTED_ROOT` when launching outside the repository checkout.
 | `rfc8032` | CC-2 | - | 24 | 24 | 0 | 0 | 0 | OK |
 | `ed25519-strict` | CC-2 | - | 354 | 354 | 0 | 0 | 0 | OK |
 | `did-key` | CC-2 | - | 427 | 427 | 0 | 0 | 0 | OK |
-| `ts-constants` | CC-3 | - | 30 | 30 | 0 | 0 | 0 | OK |
+| `ts-constants` | CC-3 | - | 29 | 29 | 0 | 0 | 0 | OK |
+| `ts-constants-request` | CC-5 | - | 2 | 2 | 0 | 0 | 0 | OK |
 | `created-at-differential` | CC-3 | `compat` | 3387 | 3387 | 0 | 0 | 150 | OK |
 | `envelope-golden` | CC-3 | `compat` | 3 | 3 | 0 | 0 | 0 | OK |
 | `envelope-golden-sign` | CC-4 | `compat` | 3 | 3 | 0 | 0 | 0 | OK |
@@ -70,7 +71,7 @@ Set `CLASSRUPTED_ROOT` when launching outside the repository checkout.
 
 With `--strict-annotations`, the runner requires the Rust/spec documented verdict on every
 annotated case instead of accepting either the TypeScript or documented verdict. The TypeScript
-packages diverge on **200** cases across 4 suites (all other 11 suites remain 0 failures):
+packages diverge on **200** cases across 4 suites (all other 12 suites remain 0 failures):
 
 - `created-at-differential [compat]`: 3237 pass, **150 fail** (`KD-07` — V8 legacy `Date.parse` forms outside the ES5 ISO profile).
 - `envelope-differential [compat]`: 3176 pass, **19 fail** (`non_reproducible`: 10 `KD-07` V8 legacy dates + 9 `TS-PROTO-01` / `KD-56` top-level `__proto__` cases).
@@ -80,7 +81,7 @@ packages diverge on **200** cases across 4 suites (all other 11 suites remain 0 
 ### 3. `--profile portable` (lenient annotations)
 
 The TypeScript packages do not implement a strict `portable` profile switch; the adapter never
-synthesizes portable rejections on their behalf. As a result, 12/15 suites pass and **3** suites
+synthesizes portable rejections on their behalf. As a result (measured before the `ts-constants` split, not re-run since), 12/15 suites pass and **3** suites
 surface **436** genuine TS vs `portable` spec divergences:
 
 - `created-at-differential [portable]`: 3082/3387 pass, **305 fail** (`KD-07` — V8 `Date.parse` accepts non-RFC3339 forms forbidden by `CRP-ENV-005`).

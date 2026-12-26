@@ -1,6 +1,6 @@
 //! Envelope signing (CR-PROTO-0003 section 5, CRP-ENV-020..024).
 
-use crate::envelope::{canon_options, cid_of_object, Envelope};
+use crate::envelope::{canon_options, check_limits, cid_of_object, Envelope};
 use crate::error::{EnvelopeError, VerifyStep};
 use crate::ext::{ext_not_canonicalizable, validate_ext};
 use crate::policy::{Profile, SignOptions, MAX_SAFE_INTEGER};
@@ -187,7 +187,9 @@ pub fn sign_envelope<S: Signer + ?Sized>(
     }
 
     // `draft.payload` is caller-built: bound its nesting before it is cloned into the body. The
-    // error is the one the cid computation below reports for an over-deep body.
+    // error is the one the cid computation below reports for an over-deep body, so invalid
+    // options come first here too (CRP-SER-017 (1)).
+    check_limits(&options.limits, VerifyStep::Vs10).map_err(EnvelopeError::detached)?;
     draft
         .payload
         .check_nesting()

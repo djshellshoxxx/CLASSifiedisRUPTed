@@ -142,6 +142,17 @@ pub fn sign_request<S: Signer + ?Sized>(
 /// A fresh request nonce: 16 bytes from the injected `rng`, base64url without padding (22
 /// characters). The library never reads OS entropy; pass your platform CSPRNG.
 ///
+/// # Security
+///
+/// A nonce is not a secret: it travels in the clear in `Signature-Input` and is only the replay
+/// key `(keyid, nonce)` of CRP-SIG-061, so what matters is that it is unique per signature for a
+/// `keyid` (CRP-SIG-073). An all-zero draw is a valid nonce (2^-128 from a real CSPRNG) and is
+/// **not** refused here, unlike [`SecretSeed::generate`](classrupted_crypto::SecretSeed::generate),
+/// which refuses it because a zero seed is a private key anybody can recompute. A stuck or
+/// stubbed generator is not detectable by looking at one draw either way (a constant `0x41` stream
+/// passes); its visible symptom here is fail-closed: the second request with the same
+/// `(keyid, nonce)` is rejected as a replay (RS12). Pass a CSPRNG and never a fixed buffer.
+///
 /// ```
 /// use classrupted_core::request::generate_nonce;
 /// use classrupted_crypto::{CryptoError, Rng};

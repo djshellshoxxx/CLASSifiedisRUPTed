@@ -1,6 +1,8 @@
 //! Envelope verification: the VS01..VS12 pipeline of CR-PROTO-0003 CRP-ENV-040.
 
-use crate::envelope::{canon_options, cid_text, signing_bytes_of_object, unsigned_bytes, Envelope};
+use crate::envelope::{
+    canon_options, check_limits, cid_text, signing_bytes_of_object, unsigned_bytes, Envelope,
+};
 use crate::error::{EnvelopeError, Reason, VerifyStep};
 use crate::ext::validate_ext;
 use crate::policy::{CreatedAtCheck, Profile, VerifyOptions};
@@ -130,7 +132,9 @@ pub fn verify_envelope<V: Verifier + ?Sized>(
     verifier: &V,
 ) -> Result<VerifiedEnvelope, EnvelopeError> {
     let obj = envelope.as_object();
-    // A caller-built object has no parser bound: refuse hostile nesting before it is cloned.
+    // Invalid options first (CRP-SER-017 (1)), then: a caller-built object has no parser bound, so
+    // refuse hostile nesting before it is cloned.
+    check_limits(&options.limits, VerifyStep::Vs01)?;
     obj.check_nesting()
         .map_err(|e| EnvelopeError::from_codec(e, VerifyStep::Vs01))?;
     canonicalize(&Value::Object(obj.clone()), &canon_options(&options.limits))

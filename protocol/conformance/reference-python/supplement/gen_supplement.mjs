@@ -10,16 +10,14 @@
 //
 //   node gen_supplement.mjs --out-dir DIR      write both files        node gen_supplement.mjs --check DIR   exit 1 unless identical
 // Prerequisites: Node >= 22.18 and `corepack pnpm install --frozen-lockfile` once (workspace links for the blindmatch case).
-import { register } from 'node:module';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
-// The matcher needs the pnpm workspace links; import it BEFORE registering the zero-install resolver that the Mutiny engine uses.
+// Both matchLocalCandidates and discoverCycles resolve @classrup/kernel through the workspace links.
 const { matchLocalCandidates } = await import(`file://${repoRoot}/packages/blindmatch/src/local_matching/matcher/index.ts`);
-register(new URL(`file://${repoRoot}/protocol/tools/vectorgen/mutiny/resolve.mjs`));
 const { discoverCycles } = await import(`file://${repoRoot}/packages/mutiny/src/cycle_matching/index.ts`);
 
 const NOW = 2_000_000_000_000, DAY = 86_400_000;
@@ -68,12 +66,14 @@ await cyc('supp-currency-array-coerced', ['coercion'], [edge('a', 'b', { currenc
 
 const localCases = [];
 const NOW_L = 1795651200000;
+const DID_A = 'did:key:z6Mksc7brbKC2S7Z6QXneTd8bZuG35yAvvQuPdVUC1y6cEyG';
+const DID_ME = 'did:key:z6Mkk9UBoc9kUHsg9JvKqV9hV4uG9AGW6rCSgqVppmzaSAXR';
 const lid = (n) => `0195aaaa-0000-7000-8000-${String(n).padStart(12, '0')}`;
-const proj = (n, over = {}) => ({ listingId: lid(n), ownerId: 'did:key:zA', revision: 1, kind: 'sell', title: 'Bicycle ' + n, description: 'A public description for testing.', categoryId: lid(900), condition: 'good', tags: ['bike'], locale: 'en', regionCell: 'u4pru', barterOptIn: false, availability: 'available', value: { amount: '100', currency: 'CAD' }, expiresAt: '2026-11-26T00:01:00.000Z', ...over });
+const proj = (n, over = {}) => ({ listingId: lid(n), ownerId: DID_A, revision: 1, kind: 'sell', title: 'Bicycle ' + n, description: 'A public description for testing.', categoryId: lid(900), condition: 'good', tags: ['bike'], locale: 'en', regionCell: 'u4pru', barterOptIn: false, availability: 'available', value: { amount: '100', currency: 'CAD' }, expiresAt: '2026-11-26T00:01:00.000Z', ...over });
 const clean = (o) => JSON.parse(JSON.stringify(o));      // drops `undefined` members like the JSON file does
-const cand = (n, p = {}, c = {}) => clean({ ownerId: 'did:key:zA', listingId: lid(n), remoteRevision: 1, cid: 'c' + n, envelopes: [{ synthetic: true }], projection: p === null ? null : proj(n, p), observedAt: '2026-11-25T23:59:59.000Z', conflicted: false, evidenceCids: ['c' + n], ...c });
+const cand = (n, p = {}, c = {}) => clean({ ownerId: DID_A, listingId: lid(n), remoteRevision: 1, cid: 'c' + n, envelopes: [{ synthetic: true }], projection: p === null ? null : proj(n, p), observedAt: '2026-11-25T23:59:59.000Z', conflicted: false, evidenceCids: ['c' + n], ...c });
 function loc(id, covers, criteria, candidates, options = {}, extra = {}) {
-  const input = { criteria, candidates, options: { ownerId: 'did:key:zMe', now: NOW_L, ...options } };
+  const input = { criteria, candidates, options: { ownerId: DID_ME, now: NOW_L, ...options } };
   const r = matchLocalCandidates(criteria, candidates, input.options);
   const expect = r.ok ? { ok: true, value: r.value } : { ok: false, code: r.error.code };
   localCases.push({ id, covers, input, expect, ...(extra.knownDivergence ? { knownDivergence: extra.knownDivergence } : {}) });
@@ -95,7 +95,7 @@ loc('supp-title-two-astral-too-short', ['code-points'], {}, [cand(1, { title: '\
 loc('supp-description-nine-astral-too-short', ['code-points'], {}, [cand(1, { description: '\u{10000}'.repeat(9) })]);
 loc('supp-description-ten-astral-ok', ['code-points'], {}, [cand(1, { description: '\u{10000}'.repeat(10) })]);
 loc('supp-envelope-elements-opaque', ['envelopes'], {}, [cand(1, {}, { envelopes: [null, 5], evidenceCids: ['c1', 'c1'] })]);
-loc('supp-blocked-duplicates-ok', ['limit:blocked'], {}, [cand(1)], { blockedOwners: ['did:key:zA', 'did:key:zA'] });
+loc('supp-blocked-duplicates-ok', ['limit:blocked'], {}, [cand(1)], { blockedOwners: [DID_A, DID_A] });
 loc('supp-blocked-null-invalid', ['limit:blocked'], {}, [cand(1)], { blockedOwners: null });
 loc('supp-options-null-invalid', ['options'], {}, [cand(1)], { ownerId: null });
 loc('supp-wanted-no-condition-ok', ['projection-schema'], {}, [cand(1, { kind: 'wanted', condition: undefined })]);

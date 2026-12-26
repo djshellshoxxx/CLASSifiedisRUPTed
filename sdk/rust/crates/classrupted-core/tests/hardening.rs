@@ -24,6 +24,7 @@ use classrupted_core::{
 use classrupted_crypto::ed25519::{Ed25519Signer, Ed25519Verifier};
 use classrupted_crypto::{did_from_public_key, SecretSeed, Signer};
 use classrupted_types::{ErrorCode, FieldErrorCode, Limits};
+use std::mem::ManuallyDrop;
 use support::{MemNonceStore, TableResolver};
 
 const NOW: i64 = 1_793_786_400_000;
@@ -202,6 +203,130 @@ fn hostile_ext_nesting_does_not_reorder_earlier_signing_failures() {
         sign_envelope(&d, &signer(), Some("did:web:example"), &SignOptions::new()).unwrap_err();
     assert_eq!(err.code(), ErrorCode::FederationDidUnsupported);
     std::mem::forget(d);
+}
+
+// ---- R2-SEC-01: invalid options come before the nesting guard (CRP-SER-017 (1)) ---------------
+//
+// A locally built `Limits` that the codec refuses (`max_depth` 0 or above `ABSOLUTE_MAX_DEPTH`,
+// `max_envelope_bytes` 0) is an `INTERNAL` programming error. The hostile-nesting guard must not
+// mask it with `FEDERATION_ENVELOPE_NOT_CANONICALIZABLE`, so each entry point has to report the
+// same failure for a hostile value as for a shallow one. The hostile values are `ManuallyDrop`
+// (their `Drop` is recursive), so a failing assertion reports instead of overflowing the stack.
+
+fn invalid_limits() -> [(&'static str, Limits); 3] {
+    let mut depth_zero = Limits::PROTOCOL_DEFAULT;
+    depth_zero.max_depth = 0;
+    let mut depth_above_absolute = Limits::PROTOCOL_DEFAULT;
+    depth_above_absolute.max_depth = classrupted_codec::ABSOLUTE_MAX_DEPTH + 1;
+    let mut zero_bytes = Limits::PROTOCOL_DEFAULT;
+    zero_bytes.max_envelope_bytes = 0;
+    [
+        ("max_depth=0", depth_zero),
+        ("max_depth=257", depth_above_absolute),
+        ("max_envelope_bytes=0", zero_bytes),
+    ]
+}
+
+#[test]
+fn invalid_limits_outrank_hostile_nesting_in_verify_envelope() {
+    for (limits_name, limits) in invalid_limits() {
+        let opts = VerifyOptions::new(NOW).limits(limits);
+        for (name, build) in shapes() {
+            let want = verify_envelope(&envelope_with_payload(build(3)), &opts, &Ed25519Verifier)
+                .unwrap_err();
+            assert_eq!(want.code(), ErrorCode::Internal, "{limits_name} {name}");
+            let hostile = ManuallyDrop::new(envelope_with_payload(build(HOSTILE_DEPTH)));
+            let got = verify_envelope(&hostile, &opts, &Ed25519Verifier).unwrap_err();
+            assert_eq!(got, want, "{limits_name} {name}");
+        }
+    }
+}
+
+/// The options probe of the entry points must reject only options the codec refuses: a valid
+/// `max_envelope_bytes` of 2 or 3 (below the 4 bytes of the probe value `null`) is still usable for
+/// the empty object, `{}`, which is 2 bytes.
+#[test]
+fn tiny_valid_envelope_byte_limits_are_not_rejected_by_the_options_check() {
+    for max in [2_usize, 3, 4] {
+        let mut limits = Limits::PROTOCOL_DEFAULT;
+        limits.max_envelope_bytes = max;
+        let e = Envelope::from_object(Object::new());
+        assert_eq!(
+            e.to_canonical_json(&limits).as_deref(),
+            Ok("{}"),
+            "max {max}"
+        );
+        assert!(
+            signing_bytes(&e, &limits).is_ok(),
+            "signing_bytes max {max}"
+        );
+        assert!(cid_of(&e, &limits).is_ok(), "cid_of max {max}");
+    }
+    // one byte is below the 2 bytes of `{}`: the size limit, not the options, refuses it
+    let mut one = Limits::PROTOCOL_DEFAULT;
+    one.max_envelope_bytes = 1;
+    let e = Envelope::from_object(Object::new());
+    let err = e.to_canonical_json(&one).unwrap_err();
+    assert_ne!(
+        err.code(),
+        ErrorCode::Internal,
+        "a valid limit is not an invalid option"
+    );
+}
+
+#[test]
+fn invalid_limits_outrank_hostile_nesting_in_to_canonical_json() {
+    for (limits_name, limits) in invalid_limits() {
+        for (name, build) in shapes() {
+            let want = envelope_with_payload(build(3))
+                .to_canonical_json(&limits)
+                .unwrap_err();
+            assert_eq!(want.code(), ErrorCode::Internal, "{limits_name} {name}");
+            let hostile = ManuallyDrop::new(envelope_with_payload(build(HOSTILE_DEPTH)));
+            let got = hostile.to_canonical_json(&limits).unwrap_err();
+            assert_eq!(got, want, "{limits_name} {name}");
+        }
+    }
+}
+
+#[test]
+fn invalid_limits_outrank_hostile_nesting_in_cid_of() {
+    for (limits_name, limits) in invalid_limits() {
+        for (name, build) in shapes() {
+            let want = cid_of(&envelope_with_payload(build(3)), &limits).unwrap_err();
+            assert_eq!(want.code(), ErrorCode::Internal, "{limits_name} {name}");
+            let hostile = ManuallyDrop::new(envelope_with_payload(build(HOSTILE_DEPTH)));
+            let got = cid_of(&hostile, &limits).unwrap_err();
+            assert_eq!(got, want, "{limits_name} {name}");
+        }
+    }
+}
+
+#[test]
+fn invalid_limits_outrank_hostile_nesting_in_signing_bytes() {
+    for (limits_name, limits) in invalid_limits() {
+        for (name, build) in shapes() {
+            let want = signing_bytes(&envelope_with_payload(build(3)), &limits).unwrap_err();
+            assert_eq!(want.code(), ErrorCode::Internal, "{limits_name} {name}");
+            let hostile = ManuallyDrop::new(envelope_with_payload(build(HOSTILE_DEPTH)));
+            let got = signing_bytes(&hostile, &limits).unwrap_err();
+            assert_eq!(got, want, "{limits_name} {name}");
+        }
+    }
+}
+
+#[test]
+fn invalid_limits_outrank_hostile_nesting_in_sign_envelope() {
+    for (limits_name, limits) in invalid_limits() {
+        let opts = SignOptions::new().limits(limits);
+        for (name, build) in shapes() {
+            let want = sign_envelope(&draft(build(3)), &signer(), None, &opts).unwrap_err();
+            assert_eq!(want.code(), ErrorCode::Internal, "{limits_name} {name}");
+            let d = ManuallyDrop::new(draft(build(HOSTILE_DEPTH)));
+            let got = sign_envelope(&d, &signer(), None, &opts).unwrap_err();
+            assert_eq!(got, want, "{limits_name} {name}");
+        }
+    }
 }
 
 #[test]
@@ -748,5 +873,51 @@ mod strict_did_keys_tests {
         let dup_hdrs = [("X-Dup", "1"), ("x-dup", "2")];
         let dup = Request::new("POST", "https://relay.example/v1/ingest").headers(&dup_hdrs);
         assert_eq!(dup.header("x-dup"), None);
+    }
+}
+
+// ---- R2-match-F7: the `Content-Digest` algorithm name is matched without a Unicode fold ----------
+//
+// JS: `name.trim().toLowerCase() === "sha-256"`. The SDK compares ASCII-case-insensitively, which is
+// the same verdict because no non-ASCII character can contribute to a match. The exhaustive scan
+// below is the proof obligation of that claim and re-runs on every toolchain (the Unicode tables of
+// `std` change between releases).
+
+#[test]
+fn content_digest_algorithm_name_needs_no_unicode_fold() {
+    let alphabet = "sha-256";
+    for cp in 0x80_u32..=0x0010_FFFF {
+        let Some(c) = char::from_u32(cp) else {
+            continue; // surrogates
+        };
+        // A string with a non-ASCII character `c` lower-cases to something containing `lower(c)`
+        // (final-sigma context only ever produces non-ASCII sigmas). It can equal `sha-256` only if
+        // every character of `lower(c)` is one of those seven characters.
+        let lower: String = c.to_lowercase().collect();
+        assert!(
+            !lower.chars().all(|x| alphabet.contains(x)),
+            "U+{cp:04X} lower-cases into the alphabet of `sha-256`: the ASCII fold is no longer equivalent"
+        );
+    }
+    // ASCII case variants, trimmed, are accepted; look-alikes are not.
+    let digest = compute_content_digest(b"{}");
+    let value = digest.strip_prefix("sha-256").unwrap();
+    for name in ["sha-256", "SHA-256", "Sha-256", " \tsHa-256\u{a0}"] {
+        assert!(
+            classrupted_core::request::verify_content_digest(&format!("{name}{value}"), b"{}"),
+            "{name:?}"
+        );
+    }
+    for name in [
+        "sha-25\u{36}\u{200b}",
+        "\u{17f}ha-256",
+        "sha\u{2011}256",
+        "sha-256x",
+        "\u{212a}ha-256",
+    ] {
+        assert!(
+            !classrupted_core::request::verify_content_digest(&format!("{name}{value}"), b"{}"),
+            "{name:?}"
+        );
     }
 }

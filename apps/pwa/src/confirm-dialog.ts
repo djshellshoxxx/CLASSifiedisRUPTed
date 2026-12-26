@@ -8,6 +8,7 @@ export interface ConfirmRequest {
   readonly body: string;
   readonly confirmLabel: string;
   readonly cancelLabel?: string;
+  readonly trigger?: HTMLElement | null;
   readonly doc?: Document;
   readonly lang?: string;
   readonly dir?: string;

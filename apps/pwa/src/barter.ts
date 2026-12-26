@@ -59,7 +59,7 @@ export function mountBarter(options: BarterMountOptions) {
   const root = node('section');
   root.setAttribute('aria-label', t('barter.title'));
   root.append(node('h2', t('barter.title')), node('p', t('barter.intro')));
-  const trustLabel = node('label');
+  const trustLabel = node('label'); trustLabel.className = 'check';
   const trust = node('input'); trust.type = 'checkbox';
   trustLabel.append(trust, document.createTextNode(` ${t('barter.trust')}`));
   root.append(trustLabel);
@@ -126,7 +126,9 @@ export function mountBarter(options: BarterMountOptions) {
   const ordinaryButton = button(t('barter.ordinary'), refreshOrdinary, { retry: true });
   ordinaryButton.hidden = true;
   wantForm.hidden = true; discoverButton.hidden = true;
-  root.append(button(t('barter.refresh'), refresh, { retry: true }), button(t('barter.recovery'), refreshRecovery, { retry: true }), ordinaryButton, discoverButton, suggestions, coordinations, holds);
+  const toolbar = node('div'); toolbar.className = 'actions';
+  toolbar.append(button(t('barter.refresh'), refresh, { retry: true }), button(t('barter.recovery'), refreshRecovery, { retry: true }), ordinaryButton, discoverButton);
+  root.append(toolbar, suggestions, coordinations, holds);
   container.replaceChildren(root);
 
   function live(): void { if (destroyed) throw new UiError('barter.locked'); }
@@ -369,14 +371,15 @@ export function mountBarter(options: BarterMountOptions) {
       consent: t(state.consentCids[leg.giverId] ? 'barter.signed' : 'barter.missing'), reservation: t(state.reservationCids[leg.giverId] ? 'barter.signed_claim' : 'barter.missing') })));
     article.append(legs);
     if (!recoveryOnly && state.status === 'proposed') article.append(node('p', t('barter.pending')));
-    article.append(button(t('barter.download_evidence'), async () => {
+    const actions = node('div'); actions.className = 'actions';
+    actions.append(button(t('barter.download_evidence'), async () => {
       const latest = (await coordinationRows()).find(r => r.id === row.id);
       if (!latest) throw new UiError('barter.proposal_gone');
       for (const evidence of latest.data.state.evidence) options.download(`${evidence.envelope.type.split('/')[0]}-${evidence.envelope.cid}.json`, evidence.envelope);
       options.message(t('barter.evidence_requested'));
     }));
     if (!recoveryOnly && state.status === 'proposed' && snapshot.consentDeadline > Date.now()) {
-      article.append(button(t('barter.reserve'), async () => {
+      actions.append(button(t('barter.reserve'), async () => {
         requireOrdinary();
         const latest = await load(); requireOrdinary();
         const leg = snapshot.legs.find(l => l.giverId === session.principal);
@@ -388,7 +391,7 @@ export function mountBarter(options: BarterMountOptions) {
         catch (error) { await refresh(); throw new UiError('barter.hold_import_failed', { params: { detail: describeError(error).text } }); }
         options.message(t('barter.reserved')); await refresh();
       }));
-      article.append(button(t('barter.consent'), async () => {
+      actions.append(button(t('barter.consent'), async () => {
         requireOrdinary();
         if (!trust.checked) throw new UiError('barter.accept_identities');
         policy();
@@ -400,11 +403,12 @@ export function mountBarter(options: BarterMountOptions) {
         options.message(t('barter.consented')); await refresh();
       }));
     }
-    if (state.status === 'proposed' || state.status === 'committed') article.append(button(t('barter.withdraw'), async () => {
+    if (state.status === 'proposed' || state.status === 'committed') actions.append(button(t('barter.withdraw'), async () => {
       const envelope = await signed(WITHDRAWAL_TYPE, { subjectId: row.id, revisionHash: proposal.revisionHash, revisionNo: snapshot.revisionNo, reason: 'dropout' });
       await ingest(envelope); options.download(`withdrawal-${row.id}.json`, envelope);
       options.message(t('barter.withdrawn')); await refresh();
     }));
+    article.append(actions);
     if (state.status === 'frozen') article.append(node('p', frozenExplanation(state.reason)));
     coordinations.append(article);
   }

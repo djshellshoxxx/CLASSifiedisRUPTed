@@ -4,7 +4,7 @@ import { createTestKernel } from '@classrup/kernel/testing';
 import { createIdentity, type UnlockedIdentity } from '@classrup/identity';
 import { signEnvelope, verifyEnvelope } from '@classrup/federation';
 import { discoveryDefinitions } from '@classrup/discovery';
-import { bazaarDefinitions, releaseSubjectReservations, validateListingRevision, listingRevisionRepo, archiveRecordRepo, unsentPublicFields } from './index.ts';
+import { bazaarDefinitions, releaseSubjectReservations, validateListingRevision, listingRevisionRepo, archiveRecordRepo, unsentPublicFields, placeSaleHold, completeSale, publicationRepo, inventoryHoldRepo } from './index.ts';
 
 let identity: UnlockedIdentity;
 beforeAll(async () => { identity = (await createIdentity('correct horse battery staple')).identity; });
@@ -643,6 +643,63 @@ describe('Phase H explicit in-place republication', () => {
     k.clock.advance(86400000);
     const expired = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 4 });
     expect(!expired.ok && expired.error.code).toBe('CONFLICT_STATE');
+  });
+
+  it('returns CONFLICT_STATE on missing publication chain evidence, refuses placeSaleHold on expired listings, and scopes completeSale to matching listingId', async () => {
+    const { k, input, actor, cmd } = setup();
+    const holdCmd = defineCommand({
+      name: 'test.sale_hold.place', module: 'F01.S03.M01', capability: 'bazaar.inventory.reserve', idempotent: false,
+      input: z.strictObject({ listingId: z.string(), holdId: z.string(), subjectId: z.string(), expiresAt: z.string() }),
+      handler: (ctx, args) => placeSaleHold(ctx, { ...args, revisionHash: 'sha256-sale-hold-test' }),
+    });
+    const completeCmd = defineCommand({
+      name: 'test.sale.complete', module: 'F01.S03.M01', capability: 'bazaar.inventory.reserve', idempotent: false,
+      input: z.strictObject({ listingId: z.string(), subjectId: z.string() }),
+      handler: (ctx, args) => completeSale(ctx, args),
+    });
+    k.registry.add(holdCmd, completeCmd);
+
+    // 1. Corrupt/missing publication chain record returns clean CONFLICT_STATE instead of throwing INTERNAL.
+    await cmd('bazaar.listing.create', input);
+    const pub = await cmd('bazaar.listing.publish', { listingId: input.listingId, expectedRevision: 1, expiryDays: 1 });
+    if (!pub.ok) throw new Error(pub.error.code);
+    const pubCid = (pub.value.value as { envelope: { cid: string } }).envelope.cid;
+    await k.storage.transaction(tx => tx.records.remove(k.tenantId, publicationRepo.type, pubCid, 1));
+    const missingChain = await cmd('bazaar.listing.unpublish', { listingId: input.listingId, expectedRevision: 2 });
+    expect(!missingChain.ok && missingChain.error.code).toBe('CONFLICT_STATE');
+
+    // 2. placeSaleHold rejects an expired listing cleanly with CONFLICT_STATE.
+    const l2 = k.ids.next();
+    await cmd('bazaar.listing.create', { ...input, listingId: l2 });
+    await cmd('bazaar.listing.publish', { listingId: l2, expectedRevision: 1, expiryDays: 1 });
+    k.clock.advance(86400000);
+    const expiredHold = await cmd('test.sale_hold.place', {
+      listingId: l2, holdId: k.ids.next(), subjectId: k.ids.next(), expiresAt: new Date(k.clock.now() + 3600000).toISOString(),
+    });
+    expect(!expiredHold.ok && expiredHold.error.code).toBe('CONFLICT_STATE');
+
+    // 3. completeSale converts only holds matching input.listingId and leaves another listing's hold active.
+    const l3 = k.ids.next();
+    const l4 = k.ids.next();
+    const sharedSubject = k.ids.next();
+    const hold3 = k.ids.next();
+    const hold4 = k.ids.next();
+    await cmd('bazaar.listing.create', { ...input, listingId: l3 });
+    await cmd('bazaar.listing.publish', { listingId: l3, expectedRevision: 1, expiryDays: 10 });
+    await cmd('bazaar.listing.create', { ...input, listingId: l4 });
+    await cmd('bazaar.listing.publish', { listingId: l4, expectedRevision: 1, expiryDays: 10 });
+    const holdExpiry = new Date(k.clock.now() + 86400000).toISOString();
+    expect((await cmd('test.sale_hold.place', { listingId: l3, holdId: hold3, subjectId: sharedSubject, expiresAt: holdExpiry })).ok).toBe(true);
+    expect((await cmd('test.sale_hold.place', { listingId: l4, holdId: hold4, subjectId: sharedSubject, expiresAt: holdExpiry })).ok).toBe(true);
+    expect((await cmd('test.sale.complete', { listingId: l3, subjectId: sharedSubject })).ok).toBe(true);
+    const h3 = await k.storage.read(tx => tx.records.get<{ state: string }>(k.tenantId, inventoryHoldRepo.type, hold3));
+    const h4 = await k.storage.read(tx => tx.records.get<{ state: string }>(k.tenantId, inventoryHoldRepo.type, hold4));
+    expect(h3?.data.state).toBe('converted');
+    expect(h4?.data.state).toBe('active');
+    const l3Row = await k.ask('bazaar.listing.get', { listingId: l3 }, { actor });
+    const l4Row = await k.ask('bazaar.listing.get', { listingId: l4 }, { actor });
+    expect(l3Row.ok && (l3Row.value.value as { data: { onHand: number } }).data.onHand).toBe(0);
+    expect(l4Row.ok && (l4Row.value.value as { data: { onHand: number } }).data.onHand).toBe(1);
   });
 });
 

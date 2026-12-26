@@ -466,6 +466,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     if (!row || row.data.localRole !== 'buyer') return quarantine(ctx, 'unknown_offer', envelope.cid);
     const chain = row.data;
     if (envelope.author !== chain.sellerId) return quarantine(ctx, 'role_mismatch', envelope.cid);
+    if (options.blocks.isBlockedEither(me(), chain.sellerId)) return ok({ accepted: false });
     if (statement.roundCid !== chain.lastRoundCid || statement.dealId !== deriveDealId({ type: 'offer', id: chain.rootOfferId }, statement.roundCid)) {
       return quarantine(ctx, 'binding_mismatch', envelope.cid);
     }
@@ -557,8 +558,15 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     input: z.strictObject({ status: negotiationStatusSchema.optional(), listingId: uuidv7().optional(), cursor: z.string().max(2000).optional(), limit: z.int().min(1).max(50).default(50) }),
     handler(ctx, input) {
       if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
+      if (input.cursor !== undefined && !/^\d{1,9}$/.test(input.cursor)) {
+        return err(appError('VALIDATION_FAILED', { fields: [{ path: 'cursor', code: 'INVALID_CURSOR' }] }));
+      }
       const where = { ...(input.status ? { status: input.status } : {}), ...(input.listingId ? { listing: input.listingId } : {}) };
-      return ctx.tx.repo(negotiationRepo).query({ where, dir: 'desc', limit: input.limit, ...(input.cursor ? { cursor: input.cursor } : {}) });
+      const rows = allRows((cursor) => ctx.tx.repo(negotiationRepo).query({ where, dir: 'desc', limit: 500, ...(cursor ? { cursor } : {}) }))
+        .filter((row) => (row.data.localRole === 'buyer' ? row.data.buyerId : row.data.sellerId) === me());
+      const from = Number(input.cursor ?? 0);
+      const items = rows.slice(from, from + input.limit);
+      return ok({ items, ...(from + input.limit < rows.length ? { nextCursor: String(from + input.limit) } : {}) });
     } });
 
   function closeSellerChains(ctx: CommandContext, listingId: string, outcome: 'listing_unavailable' | 'superseded', exceptId?: string): Result<void, AppError> {

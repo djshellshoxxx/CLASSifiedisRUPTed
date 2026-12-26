@@ -39,12 +39,12 @@ export function publicProjection(record: StoredRecord<Listing>, expiresAt: strin
     ...(d.condition ? { condition: d.condition } : {}), tags: d.tags, locale: d.locale, regionCell: d.regionCell,
     barterOptIn: d.barterOptIn, availability: available ? 'available' : 'unavailable', ...(d.value ? { value: d.value } : {}), expiresAt });
 }
-function nextSeq(ctx: CommandContext, previousCid: string | undefined): number {
-  if (!previousCid) return 1;
+function nextSeq(ctx: CommandContext, previousCid: string | undefined): Result<number, AppError> {
+  if (!previousCid) return ok(1);
   const previous = ctx.tx.repo(publicationRepo).get(previousCid);
   const seq = previous?.data.envelope['seq'];
-  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1) throw new Error('Missing publication chain evidence');
-  return seq + 1;
+  if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1) return err(appError('CONFLICT_STATE'));
+  return ok(seq + 1);
 }
 export function bazaarDefinitions(options: BazaarOptions) {
   const create = defineCommand({ name: 'bazaar.listing.create', module: 'F01.S01.M01', capability: 'bazaar.listing.create', idempotent: true,
@@ -117,7 +117,9 @@ export function bazaarDefinitions(options: BazaarOptions) {
       const expiresAt = new Date(ctx.clock.now() + input.expiryDays * 86400000).toISOString();
       let projection: PublicListingProjection;
       try { projection = publicProjection(record, expiresAt, record.data.onHand === 1 && !held(ctx, record.id)); } catch { return err(appError('VALIDATION_FAILED')); }
-      const signed = await sign('classrup.bazaar.listing/v1', projection, nextSeq(ctx, record.data.publicationCid), projection.ownerId, record.data.publicationCid ?? null);
+      const seq = nextSeq(ctx, record.data.publicationCid);
+      if (!seq.ok) return seq;
+      const signed = await sign('classrup.bazaar.listing/v1', projection, seq.value, projection.ownerId, record.data.publicationCid ?? null);
       if (!signed.ok) return signed;
       const saved = ctx.tx.repo(listingRepo).put(record.id, { ...record.data, status: 'published', publicationCid: signed.value.cid, expiresAt }, { expectedRevision: input.expectedRevision });
       if (!saved.ok) return saved;
@@ -144,8 +146,10 @@ export function bazaarDefinitions(options: BazaarOptions) {
       const record = found.value;
       if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
       if (record.data.status !== 'published' || held(ctx, record.id)) return err(appError('CONFLICT_STATE'));
+      const seq = nextSeq(ctx, record.data.publicationCid);
+      if (!seq.ok) return seq;
       const payload = { target: record.data.publicationCid, reason: 'owner', listingId: record.id, ownerId: record.data.ownerId, revision: record.revision + 1 };
-      const signed = await sign('classrup.alpha.tombstone/v1', payload, nextSeq(ctx, record.data.publicationCid), record.data.ownerId, record.data.publicationCid ?? null); if (!signed.ok) return signed;
+      const signed = await sign('classrup.alpha.tombstone/v1', payload, seq.value, record.data.ownerId, record.data.publicationCid ?? null); if (!signed.ok) return signed;
       const { expiresAt: _expiresAt, ...data } = record.data;
       const saved = ctx.tx.repo(listingRepo).put(record.id, { ...data, status: 'unpublished', publicationCid: signed.value.cid }, { expectedRevision: input.expectedRevision });
       if (!saved.ok) return saved;
@@ -154,9 +158,13 @@ export function bazaarDefinitions(options: BazaarOptions) {
     },
   });
   const endings = listingLifecycleDefinitions({ emitChange,
-    endPublication: (ctx, record, reason) => sign('classrup.alpha.tombstone/v1',
-      { target: record.data.publicationCid, reason, listingId: record.id, ownerId: record.data.ownerId, revision: record.revision + 1 },
-      nextSeq(ctx, record.data.publicationCid), record.data.ownerId, record.data.publicationCid ?? null),
+    endPublication: async (ctx, record, reason) => {
+      const seq = nextSeq(ctx, record.data.publicationCid);
+      if (!seq.ok) return seq;
+      return sign('classrup.alpha.tombstone/v1',
+        { target: record.data.publicationCid, reason, listingId: record.id, ownerId: record.data.ownerId, revision: record.revision + 1 },
+        seq.value, record.data.ownerId, record.data.publicationCid ?? null);
+    },
   });
   const { archive, close, expire, sweep } = endings;
   const get = defineQuery({ name: 'bazaar.listing.get', module: 'F01.S01.M01', capability: 'bazaar.listing.read', input: z.strictObject({ listingId: uuidv7() }), handler: (ctx, input) => owned(ctx, input.listingId) });
@@ -248,7 +256,7 @@ export function bazaarDefinitions(options: BazaarOptions) {
 export function placeSaleHold(ctx: CommandContext, input: { readonly listingId: string; readonly holdId: string; readonly subjectId: string; readonly revisionHash: string; readonly expiresAt: string }) {
   const found = owned(ctx, input.listingId); if (!found.ok) return found;
   const listing = found.value;
-  if (listing.data.status !== 'published' || listing.data.kind !== 'sell' || listing.data.onHand !== 1 || !(Date.parse(input.expiresAt) > ctx.clock.now()) || held(ctx, listing.id)) return err(appError('CONFLICT_STATE'));
+  if (listing.data.status !== 'published' || listing.data.kind !== 'sell' || listing.data.onHand !== 1 || !(Date.parse(listing.data.expiresAt ?? '') > ctx.clock.now()) || !(Date.parse(input.expiresAt) > ctx.clock.now()) || held(ctx, listing.id)) return err(appError('CONFLICT_STATE'));
   const saved = ctx.tx.repo(inventoryHoldRepo).put(input.holdId, { listingId: listing.id, ownerId: listing.data.ownerId, subjectId: input.subjectId, revisionHash: input.revisionHash, expiresAt: input.expiresAt, state: 'active' }, { expectedRevision: 0 });
   if (!saved.ok) return saved;
   ctx.emit(holdChanged, { aggregate: { type: 'inventory_hold', id: input.holdId }, revision: saved.value.revision, payload: { listingId: listing.id, state: 'active' } });
@@ -305,6 +313,7 @@ export function completeSale(ctx: CommandContext, input: { readonly listingId: s
   if (!page.ok) return page;
   if (page.value.nextCursor) return err(appError('PRECONDITION_FAILED'));
   for (const hold of page.value.items) {
+    if (hold.data.listingId !== input.listingId) continue;
     if (hold.data.ownerId !== ctx.actor.id) return err(appError('FORBIDDEN'));
     const saved = holds.put(hold.id, { ...hold.data, state: 'converted' }, { expectedRevision: hold.revision });
     if (!saved.ok) return saved;

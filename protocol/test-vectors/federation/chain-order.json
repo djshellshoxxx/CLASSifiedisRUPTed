@@ -6,7 +6,7 @@
   "generator": "protocol/test-vectors/federation/gen/gen-chain-order.mjs",
   "oracle": "packages/federation/src/relay_sync/dedup (decide, drain, expired, verifyChain); envelopes signed by signProtocolEnvelope",
   "oracle_sha256": {
-   "packages/federation/src/protocol/signatures/envelope.ts": "293d432514b9a495def5a4403424009ed7a1570188acc5a8d0a459df57cbb817",
+   "packages/federation/src/protocol/signatures/envelope.ts": "393cbd38f91f4dc9d54f8a1ea67011d0292126b516730c6bc6e19248fa678838",
    "packages/federation/src/relay_sync/dedup/constants.ts": "d81eb6dcc19e8a98f4aaf4d0e4ad93b78da286a0a5b78e58dbaa1813da493018",
    "packages/federation/src/relay_sync/dedup/decide.ts": "5aaed102653f17d50a890b9215caa557bd54d49ce9d8c3f4cf7cfcb9968eadd3"
   }

@@ -10,18 +10,20 @@
 //   node protocol/tools/vectorgen/mutiny/gen-cycle-vectors.mjs --out FILE      # write FILE
 //   node protocol/tools/vectorgen/mutiny/gen-cycle-vectors.mjs --check FILE    # exit 1 unless FILE is identical
 //
-// Prerequisites: Node >= 22.18 (native TypeScript type stripping) and a git checkout. No `pnpm install`.
+// Prerequisites: Node >= 22.18 (native TypeScript type stripping), a git checkout, and workspace
+// dependencies installed via `corepack pnpm install --frozen-lockfile` (`cycle_matching/index.ts`
+// imports `z` via `@classrup/kernel`).
 import { register } from 'node:module';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../../..');
 register(new URL('./resolve.mjs', import.meta.url));
-const engine = await import(new URL(`file://${path.join(repoRoot, 'packages/mutiny/src/cycle_matching/index.ts')}`).href);
+const engine = await import(pathToFileURL(path.join(repoRoot, 'packages/mutiny/src/cycle_matching/index.ts')).href);
 const { discoverCycles, cycleKey, canonicalRing } = engine;
 
 const NOW = 2_000_000_000_000;
@@ -416,7 +418,12 @@ for (let s = 0; s < 60; s++) {
 function gitCommit(files) {
   try { return execFileSync('git', ['log', '-1', '--format=%H', '--', ...files], { cwd: repoRoot, encoding: 'utf8' }).trim() || 'uncommitted'; } catch { return 'unknown'; }
 }
-const sourceFiles = ['packages/mutiny/src/cycle_matching/index.ts', 'packages/kernel/src/hash/canonical.ts'];
+const sourceFiles = [
+  'packages/mutiny/src/cycle_matching/index.ts',
+  'packages/kernel/src/hash/canonical.ts',
+  'packages/kernel/src/storage/base64url.ts',
+  'packages/kernel/src/validation/schemas.ts',
+];
 const generatorFiles = ['protocol/tools/vectorgen/mutiny/gen-cycle-vectors.mjs', 'protocol/tools/vectorgen/mutiny/resolve.mjs'];
 const known = cases.find((c) => c.id === 'known-answer-benchmark-seed42');
 if (known?.expect.result?.inputHash !== 'kH-jkwCOzBUflsaqyt14kQqXI1GjYo6iHx0X8N36vOY') throw new Error('README benchmark inputHash not reproduced');

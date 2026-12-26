@@ -96,7 +96,8 @@ function action(fn: () => Promise<void>, options?: ActionOptions): Promise<void>
   return queueAction(async () => {
     const startedSession = unlocked;
     hideError();
-    const focused = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+    const activeEl = document.activeElement;
+    const focused = typeof HTMLButtonElement !== 'undefined' && activeEl instanceof HTMLButtonElement ? activeEl : null;
     // BlindMatch owns its independent cancellation and mutation controls; an open dialog stays usable.
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('button')]
       .filter(button => !button.closest('#blindmatch, .a11y-dialog')).map(button => ({ button, disabled: button.disabled }));

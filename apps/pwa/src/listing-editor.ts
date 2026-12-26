@@ -142,7 +142,9 @@ export function mountListingEditor(ports: EditorPorts) {
       if (row.data.status !== 'draft' && row.data.status !== 'unpublished' && row.data.status !== 'published') {
         throw new UiError('editor.not_editable');
       }
-      const fallbackTrigger = trigger !== undefined ? trigger : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      const activeEl = document.activeElement;
+      const fallbackTrigger = trigger !== undefined ? trigger
+        : (typeof HTMLElement !== 'undefined' && activeEl instanceof HTMLElement ? activeEl : null);
       editing = { row: structuredClone(row), currency: row.data.value?.currency ?? 'CAD', hadValue: !!row.data.value, latestSubmission: 0, trigger: fallbackTrigger };
       title.textContent = t(row.data.status === 'published' ? 'editor.title_published' : 'editor.title');
       localNotice.textContent = t(row.data.status === 'published' ? 'editor.notes_published' : 'editor.notes_local');

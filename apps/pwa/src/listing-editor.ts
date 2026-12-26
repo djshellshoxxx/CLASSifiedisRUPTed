@@ -102,9 +102,6 @@ export function mountListingEditor(ports: EditorPorts) {
     }
   };
   cancel.addEventListener('click', closeAndRestoreFocus);
-  form.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && editing) closeAndRestoreFocus();
-  });
   form.addEventListener('submit', event => {
     event.preventDefault(); const edit = editing; const data = new FormData(form);
     const submittedInputs = JSON.stringify([...data]);
@@ -134,6 +131,9 @@ export function mountListingEditor(ports: EditorPorts) {
         ports.message(t(wasPublished ? 'editor.saved_published' : 'editor.saved'));
       } else ports.message(t('editor.saved_newer'));
     });
+  });
+  form.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && editing) closeAndRestoreFocus();
   });
   ports.container.replaceChildren(title, form); clear();
   return {

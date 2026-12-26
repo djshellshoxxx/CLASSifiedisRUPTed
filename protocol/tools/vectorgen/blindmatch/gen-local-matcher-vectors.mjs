@@ -13,7 +13,7 @@
 // Prerequisites: Node >= 22.18 (native TypeScript type stripping), a git checkout and the workspace
 // links created by `corepack pnpm install --frozen-lockfile` (the matcher imports `zod` through
 // `@classrup/kernel` and `@classrup/discovery`). The install only populates git-ignored `node_modules`.
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -29,20 +29,38 @@ const load = async (rel) => {
 };
 const { matchLocalCandidates } = await load('packages/blindmatch/src/local_matching/matcher/index.ts');
 const { publicListingSchema } = await load('packages/discovery/src/search/index.ts');
+const { didFromPublicKey } = await load('packages/kernel/src/ids/did-key.ts');
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
 // ---------------------------------------------------------------------------------------------
+const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+const didCache = new Map();
+/** Deterministic synthetic Ed25519 did:key derived from a synthetic seed (valid under CRP-DID-002 and CRP-DID-006). */
+function didFor(label) {
+  let cached = didCache.get(label);
+  if (cached) return cached;
+  const seed = createHash('sha256').update(`blindmatch-local-vector:${label}`).digest();
+  const priv = createPrivateKey({ key: Buffer.concat([PKCS8_ED25519_PREFIX, seed]), format: 'der', type: 'pkcs8' });
+  const spki = createPublicKey(priv).export({ format: 'der', type: 'spki' });
+  cached = didFromPublicKey(new Uint8Array(spki.subarray(spki.length - 32)));
+  didCache.set(label, cached);
+  return cached;
+}
+
 let seed = 20261127;
 const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
 const ri = (n) => Math.floor(rnd() * n);
 const pick = (a) => a[ri(a.length)];
 const NOW = Date.UTC(2026, 10, 26);
-const ME = 'did:key:me';
+const ME = didFor('me');
+// Canonical prime-order Ed25519 did:key differing from ME solely in ASCII letter case at index 31 ('h' -> 'H').
+const ME_CASE_TWIN = `${ME.slice(0, 31)}H${ME.slice(32)}`;
+const OTHER_OWNER = didFor('other');
 const u7 = (n) => `0195aaaa-0000-7000-8000-${n.toString(16).padStart(12, '0')}`;
 const iso = (ms) => new Date(ms).toISOString();
 
-// UTF-16 order (U+10000 < U+E000 < U+FFFD) and code point order (U+E000 < U+FFFD < U+10000) disagree.
-const OWNERS = ['did:key:zA', 'did:key:zB', 'did:key:zAB', 'did:key:\u{10000}', 'did:key:', 'did:key:�', 'did:key:zC'];
+// Seven distinct canonical Ed25519 did:keys spanning digits, uppercase, and lowercase in their suffix.
+const OWNERS = Array.from({ length: 7 }, (_, i) => didFor(`owner-${i}`));
 const TITLES = ['Bicycle', 'ΟΔΟΣ bike', 'İstanbul', 'Café stand', 'ΣΑΣ', 'Straße tisch', 'ǅ toy', 'BIKE', 'Ⅷ roman', 'Kelvin'];
 const DESCRIPTIONS = ['A public description for testing.', 'a café stand here', 'Kelvin K sign and Å angstrom', 'Hangul 한 text here', 'q̣̇ reorder test text', 'plain bike for sale today'];
 const TAGS = [[], ['bike'], ['x1', 'Bike'], ['ÉCOLE', 'ßß'], ['ǅx', 'tag two']];
@@ -187,53 +205,58 @@ const P = { currency: 'CAD' };
 
 // ---- 4. candidate disposition (skips, not errors) ---------------------------------------------------------
 {
+  const blockedN = (n) => Array.from({ length: n }, (_, i) => didFor(`blocked-${i}`));
   add('skip-unavailable', ['skip'], {}, [cand(300, { availability: 'unavailable' }), cand(301)]);
   add('skip-expired-equal-now', ['skip', 'boundary'], {}, [cand(302, { expiresAt: iso(NOW) }), cand(303, { expiresAt: iso(NOW + 1) }), cand(304, { expiresAt: iso(NOW - 1) })]);
   add('skip-tombstone', ['skip'], {}, [rawCand(305, null), cand(306)]);
   add('skip-conflicted', ['skip'], {}, [cand(307, {}, { conflicted: true, envelopes: [{}, {}], evidenceCids: ['cid-307', 'other'] }), cand(308)]);
   add('skip-own', ['skip'], {}, [cand(309, { ownerId: ME }), cand(310)]);
-  add('skip-blocked', ['skip'], {}, [cand(311, { ownerId: 'did:key:zB' }), cand(312, { ownerId: 'did:key:zA' })], { blockedOwners: ['did:key:zB', 'did:key:other'] });
-  add('blocked-empty-list', ['skip'], {}, [cand(311, { ownerId: 'did:key:zB' })], { blockedOwners: [] });
-  add('blocked-2000-ok', ['limit:blocked'], {}, [cand(311, { ownerId: 'did:key:zB' })], { blockedOwners: Array.from({ length: 2000 }, (_, i) => `did:key:b${i}`) });
-  add('blocked-2000-hit-last', ['limit:blocked', 'skip'], {}, [cand(311, { ownerId: 'did:key:zB' })], { blockedOwners: [...Array.from({ length: 1999 }, (_, i) => `did:key:b${i}`), 'did:key:zB'] });
-  add('blocked-2001', ['limit:blocked', 'error'], {}, [cand(311)], { blockedOwners: Array.from({ length: 2001 }, (_, i) => `did:key:b${i}`) });
+  add('skip-blocked', ['skip'], {}, [cand(311, { ownerId: OWNERS[1] }), cand(312, { ownerId: OWNERS[0] })], { blockedOwners: [OWNERS[1], OTHER_OWNER] });
+  add('blocked-empty-list', ['skip'], {}, [cand(311, { ownerId: OWNERS[1] })], { blockedOwners: [] });
+  add('blocked-2000-ok', ['limit:blocked'], {}, [cand(311, { ownerId: OWNERS[1] })], { blockedOwners: blockedN(2000) });
+  add('blocked-2000-hit-last', ['limit:blocked', 'skip'], {}, [cand(311, { ownerId: OWNERS[1] })], { blockedOwners: [...blockedN(1999), OWNERS[1]] });
+  add('blocked-2001', ['limit:blocked', 'error'], {}, [cand(311)], { blockedOwners: blockedN(2001) });
   add('blocked-invalid-entry', ['options', 'error'], {}, [cand(311)], { blockedOwners: ['not-a-did'] });
   add('blocked-short-entry', ['options', 'error'], {}, [cand(311)], { blockedOwners: ['did:key'] });
-  add('blocked-not-array', ['options', 'error'], {}, [cand(311)], { blockedOwners: 'did:key:zB' });
+  add('blocked-not-array', ['options', 'error'], {}, [cand(311)], { blockedOwners: OWNERS[1] });
   add('blocked-entry-129-units', ['options', 'error'], {}, [cand(311)], { blockedOwners: [`did:key:${'x'.repeat(121)}`] });
-  add('blocked-entry-128-units', ['options', 'limit:owner-length'], {}, [cand(311, { ownerId: `did:key:${'x'.repeat(120)}` })], { blockedOwners: [`did:key:${'x'.repeat(120)}`] });
-  add('own-vs-listing-owner-case', ['skip'], {}, [cand(313, { ownerId: 'did:key:ME' })]);
+  add('blocked-entry-128-units', ['options', 'did-key', 'error'], {}, [cand(311)], { blockedOwners: [`did:key:${'x'.repeat(120)}`] });
+  add('blocked-undecodable-short', ['options', 'did-key', 'error'], {}, [cand(311)], { blockedOwners: ['did:key:zBlocked'] });
+  add('blocked-wrong-multicodec-secp256k1', ['options', 'did-key', 'error'], {}, [cand(311)], { blockedOwners: ['did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme'] });
+  add('blocked-non-canonical-leading-1', ['options', 'did-key', 'error'], {}, [cand(311)], { blockedOwners: [`did:key:z1${OWNERS[1].slice(9)}`] });
+  add('own-vs-listing-owner-case', ['skip'], {}, [cand(313, { ownerId: ME_CASE_TWIN })]);
   add('filters-after-skips-keep-order', ['skip', 'order'], { kind: 'sell' }, [cand(314, { availability: 'unavailable' }), cand(316), cand(315)]);
   add('input-contains-only-skips', ['skip'], {}, [rawCand(317, null), cand(318, { availability: 'unavailable' })]);
 }
 
 // ---- 5. ordering -------------------------------------------------------------------------------------------------------
 {
-  const owners = ['did:key:\u{10000}', 'did:key:', 'did:key:�', 'did:key:zB', 'did:key:zA', 'did:key:zAB', 'did:key:z'];
+  const owners = [OWNERS[4], OWNERS[2], OWNERS[5], OWNERS[1], OWNERS[0], OWNERS[6], OWNERS[3]];
   const rows = owners.map((ownerId, i) => cand(400 + i, { ownerId }));
   add('order-codepoint-vs-utf16', ['order:codepoint'], {}, rows);
   add('order-codepoint-vs-utf16-rev', ['order:codepoint', 'order-independence'], {}, [...rows].reverse());
-  add('order-codepoint-pair', ['order:codepoint'], {}, [cand(407, { ownerId: 'did:key:\u{10000}' }), cand(408, { ownerId: 'did:key:' })]);
-  add('order-owner-prefix', ['order:codepoint'], {}, [cand(409, { ownerId: 'did:key:zAB' }), cand(410, { ownerId: 'did:key:zA' })]);
+  add('order-codepoint-pair', ['order:codepoint'], {}, [cand(407, { ownerId: OWNERS[4] }), cand(408, { ownerId: OWNERS[2] })]);
+  add('order-owner-prefix', ['order:codepoint'], {}, [cand(409, { ownerId: OWNERS[1] }), cand(410, { ownerId: OWNERS[0] })]);
   add('order-same-owner-by-listing', ['order:codepoint'], {}, [cand(5), cand(3), cand(4), cand(1), cand(2)]);
   add('order-same-owner-by-listing-hex', ['order:codepoint'], {}, [cand(0xb), cand(0xa), cand(0x10), cand(0xf)]);
-  add('order-owner-then-listing', ['order:codepoint'], {}, [cand(2, { ownerId: 'did:key:zB' }), cand(1, { ownerId: 'did:key:zB' }), cand(4, { ownerId: 'did:key:zA' }), cand(3, { ownerId: 'did:key:zA' })]);
+  add('order-owner-then-listing', ['order:codepoint'], {}, [cand(2, { ownerId: OWNERS[1] }), cand(1, { ownerId: OWNERS[1] }), cand(4, { ownerId: OWNERS[0] }), cand(3, { ownerId: OWNERS[0] })]);
   add('order-ignores-revision-and-cid', ['order:codepoint'], {}, [cand(2, { revision: 9 }, { cid: 'aaa', evidenceCids: ['aaa'] }), cand(1, { revision: 1 }, { cid: 'zzz', evidenceCids: ['zzz'] })]);
   add('revision-max-safe', ['revision'], {}, [cand(500, { revision: 2 ** 53 - 1 })]);
-  add('output-fields-minimal', ['output'], { query: 'bicycle' }, [cand(501, { revision: 7 }, { cid: 'cid-with-details' , evidenceCids: ['cid-with-details'] })]);
+  add('output-fields-minimal', ['output'], { query: 'bicycle' }, [cand(501, { revision: 7 }, { cid: 'cid-with-details', evidenceCids: ['cid-with-details'] })]);
   add('observed-at-unused', ['output'], {}, [cand(502, {}, { observedAt: '0000-01-01T00:00:00.000Z' }), cand(503, {}, { observedAt: '9999-12-31T23:59:59.999Z' })]);
   add('envelopes-opaque', ['output'], {}, [cand(504, {}, { envelopes: [null], evidenceCids: ['cid-504'] }), cand(505, {}, { envelopes: [[1, 2], 'x'], evidenceCids: ['cid-505', 'cid-505'] })]);
 }
 
 // ---- 6. limits and precedence of failures -----------------------------------------------------------------------------------
 {
-  const many = (n) => Array.from({ length: n }, (_, i) => cand(1000 + i, { ownerId: `did:key:o${i}` }));
+  const many = (n) => Array.from({ length: n }, (_, i) => cand(1000 + i, { ownerId: didFor(`cand-${i}`) }));
   add('limit-128-ok', ['limit:candidates'], { kind: 'sell' }, many(128));
   add('limit-128-none-match', ['limit:candidates'], { kind: 'wanted' }, many(128));
   add('limit-129', ['limit:candidates', 'error'], {}, [...many(128), cand(2000)]);
   add('limit-129-empty-objects', ['limit:candidates', 'error'], {}, Array.from({ length: 129 }, () => ({})));
   add('limit-129-before-criteria', ['limit:candidates', 'precedence'], { nope: 1 }, Array.from({ length: 129 }, () => ({})));
   add('limit-129-before-options', ['limit:candidates', 'precedence'], {}, Array.from({ length: 129 }, () => ({})), { now: -1 });
+  add('limit-129-before-undecodable-options-owner', ['limit:candidates', 'did-key', 'precedence'], {}, Array.from({ length: 129 }, () => ({})), { ownerId: 'did:key:me' });
   add('limit-129-before-aborted', ['limit:candidates', 'precedence'], {}, Array.from({ length: 129 }, () => ({})), { signal: 'aborted' });
   add('candidates-not-array-object', ['error'], {}, { 0: cand(1), length: 1 });
   add('candidates-not-array-null', ['error'], {}, null);
@@ -241,17 +264,20 @@ const P = { currency: 'CAD' };
   add('aborted-ok-input', ['signal'], {}, [cand(1)], { signal: 'aborted' });
   add('aborted-empty', ['signal'], {}, [], { signal: 'aborted' });
   add('aborted-before-candidate-validation', ['signal', 'precedence'], {}, [{ junk: true }], { signal: 'aborted' });
+  add('aborted-before-undecodable-candidate-owner', ['signal', 'did-key', 'precedence'], {}, [rawCand(1, rawProjection(1, { ownerId: 'did:key:zA' }), { ownerId: 'did:key:zA' })], { signal: 'aborted' });
   add('aborted-after-criteria-validation', ['signal', 'precedence'], { nope: 1 }, [cand(1)], { signal: 'aborted' });
   add('aborted-after-options-validation', ['signal', 'precedence'], {}, [cand(1)], { signal: 'aborted', now: -1 });
+  add('aborted-after-undecodable-options-owner', ['signal', 'did-key', 'precedence'], {}, [cand(1)], { signal: 'aborted', ownerId: 'did:key:me' });
   add('duplicate-pair', ['duplicate'], {}, [cand(1), cand(1)]);
   add('duplicate-pair-different-cid-rev', ['duplicate'], {}, [cand(1), cand(1, { revision: 2 }, { cid: 'other', evidenceCids: ['other'] })]);
   add('duplicate-pair-tombstoned', ['duplicate'], {}, [cand(1), rawCand(1, null)]);
   add('duplicate-pair-own-listing', ['duplicate'], {}, [cand(1, { ownerId: ME }), cand(1, { ownerId: ME })]);
   add('duplicate-pair-filtered-out', ['duplicate'], { kind: 'wanted' }, [cand(1), cand(1)]);
-  add('duplicate-same-listing-other-owner-ok', ['duplicate'], {}, [cand(1, { ownerId: 'did:key:zA' }), cand(1, { ownerId: 'did:key:zB' })]);
+  add('duplicate-same-listing-other-owner-ok', ['duplicate'], {}, [cand(1, { ownerId: OWNERS[0] }), cand(1, { ownerId: OWNERS[1] })]);
   add('duplicate-same-owner-other-listing-ok', ['duplicate'], {}, [cand(1), cand(2)]);
   add('duplicate-before-later-invalid', ['duplicate', 'precedence'], {}, [cand(1), cand(1), { junk: true }]);
   add('invalid-before-later-duplicate', ['duplicate', 'precedence'], {}, [cand(1), { junk: true }, cand(1)]);
+  add('duplicate-precedence-undecodable-did-fails-at-c2', ['duplicate', 'did-key', 'precedence'], {}, [rawCand(1, null, { ownerId: 'did:key:zDup' }), rawCand(1, null, { ownerId: 'did:key:zDup' })]);
   add('duplicate-then-missing-projection-key', ['duplicate', 'precedence'], {}, [cand(1), without(cand(1), 'projection')]);
   add('duplicate-before-own-projection-check', ['duplicate', 'precedence'], {}, [cand(1), rawCand(1, { junk: true })]);
   add('dup-detected-before-projection-invalid', ['duplicate', 'precedence'], {}, [cand(1), cand(1, {}, { projection: { junk: true } })]);
@@ -260,7 +286,7 @@ const P = { currency: 'CAD' };
   add('first-invalid-of-many', ['precedence'], {}, [cand(1), cand(2, {}, { cid: '' }), { junk: true }]);
   add('invalid-after-skips', ['precedence'], {}, [cand(1, { availability: 'unavailable' }), { junk: true }]);
   add('invalid-in-skipped-own', ['precedence'], {}, [cand(1, { ownerId: ME }, { cid: '' })]);
-  add('invalid-projection-in-blocked-owner', ['precedence'], {}, [rawCand(1, { ...rawProjection(1, { ownerId: 'did:key:zB' }), title: 'x' }, { ownerId: 'did:key:zB' })], { blockedOwners: ['did:key:zB'] });
+  add('invalid-projection-in-blocked-owner', ['precedence'], {}, [rawCand(1, { ...rawProjection(1, { ownerId: OWNERS[1] }), title: 'x' }, { ownerId: OWNERS[1] })], { blockedOwners: [OWNERS[1]] });
 }
 
 // ---- 7. malformed criteria / options -------------------------------------------------------------------------------------------
@@ -283,7 +309,14 @@ const P = { currency: 'CAD' };
   for (const [name, options] of [
     ['now-negative', { now: -1 }], ['now-fraction', { now: 1.5 }], ['now-max', { now: 8_640_000_000_000_000 }], ['now-above-max', { now: 8_640_000_000_000_001 }], ['now-zero', { now: 0 }], ['now-string', { now: '5' }], ['now-null', { now: null }],
     ['owner-short', { ownerId: 'did:key' }], ['owner-9', { ownerId: 'did:key:z' }], ['owner-8', { ownerId: 'did:key:' }], ['owner-no-prefix', { ownerId: 'did:web:example' }], ['owner-128', { ownerId: `did:key:${'x'.repeat(120)}` }], ['owner-129', { ownerId: `did:key:${'x'.repeat(121)}` }],
-    // zod 4 counts .min/.max on plain strings in code points, not UTF-16 units
+    ['owner-undecodable-short', { ownerId: 'did:key:me' }],
+    ['owner-non-base58-chars', { ownerId: `did:key:z6Mk${'0OIl'.repeat(11)}` }],
+    ['owner-wrong-multicodec-secp256k1', { ownerId: 'did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme' }],
+    ['owner-wrong-multicodec-x25519', { ownerId: 'did:key:z6LSbysY2xFMRpGMhb7tFTLMpeuPRaqaWM1yECx2AtzE3KCc' }],
+    ['owner-non-canonical-leading-1', { ownerId: `did:key:z1${ME.slice(9)}` }],
+    ['owner-fragment', { ownerId: `${ME}#key-1` }],
+    ['owner-trailing-space', { ownerId: `${ME} ` }],
+    ['owner-trailing-newline', { ownerId: `${ME}\n` }],
     ['owner-astral-68-points-128-units', { ownerId: `did:key:${'\u{10000}'.repeat(60)}` }], ['owner-astral-69-points-130-units', { ownerId: `did:key:${'\u{10000}'.repeat(61)}` }],
     ['owner-astral-128-points', { ownerId: `did:key:${'\u{10000}'.repeat(120)}` }], ['owner-astral-129-points', { ownerId: `did:key:${'\u{10000}'.repeat(121)}` }],
     ['owner-not-string', { ownerId: 7 }], ['unknown-option', { extra: true }], ['signal-aborted', { signal: 'aborted' }],
@@ -297,6 +330,7 @@ const P = { currency: 'CAD' };
 {
   const good = cand(1);
   const bad = (id, covers, c) => add(`bad-candidate-${id}`, ['validation', 'candidate', ...covers], {}, [c]);
+  const badOwnerBoth = (id, ownerId) => bad(id, ['owner', 'did-key'], { ...good, ownerId, projection: { ...good.projection, ownerId } });
   for (const key of Object.keys(good)) bad(`missing-${key}`, ['missing-key'], without(good, key));
   bad('extra-key', ['extra-key'], { ...good, extra: 1 });
   bad('not-object-null', ['type'], null);
@@ -306,6 +340,14 @@ const P = { currency: 'CAD' };
   bad('owner-short', ['owner'], { ...good, ownerId: 'did:key:' });
   bad('owner-129', ['owner'], { ...good, ownerId: `did:key:${'x'.repeat(121)}` });
   bad('owner-not-string', ['owner'], { ...good, ownerId: 5 });
+  badOwnerBoth('owner-undecodable-short', 'did:key:zA');
+  badOwnerBoth('owner-non-base58-chars', `did:key:z6Mk${'0OIl'.repeat(11)}`);
+  badOwnerBoth('owner-wrong-multicodec-secp256k1', 'did:key:zQ3shokFTS3brHcDQrn82RUDfCZESWL1ZdCEJwekUDPQiYBme');
+  badOwnerBoth('owner-wrong-multicodec-x25519', 'did:key:z6LSbysY2xFMRpGMhb7tFTLMpeuPRaqaWM1yECx2AtzE3KCc');
+  badOwnerBoth('owner-non-canonical-leading-1', `did:key:z1${OWNERS[0].slice(9)}`);
+  badOwnerBoth('owner-fragment', `${OWNERS[0]}#k`);
+  badOwnerBoth('owner-trailing-newline', `${OWNERS[0]}\n`);
+  bad('owner-tombstone-undecodable', ['owner', 'did-key'], rawCand(1, null, { ownerId: 'did:key:zTombstone' }));
   bad('listing-v4', ['listing-id'], { ...good, listingId: '0195aaaa-0000-4000-8000-000000000001' });
   bad('listing-uppercase', ['listing-id'], { ...good, listingId: good.listingId.toUpperCase() });
   bad('listing-bad-variant', ['listing-id'], { ...good, listingId: '0195aaaa-0000-7000-c000-000000000001' });
@@ -348,7 +390,8 @@ const P = { currency: 'CAD' };
   bad('projection-undefined-like-missing', ['projection'], without(good, 'projection'));
   bad('projection-array', ['projection'], { ...good, projection: [] });
   bad('projection-string', ['projection'], { ...good, projection: 'x' });
-  bad('projection-owner-binding', ['binding'], { ...good, projection: { ...good.projection, ownerId: 'did:key:zOther' } });
+  bad('projection-owner-binding', ['binding'], { ...good, projection: { ...good.projection, ownerId: OWNERS[1] } });
+  bad('projection-owner-undecodable', ['projection-schema', 'did-key'], { ...good, projection: { ...good.projection, ownerId: 'did:key:zUndecodable' } });
   bad('projection-listing-binding', ['binding'], { ...good, projection: { ...good.projection, listingId: u7(77) } });
   bad('projection-revision-binding', ['binding'], { ...good, projection: { ...good.projection, revision: 2 } });
   // projection (public listing) schema violations
@@ -417,9 +460,8 @@ const P = { currency: 'CAD' };
   add('candidate-value-78-digits-ok', ['validation', 'candidate'], {}, [cand(1, { value: { amount: '9'.repeat(78), currency: 'ABCDEFGHI0' } })]);
   add('candidate-year-0000-expiry', ['validation', 'candidate', 'timestamp'], {}, [cand(1, { expiresAt: '0000-12-31T23:59:59.999Z' })], { now: 0 });
   add('candidate-year-9999-expiry', ['validation', 'candidate', 'timestamp'], {}, [cand(1, { expiresAt: '9999-12-31T23:59:59.999Z' })]);
-  add('candidate-owner-128-units-ok', ['validation', 'candidate'], {}, [cand(1, { ownerId: `did:key:${'x'.repeat(120)}` })]);
-  // zod 4 string min/max count code points: astral characters count once
-  add('candidate-owner-128-points-astral-ok', ['validation', 'candidate', 'code-points'], {}, [cand(1, { ownerId: `did:key:${'\u{10000}'.repeat(120)}` })]);
+  badOwnerBoth('owner-128-units', `did:key:${'x'.repeat(120)}`);
+  badOwnerBoth('owner-128-points-astral', `did:key:${'\u{10000}'.repeat(120)}`);
   bad('owner-129-points-astral', ['owner', 'code-points'], { ...good, ownerId: `did:key:${'\u{10000}'.repeat(121)}` });
   add('candidate-cid-200-points-astral-ok', ['validation', 'candidate', 'cid', 'code-points'], {}, [{ ...good, cid: '\u{1F600}'.repeat(200), evidenceCids: ['\u{1F600}'.repeat(200)] }]);
   bad('cid-201-points-astral', ['cid', 'code-points'], { ...good, cid: '\u{1F600}'.repeat(201), evidenceCids: ['\u{1F600}'.repeat(201)] });
@@ -468,7 +510,7 @@ for (let i = 0; i < 170; i++) {
 function gitCommit(files) {
   try { return execFileSync('git', ['log', '-1', '--format=%H', '--', ...files], { cwd: repoRoot, encoding: 'utf8' }).trim() || 'uncommitted'; } catch { return 'unknown'; }
 }
-const sourceFiles = ['packages/blindmatch/src/local_matching/matcher/index.ts', 'packages/blindmatch/src/intents/local/index.ts', 'packages/discovery/src/search/index.ts', 'packages/kernel/src/validation/schemas.ts', 'packages/kernel/src/ids/uuidv7.ts'];
+const sourceFiles = ['packages/blindmatch/src/local_matching/matcher/index.ts', 'packages/blindmatch/src/intents/local/index.ts', 'packages/discovery/src/search/index.ts', 'packages/kernel/src/validation/schemas.ts', 'packages/kernel/src/ids/did-key.ts', 'packages/kernel/src/ids/uuidv7.ts'];
 const generatorFiles = ['protocol/tools/vectorgen/blindmatch/gen-local-matcher-vectors.mjs'];
 const casesJson = cases.map((c) => JSON.stringify(c));
 const header = {

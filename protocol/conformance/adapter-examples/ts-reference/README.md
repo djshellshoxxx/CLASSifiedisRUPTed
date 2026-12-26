@@ -46,7 +46,7 @@ Set `CLASSRUPTED_ROOT` when launching outside the repository checkout.
 
 ### 1. `--profile compat` (lenient annotations, default for `--adapter`)
 
-**Result: `PASS` (exit 0) — 15/15 non-advisory suites pass (18,554 passed, 201 annotated, 0 failed, 2 excluded `type_violation`).**
+**Result: `PASS` (exit 0) — 15/15 non-advisory suites pass (18,578 passed, 201 annotated, 0 failed, 2 excluded `type_violation`).**
 
 | Suite | Class | Profile | Total | Pass | Fail | Skipped | Annotated | Status |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -64,7 +64,7 @@ Set `CLASSRUPTED_ROOT` when launching outside the repository checkout.
 | `rfc9421` | CC-5 | - | 8 | 8 | 0 | 0 | 0 | OK |
 | `rfc9421-differential` | CC-5 | - | 2086 | 2084 | 0 | 2 | 29 | OK |
 | `mutiny-cycle-discovery` | CC-6a | - | 806 | 806 | 0 | 0 | 0 | OK |
-| `blindmatch-local-matcher` | CC-6b | - | 579 | 579 | 0 | 0 | 0 | OK |
+| `blindmatch-local-matcher` | CC-6b | - | 603 | 603 | 0 | 0 | 0 | OK |
 
 ### 2. `--profile compat --strict-annotations`
 

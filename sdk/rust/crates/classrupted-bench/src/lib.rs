@@ -234,12 +234,20 @@ pub fn payload_json(target_bytes: usize) -> String {
     out
 }
 
+fn synthetic_did(tag: u8, n: usize) -> String {
+    let mut bytes = [0u8; 32];
+    bytes[0] = tag;
+    bytes[24..32].copy_from_slice(&(n as u64).to_be_bytes());
+    classrupted_crypto::did_from_public_key(&PublicKey::from_bytes(bytes))
+}
+
 /// Criteria, candidates and options for the local matcher: `rows` retained listings (alternating
 /// `sell`/`wanted`, 8 owners), a criteria with query, kind, region prefix and price ceiling.
 pub fn local_match_fixture(rows: usize) -> (Value, Value, Value) {
+    let me = synthetic_did(0x01, 0);
     let candidates: Vec<String> = (0..rows)
         .map(|n| {
-            let owner = format!("did:key:zOwner{}", n % 8);
+            let owner = synthetic_did(0x02, n % 8);
             let id = format!("0195aaaa-0000-7000-8000-{n:012}");
             let kind = if n % 2 == 0 { "sell" } else { "wanted" };
             let value = if kind == "sell" {
@@ -254,7 +262,7 @@ pub fn local_match_fixture(rows: usize) -> (Value, Value, Value) {
         .collect();
     let criteria = parse("{\"query\":\"bike\",\"kind\":\"sell\",\"regionCell\":\"u4pr\",\"price\":{\"currency\":\"CAD\",\"max\":\"1000\"}}");
     let candidates = parse(&format!("[{}]", candidates.join(",")));
-    let options = parse("{\"ownerId\":\"did:key:me\",\"now\":1795651200000}");
+    let options = parse(&format!("{{\"ownerId\":\"{me}\",\"now\":1795651200000}}"));
     (criteria, candidates, options)
 }
 
@@ -275,15 +283,16 @@ pub fn complete_digraph(nodes: usize) -> Vec<MatchEdge> {
 /// 128 rows with 5,000-code-point descriptions alternating `Σ` (`U+03A3`) and combining dot above
 /// (`U+0307`), 2,000 blocked owners, and 78-digit decimal prices.
 pub fn local_match_unicode_adversarial_fixture(rows: usize) -> (Value, Value, Value) {
+    let me = synthetic_did(0x01, 0);
     let desc = "\u{03A3}\u{0307}".repeat(2500);
     let max_price = "9".repeat(78);
     let min_price = format!("1{}", "0".repeat(77));
     let blocked: Vec<String> = (0..2000)
-        .map(|i| format!("\"did:key:zBlocked{i:04}\""))
+        .map(|i| format!("\"{}\"", synthetic_did(0x03, i)))
         .collect();
     let candidates: Vec<String> = (0..rows)
         .map(|n| {
-            let owner = format!("did:key:zCand{n:04}");
+            let owner = synthetic_did(0x04, n);
             let id = format!("0195aaaa-0000-7000-8000-{n:012}");
             format!(
                 "{{\"ownerId\":\"{owner}\",\"listingId\":\"{id}\",\"remoteRevision\":1,\"cid\":\"cid-{n}\",\"envelopes\":[{{\"synthetic\":true}}],\"projection\":{{\"listingId\":\"{id}\",\"ownerId\":\"{owner}\",\"revision\":1,\"kind\":\"sell\",\"title\":\"Greek Sigma {n}\",\"description\":\"{desc}\",\"categoryId\":\"0195aaaa-0000-7000-8000-000000000384\",\"condition\":\"good\",\"tags\":[\"sigma\"],\"locale\":\"en\",\"regionCell\":\"u4pru\",\"barterOptIn\":false,\"availability\":\"available\",\"value\":{{\"amount\":\"{max_price}\",\"currency\":\"CAD\"}},\"expiresAt\":\"2026-11-26T00:01:00.000Z\"}},\"observedAt\":\"2026-11-25T23:59:59.000Z\",\"conflicted\":false,\"evidenceCids\":[\"cid-{n}\"]}}"
@@ -295,7 +304,7 @@ pub fn local_match_unicode_adversarial_fixture(rows: usize) -> (Value, Value, Va
     ));
     let candidates = parse(&format!("[{}]", candidates.join(",")));
     let options = parse(&format!(
-        "{{\"ownerId\":\"did:key:me\",\"now\":1795651200000,\"blockedOwners\":[{}]}}",
+        "{{\"ownerId\":\"{me}\",\"now\":1795651200000,\"blockedOwners\":[{}]}}",
         blocked.join(",")
     ));
     (criteria, candidates, options)

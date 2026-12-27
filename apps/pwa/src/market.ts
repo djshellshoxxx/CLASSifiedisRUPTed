@@ -223,7 +223,13 @@ export function mountMarket(options: MarketMountOptions) {
   const listing = labelled(t('market.listing'), node('select'));
   const amount = labelled(t('market.amount'), amountInput());
   const currency = labelled(t('market.currency'), node('select'));
+  currency.control.required = true;
   for (const code of CURRENCY_CODES) { const option = node('option', code); option.value = code; currency.control.append(option); }
+  currency.control.value = '';
+  // Start with the selected listing's currency; a buyer can still explicitly choose a different one.
+  listing.control.addEventListener('change', () => {
+    currency.control.value = listing.control.selectedOptions[0]?.dataset['currency'] ?? '';
+  });
   const submit = node('button', t('market.make')); submit.type = 'submit';
   form.append(listing.label, amount.label, currency.label, submit);
   const offers = node('div'); offers.className = 'cards';
@@ -438,9 +444,11 @@ export function mountMarket(options: MarketMountOptions) {
     const chosen = listing.control.value;
     const placeholder = node('option', t('market.choose_listing')); placeholder.value = '';
     listing.control.replaceChildren(placeholder, ...data.listings.map((item) => {
-      const option = node('option', item.title); option.value = item.listingCid; return option;
+      const option = node('option', item.title); option.value = item.listingCid; option.dataset['currency'] = item.currency; return option;
     }));
     listing.control.value = data.listings.some((item) => item.listingCid === chosen) ? chosen : '';
+    // Keep a deliberate alternative across refreshes of the same listing; clear it if the listing disappears.
+    if (!listing.control.value) currency.control.value = '';
     const cards: HTMLElement[] = [];
     for (const offer of data.offers) {
       const current = offer.data;

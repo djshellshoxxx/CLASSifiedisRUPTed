@@ -86,7 +86,7 @@
   "shell.network_local": "Modo local · sin relé configurado. Los archivos solo se comparten cuando usted lo decide.",
   "shell.network_offline": "Sin conexión · los registros locales siguen disponibles. No se puede confirmar la actualidad entre pares.",
   "shell.offline_install_failed": "Falló la instalación sin conexión. Los registros locales están intactos; vuelva a conectarse para cargar la aplicación.",
-  "shell.delivery_pending": "No se pudieron procesar algunas actualizaciones locales. Revise la coordinación de trueques para ver el estado actual.",
+  "shell.delivery_pending": "No se pudieron procesar algunas actualizaciones locales. Revise las ofertas, los pagos y la coordinación de trueques para ver el estado actual.",
   "shell.delivery_unavailable": "Las notificaciones locales no están disponibles. Sus cambios guardados siguen intactos.",
   "shell.vault_unlocked": "Bóveda desbloqueada. Los cambios locales se conservan en este navegador.",
   "shell.vault_locked": "Bóveda bloqueada.",

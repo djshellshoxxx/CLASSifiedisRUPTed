@@ -85,7 +85,7 @@
   "shell.network_local": "Local mode · no relay configured. Files are shared only when you choose.",
   "shell.network_offline": "Offline · local records remain available. Peer freshness cannot be confirmed.",
   "shell.offline_install_failed": "Offline asset installation failed. Local records are intact; reconnect to load the app again.",
-  "shell.delivery_pending": "Some local updates could not be processed. Review barter coordination for the current state.",
+  "shell.delivery_pending": "Some local updates could not be processed. Review offers, payments and barter coordination for the current state.",
   "shell.delivery_unavailable": "Local notifications are unavailable. Your saved changes remain intact.",
   "shell.vault_unlocked": "Vault unlocked. Local changes are persisted in this browser.",
   "shell.vault_locked": "Vault locked.",

@@ -86,7 +86,7 @@
   "shell.network_local": "Mode local · aucun relais configuré. Les fichiers ne sont partagés que si vous le choisissez.",
   "shell.network_offline": "Hors ligne · les données locales restent disponibles. L’actualité chez les pairs ne peut pas être confirmée.",
   "shell.offline_install_failed": "L’installation hors ligne a échoué. Les données locales sont intactes ; reconnectez-vous pour recharger l’application.",
-  "shell.delivery_pending": "Certaines mises à jour locales n’ont pas pu être traitées. Consultez la coordination du troc pour l’état actuel.",
+  "shell.delivery_pending": "Certaines mises à jour locales n’ont pas pu être traitées. Consultez les offres, les paiements et la coordination du troc pour connaître l’état actuel.",
   "shell.delivery_unavailable": "Les notifications locales sont indisponibles. Vos modifications enregistrées restent intactes.",
   "shell.vault_unlocked": "Coffre déverrouillé. Les modifications locales sont conservées dans ce navigateur.",
   "shell.vault_locked": "Coffre verrouillé.",

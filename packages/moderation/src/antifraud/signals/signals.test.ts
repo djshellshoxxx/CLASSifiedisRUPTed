@@ -246,6 +246,27 @@ describe('consumed events', () => {
     expect((await rows()).length).toBe(count);
   });
 
+  it('records a vault spam detection with the producer subjectKey and compensates a withdrawn dispute once', async () => {
+    const { k, deliver, rows } = vault();
+    expect(await deliver('spam_detected', 'moderation.spam.detected', {
+      subjectKey: B, mode: 'vault_filter', targetType: 'listing', score: 72, heuristics: ['velocity'], rulesVersion: 'spam/1', degraded: false,
+    })).toBe('delivered');
+    expect((await rows()).find((r) => r.data.kind === 'spam_detected')?.data).toMatchObject({ subjectKey: B, weight: 11 });
+    expect(await deliver('dispute_opened', 'commerce.dispute.opened', { caseId: 'withdrawn-case', openerId: A, respondentIds: [B] })).toBe('delivered');
+    const opened = (await rows()).find((r) => r.data.kind === 'dispute_opened' && r.data.evidenceRef === 'withdrawn-case');
+    expect(opened).toBeDefined();
+    const withdrawn = { caseId: 'withdrawn-case' };
+    expect(await deliver('dispute_resolved', 'commerce.dispute.withdrawn', withdrawn)).toBe('delivered');
+    expect(await deliver('dispute_resolved', 'commerce.dispute.withdrawn', withdrawn)).toBe('delivered');
+    const compensation = (await rows()).filter((r) => r.data.supersedesSignalId === opened?.id);
+    expect(compensation).toHaveLength(1);
+    expect(compensation[0]?.data).toMatchObject({ kind: 'compensation', weight: -10, subjectKey: B });
+    const now = k.clock.now();
+    const net = (await rows()).filter((r) => r.id === opened?.id || r.data.supersedesSignalId === opened?.id)
+      .reduce((sum, r) => sum + decayedWeight(r.data, now), 0);
+    expect(Math.abs(net)).toBeLessThan(1e-9);
+  });
+
   it('applies the mapping rules: score threshold, both deal parties, before_commit drops, unresolved subjects and malformed payloads are ignored', async () => {
     const { k, deliver, rows } = relay();
     await deliver('spam_detected', 'moderation.spam.detected', { subjectKeyHash: 'k_b', score: 49 });
@@ -293,7 +314,7 @@ describe('consumed events', () => {
     expect(defs.recordManual.idempotent).toBe(true);
     const types = new Set(defs.subscribers.flatMap((s) => s.types).concat(defs.onDisputeResolved.types));
     expect(new Set(CONSUMED_EVENT_TYPES)).toEqual(types);
-    expect(CONSUMED_EVENT_TYPES).toHaveLength(12);
+    expect(CONSUMED_EVENT_TYPES).toHaveLength(13);
     const rec = await k.cmd('moderation.signal.record_manual', manual(), { actor: moderator });
     expect(rec.ok && Object.keys(rec.value.value as object).sort()).toEqual(['expiresAt', 'signalId']);
     expect(signalRecordedEvent.payload.safeParse(recorded()[0]?.payload).success).toBe(true);

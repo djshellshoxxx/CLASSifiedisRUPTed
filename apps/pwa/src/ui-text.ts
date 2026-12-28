@@ -22,8 +22,11 @@ export const formatWhen = (value: string | number): string => {
 /** "today", "3 days ago". */
 export const formatDaysAgo = (days: number): string => new Intl.RelativeTimeFormat(active.locale, { numeric: 'auto' }).format(-days, 'day');
 /** A record value such as a status: translated when known, otherwise shown as stored. */
-export const label = (prefix: 'status' | 'field' | 'barter.status', value: string): string => {
-  const key = prefix === 'barter.status' ? `barter.status_${value}` : `${prefix}.${value}`;
+export const label = (
+  prefix: 'status' | 'field' | 'barter.status' | 'shell.condition' | 'market.method' | 'market.state' | 'market.claim' | 'market.deal' | 'market.request',
+  value: string,
+): string => {
+  const key = prefix === 'status' || prefix === 'field' ? `${prefix}.${value}` : `${prefix}_${value}`;
   return hasShellKey(key) ? t(key) : value;
 };
 

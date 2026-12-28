@@ -6,6 +6,7 @@ import { confirmDestructive, dismissConfirmations } from './confirm-dialog.ts';
 import { mountPassphraseToggles } from './passphrase-reveal.ts';
 import { publishRecallWarning } from './publish-warning.ts';
 import { whileLoading } from './loading.ts';
+import { actionRow, clearFileInput, node } from './ui-dom.ts';
 import type { MoneyValue } from '../../../packages/i18n/src/index.ts';
 import type { Bus, OutboxDispatcher } from '../../../packages/kernel/src/index.ts';
 import type { UnlockedVault } from '../../../packages/vault/src/index.ts';
@@ -16,11 +17,11 @@ import { applyA11yTokens, bindSkipLink, observeVisualViewport, setMotionPreferen
 let {
   productionBackupCodecs, describeBackupCoverage, describeAttachmentCoverage, readBackupInspection, protectVaultSession, runForSession,
   defaultPeerSearch, parsePeerSearch, createBarterRuntime, mountBarter, createMarketRuntime, mountMarket, mountNotifications,
-  drainNotificationDelivery, parseImportJson, listingHistory, listingClosure, createListingMaintenance, mountListingEditor, mountLocationPreferences,
-  mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, formatMoney, actorFor, createAppBus, createOutboxDispatcher,
+  drainNotificationDelivery, readJsonFile, listingHistory, listingClosure, createListingMaintenance, mountListingEditor, mountLocationPreferences,
+  mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, actorFor, createAppBus, createOutboxDispatcher,
   createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES, bazaarDefinitions,
   listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions, maintenanceDefinitions, listingListDefinitions, createHourlyPublicUuidV7,
-  isoSpecOf, readBackupAge, recordBackup
+  formatExactMoney, readBackupAge, recordBackup
 } = {} as typeof Domain;
 async function loadDomain(): Promise<void> {
   let domain: typeof Domain;
@@ -29,11 +30,11 @@ async function loadDomain(): Promise<void> {
   ({
     productionBackupCodecs, describeBackupCoverage, describeAttachmentCoverage, readBackupInspection, protectVaultSession, runForSession,
     defaultPeerSearch, parsePeerSearch, createBarterRuntime, mountBarter, createMarketRuntime, mountMarket, mountNotifications,
-    drainNotificationDelivery, parseImportJson, listingHistory, listingClosure, createListingMaintenance, mountListingEditor,
-    mountLocationPreferences, mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions, formatMoney,
+    drainNotificationDelivery, readJsonFile, listingHistory, listingClosure, createListingMaintenance, mountListingEditor,
+    mountLocationPreferences, mountBlindMatch, createLocalCandidateLoader, localNotificationDefinitions,
     actorFor, createAppBus, createOutboxDispatcher, createSystemClock, createUuidV7Generator, z, openVault, signEnvelope, verifyEnvelope,
     MAX_ENVELOPE_BYTES, bazaarDefinitions, listingSchema, archiveRecordRepo, discoveryDefinitions, locationDefinitions,
-    maintenanceDefinitions, listingListDefinitions, createHourlyPublicUuidV7, isoSpecOf, readBackupAge, recordBackup
+    maintenanceDefinitions, listingListDefinitions, createHourlyPublicUuidV7, formatExactMoney, readBackupAge, recordBackup
   } = domain);
   ids ??= domain.createUuidV7Generator();
 }
@@ -238,22 +239,14 @@ function downloadBlob(session: UnlockedVault, name: string, content: Blob): void
   try { link.click(); } catch { /* direct fallback link below remains available */ } finally { link.remove(); }
   showDownloadFallback(name, url);
 }
-async function readFile(file: File | undefined, maxBytes: number): Promise<unknown> {
-  if (!file) throw new UiError('error.choose_file');
-  if (file.size > maxBytes) throw new UiError('error.import_too_large');
-  return parseImportJson(await file.text(), maxBytes);
-}
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
-  const output = document.createElement(tag); if (text !== undefined) output.textContent = text; return output;
-}
 function button(text: string, fn: () => Promise<void>, options?: ActionOptions) {
   const session = unlocked;
-  const output = node('button', text); output.addEventListener('click', () => { if (unlocked === session) void vaultAction(fn, options); }); return output;
+  const output = node('button', text); output.type = 'button'; output.addEventListener('click', () => { if (unlocked === session) void vaultAction(fn, options); }); return output;
 }
 /** Confirm outside the action queue, then act only if the same vault is still open. */
 function destructiveButton(text: string, request: Parameters<typeof confirmDestructive>[0], fn: () => Promise<void>) {
   const session = unlocked;
-  const output = node('button', text);
+  const output = node('button', text); output.type = 'button';
   output.addEventListener('click', () => {
     if (unlocked !== session) return;
     void confirmDestructive({ ...request, trigger: output }).then(confirmed => { if (confirmed && unlocked === session) void vaultAction(fn); });
@@ -268,9 +261,7 @@ function card(title: string, description: string, detail: string, value?: MoneyV
   const heading = node('h3', title); heading.tabIndex = -1;
   article.append(heading, node('p', description));
   if (value) {
-    const spec = isoSpecOf(value.currency);
-    const formatted = spec ? formatMoney(value, spec, navigator.language, { display: 'code' }) : undefined;
-    const amount = formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
+    const amount = formatExactMoney(value);
     // UX-4: show the currency code and where the figure comes from. Declared values are exact, not quotes.
     article.append(node('p', t('money.declared_exact', { amount })));
   }
@@ -305,7 +296,7 @@ async function loadListings(): Promise<void> {
       notice.setAttribute('role', 'status');
       article.append(notice);
     }
-    const actions = node('div'); actions.className = 'actions';
+    const actions = actionRow();
     // PRV-6: say before publishing that copies other vaults fetch cannot be recalled.
     const publishAction = item.data.status === 'draft' || item.data.status === 'unpublished' ? 'publish' as const
       : item.data.status === 'published' && unsent.hasUnsentChanges ? 'republish' as const : undefined;
@@ -360,18 +351,20 @@ async function loadListings(): Promise<void> {
     if (recall) article.append(recall.note);
     article.append(actions, listingHistory(item.id, { query, action: vaultAction })); rendered.push(article);
   }
-  const navigation = node('nav'); navigation.setAttribute('aria-label', t('listings.pages')); navigation.className = 'actions';
-  if (listingPages.length) navigation.append(button(t('listings.previous'), async () => {
-    if (listingCursor !== loadedCursor) return;
-    const prior = listingCursor; const cursor = listingPages.pop(); listingCursor = cursor;
-    try { await refreshListings(); } catch (error) { listingPages.push(cursor); listingCursor = prior; throw error; }
-  }, { retry: true }));
-  if (page.nextCursor) navigation.append(button(t('listings.next'), async () => {
-    if (listingCursor !== loadedCursor) return;
-    const prior = listingCursor; listingPages.push(prior); listingCursor = page.nextCursor;
-    try { await refreshListings(); } catch (error) { listingPages.pop(); listingCursor = prior; throw error; }
-  }, { retry: true }));
-  rendered.push(navigation);
+  if (listingPages.length || page.nextCursor) {
+    const navigation = node('nav'); navigation.setAttribute('aria-label', t('listings.pages')); navigation.className = 'actions';
+    if (listingPages.length) navigation.append(button(t('listings.previous'), async () => {
+      if (listingCursor !== loadedCursor) return;
+      const prior = listingCursor; const cursor = listingPages.pop(); listingCursor = cursor;
+      try { await refreshListings(); } catch (error) { listingPages.push(cursor); listingCursor = prior; throw error; }
+    }, { retry: true }));
+    if (page.nextCursor) navigation.append(button(t('listings.next'), async () => {
+      if (listingCursor !== loadedCursor) return;
+      const prior = listingCursor; listingPages.push(prior); listingCursor = page.nextCursor;
+      try { await refreshListings(); } catch (error) { listingPages.pop(); listingCursor = prior; throw error; }
+    }, { retry: true }));
+    rendered.push(navigation);
+  }
   if (unlocked !== session) return;
   list.replaceChildren(...rendered);
 }
@@ -621,11 +614,11 @@ element<HTMLInputElement>('peer-file').addEventListener('change', event => { con
   void vaultAction(async () => {
     try {
       if (!session || unlocked !== session) throw new UiError('error.reselect_file');
-      const envelope = await readFile(file, MAX_ENVELOPE_BYTES);
+      const envelope = await readJsonFile(file, MAX_ENVELOPE_BYTES);
       if (unlocked !== session) throw new UiError('error.reselect_file');
       await command('discovery.listing.retain', { envelope });
       message(t('shell.peer_retained')); await refreshPeers(); await barter?.refresh(); await market?.refresh();
-    } finally { if (input.files?.[0] === file) input.value = ''; }
+    } finally { clearFileInput(input, file); }
   });
 });
 function resetPeerSearch(): void {
@@ -689,7 +682,7 @@ element<HTMLFormElement>('restore-form').addEventListener('submit', event => {
   passphrases.hideAll();
   void action(async () => {
     if (unlocked) {
-      if (input.files?.[0] === file) input.value = '';
+      clearFileInput(input, file);
       (form.elements.namedItem('restore-password') as HTMLInputElement).value = '';
       throw new UiError('error.lock_before_restore');
     }
@@ -699,7 +692,7 @@ element<HTMLFormElement>('restore-form').addEventListener('submit', event => {
       await waitForStorageClose();
       await loadDomain();
       vault = await openVault({ name, codecs: productionBackupCodecs });
-      const backup = await readFile(file, 24 * 1024 * 1024);
+      const backup = await readJsonFile(file, 24 * 1024 * 1024);
       await connect(await vault.restoreBackup(backup, passphrase));
       form.reset(); message(t('shell.backup_restored'));
     }
@@ -709,7 +702,7 @@ element<HTMLFormElement>('restore-form').addEventListener('submit', event => {
       if (storageCloseFailed) throw new UiError('error.restore_close_failed');
       throw error;
     }
-    finally { element('access-progress').textContent = ''; if (input.files?.[0] === file) input.value = ''; (form.elements.namedItem('restore-password') as HTMLInputElement).value = ''; }
+    finally { element('access-progress').textContent = ''; clearFileInput(input, file); (form.elements.namedItem('restore-password') as HTMLInputElement).value = ''; }
   });
 });
 function networkStatus() { element('network').textContent = t(navigator.onLine ? 'shell.network_local' : 'shell.network_offline'); }

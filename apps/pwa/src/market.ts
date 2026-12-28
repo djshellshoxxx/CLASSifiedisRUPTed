@@ -5,16 +5,16 @@ import {
   deriveDealStream, storedStatementEnvelopeSchema, verifyStatementSignature,
   type CryptoPaymentRequest, type Deal, type PaymentClaim, type StoredStatementEnvelope,
 } from '../../../packages/commerce/src/index.ts';
-import { formatMoney } from '../../../packages/i18n/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
 import { confirmDestructive } from './confirm-dialog.ts';
-import { parseImportJson } from './import-json.ts';
+import { readJsonFile } from './import-json.ts';
 import { whileLoading } from './loading.ts';
 import type { MaintenanceDue } from './maintenance.ts';
-import { CURRENCY_CODES, isoSpecOf } from './market-currency.ts';
+import { CURRENCY_CODES, formatExactMoney } from './market-currency.ts';
 import { consentWording } from './market-runtime.ts';
+import { actionRow, clearFileInput, node } from './ui-dom.ts';
 import { UiError } from './ui-error.ts';
-import { hasShellKey, t, type ShellKey } from './ui-text.ts';
+import { label as catalogLabel, t, type ShellKey } from './ui-text.ts';
 
 export const EXCHANGE_FORMAT = 'classrup.pwa.exchange/v1';
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -57,26 +57,12 @@ export interface MarketMountOptions {
   readonly download: (name: string, content: unknown) => void;
 }
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
-  const element = document.createElement(tag);
-  if (text !== undefined) element.textContent = text;
-  return element;
-}
 const short = (did: string) => `…${did.slice(-8)}`;
-const exactAmount = (value: { readonly amount: string; readonly currency: string }): string => {
-  const spec = isoSpecOf(value.currency);
-  const locale = typeof navigator === 'object' && navigator.language ? navigator.language : 'en';
-  const formatted = spec ? formatMoney(value, spec, locale, { display: 'code' }) : undefined;
-  return formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
-};
 const money = (value: { readonly amount: string; readonly currency: string }): string =>
   // UX-4: these are the exact figures both people sign, never a quote or a conversion.
-  t('money.signed_exact', { amount: exactAmount(value) });
-const conditionLabel = (value: string | undefined): string => {
-  if (!value) return t('market.term_none');
-  const key = `shell.condition_${value}`;
-  return hasShellKey(key) ? t(key) : value;
-};
+  t('money.signed_exact', { amount: formatExactMoney(value) });
+const conditionLabel = (value: string | undefined): string =>
+  value ? catalogLabel('shell.condition', value) : t('market.term_none');
 /** Summarizes every material listing term difference between the offer snapshot and the updated listing. */
 export function describeListingTermChanges(before: ListingTerms, after: ListingTerms): string[] {
   const changes: string[] = [];
@@ -85,8 +71,8 @@ export function describeListingTermChanges(before: ListingTerms, after: ListingT
   }
   if ((before.value?.amount ?? '') !== (after.value?.amount ?? '') || (before.value?.currency ?? '') !== (after.value?.currency ?? '')) {
     changes.push(t('market.term_value', {
-      before: before.value ? exactAmount(before.value) : t('market.term_none'),
-      after: after.value ? exactAmount(after.value) : t('market.term_none'),
+      before: before.value ? formatExactMoney(before.value) : t('market.term_none'),
+      after: after.value ? formatExactMoney(after.value) : t('market.term_none'),
     }));
   }
   if (before.categoryId !== after.categoryId) {
@@ -132,10 +118,8 @@ export function exportStatementsForOffer(
   }
   return ordered;
 }
-const state = (prefix: 'state' | 'claim' | 'deal' | 'request', value: string): string => {
-  const key = `market.${prefix}_${value}`;
-  return hasShellKey(key) ? t(key) : value;
-};
+const state = (prefix: 'state' | 'claim' | 'deal' | 'request', value: string): string =>
+  catalogLabel(`market.${prefix}`, value);
 
 /**
  * COM-4 and COM-8: chain states are named by whose verifier saw them. A claim the payee acknowledged (ackCid) with a
@@ -151,10 +135,7 @@ export function claimState(claim: PaymentClaim, me: string): string {
     : t(`market.claim_waiting_${whose}`);
 }
 
-const methodName = (method: string): string => {
-  const key = `market.method_${method}`;
-  return hasShellKey(key) ? t(key) : method;
-};
+const methodName = (method: string): string => catalogLabel('market.method', method);
 
 function route(envelope: StoredStatementEnvelope): { name: string; input: unknown } | undefined {
   if (/^classrup\.bazaar\.offer(_withdrawal|_decision)?\/v1$/.test(envelope.type)) return { name: 'bazaar.offer.receive', input: { envelope } };
@@ -191,9 +172,6 @@ export function mountMarket(options: MarketMountOptions) {
     const amount = input.value.trim();
     if (!OFFER_AMOUNT.test(amount)) throw new UiError('error.market_amount');
     return { amount, currency };
-  };
-  const actionRow = (...elements: HTMLElement[]): HTMLDivElement => {
-    const row = node('div'); row.className = 'actions'; row.append(...elements); return row;
   };
   const copyAddress = async (value: string, source: HTMLElement): Promise<void> => {
     try {
@@ -285,9 +263,7 @@ export function mountMarket(options: MarketMountOptions) {
     const selected = file.files?.[0];
     run(async () => {
       try {
-        if (!selected) throw new UiError('error.choose_file');
-        if (selected.size > MAX_FILE_BYTES) throw new UiError('error.import_too_large');
-        const parsed = exchangeSchema.safeParse(parseImportJson(await selected.text(), MAX_FILE_BYTES));
+        const parsed = exchangeSchema.safeParse(await readJsonFile(selected, MAX_FILE_BYTES));
         if (!parsed.success) throw new UiError('error.market_file');
         // Every signature is checked before anything is applied.
         const envelopes = parsed.data.statements.map((item) => {
@@ -319,7 +295,7 @@ export function mountMarket(options: MarketMountOptions) {
         if (!applied && failure) throw failure;
         const summary = t(replies.length ? 'market.imported_reply' : 'market.imported');
         options.message(failed ? `${summary} ${t('market.imported_partial', { count: failed })}` : summary);
-      } finally { if (file.files?.[0] === selected) file.value = ''; }
+      } finally { clearFileInput(file, selected); }
     });
   });
 
@@ -333,7 +309,7 @@ export function mountMarket(options: MarketMountOptions) {
     if (current.status === 'accept_sent') card.append(node('p', t('market.waiting_confirm')));
     if (current.status !== 'open') return;
     if (current.awaiting !== me) notice(card, t('market.pending'));
-    const actions = node('div'); actions.className = 'actions';
+    const actions = actionRow();
     const base = { negotiationId: chain.id, expectedRevision: chain.revision };
     if (current.awaiting === me) {
       const latest = chain.rounds.find((round) => round.statementCid === current.lastRoundCid);
@@ -459,7 +435,7 @@ export function mountMarket(options: MarketMountOptions) {
         node('p', t(seller ? 'market.role_seller' : 'market.role_buyer', { other: short(seller ? current.buyerId : current.sellerId) })),
         node('p', t('market.offer_line', { amount: money(current.amount), state: state('state', current.decisionReason === 'countered' ? 'countered' : current.status) })));
       if (current.status === 'made') {
-        const actions = node('div'); actions.className = 'actions';
+        const actions = actionRow();
         const base = { offerId: offer.id, expectedRevision: offer.revision };
         if (seller) {
           const changedNotice = current.listingChangedSinceOffer || offer.sellerTermsChanged

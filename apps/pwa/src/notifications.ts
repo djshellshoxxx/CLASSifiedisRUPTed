@@ -3,6 +3,7 @@ import { z } from '../../../packages/kernel/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
 import { confirmDestructive, type ConfirmRequest } from './confirm-dialog.ts';
 import { t, tp, hasShellKey, formatWhen } from './ui-text.ts';
+import { actionRow, node } from './ui-dom.ts';
 import { UiError } from './ui-error.ts';
 
 interface InboxPorts {
@@ -20,12 +21,6 @@ const rowSchema = z.looseObject({ id: z.string(), revision: z.int().positive() }
 const pageSchema = z.object({ items: z.array(rowSchema), nextCursor: z.string().optional() });
 const matrixSchema = z.object({ cells: z.array(z.looseObject({ id: z.string(), revision: z.int().positive() })
   .transform(({ id, revision, ...data }) => ({ ...preferences.preferenceRepo.schema.parse(data), id, revision }))) });
-
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
-  const result = document.createElement(tag);
-  if (text !== undefined) result.textContent = text;
-  return result;
-}
 
 /** Local, text-only inbox. Nothing here requests browser permission or contacts a relay. */
 export function mountNotifications(ports: InboxPorts) {
@@ -48,7 +43,6 @@ export function mountNotifications(ports: InboxPorts) {
   const filterField = node('div'); filterField.append(filterLabel, filter);
   const list = node('div'); list.className = 'cards'; list.id = 'notification-list';
   const loading = node('p', t('shell.loading_records')); list.append(loading);
-  const actions = node('div'); actions.className = 'actions';
   function run(fn: () => Promise<void>, options?: ActionOptions): void {
     if (!active) return;
     void ports.action(async () => {
@@ -80,7 +74,7 @@ export function mountNotifications(ports: InboxPorts) {
     try { await refresh(); } catch (error) { history.pop(); cursor = priorCursor; throw error; }
   }, { retry: true });
   const reload = button(t('inbox.refresh'), async () => { resetPage(); await ports.synchronize(); }, { retry: true });
-  actions.append(markAll, previous, next, reload);
+  const actions = actionRow(markAll, previous, next, reload);
   const settings = node('form'); settings.setAttribute('aria-label', t('inbox.preferences_form'));
   const settingsTitle = node('h3', t('inbox.preferences'));
   const cycleLabel = node('label', t('inbox.barter_updates')); cycleLabel.className = 'check';
@@ -106,8 +100,7 @@ export function mountNotifications(ports: InboxPorts) {
       });
     });
   });
-  const settingsActions = node('div'); settingsActions.className = 'actions'; settingsActions.append(save, reset);
-  settings.append(settingsTitle, cycleLabel, securityLabel, settingsActions);
+  settings.append(settingsTitle, cycleLabel, securityLabel, actionRow(save, reset));
   let cycleRevision = 1;
   let cycleOwner: string | undefined;
   settings.addEventListener('submit', event => {

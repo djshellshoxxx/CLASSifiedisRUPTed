@@ -2,7 +2,8 @@
 // The trust root is this release itself: the snapshot was signed once with a key that was then discarded, so changing
 // any asset in releaseCurrencySnapshotPayload means shipping a newly signed snapshot.
 import { releaseCurrencySnapshotPayload, type DealAssetDescriptor, type PaymentMethod } from '../../../packages/commerce/src/index.ts';
-import type { CurrencySpec } from '../../../packages/i18n/src/index.ts';
+import { formatMoney, type CurrencySpec, type MoneyValue } from '../../../packages/i18n/src/index.ts';
+import { t } from './ui-text.ts';
 
 const payload = releaseCurrencySnapshotPayload('2026-12-24');
 
@@ -27,3 +28,10 @@ export const isoSpecOf = (code: string): CurrencySpec | undefined => {
   const asset = byCode.get(code);
   return asset?.kind === 'fiat' ? { code, exponent: asset.decimals, kind: 'iso' } : undefined;
 };
+/** CTR-UX-001 UX-4: exact ISO amount with code, falling back to exact minor units for crypto/custom currencies. */
+export function formatExactMoney(value: MoneyValue): string {
+  const spec = isoSpecOf(value.currency);
+  const locale = typeof navigator === 'object' && navigator.language ? navigator.language : 'en';
+  const formatted = spec ? formatMoney(value, spec, locale, { display: 'code' }) : undefined;
+  return formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
+}

@@ -18,13 +18,14 @@ import { loadShellCatalog, PSEUDO_LOCALES, SHIPPED_LOCALES } from '../../../pack
 import type { UnlockedVault } from '../../../packages/vault/src/index.ts';
 import { CRYPTO_ASSETS, CURRENCY_CODES, CURRENCY_SNAPSHOT, decimalsOf, PAYMENT_METHODS } from './market-currency.ts';
 import { createStatementSigning, outboundRepo } from './market-statements.ts';
+import { allTableRows } from './maintenance.ts';
+import { bytesToHex } from './ui-dom.ts';
 import { t, type ShellKey } from './ui-text.ts';
 
 const WORDING: Readonly<Record<string, ShellKey>> = {
   [OFFER_CONSENT_KEY]: 'market.consent_offer', [NEGOTIATION_CONSENT_KEY]: 'market.consent_negotiation',
 };
-const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-const textHash = (text: string) => hex(sha256(new TextEncoder().encode(text)));
+const textHash = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));
 /** The consent text the user reads before accepting, in their language. */
 export const consentWording = (key: 'offer' | 'negotiation'): string => t(`market.consent_${key}`);
 
@@ -33,7 +34,7 @@ function vaultScopeId(principal: string): string {
   const bytes = sha256(new TextEncoder().encode(`classrup.pwa.vault-scope/v1\0${principal}`)).slice(0, 16);
   bytes[6] = 0x70 | (bytes[6]! & 0x0f);
   bytes[8] = 0x80 | (bytes[8]! & 0x3f);
-  const text = hex(bytes);
+  const text = bytesToHex(bytes);
   return `${text.slice(0, 8)}-${text.slice(8, 12)}-${text.slice(12, 16)}-${text.slice(16, 20)}-${text.slice(20)}`;
 }
 
@@ -54,9 +55,7 @@ function vaultCurrencyRows<S extends ReadScope>(scope: S, vaultId: string): S {
 
 const mailbox = (did: string) => ({ relayId: 'signed-file', mailboxId: did });
 
-function rowsOf<T, K extends string>(tx: ReadScope, repo: RepoDef<T, K>): StoredRecord<T>[] {
-  return allRows((cursor) => tx.repo(repo).query({ limit: 500, ...(cursor ? { cursor } : {}) }));
-}
+const rowsOf = allTableRows;
 
 /**
  * MNY-2: a vault seeded by an earlier release gains the currencies added since. seed() refuses a second snapshot, so the

@@ -20,9 +20,10 @@ export interface MaintenanceDue {
   readonly notifications: boolean;
 }
 
-function rows<T, K extends string>(tx: ReadScope, repo: RepoDef<T, K>, where?: Record<string, unknown>): StoredRecord<T>[] {
+export function allTableRows<T, K extends string>(tx: ReadScope, repo: RepoDef<T, K>, where?: Record<string, unknown>): StoredRecord<T>[] {
   return allRows((cursor) => tx.repo(repo).query({ ...(where ? { where: where as never } : {}), limit: 500, ...(cursor ? { cursor } : {}) }));
 }
+const rows = allTableRows;
 function any<T, K extends string>(tx: ReadScope, repo: RepoDef<T, K>, where: Record<string, unknown>): boolean {
   const page = tx.repo(repo).query({ where: where as never, limit: 1 });
   // A read failure counts as due, so the sweep runs and reports it.

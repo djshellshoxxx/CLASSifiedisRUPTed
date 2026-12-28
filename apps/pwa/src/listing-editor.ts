@@ -1,6 +1,7 @@
 import { listingSchema, type Listing } from '../../../packages/bazaar/src/index.ts';
 import { minorAmountPattern, z } from '../../../packages/kernel/src/index.ts';
 import { t } from './ui-text.ts';
+import { actionRow, GEOHASH_4_OR_5, node } from './ui-dom.ts';
 import { UiError } from './ui-error.ts';
 
 /** DIV-07: the listing schema's own amount grammar, not a local copy. */
@@ -38,9 +39,6 @@ interface EditorPorts {
 export function mountListingEditor(ports: EditorPorts) {
   let active = true;
   let editing: { row: EditableListing; currency: string; hadValue: boolean; latestSubmission: number; trigger?: HTMLElement | null } | undefined;
-  const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] => {
-    const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item;
-  };
   const title = node('h2', t('editor.title')); title.id = 'listing-editor-title';
   ports.container.setAttribute('aria-labelledby', title.id);
   const form = node('form');
@@ -50,7 +48,7 @@ export function mountListingEditor(ports: EditorPorts) {
     wrapper.append(input); form.append(wrapper); return input;
   }
   const name = field(t('editor.title_field'), 'title'); name.required = true; name.minLength = 3; name.maxLength = 120;
-  const description = field(t('editor.description_field'), 'description', true); description.maxLength = 5000;
+  const description = field(t('editor.description_field'), 'description', true); description.required = true; description.minLength = 10; description.maxLength = 5000;
   const conditionLabel = node('label', t('editor.condition_field'));
   const condition = node('select'); condition.name = 'condition'; condition.id = 'edit-listing-condition'; conditionLabel.htmlFor = condition.id;
   for (const [value, text] of [['', t('editor.condition_none')], ['new', t('shell.condition_new')], ['like_new', t('shell.condition_like_new')], ['good', t('shell.condition_good')], ['fair', t('shell.condition_fair')], ['poor', t('shell.condition_poor')], ['for_parts', t('shell.condition_for_parts')]]) {
@@ -58,7 +56,7 @@ export function mountListingEditor(ports: EditorPorts) {
   }
   const conditionField = node('div'); conditionField.append(conditionLabel, condition); form.append(conditionField);
   const region = field(t('editor.region_field'), 'region') as HTMLInputElement;
-  region.pattern = '[0123456789bcdefghjkmnpqrstuvwxyz]{4,5}'; region.maxLength = 5;
+  region.pattern = GEOHASH_4_OR_5; region.maxLength = 5;
   const amountLabel = node('label', t('editor.value_field'));
   const amount = node('input'); amount.name = 'amount'; amount.inputMode = 'numeric'; amount.pattern = '[0-9]+';
   amountLabel.append(amount); form.append(amountLabel);
@@ -80,10 +78,9 @@ export function mountListingEditor(ports: EditorPorts) {
   const notes = field(t('editor.notes'), 'notes', true); notes.maxLength = 2000;
   const localNotice = node('p', t('editor.notes_local'));
   form.append(localNotice);
-  const buttons = node('div'); buttons.className = 'actions';
   const save = node('button', t('editor.save')); save.type = 'submit';
   const cancel = node('button', t('editor.cancel')); cancel.type = 'button'; cancel.className = 'secondary';
-  buttons.append(save, cancel); form.append(buttons);
+  form.append(actionRow(save, cancel));
   const clear = () => {
     editing = undefined; form.reset(); amount.disabled = false; amount.required = false;
     removeValue.checked = false; removeLabel.hidden = true; valueHelp.textContent = '';

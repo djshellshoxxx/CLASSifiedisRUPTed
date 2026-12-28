@@ -85,7 +85,7 @@
   "shell.network_local": "Lokaler Modus · kein Relay eingerichtet. Dateien werden nur geteilt, wenn Sie es möchten.",
   "shell.network_offline": "Offline · lokale Einträge bleiben verfügbar. Die Aktualität bei Peers kann nicht bestätigt werden.",
   "shell.offline_install_failed": "Die Offline-Installation ist fehlgeschlagen. Lokale Einträge sind unversehrt; stellen Sie die Verbindung wieder her, um die App erneut zu laden.",
-  "shell.delivery_pending": "Einige lokale Aktualisierungen konnten nicht verarbeitet werden. Prüfen Sie den aktuellen Stand in der Tauschkoordination.",
+  "shell.delivery_pending": "Einige lokale Aktualisierungen konnten nicht verarbeitet werden. Prüfen Sie Angebote, Zahlungen und die Tauschkoordination auf ihren aktuellen Stand.",
   "shell.delivery_unavailable": "Lokale Benachrichtigungen sind nicht verfügbar. Ihre gespeicherten Änderungen bleiben erhalten.",
   "shell.vault_unlocked": "Tresor entsperrt. Lokale Änderungen werden in diesem Browser gespeichert.",
   "shell.vault_locked": "Tresor gesperrt.",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defineCommand, defineEvent, ok, z } from '../../packages/kernel/src/index.ts';
+import { defineCommand, defineEvent, defineSubscriber, ok, z } from '../../packages/kernel/src/index.ts';
 import { createTestKernel } from '../../packages/kernel/src/testing/harness.ts';
 import { localNotificationDefinitions } from '../../packages/notify/src/index.ts';
 import { drainNotificationDelivery } from '../../apps/pwa/src/notification-delivery.ts';
@@ -45,5 +45,41 @@ describe('local notification delivery health', () => {
     f.recover();
     expect(await f.drain()).toBe(true);
     expect(await f.drain()).toBe(true);
+  });
+});
+
+
+describe('local marketplace delivery health', () => {
+  it.each(['bazaar.test_projection', 'commerce.test_projection'])('keeps %s failures visible', async (name) => {
+    const k = createTestKernel();
+    const changed = defineEvent('test.market.updated', 1, 'P2', z.strictObject({}));
+    let failing = true;
+    k.registry.add(defineSubscriber({
+      name, module: 'F99.S01.M01', events: [changed],
+      handler() { if (failing) throw new Error('Injected unavailable dependency'); return ok(undefined); },
+    }));
+    k.registry.add(defineCommand({ name: 'test.market.emit', module: 'F99.S01.M01',
+      capability: 'test.market.emit', idempotent: false, input: z.strictObject({}), handler(ctx) {
+        ctx.emit(changed, { aggregate: { type: 'market', id: ctx.ids.next() }, revision: 1, payload: {} });
+        return ok(null);
+      },
+    }));
+    const drain = () => drainNotificationDelivery(k.outbox, k.storage, k.registry);
+    expect((await k.cmd('test.market.emit', {})).ok).toBe(true);
+    expect(await drain()).toBe(true);
+    failing = false;
+    expect(await drain()).toBe(true); // Retry backoff is still outstanding.
+    k.clock.advance(60_000);
+    expect(await drain()).toBe(false);
+
+    // A later terminal delivery failure stays visible even when the next drain is quiet.
+    expect((await k.cmd('test.market.emit', {})).ok).toBe(true);
+    const event = k.events.at(-1)!;
+    await k.storage.transaction(tx => {
+      tx.inbox.markDead({ consumer: name, envelope: event, now: k.clock.now() }, 8, 'INTERNAL');
+      return ok(null);
+    });
+    expect(await drain()).toBe(true);
+    expect(await drain()).toBe(true);
   });
 });

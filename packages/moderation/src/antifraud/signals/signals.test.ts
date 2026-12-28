@@ -252,7 +252,7 @@ describe('consumed events', () => {
       subjectKey: B, mode: 'vault_filter', targetType: 'listing', score: 72, heuristics: ['velocity'], rulesVersion: 'spam/1', degraded: false,
     })).toBe('delivered');
     expect((await rows()).find((r) => r.data.kind === 'spam_detected')?.data).toMatchObject({ subjectKey: B, weight: 11 });
-    expect(await deliver('dispute_opened', 'commerce.dispute.opened', { caseId: 'withdrawn-case', openerId: A, respondentIds: [B] })).toBe('delivered');
+    expect(await deliver('dispute_opened', 'commerce.dispute.opened', { caseId: 'withdrawn-case', openerId: OTHER, respondentIds: [B] })).toBe('delivered');
     const opened = (await rows()).find((r) => r.data.kind === 'dispute_opened' && r.data.evidenceRef === 'withdrawn-case');
     expect(opened).toBeDefined();
     const withdrawn = { caseId: 'withdrawn-case' };

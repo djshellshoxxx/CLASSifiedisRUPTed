@@ -48,6 +48,12 @@ To remove an optional declared value, select **Remove declared value** in the ed
 
 Owner history records public-field snapshots and publication-state changes beginning with the implemented history version. Owner listing pages show 50 items at a time. New archive records have a 90-day local-clock restore window; restoring returns the listing unpublished. Existing legacy archives do not receive an invented deadline. Expiry and archive maintenance runs while the vault is unlocked. Complete purge remains unfinished.
 
+## Offers after listing changes
+
+When you import a newer signed listing, an outstanding offer may show a material-change notice in the offers view. Review the changed terms. If the listing is still eligible, you can enter the new offer amount and explicitly confirm reconfirmation. This withdraws the previous offer and creates a replacement offer bound to the newer listing revision. Share the resulting signed exchange file with the seller; a local confirmation or download does not prove delivery or acceptance.
+
+The current marketplace exchange importer accepts at most 500 signed statements and 2 MiB per file. The offer exporter does not yet enforce both bounds, including when it includes earlier withdrawal statements. An oversized file can therefore be refused by the recipient. If delivery fails, inspect the saved offer state before attempting any further action: the local change can already have committed. Do not edit signed files or repeat reconfirmation merely to obtain another download. The existing download action can retrieve saved evidence, but it does not guarantee that an oversized export will become importable. Ordered bounded delivery and recovery are unfinished.
+
 ## Local barter
 
 Exchange the listing and want files needed for a cycle, then use **Local barter coordination** to discover bounded suggestions. Matching requires available, unexpired and unconflicted signed inputs, compatible coarse regions and matching declared currencies. Wants have a 15-minute aging period.
@@ -64,7 +70,7 @@ The in-app inbox records accepted signed barter updates with read controls, pref
 
 ## Remaining product work
 
-Live relay delivery, private messaging, full device/account recovery, published-edit reconfirmation, quantity inventory, services, rentals, auctions, payment settlement, complete privacy lifecycle and release qualification remain incomplete. Opt-in money, currency-registry and consent libraries do not by themselves enable those workflows. The [project status](../status/PROJECT_STATUS.md) distinguishes implementation evidence from remaining acceptance work.
+Live relay delivery, private messaging, full device/account recovery, bounded marketplace exchange delivery and recovery, quantity inventory, services, rentals, auctions, payment settlement, complete privacy lifecycle and release qualification remain incomplete. Opt-in money, currency-registry and consent libraries do not by themselves enable those workflows. The [project status](../status/PROJECT_STATUS.md) distinguishes implementation evidence from remaining acceptance work.
 
 ## Troubleshooting
 

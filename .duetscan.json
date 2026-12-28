@@ -1,15 +1,17 @@
 {
   "about": "Open issues found by the nightly Duet scan. Fix one, then delete its object from issues. Keep the file valid JSON.",
   "repo": "djshellshoxxx/classifiedisrupted",
-  "updated": "2026-12-27",
+  "updated": "2026-12-28",
   "scanned": {
     "main": "181dc0a9031c54337deeee1022483c555ec23602",
     "prs": {
       "260": "b0a74825c3fc46ef1e443cc0c9d958f15edaa5a6",
       "261": "62e87d2acbb4205b1858eb808057cc9b256d4995",
-      "263": "0bfcb496c63c06e2e10d72db18b6bfc3cc335505"
+      "263": "0bfcb496c63c06e2e10d72db18b6bfc3cc335505",
+      "264": "b306d37eea3570ebff165444246b07723dad3352",
+      "265": "3a5313fc72a86f97a37b98583654cf47c603c6ce"
     },
-    "notes": "Covered by reading (no builds or tests run): apps/pwa, apps/relay, packages bazaar (listings, offers, negotiation), commerce (noncustodial and crypto payments), comms consent, mutiny trade proposals, discovery search, notify routing, vault, federation inbox, kernel bus/quarantine; protocol-port Rust adapter; sdk/rust wasm JS wrapper, builders and relay client; part of wasm/src/api.rs; cr-verify CLI; conformance process adapter; tools ci, cli, pages, release, status, supply, toolchain; all six workflows. PRs 260 and 261 read in full. Added 2026-12-27: commerce disputes (outcome, evidence, ingest, sweep, events) and receipts (issue, export, event handlers); identity keys, recovery and portable profile store; kernel storage (transactions, memory, SQLite and IndexedDB drivers, repo, migrations, retention); moderation signal sweep and account limits definitions; governance goods commands; relay signal wiring; app registration of these packages (PWA registers no dispute, receipt, moderation or governance definitions; relay wires only the signal subscriber and sweep). Not covered or only skimmed: Rust core, codec, crypto, matching, parser-api, audit and bench internals; protocol-port legacy-ts adapter; protocol vectors; packages/auctions (soft close); moderation spam, risk, rate and signal recording internals; governance jurisdictions, prohibited items and goods pack application; commerce receipt ingest and verify, dispute open and mediator commands, currency and FX rates; security, privacy and blindmatch internals; kernel verified-blob, outbox dispatcher and sync sender. Owner-gated items (OD-*) not filed."
+    "notes": "Read only, no builds or tests. Covered up to 2026-12-27: apps/pwa, apps/relay, bazaar, commerce payments, disputes and receipts (issue, export, events), comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery and portable store, kernel storage and bus, moderation signal sweep, governance goods commands, protocol-port Rust adapter, sdk wasm JS wrapper, builders and relay client, cr-verify, all tools and workflows. PRs 260, 261 and 263 read earlier. Added 2026-12-28: PR 264 read, no defect found. PR 265 read, notice covers bazaar and commerce subscribers, retry and replay of dead letters still missing. packages/auctions sniping: rules, host, vault, commands, export and retention read; verify.ts history part and schema only skimmed; no app wires it, auction setup, bids and close are unbuilt. moderation: rate index, risk scoring, storage and commands, spam evaluator, commit, purge and commands, limits consumers. protocol-port legacy-ts adapter read, no defect found; it is not in the live PWA bundle, cutover is owner gated (OD-02). No app registers spam, risk, rate or limits. Not covered or only skimmed: spam heuristics, rate engine math, limits tier maths, signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; governance jurisdictions, prohibited items, goods pack application; receipt ingest and verify, dispute open and mediator commands, currency and FX rates; security, privacy and blindmatch internals; kernel verified-blob, outbox dispatcher, sync sender. Owner-gated OD items not filed."
   },
   "issues": [
     {
@@ -349,6 +351,97 @@
       "title": "Buffered identity document still waits 24 hours after the missing version arrives",
       "description": "Rule V08 in 07_Identity/02_profiles/mod_portable/validation_rules.md says a gap_pending document becomes current when the missing versions arrive and chain, or after 24 hours. receive() never looks at state.gapBuffered: with seq 3 current and seq 5 buffered, receiving seq 4 makes seq 4 current and leaves seq 5 pending. Only advanceTimers() promotes it, once GAP_BUFFER_MS has passed, and then marks it gap: true although nothing is missing. Until then keyStatus reports the device keys added in seq 5 as 'pending', so a user's new device is not recognised for a day. The existing gap test covers only the 24-hour path, and no app uses this store yet.",
       "suggested_fix": "After receive() sets a new current document, loop over gapBuffered and promote the entry whose seq is current.seq + 1 and whose prev equals current.cid, with gap: false, repeating until none matches. Add a test for seq 3, then 5, then 4."
+    },
+    {
+      "id": "duet-9b3e357ebf",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-28",
+      "file": "packages/moderation/src/antifraud/rate/index.ts",
+      "line": 119,
+      "title": "Spam events carry subjectKey, but the rate and signal consumers expect subjectKeyHash",
+      "description": "policy/spam/index.ts emits moderation.spam.detected with subjectKey, as PS-097-04.R04 and PS-099-04.R04 require. spamDetectedView in antifraud/rate/index.ts and the spam_detected mapping in antifraud/signals/index.ts both require subjectKeyHash and an optional resolveSubjectKey lookup. A real spam event therefore cannot apply the write penalty or record a spam_detected signal. The tests hide this: spam.test.ts adds a subjectKeyHash field to the emitted payload before delivering it, and the rate and signal tests use hand-written payloads. The spam module is not wired into an app yet, so fix this before it is.",
+      "suggested_fix": "Read subjectKey in both consumer views, drop resolveSubjectKey and use subjectKey directly (the rate module applies its own HMAC). Remove the bridge field in spam.test.ts and deliver the real emitted payload to both consumers."
+    },
+    {
+      "id": "duet-74664245b2",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-28",
+      "file": "packages/moderation/src/antifraud/limits/index.ts",
+      "line": 81,
+      "title": "Account limits stay reduced after the risk level drops",
+      "description": "moderation.limits_risk subscribes only to moderation.risk.elevated. The risk module reports every drop with a separate event, moderation.risk.lowered, and nothing in the limits module consumes it. A key that rises to high gets the 0.5 multiplier on all limits and keeps it after returning to medium or low. PS-098-03.R02 and test row T05 require the base value to return at once. The limits test misses this because it sends risk.elevated with level low, which the risk module never emits. The module is not wired into an app yet.",
+      "suggested_fix": "Add a view for moderation.risk.lowered and include it in the events of the limits_risk subscriber; the handler already maps the level to a multiplier. Change the test helper to send risk.lowered for drops."
+    },
+    {
+      "id": "duet-3affe36139",
+      "type": "missing_code",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-28",
+      "file": "packages/moderation/src/antifraud/limits/index.ts",
+      "line": 84,
+      "title": "Account limits ignore reverted moderation actions and relay sign-ins",
+      "description": "12_Moderation/03_antifraud/mod_limits/SPEC.md lists moderation.action.reverted and identity.session.started among the consumed events. antifraud/limits/index.ts has no subscriber for either. A restrict_feature action sets restrictedUntil and forces the limit to 0; if a moderator reverts that action, the member stays blocked until the original expiry. Without the session event, a relay does not start a key's first-seen time when it signs in, so account age only starts counting once some other event creates the rows.",
+      "suggested_fix": "Add a subscriber for moderation.action.reverted that clears restrictedUntil on the rows whose restrictionActionId matches, and one for identity.session.started (kind relay_token) that calls ensureRows. Test both."
+    },
+    {
+      "id": "duet-25667567cf",
+      "type": "missing_wiring",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-28",
+      "file": "packages/moderation/src/antifraud/signals/index.ts",
+      "line": 432,
+      "title": "A withdrawn dispute keeps counting against the other party",
+      "description": "commerce.dispute.opened records a dispute_opened fraud signal against the respondent, and commerce.dispute.resolved compensates it for no_fault_close and lapsed. mod_signals/SPEC.md also lists commerce.dispute.withdrawn as a consumed event and the disputes module defines it, but antifraud/signals/index.ts has no mapping or subscriber for it. When the opener withdraws a case, the respondent's signal is never compensated and keeps raising their risk score until it decays.",
+      "suggested_fix": "Add a subscriber for commerce.dispute.withdrawn that writes the same compensation as the no_fault_close path, found through the case id, and add the type to CONSUMED_EVENT_TYPES. Test opened followed by withdrawn."
+    },
+    {
+      "id": "duet-822c3cd187",
+      "type": "missing_code",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-28",
+      "file": "packages/moderation/src/antifraud/risk/index.ts",
+      "line": 150,
+      "title": "First-seen records of other keys are never deleted",
+      "description": "Each moderation.risk_first_seen row gets expiresAt 30 days after creation and has an expiry index, but no code reads that index, extends the date or removes the rows. purgeExpiredAssessments handles only risk assessments. mod_risk/domain_schema.md says a row is kept while the key has signals or assessments plus 30 days. The salted key hashes would stay in the store forever, and simply deleting at expiresAt would make long-known active keys look new again.",
+      "suggested_fix": "Add purgeExpiredFirstSeen(tx, now) that walks the expiry index, extends rows whose key still has signals or assessments, and removes the rest. Since rows hold only a hash, refresh expiresAt whenever a key is assessed or seen. Export it next to purgeExpiredAssessments and test both cases."
+    },
+    {
+      "id": "duet-e29a9d435a",
+      "type": "incomplete_feature",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-28",
+      "file": "packages/moderation/src/antifraud/risk/index.ts",
+      "line": 810,
+      "title": "Shadow risk model risk/2 is only a label, so its comparison metrics show nothing",
+      "description": "PS-100-10.R03 asks for a new model to run in shadow for 7 days with comparison metrics. computeAndStoreKeyAssessment calls computeRiskScore with modelVersion risk/2, but that function uses modelVersion only in the digest and the output, never in the scoring. The shadow level is therefore always the same as the live one. importRiskConfig also accepts modelVersion risk/2, while RiskOptions has no field to activate it, so that setting has no effect.",
+      "suggested_fix": "Select weights and thresholds by modelVersion (a small model table) and reject unknown versions. Until risk/2 has its own rules, refuse it in importRiskConfig and shadowModel instead of reporting an identical result."
+    },
+    {
+      "id": "duet-ca7e375d94",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-28",
+      "file": "packages/moderation/src/policy/spam/index.ts",
+      "line": 1197,
+      "title": "Vault spam filter silently loses duplicate detection when onPostCommit is not passed",
+      "description": "evaluateAndCommitSpam runs the evaluator as a dry run, and the evaluator looks up earlier texts only in the in-memory index. That index is updated only through onPostCommit, which SpamDefinitionsOptions marks as optional. Without it deferPostCommits returns early, so fingerprints are saved to the store but never consulted. Exact and near duplicates, velocity and coordinated posting then never match until rebuildSpamIndexFromStore runs, and the result does not say it is degraded.",
+      "suggested_fix": "Make onPostCommit required when isFoldEnabled is set (throw in spamDefinitions otherwise), or read prior fingerprints from the repository inside the transaction as author_presign does. Add a test without the hook."
     }
   ]
 }

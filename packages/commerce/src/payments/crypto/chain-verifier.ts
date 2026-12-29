@@ -85,6 +85,20 @@ export interface ChainVerifierPort {
   finalized(chainId: string): Promise<Result<ChainBlockRef, AppError>>;
 }
 
+/** privacy.consent.check for purpose chain_lookup (F10.S01.M01), scoped to one endpoint. */
+export interface ChainLookupConsentPort {
+  check(input: { readonly purpose: 'chain_lookup'; readonly endpoint: string }):
+    | { readonly granted: boolean }
+    | Promise<{ readonly granted: boolean }>;
+}
+
+export interface ConfiguredChainVerifier {
+  readonly verifier: ChainVerifierPort;
+  /** The user-chosen endpoint consent is asked for. */
+  readonly endpoint: string;
+  readonly trust: 'user-node' | 'user-endpoint' | 'relay-signed';
+}
+
 /** Fail-closed default stub when no ChainVerifierPort adapter is configured. */
 export function createUnconfiguredChainVerifier(): ChainVerifierPort {
   const refuse = (chainId: string): Result<never, AppError> => {

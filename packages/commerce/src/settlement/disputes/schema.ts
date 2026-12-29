@@ -167,6 +167,17 @@ export const disputeMediatorDirectoryEntrySchema = z.strictObject({
 });
 export type DisputeMediatorDirectoryEntry = z.output<typeof disputeMediatorDirectoryEntrySchema>;
 
+export const disputeMediatorDirectoryListingSchema = z.strictObject({
+  mediatorDid: z.string().min(1).max(256),
+  relayId: z.string().min(1).max(128),
+  displayName: z.string().min(1).max(120),
+  languages: z.array(z.string().min(1).max(32)).max(20),
+  policyUrl: z.string().min(1).max(512),
+  validUntil: timestamp(),
+  relaySig: z.string().min(1).max(512),
+});
+export type DisputeMediatorDirectoryListing = z.output<typeof disputeMediatorDirectoryListingSchema>;
+
 export const disputeMediatorSchema = z.strictObject({
   did: z.string().min(1).max(256),
   relayId: z.string().min(1).max(128),

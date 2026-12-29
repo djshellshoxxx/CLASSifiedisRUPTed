@@ -1,5 +1,6 @@
 import { appError, canonicalJson, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, err, ok, timestamp, uuidv7, z,
   type CommandContext, type QueryContext, type ReadScope, type Result, type StoredRecord } from '@classrup/kernel';
+import { jcs, sha256Base64url } from '@classrup/security';
 import { assetSchema, chainSchema, currencyCodeSchema, currencyNameSchema, currencyStatusSchema, isVerifiedCurrencySnapshot, normalizeCurrencyAsset,
   type CurrencyAsset, type CurrencyChain, type VerifiedCurrencySnapshot } from './snapshot.ts';
 export * from './snapshot.ts';
@@ -7,11 +8,51 @@ export * from './release-payload.ts';
 
 const MODULE = 'F09.S03.M01';
 const HOUR = 3_600_000;
+const ENCODER = new TextEncoder();
+const DESCRIPTOR_DIGEST_RE = /^sha256-[A-Za-z0-9_-]{43}$/;
 export const registryErrors = defineErrors({
   COMMERCE_CURRENCY_UNKNOWN: { status: 422, retryable: false }, COMMERCE_CURRENCY_EXISTS: { status: 409, retryable: false },
   COMMERCE_CURRENCY_IMMUTABLE: { status: 422, retryable: false }, COMMERCE_CURRENCY_DISABLED: { status: 422, retryable: false },
   COMMERCE_CURRENCY_CHAIN_UNSUPPORTED: { status: 422, retryable: false },
+  COMMERCE_CURRENCY_MISMATCH: { status: 409, retryable: false },
 });
+export const currencyAssetDescriptorSchema = z.strictObject({
+  code: currencyCodeSchema,
+  kind: z.enum(['fiat', 'crypto']),
+  chainId: z.string().min(1).max(80).nullable().optional(),
+  contract: z.string().min(1).max(64).nullable().optional(),
+  decimals: z.int().min(0).max(36),
+  digest: z.string().regex(DESCRIPTOR_DIGEST_RE),
+});
+export type AssetDescriptor = z.output<typeof currencyAssetDescriptorSchema>;
+
+export function computeAssetDescriptorDigest(descriptor: {
+  readonly code: string;
+  readonly kind: 'fiat' | 'crypto';
+  readonly chainId?: string | null;
+  readonly contract?: string | null;
+  readonly decimals: number;
+}): string {
+  const canonical = jcs({
+    code: descriptor.code,
+    kind: descriptor.kind,
+    chainId: descriptor.chainId ?? null,
+    contract: descriptor.contract ?? null,
+    decimals: descriptor.decimals,
+  });
+  return `sha256-${sha256Base64url(ENCODER.encode(canonical))}`;
+}
+
+export function assetDescriptorForCurrency(currency: Pick<CurrencyAsset, 'code' | 'kind' | 'chainId' | 'contract' | 'decimals'>): AssetDescriptor {
+  return {
+    code: currency.code,
+    kind: currency.kind,
+    ...(currency.chainId !== undefined ? { chainId: currency.chainId } : {}),
+    ...(currency.contract !== undefined ? { contract: currency.contract } : {}),
+    decimals: currency.decimals,
+    digest: computeAssetDescriptorDigest(currency),
+  };
+}
 export const currencyDataSchema = z.strictObject({
   ...assetSchema.shape, status: currencyStatusSchema, snapshotVersion: z.iso.date().optional(),
 }).superRefine((data, ctx) => {
@@ -73,6 +114,56 @@ export function resolvePrecisionCurrency(tx: ReadScope, code: string, forNewUse 
   if (!result.ok) return result;
   return result.value.decimals <= 18 && /^[A-Z][A-Z0-9]{2,9}$/.test(result.value.code)
     ? result : err(appError('PRECONDITION_FAILED', { params: { reason: 'unsupported_precision_currency' } }));
+}
+
+/** Compares an embedded statement AssetDescriptor against the local vault CurrencyDef (PS-073 V09). */
+export function checkAssetDescriptor(
+  tx: ReadScope,
+  descriptor: AssetDescriptor,
+): Result<{ readonly match: true; readonly currency: CurrencyDef }> {
+  const found = resolveCurrency(tx, descriptor.code, false);
+  if (!found.ok) return found;
+  const local = found.value;
+  if (descriptor.kind !== local.kind) {
+    return err(registryErrors.make('COMMERCE_CURRENCY_MISMATCH', { params: { field: 'kind', local: local.kind, embedded: descriptor.kind } }));
+  }
+  const localChain = local.chainId ?? null;
+  const embeddedChain = descriptor.chainId ?? null;
+  if (embeddedChain !== localChain) {
+    return err(registryErrors.make('COMMERCE_CURRENCY_MISMATCH', { params: { field: 'chainId', local: localChain, embedded: embeddedChain } }));
+  }
+  const localContract = local.contract ?? null;
+  const embeddedContract = descriptor.contract ?? null;
+  if (embeddedContract !== localContract) {
+    return err(registryErrors.make('COMMERCE_CURRENCY_MISMATCH', { params: { field: 'contract', local: localContract, embedded: embeddedContract } }));
+  }
+  if (descriptor.decimals !== local.decimals) {
+    return err(registryErrors.make('COMMERCE_CURRENCY_MISMATCH', { params: { field: 'decimals', local: local.decimals, embedded: descriptor.decimals } }));
+  }
+  const expectedDigest = computeAssetDescriptorDigest(local);
+  if (descriptor.digest !== expectedDigest) {
+    return err(registryErrors.make('COMMERCE_CURRENCY_MISMATCH', { params: { field: 'digest', local: expectedDigest, embedded: descriptor.digest } }));
+  }
+  return ok({ match: true as const, currency: local });
+}
+
+export interface AssetDescriptorPort {
+  descriptorFor(tx: ReadScope, code: string): Result<AssetDescriptor>;
+  check(tx: ReadScope, descriptor: AssetDescriptor): Result<{ readonly match: true; readonly currency: CurrencyDef }>;
+}
+
+export function createAssetDescriptorPort(): AssetDescriptorPort {
+  return {
+    descriptorFor(tx, code) {
+      const found = resolveCurrency(tx, code, false);
+      return found.ok ? ok(assetDescriptorForCurrency(found.value)) : found;
+    },
+    check(tx, descriptor) {
+      const parsed = currencyAssetDescriptorSchema.safeParse(descriptor);
+      if (!parsed.success) return err(appError('VALIDATION_FAILED'));
+      return checkAssetDescriptor(tx, parsed.data);
+    },
+  };
 }
 
 /** Factory rejects forged/unsigned snapshots before exposing any mutation definitions. */
@@ -170,6 +261,14 @@ export function currencyDefinitions(options: CurrencyOptions) {
       return page.ok ? ok({ items: page.value.items.map(present), ...(page.value.nextCursor ? { nextCursor: page.value.nextCursor } : {}) }) : page;
     },
   });
+  const checkDescriptor = defineQuery({ name: 'commerce.currency.check_descriptor', module: MODULE, capability: 'commerce.currency.read',
+    input: z.strictObject({ descriptor: currencyAssetDescriptorSchema }),
+    handler(ctx, input) {
+      if (!local(ctx)) return err(appError('FORBIDDEN'));
+      if (!ready(ctx.tx)) return err(appError('DEPENDENCY_UNAVAILABLE'));
+      return checkAssetDescriptor(ctx.tx, input.descriptor);
+    },
+  });
 
   /** Validates a complete configuration section before the caller starts an atomic restore. No writes occur here. */
   function validateImport(current: readonly CurrencyDef[], input: unknown): Result<CurrencyDef[]> {
@@ -199,7 +298,7 @@ export function currencyDefinitions(options: CurrencyOptions) {
     if (snapshot.payload.assets.some(asset => !codes.has(asset.code)) || current.some(row => !codes.has(row.code))) return err(registryErrors.make('COMMERCE_CURRENCY_IMMUTABLE'));
     return ok(parsed.data);
   }
-  return { all: [register, setStatus, get, list], register, setStatus, get, list, seed, validateImport };
+  return { all: [register, setStatus, get, list, checkDescriptor], register, setStatus, get, list, checkDescriptor, seed, validateImport };
 }
 function inputWithNoConfirmation(input: { confirmed: true } & Record<string, unknown>): Record<string, unknown> {
   const { confirmed: _confirmed, ...asset } = input;

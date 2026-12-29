@@ -134,16 +134,18 @@ export async function ingestItem(
   if (type === REMOVAL_TYPE) {
     // FED-9: advisory only. Nothing is hidden or deleted here; this relay's own operator decides.
     const reasons = payload['statementOfReasons'];
-    const inserted = await deps.store.transaction((tx) =>
-      tx.putAdvisory({
+    const inserted = await deps.store.transaction(async (tx) => {
+      const ok = await tx.putAdvisory({
         cid,
         relayId: peer.relayId,
         target: String(payload['target']),
         reasonCode: String(payload['reasonCode']),
         ...(typeof reasons === 'string' ? { statementOfReasons: reasons } : {}),
         receivedAtMs: nowMs,
-      }),
-    );
+      });
+      await tx.dropPendingTombstonesForTarget?.(cid, author);
+      return ok;
+    });
     return { cid, status: inserted ? 'advisory_recorded' : 'duplicate' };
   }
 
@@ -189,7 +191,11 @@ export async function ingestItem(
       await tx.dropPendingTombstonesForTarget?.(cid, author);
       return refuse(cid, 'FEDERATION_TOMBSTONED');
     }
-    if (await tx.getRecord(cid)) return { cid, status: 'duplicate' };
+    const existing = await tx.getRecord(cid);
+    if (existing) {
+      if (existing.status !== 'buffered') await tx.dropPendingTombstonesForTarget?.(cid, author);
+      return { cid, status: 'duplicate' };
+    }
     const placed = await placeOnChain(tx, envelope, record, context);
     if (!placed.ok) return rejected(cid, placed.error);
     switch (placed.value.kind) {
@@ -204,12 +210,191 @@ export async function ingestItem(
   });
 }
 
+export interface HostedIngestDeps {
+  readonly tenantScope: string;
+  readonly store: RelayInboxDeps['store'];
+  readonly clock: RelayInboxDeps['clock'];
+  readonly blocklist: RelayInboxDeps['blocklist'];
+  readonly authz: RelayInboxDeps['authz'];
+  readonly authzOptions?: RelayInboxDeps['authzOptions'];
+  readonly suspensions?: RelayInboxDeps['suspensions'];
+}
+
+export type HostedIngestOutcome = Reply & {
+  readonly federateEligible: boolean;
+  readonly envelope?: ProtocolEnvelope;
+};
+
+/**
+ * Per-user signed statement submission (`POST /api/v1/submit`): binds `envelope.author` to `authenticatedDid`,
+ * enforces strict verification, blocklist, age, shape, CAP-8 authz, suspension, tombstone/pending-tombstone
+ * eviction, dedup, and chain placement. Never throws.
+ */
+export async function ingestHostedEnvelope(
+  raw: string | unknown,
+  authenticatedDid: string,
+  deps: HostedIngestDeps,
+): Promise<HostedIngestOutcome> {
+  try {
+    const serialized = typeof raw === 'string' ? raw : raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? JSON.stringify(raw) : null;
+    if (serialized === null) {
+      return { ...rejected('', appError('VALIDATION_FAILED', { fields: [{ path: 'envelope', code: 'must_be_object' }] })), federateEligible: false };
+    }
+    const verified = verifyChainEnvelope(serialized);
+    if (!verified.ok) return { ...rejected('', verified.error), federateEligible: false };
+    const envelope: VerifiedChainEnvelope = verified.value;
+    const { cid, type, author } = envelope;
+    const declaredSigner = envelope.ext?.['signerKey'];
+    const signerKey = typeof declaredSigner === 'string' ? declaredSigner : author;
+
+    if (author !== authenticatedDid || signerKey !== authenticatedDid) {
+      return { cid, status: 'rejected', code: 'FEDERATION_AUTHOR_NOT_OWNED', federateEligible: false };
+    }
+
+    if ((await deps.blocklist.isBlocked({ relayId: 'local', author, signerKey, cid, type })) !== false) {
+      return { ...refuse(cid, 'FEDERATION_NOT_ACCEPTED'), federateEligible: false };
+    }
+
+    const entry = entryFor(type, { followAlias: true });
+    if (!entry) {
+      return { ...rejected(cid, portableError('FEDERATION_SIGNER_ROLE_INVALID', { reason: 'unregistered_statement_type' })), federateEligible: false };
+    }
+    if (!PEER_AUDIENCES.has(entry.audience) || entry.privacyClass !== 'P0') {
+      return { ...refuse(cid, 'FEDERATION_NOT_ACCEPTED'), federateEligible: false };
+    }
+    if (entry.keyClass === 'relay' || type === REMOVAL_TYPE) {
+      return { ...rejected(cid, portableError('FEDERATION_SIGNER_ROLE_INVALID', { reason: 'relay_only_statement_type' })), federateEligible: false };
+    }
+
+    const nowMs = deps.clock.now();
+    const createdAtMs = Date.parse(envelope.createdAt);
+    const maxAge = maxAgeOf(type);
+    if (maxAge === undefined || createdAtMs > nowMs + MAX_CLOCK_SKEW_MS || (maxAge !== null && nowMs - createdAtMs > maxAge)) {
+      return { ...refuse(cid, 'FEDERATION_RECORD_TIME_INVALID'), federateEligible: false };
+    }
+
+    const shaped = validateInbound(envelope);
+    if (!shaped.ok) {
+      const reason = finerThanL2(envelope.payload, shaped.error.params?.['field'])
+        ? ('location_finer_than_l2' as const)
+        : shaped.error.params?.['reason'] === 'fine_grained_timestamp'
+          ? ('time_not_on_hour' as const)
+          : undefined;
+      return { ...rejected(cid, shaped.error), ...(reason ? { reason } : {}), federateEligible: false };
+    }
+
+    const localPeer: RelayPeer = {
+      relayId: 'local',
+      requestPublicKey: new Uint8Array(32),
+      statementKeys: [],
+      quota: { windowMs: 60_000, maxBatches: 1, maxEnvelopes: 1 },
+    };
+    const verdict = await authorizeIngest(envelope, {
+      ...deps.authzOptions?.(envelope, localPeer),
+      authz: deps.authz,
+      tenantScope: deps.tenantScope,
+    });
+    if (verdict.kind === 'quarantine') {
+      if (verdict.detail !== undefined) return { ...unavailable(cid), federateEligible: false };
+      await deps.store.transaction((tx) =>
+        tx.putQuarantine({ cid, author, type, reason: verdict.statusReason, relayId: 'local', receivedAtMs: nowMs }),
+      );
+      return { cid, status: 'quarantined', code: 'FEDERATION_SIGNER_ROLE_INVALID', federateEligible: false };
+    }
+
+    const authorSuspended =
+      deps.suspensions !== undefined && (await deps.suspensions.isSuspended(author, deps.tenantScope)) !== false;
+    if (authorSuspended && !SUSPENSION_EXEMPT_TYPES.has(type)) {
+      return { cid, status: 'rejected', code: 'FORBIDDEN', reason: 'suspended', federateEligible: false };
+    }
+
+    const key = chainKeyOf(envelope);
+    const recordKey = entry.statementClass === 'control' ? undefined : subjectKeyOf(type, envelope);
+    const record: Omit<InboxRecord, 'status' | 'chainGap'> = {
+      cid,
+      type,
+      author,
+      signerKey,
+      stream: key?.stream ?? '',
+      seq: envelope.seq,
+      prev: envelope.prev,
+      createdAtMs,
+      ...(recordKey !== undefined ? { recordKey } : {}),
+      provenance: { receivedFromRelay: 'local', via: [], receivedAtMs: nowMs },
+      envelope: envelope as ProtocolEnvelope,
+    };
+    const context: PlacementContext = {
+      source: 'local',
+      nowMs,
+      tenantId: deps.tenantScope,
+      authorSuspended,
+      isBlocked: async (subject) => (await deps.blocklist.isBlocked(subject)) !== false,
+    };
+
+    const payload = envelope.payload as Record<string, unknown>;
+    const canFederate =
+      type === TOMBSTONE_TYPE ||
+      (entry.type === LISTING_TYPE
+        ? payload['federationOptIn'] === true
+        : entry.audience === 'public' && payload['federationOptIn'] !== false);
+
+    if (type === TOMBSTONE_TYPE) {
+      const reply = await applyTombstone(envelope, record, context, deps);
+      return { ...reply, federateEligible: reply.status === 'accepted', envelope: envelope as ProtocolEnvelope };
+    }
+    if (KEY_REVOCATION_TYPES.has(type)) {
+      const reply = await applyKeyRevocation(envelope, record, context, localPeer, deps);
+      return { ...reply, federateEligible: reply.status === 'accepted' && canFederate, envelope: envelope as ProtocolEnvelope };
+    }
+
+    const reply = await deps.store.transaction(async (tx): Promise<Reply> => {
+      const blocking = (await tx.findTombstones(author)).filter(
+        (t) =>
+          t.retainUntilMs > nowMs &&
+          (t.target === cid ||
+            (recordKey !== undefined && (t.target === recordKey || t.recordKey === recordKey) && atOrBefore(record, t))),
+      );
+      if (blocking.length > 0) {
+        for (const { pendingTarget, ...applied } of blocking) {
+          if (!pendingTarget) continue;
+          await tx.putTombstone({ ...applied, retainUntilMs: Math.max(applied.retainUntilMs, nowMs + retentionFor([type])) });
+        }
+        await tx.dropPendingTombstonesForTarget?.(cid, author);
+        return refuse(cid, 'FEDERATION_TOMBSTONED');
+      }
+      const existing = await tx.getRecord(cid);
+      if (existing) {
+        if (existing.status !== 'buffered') await tx.dropPendingTombstonesForTarget?.(cid, author);
+        return { cid, status: 'duplicate' };
+      }
+      const placed = await placeOnChain(tx, envelope, record, context);
+      if (!placed.ok) return rejected(cid, placed.error);
+      switch (placed.value.kind) {
+        case 'fork':
+          await tx.putQuarantine({ cid, author, type, reason: 'chain_fork', relayId: 'local', receivedAtMs: nowMs });
+          return { cid, status: 'quarantined', code: 'FEDERATION_CHAIN_FORK' };
+        case 'accepted':
+          return { cid, status: 'accepted', ...(placed.value.chainGap ? { chainGap: true as const } : {}) };
+        default:
+          return { cid, status: placed.value.kind };
+      }
+    });
+    return {
+      ...reply,
+      federateEligible: reply.status === 'accepted' && canFederate,
+      ...(reply.status === 'accepted' ? { envelope: envelope as ProtocolEnvelope } : {}),
+    };
+  } catch {
+    return { ...unavailable(''), federateEligible: false };
+  }
+}
+
 /** FED-4/FED-9: only the target's own author binds. The deletion applies at once, wherever the chain stands. */
 async function applyTombstone(
   envelope: VerifiedChainEnvelope,
   record: Omit<InboxRecord, 'status' | 'chainGap'>,
   context: PlacementContext,
-  deps: RelayInboxDeps,
+  deps: Pick<RelayInboxDeps, 'store'>,
 ): Promise<Reply> {
   const { cid, author } = record;
   const { nowMs } = context;
@@ -261,6 +446,7 @@ async function applyTombstone(
       cids.push(r.cid);
     }
     await recordTombstoneOnChain(tx, envelope, record, context);
+    await tx.dropPendingTombstonesForTarget?.(cid, author);
     return { cid, status: 'accepted', deletion: { cids, dueAtMs, pendingTarget } };
   });
 
@@ -281,7 +467,7 @@ async function applyKeyRevocation(
   record: Omit<InboxRecord, 'status' | 'chainGap'>,
   context: PlacementContext,
   peer: RelayPeer,
-  deps: RelayInboxDeps,
+  deps: Pick<RelayInboxDeps, 'store'>,
 ): Promise<Reply> {
   const { cid } = record;
   const parsed = parseKeyRevocation(envelope, record.signerKey, peer, context.nowMs);
@@ -302,6 +488,7 @@ async function applyKeyRevocation(
       }
     }
     if (chainKeyOf(envelope)) await placeOnChain(tx, envelope, record, context);
+    await tx.dropPendingTombstonesForTarget?.(cid, record.author);
     return { cid, status: 'accepted' };
   });
 }

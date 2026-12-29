@@ -4,7 +4,7 @@ import { openIndexedDbStorage, type VaultLocks } from '@classrup/kernel/browser'
 import { allowAllAuthz, createBus, type Storage, appError, defineCommand, defineQuery, err, ok, z, type Actor } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
 import { didFromPublicKey, encodeBase64url } from '@classrup/security';
-import { checksumEthereumContract, currencyDefinitions, currencySnapshotSigningBytes, resolveCurrency, resolvePrecisionCurrency, verifyCurrencySnapshot,
+import { assetDescriptorForCurrency, checksumEthereumContract, computeAssetDescriptorDigest, currencyDefinitions, currencySnapshotSigningBytes, resolveCurrency, resolvePrecisionCurrency, verifyCurrencySnapshot,
   type CurrencyDef, type CurrencySnapshotPayload, type CurrencyUsagePort, type VerifiedCurrencySnapshot } from './index.ts';
 
 type Res = { ok: boolean; value?: unknown; error?: { code: string; params?: Record<string, unknown> } };
@@ -250,5 +250,43 @@ describe('Currency registry authenticated-reference checkpoint', () => {
     expect(narrowed.validateImport([], rows).ok).toBe(true);
     const activated = rows.map(row => row.code === 'USDC' ? { ...row, status: 'active' as const } : row);
     expect(code(narrowed.validateImport([], activated))).toBe('COMMERCE_CURRENCY_CHAIN_UNSUPPORTED');
+  });
+
+  it('TEST-PS-073-09.T14 commerce.currency.check_descriptor verifies matching descriptors and rejects field/digest mismatches', async () => {
+    const e = await setup(); val(await e.seed());
+    const usdc = val<CurrencyDef>(await e.get('USDC'));
+    const valid = assetDescriptorForCurrency(usdc);
+
+    const matched = val<{ match: true; currency: CurrencyDef }>(await e.k.ask('commerce.currency.check_descriptor', { descriptor: valid }));
+    expect(matched.match).toBe(true);
+    expect(matched.currency.code).toBe('USDC');
+
+    // 18-decimal scaling attack
+    const wrongDecimals = { ...valid, decimals: 18, digest: computeAssetDescriptorDigest({ ...usdc, decimals: 18 }) };
+    const rDec = await e.k.ask('commerce.currency.check_descriptor', { descriptor: wrongDecimals });
+    expect(code(rDec)).toBe('COMMERCE_CURRENCY_MISMATCH');
+    if (!rDec.ok) expect(rDec.error.params).toEqual({ field: 'decimals', local: 6, embedded: 18 });
+
+    // Look-alike contract attack
+    const fakeContract = '0x52908400098527886E0F7030069857D2E4169EE7';
+    const wrongContract = { ...valid, contract: fakeContract, digest: computeAssetDescriptorDigest({ ...usdc, contract: fakeContract }) };
+    const rCon = await e.k.ask('commerce.currency.check_descriptor', { descriptor: wrongContract });
+    expect(code(rCon)).toBe('COMMERCE_CURRENCY_MISMATCH');
+    if (!rCon.ok) expect(rCon.error.params).toEqual({ field: 'contract', local: contract, embedded: fakeContract });
+
+    // Wrong digest with matching fields
+    const wrongDigest = { ...valid, digest: `sha256-${'A'.repeat(43)}` };
+    const rDig = await e.k.ask('commerce.currency.check_descriptor', { descriptor: wrongDigest });
+    expect(code(rDig)).toBe('COMMERCE_CURRENCY_MISMATCH');
+    if (!rDig.ok) expect(rDig.error.params?.['field']).toBe('digest');
+
+    // Unknown currency
+    const unknown = { code: 'UNKNOWN', kind: 'crypto' as const, chainId: 'ethereum-mainnet', decimals: 6, digest: computeAssetDescriptorDigest({ code: 'UNKNOWN', kind: 'crypto', chainId: 'ethereum-mainnet', decimals: 6 }) };
+    const rUnk = await e.k.ask('commerce.currency.check_descriptor', { descriptor: unknown });
+    expect(code(rUnk)).toBe('COMMERCE_CURRENCY_UNKNOWN');
+    if (!rUnk.ok) expect(rUnk.error.params).toEqual({ code: 'UNKNOWN' });
+
+    // Unauthorized actor refused
+    expect(code(await e.k.ask('commerce.currency.check_descriptor', { descriptor: valid }, { actor: e.k.user() }))).toBe('FORBIDDEN');
   });
 });

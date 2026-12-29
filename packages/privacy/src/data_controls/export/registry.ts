@@ -6,6 +6,11 @@ import { fieldPathsOfZod, lookup, redactForExport, type ClassificationMap, type 
 
 export const exportErrors = defineErrors({
   PRIVACY_EXPORT_SECTION_FAILED: { status: 500, retryable: true },
+  PRIVACY_EXPORT_QUOTA: { status: 507, retryable: false },
+  PRIVACY_EXPORT_SIGNATURE_INVALID: { status: 500, retryable: false },
+  PRIVACY_EXPORT_TIMEOUT: { status: 504, retryable: true },
+  PRIVACY_IMPORT_SIGNATURE_INVALID: { status: 422, retryable: false },
+  PRIVACY_IMPORT_PRINCIPAL_MISMATCH: { status: 409, retryable: false },
 });
 
 export interface ExportSectionInfo {
@@ -82,6 +87,33 @@ const BASE_EXCLUDED: Readonly<Record<string, string>> = {
   'security.role_assignment': 'relay operator record',
   'security.role_idempotency': 'operational replay guard',
   'security.key_status': 'cached public key status',
+  'privacy.consent': 'privacy consent control record (exported via privacy.consents when composed)',
+  'privacy.consent_relay_record': 'relay-side consent statement record',
+  'privacy.consent_relay_chain': 'relay-side consent chain position',
+  'privacy.consent_grant_window': 'operational consent rate-limit window',
+  'privacy.retention_policy': 'privacy retention policy (exported via privacy.retention when composed)',
+  'privacy.retention_run': 'operational retention sweep run summary',
+  'privacy.retention_clock_state': 'local high-water clock state (never exported)',
+  'privacy.legal_hold': 'relay operator legal hold record (never exported to users)',
+  'privacy.export_job': 'privacy export job metadata (exported via privacy.exports when composed)',
+  'privacy.deletion_request': 'privacy deletion request metadata (exported via privacy.deletion without salt)',
+  'privacy.deletion_ledger': 'residue deletion ledger (never exported)',
+  'privacy.deletion_ledger_meta': 'secret residue ledger salt (P4, never exported)',
+  'privacy.deletion_relay_applied': 'relay-side deletion replay guard',
+  'federation.block_import': 'relay-side federation blocklist import record',
+  'federation.block_rule': 'relay-side federation blocklist rule',
+  'federation.chain_head': 'derived federation author chain cursor',
+  'federation.circuit_breaker': 'relay outbound peer delivery circuit breaker state',
+  'federation.conflict': 'federation fork/conflict record',
+  'federation.delivery_index': 'relay outbound delivery dedup index',
+  'federation.migration': 'federation account/relay migration state',
+  'federation.peer': 'relay peer trust configuration',
+  'federation.peer_outbox': 'relay outbound peer sync queue',
+  'federation.peer_quota': 'relay peer quota accounting',
+  'federation.peer_rate': 'relay peer rate-limit window',
+  'federation.record': 'relay federated record store',
+  'federation.rejection': 'relay ingest rejection log',
+  'federation.tombstone': 'relay federation tombstone ledger',
 };
 
 const registry = new Map<string, ExportSectionDefinition>();

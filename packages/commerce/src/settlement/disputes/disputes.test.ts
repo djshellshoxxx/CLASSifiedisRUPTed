@@ -858,6 +858,49 @@ describe('F09.S02.M02 Disputes', () => {
     expect(all.purged).toBe(506);
   });
 
+  it('commerce.dispute.list_mediators returns only verified, non-expired directory entries for the requested relay and fails closed when unavailable', async () => {
+    const envNoList = setup();
+    const unavail = await envNoList.qry('commerce.dispute.list_mediators', { relayId: 'relay-alpha' });
+    expect(errCode(unavail)).toBe('DEPENDENCY_UNAVAILABLE');
+
+    const base = setup();
+    const entries = [
+      { ...verifiedDirEntry(MEDIATOR), displayName: 'Trusted Mediator', languages: ['en', 'fr'] },
+      { ...verifiedDirEntry(STRANGER), relaySig: 'forged-sig', displayName: 'Forged Mediator', languages: ['en'] },
+      { ...verifiedDirEntry(CAROL), validUntil: '2026-10-01T00:00:00.000Z', displayName: 'Expired Mediator', languages: ['en'] },
+      { ...verifiedDirEntry(BOB), relayId: 'relay-other', displayName: 'Other Relay', languages: ['en'] },
+    ];
+    const kernelWithDir = createTestKernel({
+      definitions: disputesDefinitions({
+        ...base.disputeOpts,
+        mediatorDirectory: {
+          verifyEntry: (entry) => entry.relaySig === 'valid-relay-sig' && entry.relayId === 'relay-alpha',
+          listEntries: async (relayId) => {
+            if (relayId === 'relay-down') throw new Error('offline');
+            return entries;
+          },
+        },
+      }),
+      start: FIXED_NOW_ISO,
+    });
+
+    const listed = await kernelWithDir.ask('commerce.dispute.list_mediators', { relayId: 'relay-alpha' }, { actor: makeActor(ALICE), tenantId: VAULT_ID });
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      const value = listed.value.value as { items: Array<{ mediatorDid: string; displayName: string; languages: string[] }> };
+      expect(value.items).toHaveLength(1);
+      expect(value.items[0]).toMatchObject({
+        mediatorDid: MEDIATOR,
+        displayName: 'Trusted Mediator',
+        languages: ['en', 'fr'],
+      });
+    }
+
+    const down = await kernelWithDir.ask('commerce.dispute.list_mediators', { relayId: 'relay-down' }, { actor: makeActor(ALICE), tenantId: VAULT_ID });
+    expect(down.ok).toBe(false);
+    if (!down.ok) expect(down.error.code).toBe('DEPENDENCY_UNAVAILABLE');
+  });
+
   it('uses no browser-only or Node-only globals in runtime source files', () => {
     for (const file of ['schema.ts', 'ports.ts', 'service.ts', 'index.ts']) {
       const src = readFileSync(join(HERE, file), 'utf8');

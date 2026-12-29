@@ -227,7 +227,12 @@ export async function checkRelayResurrection(
     return { kind: 'refuse', reason: 'tombstone_check_failed' };
   }
   for (const record of records) {
-    if (record.author !== statement.author) continue;
+    if (record.author !== statement.author) {
+      if (record.status === 'pending_target' && record.targetCid === statement.cid) {
+        await deps.store.delete(record.tombstoneCid).catch(() => undefined);
+      }
+      continue;
+    }
     const sameCid = record.targetCid === statement.cid;
     const olderCopy = statement.listingId !== undefined && record.listingId === statement.listingId && statement.seq <= record.seq;
     if (sameCid || olderCopy) {

@@ -58,7 +58,7 @@ export interface ErrorRegistry<C extends string> {
  */
 /** ERR-1: a module code starts with its module slug. */
 const CODE_PREFIXES = new Set(['AUCTIONS', 'BAZAAR', 'BLINDMATCH', 'COMMERCE', 'COMMS', 'DISCOVERY', 'FEDERATION', 'GOVERNANCE',
-  'I18N', 'IDENTITY', 'MODERATION', 'MUTINY', 'NOTIFY', 'PLATFORM', 'PRIVACY', 'SECURITY', 'VAULT']);
+  'I18N', 'IDENTITY', 'MODERATION', 'MUTINY', 'NOTIFY', 'PLATFORM', 'PRIVACY', 'RENTALS', 'SECURITY', 'SERVICES', 'VAULT']);
 /** FED_SIGNATURE_INVALID is mandated by CTR-FED-001; the moderation codes predate the rule. Do not add to this list. */
 const UNPREFIXED = new Set(['FED_SIGNATURE_INVALID', 'ACCOUNT_LIMIT_REACHED', 'RATE_POLICY_FAIL_MODE_LOCKED', 'SIGNALS_DUPLICATE_SOURCE', 'SIGNALS_MANUAL_CAP']);
 

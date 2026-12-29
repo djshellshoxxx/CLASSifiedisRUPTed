@@ -28,7 +28,6 @@ export type NegotiationOptions = PricingPorts & {
   closeRootOffer(ctx: CommandContext, offerId: string): Result<void, AppError>;
 };
 
-const MODULE = 'F01.S04.M02';
 const HARD_MS = 14 * DAY_MS;
 const GRACE_MS = DAY_MS;
 const DEAL_DAYS = 7;
@@ -159,7 +158,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     return ctx.tx.repo(roundRepo).put(envelope.cid, { ...round, statementCid: envelope.cid, subjectHash: await subjectHashOf(envelope), createdAt: ctx.clock.iso() }, { expectedRevision: 0 });
   }
 
-  const counter = defineCommand({ name: 'bazaar.negotiation.counter', module: MODULE, capability: 'bazaar.negotiation.counter', idempotent: true,
+  const counter = defineCommand({ name: 'bazaar.negotiation.counter', module: 'F01.S04.M02', capability: 'bazaar.negotiation.counter', idempotent: true,
     input: z.strictObject({ offerId: uuidv7().optional(), negotiationId: uuidv7().optional(), expectedRevision: z.int().min(1).optional(),
       amount: amountSchema, note: noteSchema.optional(), expiresInMs: lifetimeSchema })
       .refine((input) => (input.offerId === undefined) !== (input.negotiationId === undefined), { path: ['negotiationId'], message: 'Give offerId or negotiationId.' })
@@ -264,7 +263,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     return saved;
   }
 
-  const accept = defineCommand({ name: 'bazaar.negotiation.accept', module: MODULE, capability: 'bazaar.negotiation.decide', idempotent: true,
+  const accept = defineCommand({ name: 'bazaar.negotiation.accept', module: 'F01.S04.M02', capability: 'bazaar.negotiation.decide', idempotent: true,
     input: z.strictObject({ negotiationId: uuidv7(), expectedRevision: z.int().min(1), roundNo: z.int().min(1).max(MAX_ROUNDS), roundCid: cidSchema,
       listingRevision: z.int().min(1), readConfirmed: z.literal(true) }),
     async handler(ctx, input) {
@@ -310,12 +309,12 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     const saved = closeWithStatement(ctx, found.value, status, status);
     return saved.ok ? ok({ negotiationId: saved.value.id, revision: saved.value.revision }) : saved;
   }
-  const reject = defineCommand({ name: 'bazaar.negotiation.reject', module: MODULE, capability: 'bazaar.negotiation.decide', idempotent: true, input: actInput,
+  const reject = defineCommand({ name: 'bazaar.negotiation.reject', module: 'F01.S04.M02', capability: 'bazaar.negotiation.decide', idempotent: true, input: actInput,
     handler: (ctx, input) => act(ctx, input, true, 'rejected') });
-  const withdraw = defineCommand({ name: 'bazaar.negotiation.withdraw', module: MODULE, capability: 'bazaar.negotiation.withdraw', idempotent: true, input: actInput,
+  const withdraw = defineCommand({ name: 'bazaar.negotiation.withdraw', module: 'F01.S04.M02', capability: 'bazaar.negotiation.withdraw', idempotent: true, input: actInput,
     handler: (ctx, input) => act(ctx, input, false, 'withdrawn') });
 
-  const discardFrozen = defineCommand({ name: 'bazaar.negotiation.discard_frozen', module: MODULE, capability: 'bazaar.negotiation.decide', idempotent: true, input: actInput,
+  const discardFrozen = defineCommand({ name: 'bazaar.negotiation.discard_frozen', module: 'F01.S04.M02', capability: 'bazaar.negotiation.decide', idempotent: true, input: actInput,
     handler(ctx, input) {
       const found = own(ctx, input.negotiationId, input.expectedRevision, ['frozen']);
       if (!found.ok) return found;
@@ -333,7 +332,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       return saved.ok ? ok({ negotiationId: row.id, revision: saved.value.revision, ...(cancelledDealId ? { cancelledDealId } : {}) }) : saved;
     } });
 
-  const keepFrozen = defineCommand({ name: 'bazaar.negotiation.keep_frozen', module: MODULE, capability: 'bazaar.negotiation.decide', idempotent: true, input: actInput,
+  const keepFrozen = defineCommand({ name: 'bazaar.negotiation.keep_frozen', module: 'F01.S04.M02', capability: 'bazaar.negotiation.decide', idempotent: true, input: actInput,
     handler(ctx, input) {
       const found = own(ctx, input.negotiationId, input.expectedRevision, ['frozen']);
       if (!found.ok) return found;
@@ -496,7 +495,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     return ok({ negotiationId: row.id, accepted: true, status: 'accepted' });
   }
 
-  const receive = defineCommand({ name: 'bazaar.negotiation.receive', module: MODULE, capability: 'bazaar.negotiation.receive', idempotent: true,
+  const receive = defineCommand({ name: 'bazaar.negotiation.receive', module: 'F01.S04.M02', capability: 'bazaar.negotiation.receive', idempotent: true,
     input: z.strictObject({ envelope: z.unknown(), provenance: z.unknown().optional() }),
     async handler(ctx, input): Promise<Result<Inbound, AppError>> {
       if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
@@ -513,7 +512,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     } });
 
   /** Round expiry (the proposer keeps 24 h grace), accept_sent grace and the 14-day hard deadline. */
-  const sweep = defineCommand({ name: 'bazaar.negotiation.sweep', module: MODULE, capability: 'bazaar.negotiation.sweep', idempotent: true,
+  const sweep = defineCommand({ name: 'bazaar.negotiation.sweep', module: 'F01.S04.M02', capability: 'bazaar.negotiation.sweep', idempotent: true,
     input: z.strictObject({ limit: z.int().min(1).max(500).default(500) }),
     handler(ctx, input) {
       if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
@@ -547,14 +546,14 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       return ok({ expired, ...(renewed ? { renewed } : {}) });
     } });
 
-  const get = defineQuery({ name: 'bazaar.negotiation.get', module: MODULE, capability: 'bazaar.negotiation.read',
+  const get = defineQuery({ name: 'bazaar.negotiation.get', module: 'F01.S04.M02', capability: 'bazaar.negotiation.read',
     input: z.strictObject({ negotiationId: uuidv7() }),
     handler(ctx, input) {
       const row = ctx.tx.repo(negotiationRepo).get(input.negotiationId);
       if (!row || !isLocal(ctx) || (row.data.localRole === 'buyer' ? row.data.buyerId : row.data.sellerId) !== me()) return err(appError('NOT_FOUND'));
       return ok({ negotiation: row, rounds: roundsOf(ctx.tx, row.id) });
     } });
-  const listMine = defineQuery({ name: 'bazaar.negotiation.list_mine', module: MODULE, capability: 'bazaar.negotiation.read',
+  const listMine = defineQuery({ name: 'bazaar.negotiation.list_mine', module: 'F01.S04.M02', capability: 'bazaar.negotiation.read',
     input: z.strictObject({ status: negotiationStatusSchema.optional(), listingId: uuidv7().optional(), cursor: z.string().max(2000).optional(), limit: z.int().min(1).max(50).default(50) }),
     handler(ctx, input) {
       if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
@@ -586,23 +585,23 @@ export function negotiationDefinitions(options: NegotiationOptions) {
     return ok(undefined);
   }
 
-  const onListingEdited = defineSubscriber({ name: 'bazaar.negotiation.listing_edited', module: MODULE, events: [listingEditedView],
+  const onListingEdited = defineSubscriber({ name: 'bazaar.negotiation.listing_edited', module: 'F01.S04.M02', events: [listingEditedView],
     handler(ctx, event) {
       if (!event.payload.material) return ok(undefined);
       const local = asLocal(ctx);
       return flagChanged(local, chainsWhere(local, { listing: event.payload.listingId }).filter((row) => row.data.localRole === 'seller' && LIVE.has(row.data.status)));
     } });
-  const onListingEnded = defineSubscriber({ name: 'bazaar.negotiation.listing_ended', module: MODULE, events: [listingChangedView],
+  const onListingEnded = defineSubscriber({ name: 'bazaar.negotiation.listing_ended', module: 'F01.S04.M02', events: [listingChangedView],
     handler(ctx, event) {
       if (!['unpublished', 'closed', 'archived', 'expired', 'sold'].includes(event.payload.action)) return ok(undefined);
       return closeSellerChains(asLocal(ctx), event.payload.listingId, 'listing_unavailable');
     } });
-  const onInventoryHeld = defineSubscriber({ name: 'bazaar.negotiation.inventory_held', module: MODULE, events: [inventoryChangedView],
+  const onInventoryHeld = defineSubscriber({ name: 'bazaar.negotiation.inventory_held', module: 'F01.S04.M02', events: [inventoryChangedView],
     handler(ctx, event) {
       const hold = event.payload.state === 'active' ? ctx.tx.repo(inventoryHoldRepo).get(event.aggregate.id) : undefined;
       return hold && hold.data.state === 'active' ? closeSellerChains(asLocal(ctx), hold.data.listingId, 'superseded', hold.data.subjectId) : ok(undefined);
     } });
-  const onInventoryConflict = defineSubscriber({ name: 'bazaar.negotiation.inventory_conflict', module: MODULE, events: [inventoryConflictView],
+  const onInventoryConflict = defineSubscriber({ name: 'bazaar.negotiation.inventory_conflict', module: 'F01.S04.M02', events: [inventoryConflictView],
     handler(ctx, event) {
       const holds = new Set(event.payload.holdIds ?? []);
       const local = asLocal(ctx);
@@ -613,7 +612,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       }
       return ok(undefined);
     } });
-  const onBlock = defineSubscriber({ name: 'bazaar.negotiation.block_added', module: MODULE, events: [blockAddedView],
+  const onBlock = defineSubscriber({ name: 'bazaar.negotiation.block_added', module: 'F01.S04.M02', events: [blockAddedView],
     handler(ctx, event) {
       const { blockerDid, blockedDid } = event.payload;
       if (blockerDid !== me()) return ok(undefined);
@@ -626,7 +625,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       }
       return ok(undefined);
     } });
-  const onMirrorUpdate = defineSubscriber({ name: 'bazaar.negotiation.record_accepted', module: MODULE, events: [recordAcceptedView],
+  const onMirrorUpdate = defineSubscriber({ name: 'bazaar.negotiation.record_accepted', module: 'F01.S04.M02', events: [recordAcceptedView],
     handler(ctx, event) {
       if (event.payload.type !== 'classrup.bazaar.listing/v1') return ok(undefined);
       const local = asLocal(ctx);
@@ -637,7 +636,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       }));
     } });
 
-  const onConsent = defineSubscriber({ name: 'bazaar.negotiation.consent_received', module: MODULE, events: [consentReceivedView],
+  const onConsent = defineSubscriber({ name: 'bazaar.negotiation.consent_received', module: 'F01.S04.M02', events: [consentReceivedView],
     async handler(ctx, event) {
       if (event.payload.subjectType !== 'bazaar_negotiation') return ok(undefined);
       const row = ctx.tx.repo(negotiationRepo).get(event.payload.subjectRef);
@@ -679,7 +678,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       return saved.ok ? ok(undefined) : saved;
     } });
 
-  const onConflictDetected = defineSubscriber({ name: 'bazaar.negotiation.conflict_detected', module: MODULE, events: [conflictDetectedView],
+  const onConflictDetected = defineSubscriber({ name: 'bazaar.negotiation.conflict_detected', module: 'F01.S04.M02', events: [conflictDetectedView],
     handler(ctx, event) {
       const local = asLocal(ctx);
       for (const id of frozenIds(event.payload.freezeScope, 'bazaar_negotiation')) {
@@ -690,7 +689,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       }
       return ok(undefined);
     } });
-  const onConflictResolved = defineSubscriber({ name: 'bazaar.negotiation.conflict_resolved', module: MODULE, events: [conflictResolvedView],
+  const onConflictResolved = defineSubscriber({ name: 'bazaar.negotiation.conflict_resolved', module: 'F01.S04.M02', events: [conflictResolvedView],
     handler(ctx, event) {
       if (event.payload.decision !== 'drop_all') return ok(undefined);
       const local = asLocal(ctx);
@@ -707,7 +706,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       }
       return ok(undefined);
     } });
-  const onDealCompleted = defineSubscriber({ name: 'bazaar.negotiation.deal_completed', module: MODULE, events: [dealCompletedView],
+  const onDealCompleted = defineSubscriber({ name: 'bazaar.negotiation.deal_completed', module: 'F01.S04.M02', events: [dealCompletedView],
     handler(ctx, event) {
       const local = asLocal(ctx);
       const found = ctx.tx.repo(negotiationRepo).query({ where: { deal: event.payload.dealId }, limit: 10 });
@@ -719,7 +718,7 @@ export function negotiationDefinitions(options: NegotiationOptions) {
       }
       return ok(undefined);
     } });
-  const onDealCancelled = defineSubscriber({ name: 'bazaar.negotiation.deal_cancelled', module: MODULE, events: [dealCancelledView],
+  const onDealCancelled = defineSubscriber({ name: 'bazaar.negotiation.deal_cancelled', module: 'F01.S04.M02', events: [dealCancelledView],
     handler(ctx, event) {
       const local = asLocal(ctx);
       const found = ctx.tx.repo(negotiationRepo).query({ where: { deal: event.payload.dealId }, limit: 10 });

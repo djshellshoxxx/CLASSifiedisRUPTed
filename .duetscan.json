@@ -1,17 +1,15 @@
 {
   "about": "Open issues found by the nightly Duet scan. Fix one, then delete its object from issues. Keep the file valid JSON.",
   "repo": "djshellshoxxx/classifiedisrupted",
-  "updated": "2026-12-28",
+  "updated": "2026-12-29",
   "scanned": {
-    "main": "181dc0a9031c54337deeee1022483c555ec23602",
+    "main": "953080ada1de061a5b0658efb2522fa51f81abc4",
     "prs": {
-      "260": "b0a74825c3fc46ef1e443cc0c9d958f15edaa5a6",
       "261": "62e87d2acbb4205b1858eb808057cc9b256d4995",
-      "263": "0bfcb496c63c06e2e10d72db18b6bfc3cc335505",
-      "264": "b306d37eea3570ebff165444246b07723dad3352",
-      "265": "3a5313fc72a86f97a37b98583654cf47c603c6ce"
+      "266": "e48e8b388aeb9fead8758a455a0c4b93500f2ad2",
+      "267": "0b53e27975718ef8099e35ea1ec58a812e4ddf0e"
     },
-    "notes": "Read only, no builds or tests. Covered up to 2026-12-27: apps/pwa, apps/relay, bazaar, commerce payments, disputes and receipts (issue, export, events), comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery and portable store, kernel storage and bus, moderation signal sweep, governance goods commands, protocol-port Rust adapter, sdk wasm JS wrapper, builders and relay client, cr-verify, all tools and workflows. PRs 260, 261 and 263 read earlier. Added 2026-12-28: PR 264 read, no defect found. PR 265 read, notice covers bazaar and commerce subscribers, retry and replay of dead letters still missing. packages/auctions sniping: rules, host, vault, commands, export and retention read; verify.ts history part and schema only skimmed; no app wires it, auction setup, bids and close are unbuilt. moderation: rate index, risk scoring, storage and commands, spam evaluator, commit, purge and commands, limits consumers. protocol-port legacy-ts adapter read, no defect found; it is not in the live PWA bundle, cutover is owner gated (OD-02). No app registers spam, risk, rate or limits. Not covered or only skimmed: spam heuristics, rate engine math, limits tier maths, signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; governance jurisdictions, prohibited items, goods pack application; receipt ingest and verify, dispute open and mediator commands, currency and FX rates; security, privacy and blindmatch internals; kernel verified-blob, outbox dispatcher, sync sender. Owner-gated OD items not filed."
+    "notes": "Read only, no builds or tests. Covered up to 2026-12-28: apps/pwa, apps/relay, bazaar, commerce payments, disputes and receipts (issue, export, events), comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery and portable store, kernel storage and bus, moderation signal sweep, rate index, risk, limits consumers, spam evaluator and commands, governance goods commands, protocol-port adapters, sdk wasm JS wrapper, builders and relay client, cr-verify, tools and workflows, auctions sniping (verify.ts history and schema skimmed). PRs 260, 261, 263, 264, 265 read earlier. Added 2026-12-29: PR 266 and PR 267 source diffs read, no defect found; 266 fixes the signals consumer only, the rate consumer still expects subjectKeyHash. packages/privacy: export engine and registry, all module export sections, classification, redaction, retention helpers, image metadata parsers. packages/security: secrets loader and store, PWA audit bus wiring. Not covered or only skimmed: security audit chain verify, retention and anchors, roles, policy, evidence-verify, rewrap, scanner, redact, envelope signatures; privacy geohash; spam heuristics, rate engine math, limits tier maths, signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; governance jurisdictions, prohibited items, goods pack application; receipt ingest and verify, dispute open and mediator commands, currency and FX rates; blindmatch internals; kernel verified-blob, outbox dispatcher, sync sender. Owner-gated OD items not filed."
   },
   "issues": [
     {
@@ -442,6 +440,45 @@
       "title": "Vault spam filter silently loses duplicate detection when onPostCommit is not passed",
       "description": "evaluateAndCommitSpam runs the evaluator as a dry run, and the evaluator looks up earlier texts only in the in-memory index. That index is updated only through onPostCommit, which SpamDefinitionsOptions marks as optional. Without it deferPostCommits returns early, so fingerprints are saved to the store but never consulted. Exact and near duplicates, velocity and coordinated posting then never match until rebuildSpamIndexFromStore runs, and the result does not say it is degraded.",
       "suggested_fix": "Make onPostCommit required when isFoldEnabled is set (throw in spamDefinitions otherwise), or read prior fingerprints from the repository inside the transaction as author_presign does. Add a test without the hook."
+    },
+    {
+      "id": "duet-b9dbde8f58",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-29",
+      "file": "packages/security/src/authz/secrets/loader.ts",
+      "line": 587,
+      "title": "Secret store refuses to start when the unversioned data key still protects v1 objects",
+      "description": "When activeDataKeyVersion is not set, createSecretStore loads RELAY_SECRET_DATA_KEY and stores it as version 'v1'. The later check over dataKeyObjectCounts skips a version only if it equals options.activeDataKeyVersion, which is undefined here. With counts such as { v1: 5 } it therefore looks for RELAY_SECRET_DATA_KEY_V1 and returns SECURITY_SECRET_MISSING, although the v1 key is already loaded. Startup and every reload fail in the default single-key setup. No app calls createSecretStore yet, so this shows up once it is wired in.",
+      "suggested_fix": "Work out the active version once (options.activeDataKeyVersion ?? 'v1') and use it in both places. Add a test with only RELAY_SECRET_DATA_KEY set and dataKeyObjectCounts { v1: 5 }."
+    },
+    {
+      "id": "duet-c542f431d6",
+      "type": "missing_wiring",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-29",
+      "file": "apps/relay/src/server.ts",
+      "line": 91,
+      "title": "Relay has no SIGHUP secret reload, so the signal stops it instead",
+      "description": "PS-127-03.R02 says that SIGHUP reloads secrets atomically and keeps the old comparison secret valid for a short overlap. The pieces exist: createSecretStore in packages/security and attachSighupReload in packages/kernel/src/secrets-node.ts. Neither has a production caller. The relay reads METRICS_TOKEN (server.ts) and AUDIT_PEPPER (signals.ts) with loadSecretSync and registers no SIGHUP handler. Changing a secret needs a restart, and an operator who sends SIGHUP as the spec describes ends the process, because that is Node's default action.",
+      "suggested_fix": "Create the secret store at relay startup, check the metrics token with verifyComparisonSecret, and attach attachSighupReload, detaching it on shutdown. Decide separately how an audit pepper change is handled, because it changes the actor pseudonyms."
+    },
+    {
+      "id": "duet-2719a3bcb1",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-29",
+      "file": "packages/security/src/authz/secrets/loader.ts",
+      "line": 269,
+      "title": "Loaded-secrets gauge grows on every reload",
+      "description": "recordLoadSuccess calls inc() on the gauge classrup_security_secrets_loaded, described as the count of loaded secrets by source. SecretStore.reload() loads every manifest entry again through loadSecret with the same metrics registry, and nothing resets the gauge. After one reload it shows twice the real number, and secrets read during a reload that then fails are counted too. The store has no app caller yet, so no live relay shows this today.",
+      "suggested_fix": "Set the gauge per source from the current snapshot after a successful initial load or reload, instead of incrementing it inside loadSecret."
     }
   ]
 }

@@ -6,6 +6,14 @@
   "engines": {
     "node": ">=22.18.0"
   },
-  "dependencies": {},
-  "description": "Specification-only package; no runtime entry point implemented yet."
+  "dependencies": {
+    "@classrup/kernel": "workspace:*",
+    "@classrup/security": "workspace:*",
+    "@classrup/privacy": "workspace:*",
+    "@classrup/commerce": "workspace:*"
+  },
+  "description": "Services marketplace (F03): skills catalog, availability, quotes/booking, noncustodial milestones, and disputes.",
+  "exports": {
+    ".": "./src/index.ts"
+  }
 }

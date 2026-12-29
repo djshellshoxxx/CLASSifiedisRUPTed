@@ -68,12 +68,21 @@ importers:
 
   packages/auctions:
     dependencies:
+      '@classrup/commerce':
+        specifier: workspace:*
+        version: link:../commerce
       '@classrup/federation':
         specifier: workspace:*
         version: link:../federation
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@classrup/privacy':
+        specifier: workspace:*
+        version: link:../privacy
+      '@classrup/security':
+        specifier: workspace:*
+        version: link:../security
 
   packages/bazaar:
     dependencies:
@@ -224,6 +233,9 @@ importers:
 
   packages/mutiny:
     dependencies:
+      '@classrup/commerce':
+        specifier: workspace:*
+        version: link:../commerce
       '@classrup/discovery':
         specifier: workspace:*
         version: link:../discovery
@@ -236,6 +248,9 @@ importers:
       '@classrup/privacy':
         specifier: workspace:*
         version: link:../privacy
+      '@classrup/security':
+        specifier: workspace:*
+        version: link:../security
     devDependencies:
       '@classrup/identity':
         specifier: workspace:*
@@ -280,13 +295,29 @@ importers:
         specifier: workspace:*
         version: link:../security
 
-  packages/rentals: {}
+  packages/rentals:
+    dependencies:
+      '@classrup/commerce':
+        specifier: workspace:*
+        version: link:../commerce
+      '@classrup/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@classrup/privacy':
+        specifier: workspace:*
+        version: link:../privacy
+      '@classrup/security':
+        specifier: workspace:*
+        version: link:../security
 
   packages/security:
     dependencies:
       '@classrup/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@noble/ciphers':
+        specifier: 2.4.0
+        version: 2.4.0
       '@noble/curves':
         specifier: 2.4.0
         version: 2.4.0
@@ -298,7 +329,20 @@ importers:
         specifier: 5.1.0
         version: 5.1.0
 
-  packages/services: {}
+  packages/services:
+    dependencies:
+      '@classrup/commerce':
+        specifier: workspace:*
+        version: link:../commerce
+      '@classrup/kernel':
+        specifier: workspace:*
+        version: link:../kernel
+      '@classrup/privacy':
+        specifier: workspace:*
+        version: link:../privacy
+      '@classrup/security':
+        specifier: workspace:*
+        version: link:../security
 
   packages/vault:
     dependencies:

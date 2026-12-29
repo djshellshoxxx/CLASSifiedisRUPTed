@@ -8,9 +8,12 @@
   },
   "dependencies": {
     "@classrup/kernel": "workspace:*",
+    "@classrup/security": "workspace:*",
+    "@classrup/privacy": "workspace:*",
+    "@classrup/commerce": "workspace:*",
     "@classrup/federation": "workspace:*"
   },
-  "description": "Auctions. F04.S02.M02 anti-sniping soft close is implemented; other modules remain specification-only.",
+  "description": "Auctions (F04): setup/reserve, bidding, close, anti-shill, anti-sniping soft close, and fraud review.",
   "exports": {
     ".": "./src/index.ts",
     "./auction_integrity/sniping": "./src/auction_integrity/sniping/index.ts"

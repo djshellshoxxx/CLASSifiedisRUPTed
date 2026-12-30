@@ -221,7 +221,7 @@ export type AssignReviewInput = z.input<typeof assignReviewInput>;
 export const assignReviewOutput = strictObject({
   reviewId: uuidv7String(),
   revision: revision(),
-  evidenceSnapshotIds: z.array(z.string().min(1).max(128)),
+  evidenceSnapshotIds: z.array(z.string().min(1).max(128)).max(64),
   frozenRefs: frozenRefsSchema,
 });
 export type AssignReviewOutput = z.output<typeof assignReviewOutput>;
@@ -324,7 +324,7 @@ export const listReviewsInput = strictObject({
 });
 
 export const listReviewsOutput = strictObject({
-  items: z.array(reviewViewSchema),
+  items: z.array(reviewViewSchema).max(200),
   nextCursor: z.string().max(512).optional(),
 });
 export type ListReviewsOutput = z.output<typeof listReviewsOutput>;
@@ -349,7 +349,7 @@ export type GetReviewOutput = z.output<typeof getReviewOutput>;
 export const reviewOpenedPayloadSchema = strictObject({
   reviewId: uuidv7String(),
   auctionId: uuidv7String(),
-  triggers: z.array(strictObject({ kind: z.enum(REVIEW_TRIGGER_KINDS), ref: z.string().min(1).max(256) })).min(1),
+  triggers: z.array(strictObject({ kind: z.enum(REVIEW_TRIGGER_KINDS), ref: z.string().min(1).max(256) })).min(1).max(64),
   priority: z.enum(REVIEW_PRIORITIES),
   merged: z.boolean(),
 });
@@ -365,11 +365,11 @@ export const resultVoidedPayloadSchema = strictObject({
       did: z.string().min(8).max(128),
       role: z.enum(['seller', 'winner', 'bidder']),
     }),
-  ),
+  ).max(64),
   reason: z.enum(VOID_REASONS),
   voidCid: cidString(),
   decidedAt: timestamp(),
-  subjectKeys: z.array(z.string().min(8).max(128)).optional(),
+  subjectKeys: z.array(z.string().min(8).max(128)).max(64).optional(),
 });
 export const resultVoidedEvent = defineEvent('auctions.result.voided', 1, 'P2', resultVoidedPayloadSchema);
 
@@ -379,7 +379,7 @@ export const reviewClosedPayloadSchema = strictObject({
   decision: z.enum(REVIEW_DECISIONS),
   voided: z.boolean(),
   voidReason: z.enum(VOID_REASONS).optional(),
-  confirmedCheckIds: z.array(uuidv7String()),
+  confirmedCheckIds: z.array(uuidv7String()).max(64),
 });
 export const reviewClosedEvent = defineEvent('auctions.review.closed', 1, 'P3', reviewClosedPayloadSchema);
 

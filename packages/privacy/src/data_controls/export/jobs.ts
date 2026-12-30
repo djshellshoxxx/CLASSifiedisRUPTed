@@ -429,7 +429,7 @@ export async function sweepExpiredExportJobs(
 }
 
 const bundleHandleSchema = z.union([
-  z.string().min(1),
+  z.string().min(1).max(2_097_152),
   z.custom<{ readonly id?: string; text(): string | Promise<string> }>(
     (v) => v !== null && typeof v === 'object' && typeof (v as { text?: unknown }).text === 'function',
   ),

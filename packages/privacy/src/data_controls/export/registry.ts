@@ -165,6 +165,17 @@ const BASE_EXCLUDED: Readonly<Record<string, string>> = {
   'rentals.return_quarantine': 'rejected inbound rental return statements',
   'rentals.damage_claim': 'rental damage claim (exported via packages/rentals export section)',
   'rentals.damage_quarantine': 'rejected inbound rental damage statements',
+  'platform.tenant': 'relay-side tenant configuration record',
+  'platform.tenant_config': 'relay-signed tenant_config/v1 revision statements',
+  'platform.local_settings': 'vault-local P3 local settings (exported via platform.local_settings port)',
+  'platform.outbox_entry': 'transient sync outbox entries (counts exported via platform.outbox port)',
+  'platform.outbox_meta': 'local outbox bookkeeping metadata',
+  'security.key_record': 'key registry metadata cache',
+  'security.revoked_key': 'permanent key revocation ledger',
+  'security.revocation_list_head': 'signed revocation list chain cursor',
+  'security.revocation_list_entry': 'signed revocation list entry cache',
+  'security.key_mgmt_meta': 'key management freshness bookkeeping',
+  'security.containment_state': 'relay incident containment state',
 };
 
 const registry = new Map<string, ExportSectionDefinition>();

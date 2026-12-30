@@ -3,7 +3,7 @@ import { appError, canonicalJson, err, ok, type AppError, type CommandContext, t
 import {
   DAY_MS, KEEP_PACKS, MAX_APPLIES_PER_DAY, MAX_PACK_BYTES, MAX_PENDING_PACKS, MAX_TRUSTED_PUBLISHERS, PENDING_TTL_MS, TAXONOMY_PACK_TYPE, VAULT_STATE_ID,
   categoryChanged, categoryRepo, comparable, eventFor, goodsError, packPayloadSchema, packRepo, publisherStateId, stateRepo, treeInvalid, trustRepo, utf8Length, validateTree,
-  type CategoryData, type PackEntry, type PackPayload, type TaxonomyState,
+  type CategoryData, type PackEntry, type PackPayload, type TaxonomyRelayReceipt, type TaxonomyState,
 } from './model.ts';
 import { collectAll } from './view.ts';
 
@@ -19,10 +19,16 @@ export interface VerifiedPackStatement {
 export interface GoodsOptions {
   /** did:key of the publisher key this vault holds, or undefined when the vault is not a publisher. */
   readonly localPublisherId: () => string | undefined;
+  /** did:key of the relay operator key when running on a relay (CAP-9). */
+  readonly relayOperatorId?: () => string | undefined;
+  /** Canonical relay identifier used in relay receipts. */
+  readonly relayId?: () => string;
   /** Signs a statement with the publisher key (Ed25519 over JCS); never implemented in this module. */
   readonly signPack: (type: string, payload: unknown, version: number, previousCid: string | null) => Promise<SignedEnvelope>;
   /** Verifies signature and envelope integrity; throws when invalid. */
   readonly verifyPack: (envelope: unknown) => Promise<VerifiedPackStatement>;
+  /** Optional relay receipt signer for relay_upload. */
+  readonly signRelayReceipt?: (cid: string, receivedAt: string) => Promise<TaxonomyRelayReceipt>;
   /** Port to F18.S02.M01: is `proposalId` an approved decision for changing the restricted flag of `categoryId`? */
   readonly proposalApproved: (proposalId: string, categoryId: string) => boolean | Promise<boolean>;
 }
@@ -117,7 +123,14 @@ export async function applyValidatedPack(
   ctx: CommandContext,
   options: GoodsOptions,
   v: ValidatedPack,
-  meta: { readonly envelope: ApplyPackInput['envelope']; readonly cid: string; readonly provenance: PackProvenanceInput; readonly trustNow: boolean; readonly enforceProposals: boolean },
+  meta: {
+    readonly envelope: ApplyPackInput['envelope'];
+    readonly cid: string;
+    readonly provenance: PackProvenanceInput;
+    readonly trustNow: boolean;
+    readonly enforceProposals: boolean;
+    readonly scope?: 'vault' | 'relay';
+  },
 ): Promise<Result<ApplyPackOutput, AppError>> {
   const { payload, mirror } = v;
   const now = nowIso(ctx);
@@ -151,6 +164,7 @@ export async function applyValidatedPack(
   }
   const repo = ctx.tx.repo(categoryRepo);
   const changed: string[] = [];
+  const eventScope = meta.scope ?? 'vault';
   for (const { entry: e, old, change } of plan) {
     const { id, ...rest } = e;
     const deprecatedAt = e.status === 'deprecated' ? (e.deprecatedAt ?? old?.data.deprecatedAt ?? now) : undefined;
@@ -164,7 +178,10 @@ export async function applyValidatedPack(
     changed.push(id);
     ctx.emit(categoryChanged, {
       aggregate: { type: 'category', id }, revision: saved.value.revision,
-      payload: { categoryId: id, change, restricted: e.restricted, ...(e.mergedInto ? { mergedInto: e.mergedInto } : {}), packVersion: payload.version, publisherId: payload.publisherId },
+      payload: {
+        categoryId: id, change, restricted: e.restricted, ...(e.mergedInto ? { mergedInto: e.mergedInto } : {}),
+        packVersion: payload.version, publisherId: payload.publisherId, packCid: meta.cid, scope: eventScope,
+      },
     });
   }
   const packs = ctx.tx.repo(packRepo);

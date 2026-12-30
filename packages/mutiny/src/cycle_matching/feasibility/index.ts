@@ -240,8 +240,8 @@ export const feasibilityReportSchema = z.strictObject({
   evaluatedAt: mutinyTimestampSchema,
   staleAt: mutinyTimestampSchema,
   overall: feasibilityOverallSchema,
-  checks: z.array(feasibilityCheckItemSchema).min(13),
-  valueGaps: z.array(valueGapEntrySchema),
+  checks: z.array(feasibilityCheckItemSchema).min(13).max(64),
+  valueGaps: z.array(valueGapEntrySchema).max(64),
   suggestedFix: suggestedFixSchema.optional(),
   inputHash: mutinyCidSchema,
   revision: z.int().min(1),
@@ -281,8 +281,8 @@ export const feasibilityCheckedEvent = defineEvent(
     subjectId: mutinyIdSchema,
     subjectRevisionHash: mutinyCidSchema.optional(),
     overall: feasibilityOverallSchema,
-    failedCodes: z.array(feasibilityCheckCodeSchema),
-    warnedCodes: z.array(feasibilityCheckCodeSchema),
+    failedCodes: z.array(feasibilityCheckCodeSchema).max(64),
+    warnedCodes: z.array(feasibilityCheckCodeSchema).max(64),
   }),
 );
 

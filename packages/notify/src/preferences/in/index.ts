@@ -85,6 +85,46 @@ export function inAppEnabled(tx: ReadScope, category: string): boolean {
   return rec ? rec.data.inApp : true;
 }
 
+export type PreferenceCheckChannel = 'in_app' | 'os_alert' | 'push' | 'email';
+const ACTIVITY_DEFAULT_CELL: Readonly<Cell> = Object.freeze({ inApp: false, push: true, email: false });
+
+/** Vault in-process matrix evaluation used by notify.preference.check and the F13.S02.M01 dispatch gate. */
+export function checkPreference(tx: ReadScope, category: string, channel: PreferenceCheckChannel): { allowed: boolean; locked: boolean; channelActive: boolean } | undefined {
+  const isActivity = category === 'activity';
+  if (!isActivity && !isCategory(category)) return undefined;
+  const cell: Readonly<Cell> = isActivity
+    ? ACTIVITY_DEFAULT_CELL
+    : (tx.repo(preferenceRepo).get(category)?.data ?? DEFAULT_MATRIX[category]);
+  if (channel === 'in_app' || channel === 'os_alert') {
+    if (category === 'security') return { allowed: true, locked: true, channelActive: true };
+    if (isActivity) return { allowed: false, locked: true, channelActive: false };
+    return { allowed: cell.inApp, locked: false, channelActive: true };
+  }
+  const channelActive = (tx.repo(channelRepo).get(channel)?.data.relayIds.length ?? 0) > 0;
+  return { allowed: cell[channel], locked: false, channelActive };
+}
+
+/** Relay-side preference resolution for F13.S02.M01 hooks: uses mirror when present, else versioned defaults, always gated by active consent. */
+export function resolveRelayPreference(
+  tx: ReadScope,
+  userDid: string,
+  relayId: string,
+  category: string,
+  channel: 'push' | 'email',
+  nowMs: number,
+): { allowed: boolean; source: 'mirror' | 'defaults'; seq?: number; defaultsVersion: number } | undefined {
+  const isActivity = category === 'activity';
+  if (!isActivity && !isCategory(category)) return undefined;
+  const consented = hasActiveConsent(tx, userDid, relayId, channel, nowMs);
+  const rec = tx.repo(mirrorRepo).get(userDid);
+  if (rec && !isActivity) {
+    const cell = rec.data.cells.find(c => c.category === category);
+    return { allowed: consented && Boolean(cell?.[channel]), source: 'mirror', seq: rec.data.seq, defaultsVersion: DEFAULTS_VERSION };
+  }
+  const fallback = isActivity ? ACTIVITY_DEFAULT_CELL[channel] : DEFAULT_MATRIX[category][channel];
+  return { allowed: consented && fallback, source: 'defaults', ...(rec ? { seq: rec.data.seq } : {}), defaultsVersion: DEFAULTS_VERSION };
+}
+
 function materialize(ctx: WriteCtx, principal: string): Result<Row[], AppError> {
   const repo = ctx.tx.repo(preferenceRepo);
   const rows: Row[] = [];
@@ -243,6 +283,16 @@ export function prefDefinitions(options: PreferenceOptions) {
     },
   });
 
+  const check = defineQuery({ name: 'notify.preference.check', module: MODULE, capability: 'notify.preference.check',
+    input: z.strictObject({ category: z.string().min(1).max(40), channel: z.enum(['in_app', 'os_alert', 'push', 'email']) }),
+    handler(ctx, input) {
+      if (ctx.actor.kind !== 'system' && (ctx.actor.kind !== 'user' || ctx.actor.id !== options.localPrincipal())) return err(appError('FORBIDDEN'));
+      const result = checkPreference(ctx.tx, input.category, input.channel);
+      if (!result) return err(appError('VALIDATION_FAILED', { fields: [{ path: 'category', code: 'UNKNOWN_CATEGORY' }] }));
+      return ok(result);
+    },
+  });
+
   const resolve = defineQuery({ name: 'notify.preference.resolve', module: MODULE, capability: 'notify.preference.resolve', surface: 'relay',
     input: z.strictObject({ userDid: decodableDid(), category: z.string().min(1).max(32), channel: z.enum(['push', 'email']) }),
     handler(ctx, input) {
@@ -284,5 +334,5 @@ export function prefDefinitions(options: PreferenceOptions) {
       return saved.ok ? ok(undefined) : saved;
     } });
 
-  return { set, reset, mirror, getMatrix, resolve, onOptedIn, onOptedOut, all: [set, reset, mirror, getMatrix, resolve, onOptedIn, onOptedOut] as const };
+  return { set, reset, mirror, getMatrix, check, resolve, onOptedIn, onOptedOut, all: [set, reset, mirror, getMatrix, check, resolve, onOptedIn, onOptedOut] as const };
 }

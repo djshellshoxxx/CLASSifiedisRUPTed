@@ -3,10 +3,41 @@
 // message encryption, per-device key wrapping, and 256-byte bucketed sealed-sender wrappers.
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
-import { hkdf } from '@noble/hashes/hkdf.js';
-import { sha256 as hashSha256 } from '@noble/hashes/sha2.js';
 import { appError, defineErrors, err, ok, type AppError, type Result } from '@classrup/kernel';
-import { decodeBase64url, encodeBase64url } from './primitives.ts';
+import { decodeBase64url, encodeBase64url, sha256 as primitiveDigest } from './primitives.ts';
+
+function hmacDigest(key: Uint8Array, msg: Uint8Array): Uint8Array {
+  const blockSize = 64;
+  const k = key.length > blockSize ? primitiveDigest(key) : key;
+  const ipad = new Uint8Array(blockSize + msg.length);
+  const opad = new Uint8Array(blockSize + 32);
+  ipad.fill(0x36, 0, blockSize);
+  opad.fill(0x5c, 0, blockSize);
+  for (let i = 0; i < k.length; i++) {
+    ipad[i]! ^= k[i]!;
+    opad[i]! ^= k[i]!;
+  }
+  ipad.set(msg, blockSize);
+  const inner = primitiveDigest(ipad);
+  opad.set(inner, blockSize);
+  const out = primitiveDigest(opad);
+  ipad.fill(0);
+  opad.fill(0);
+  inner.fill(0);
+  return out;
+}
+
+/** RFC 5869 HKDF-SHA256 (single 32-byte block) routed through the single DIV-05 digest primitive. */
+function hkdf32(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array): Uint8Array {
+  const prk = hmacDigest(salt, ikm);
+  const expandInput = new Uint8Array(info.length + 1);
+  expandInput.set(info, 0);
+  expandInput[info.length] = 1;
+  const okm = hmacDigest(prk, expandInput);
+  prk.fill(0);
+  expandInput.fill(0);
+  return okm;
+}
 
 const encoder = new TextEncoder();
 
@@ -204,7 +235,7 @@ export function wrapKeyForDevice(params: {
     const salt = new Uint8Array(64);
     salt.set(ephPub, 0);
     salt.set(agreePub.value, 32);
-    wrapKey = hkdf(hashSha256, shared, salt, info, E2EE_KEY_BYTES);
+    wrapKey = hkdf32(shared, salt, info);
     const enc = aeadEncrypt(wrapKey, params.messageKey, info);
     if (!enc.ok) return enc;
     return ok({
@@ -249,7 +280,7 @@ export function unwrapKeyForDevice(params: {
     const salt = new Uint8Array(64);
     salt.set(ephPub, 0);
     salt.set(agreePub.value, 32);
-    wrapKey = hkdf(hashSha256, shared, salt, info, E2EE_KEY_BYTES);
+    wrapKey = hkdf32(shared, salt, info);
     const plain = aeadDecrypt(wrapKey, nonce, wrappedBytes, info);
     if (!plain.ok || plain.value.length !== E2EE_KEY_BYTES) {
       return err(e2eeErrors.make('SECURITY_E2EE_DECRYPT_FAILED'));

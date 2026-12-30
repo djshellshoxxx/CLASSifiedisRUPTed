@@ -4,6 +4,7 @@ import {
   appError, boundedString, defineCommand, defineErrors, defineEvent, defineQuery, defineRepo, defineSubscriber, err, ok, timestamp, z,
   type AppError, type AuditEntry, type Clock, type ConsumerContext, type Emit, type IdGen, type MetricsRegistry, type ReadScope, type Result, type StoredRecord, type WriteScope,
 } from '@classrup/kernel';
+import { decodeBase64url, ed25519VerifyStrict, jcs, publicKeyFromDid } from '@classrup/security';
 
 export const LIMITS_MODULE = 'F12.S03.M04';
 export const limitErrors = defineErrors({ ACCOUNT_LIMIT_REACHED: { status: 429, retryable: false } });
@@ -70,6 +71,62 @@ export const accountLimitRepo = defineRepo({
   type: 'moderation.account_limit', schema: accountLimitSchema,
   indexes: { key: (d) => rowKey(d.subjectKey, d.limitKey), subject: (d) => d.subjectKey, expiry: (d) => earliest(d) },
 });
+
+export const COMPLETION_REASONS = ['counterparty_too_new', 'pair_counted_recently', 'same_principal'] as const;
+export type CompletionReason = (typeof COMPLETION_REASONS)[number];
+
+export const completionBodySchema = z.strictObject({
+  dealId: z.string().min(1).max(128),
+  dealCid: z.string().min(1).max(128),
+  completionCid: z.string().min(1).max(128),
+  outcome: z.literal('completed'),
+});
+export type CompletionBody = z.output<typeof completionBodySchema>;
+
+export const completionSignatureSchema = z.strictObject({
+  did: subjectKeySchema,
+  sig: z.string().min(1).max(256),
+});
+export type CompletionSignature = z.output<typeof completionSignatureSchema>;
+
+export const countedCompletionSchema = z.strictObject({
+  completionCid: z.string().min(1).max(128),
+  subjectKey: subjectKeySchema,
+  counterpartyKey: subjectKeySchema,
+  countedAt: timestamp(),
+  counted: z.boolean(),
+  reason: z.enum(COMPLETION_REASONS).optional(),
+});
+export type CountedCompletion = z.output<typeof countedCompletionSchema>;
+
+const completionDedupeKey = (completionCid: string, subjectKey: string): string => `${completionCid}\u0001${subjectKey}`;
+const completionPairKey = (subjectKey: string, counterpartyKey: string): string => `${subjectKey}\u0001${counterpartyKey}`;
+
+/** Store-local dedupe and per-pair 30-day table for voluntarily submitted two-party completion statements (F12.S03.M04). */
+export const countedCompletionRepo = defineRepo({
+  type: 'moderation.counted_completion',
+  schema: countedCompletionSchema,
+  indexes: {
+    dedupe: (d) => completionDedupeKey(d.completionCid, d.subjectKey),
+    pair: (d) => completionPairKey(d.subjectKey, d.counterpartyKey),
+    subject: (d) => d.subjectKey,
+  },
+});
+
+const textEncoder = new TextEncoder();
+
+/** Verifies one party's Ed25519 signature over the canonical completion body via @classrup/security ed25519VerifyStrict. */
+export function verifyDealCompletionSignature(completion: CompletionBody, signature: CompletionSignature): boolean {
+  try {
+    const pub = publicKeyFromDid(signature.did);
+    if (!pub) return false;
+    const sigBytes = decodeBase64url(signature.sig, 64);
+    if (!sigBytes) return false;
+    return ed25519VerifyStrict(sigBytes, textEncoder.encode(jcs(completion)), pub);
+  } catch {
+    return false;
+  }
+}
 
 export type LimitCause = 'tier' | 'risk' | 'override' | 'override_expired' | 'policy';
 export const limitChangedEvent = defineEvent('moderation.limit.changed', 1, 'P2', z.strictObject({
@@ -264,13 +321,21 @@ export function tierSweep(ctx: LimitsMaintenanceContext, thresholds: TierThresho
   return ok({ retiered });
 }
 
-/** Deletes every row of a subject (membership deletion, N6 DeletionPort); returns the number of removed rows. */
+/** Deletes every row of a subject (membership deletion, N6 DeletionPort); returns the number of removed account-limit rows. */
 export function purgeSubjectLimits(tx: WriteScope, subjectKey: string): number {
   const repo = tx.repo(accountLimitRepo);
   const page = repo.query({ where: { subject: subjectKey }, limit: 10 });
-  if (!page.ok) return 0;
   let n = 0;
-  for (const rec of page.value.items) if (repo.remove(rec.id, { expectedRevision: rec.revision }).ok) n += 1;
+  if (page.ok) {
+    for (const rec of page.value.items) if (repo.remove(rec.id, { expectedRevision: rec.revision }).ok) n += 1;
+  }
+  const cRepo = tx.repo(countedCompletionRepo);
+  for (;;) {
+    const cPage = cRepo.query({ where: { subject: subjectKey }, limit: 200 });
+    if (!cPage.ok || cPage.value.items.length === 0) break;
+    for (const rec of cPage.value.items) cRepo.remove(rec.id, { expectedRevision: rec.revision });
+    if (!cPage.value.nextCursor) break;
+  }
   return n;
 }
 
@@ -299,6 +364,12 @@ export interface LimitsOptions {
   readonly thresholds?: TierThresholds;
   /** Override commands one moderator may issue per day (default 30). */
   readonly overridesPerDay?: number;
+  /** Completion submissions one key may send per 24 h (default 20). */
+  readonly completionsPerDay?: number;
+  /** Resolves a key DID to its principal identifier (F07.S02.M01 key set) for V03 and V08 anti-farming checks. */
+  readonly principalOf?: (did: string) => string;
+  /** Verifies one party's signature on a deal_completion/v1 body (default strict Ed25519 via @classrup/security). */
+  readonly verifyCompletionSignature?: (completion: CompletionBody, signature: CompletionSignature) => boolean;
   readonly metrics?: MetricsRegistry;
 }
 
@@ -306,21 +377,28 @@ export interface LimitsOptions {
 export const LIMITS_ROLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'moderation.accountlimit.override': ['moderator', 'operator'],
   'moderation.accountlimit.clear_override': ['moderator', 'operator'],
+  'moderation.accountlimit.submit_completion': ['member'],
   'moderation.accountlimit.check': ['operator'],
   'moderation.accountlimit.read_own': ['member'],
 });
 
+const COUNTERPARTY_MIN_AGE_MS = 7 * DAY_MS;
+const PAIR_COOLDOWN_MS = 30 * DAY_MS;
 const levelMultiplier = { low: 1, medium: 0.75, high: 0.5 } as const;
 const idOf = (ctx: { actor: { kind: string } }): string | undefined => ('id' in ctx.actor ? (ctx.actor as { id: string }).id : undefined);
 
 export function limitsDefinitions(options: LimitsOptions = {}) {
   const thresholds = options.thresholds ?? DEFAULT_THRESHOLDS;
   const overridesPerDay = options.overridesPerDay ?? 30;
+  const completionsPerDay = options.completionsPerDay ?? 20;
+  const principalOf = options.principalOf ?? ((did: string) => did);
+  const verifyCompletion = options.verifyCompletionSignature ?? verifyDealCompletionSignature;
   const failMode = options.flowFailMode ?? (() => 'open' as const);
   let flow = options.flow;
   const counterOf = (clock: Clock): FlowCounterPort => (flow ??= createRollingWindowCounter(clock));
   const checks = options.metrics?.counter({ name: 'classrup_moderation_limit_checks_total', help: 'Account limit checks by outcome.', labels: ['outcome'] });
   const overrides = options.metrics?.counter({ name: 'classrup_moderation_limit_overrides_total', help: 'Moderator overrides applied.', labels: ['outcome'] });
+  const completions = options.metrics?.counter({ name: 'classrup_moderation_limit_completions_total', help: 'Deal completion submissions by outcome.', labels: ['outcome'] });
 
   const viewOf = readRow;
 
@@ -371,7 +449,7 @@ export function limitsDefinitions(options: LimitsOptions = {}) {
     output: z.strictObject({ accountLimitId: z.string(), effectiveValue: z.int(), revision: z.int() }),
     handler(ctx, input) {
       const moderator = idOf(ctx);
-      if (moderator === undefined || moderator === input.subjectKey) return err(appError('FORBIDDEN'));
+      if (moderator === undefined || principalOf(moderator) === principalOf(input.subjectKey)) return err(appError('FORBIDDEN'));
       const expected = input.expectedRevision ?? ctx.expectedRevision;
       const ensured = ensureRows(ctx, input.subjectKey);
       if (!ensured.ok) return ensured;
@@ -411,6 +489,128 @@ export function limitsDefinitions(options: LimitsOptions = {}) {
       const saved = commitRow(ctx, rec, { overrideValue: undefined, overrideReason: undefined, overrideBy: undefined, overrideExpiresAt: undefined }, 'override');
       if (!saved.ok) return saved;
       return ok({ accountLimitId: saved.value.id, effectiveValue: saved.value.data.effectiveValue, revision: saved.value.revision });
+    },
+  });
+
+  const submitCompletion = defineCommand({
+    name: 'moderation.accountlimit.submit_completion', module: LIMITS_MODULE, capability: 'moderation.accountlimit.submit_completion', idempotent: true, surface: 'relay',
+    input: z.strictObject({
+      completion: completionBodySchema,
+      signatures: z.array(completionSignatureSchema).min(2).max(10),
+    }),
+    output: z.strictObject({
+      counted: z.boolean(),
+      reason: z.enum(COMPLETION_REASONS).optional(),
+      completedDeals: z.int().min(0).max(1000),
+      tier: z.enum(['new', 'established', 'trusted']),
+    }),
+    handler(ctx, input) {
+      const submitter = idOf(ctx);
+      if (submitter === undefined || !submitter.startsWith('did:key:')) {
+        completions?.inc({ outcome: 'refused' });
+        return err(appError('FORBIDDEN'));
+      }
+
+      const distinctDids = new Set(input.signatures.map((s) => s.did));
+      if (distinctDids.size !== input.signatures.length || distinctDids.size < 2) {
+        completions?.inc({ outcome: 'refused' });
+        return err(appError('VALIDATION_FAILED', { fields: [{ path: 'signatures', code: 'DUPLICATE_SIGNER' }] }));
+      }
+
+      // V07: submitter must be one of the signed parties and every signature must verify over the completion body.
+      if (!distinctDids.has(submitter)) {
+        completions?.inc({ outcome: 'refused' });
+        return err(appError('FORBIDDEN'));
+      }
+      for (const sig of input.signatures) {
+        if (!verifyCompletion(input.completion, sig)) {
+          completions?.inc({ outcome: 'refused' });
+          return err(appError('FORBIDDEN'));
+        }
+      }
+
+      // Idempotent dedupe on (completionCid, subjectKey) for as long as the row is retained.
+      const cRepo = ctx.tx.repo(countedCompletionRepo);
+      const dedupePage = cRepo.query({ where: { dedupe: completionDedupeKey(input.completion.completionCid, submitter) }, limit: 1 });
+      if (!dedupePage.ok) return dedupePage;
+      const existing = dedupePage.value.items[0];
+      if (existing) {
+        const currentRow = getRow(ctx, submitter, LIMIT_KEYS[0]);
+        return ok({
+          counted: existing.data.counted,
+          ...(existing.data.reason !== undefined ? { reason: existing.data.reason } : {}),
+          completedDeals: currentRow?.data.completedDeals ?? 0,
+          tier: currentRow?.data.tier ?? 'new',
+        });
+      }
+
+      // Abuse control: 20 completion submissions per 24 h per key.
+      let cap: FlowConsumeResult;
+      try {
+        cap = counterOf(ctx.clock).consume({ tenantId: ctx.tenantId, counter: 'accountlimit.submit_completion', subject: submitter, limit: completionsPerDay, windowMs: DAY_MS }, 1);
+      } catch {
+        return err(appError('DEPENDENCY_UNAVAILABLE'));
+      }
+      if (!cap.allowed) {
+        completions?.inc({ outcome: 'refused' });
+        const retryAfterMs = cap.resetsAt ? Math.max(1, Date.parse(cap.resetsAt) - ctx.clock.now()) : DAY_MS;
+        return err(appError('RATE_LIMITED', { retryAfterMs, params: { retryAfterMs } }));
+      }
+
+      const nowMs = ctx.clock.now();
+      const nowIso = ctx.clock.iso();
+      const submitterPrincipal = principalOf(submitter);
+      const counterparties = [...distinctDids].filter((d) => d !== submitter);
+
+      // V08: counterparty must belong to a different principal, be first seen >= 7 d ago on this relay,
+      // and have no other counted completion with this submitter within the last 30 days.
+      for (const cp of counterparties) {
+        if (principalOf(cp) === submitterPrincipal) {
+          completions?.inc({ outcome: 'not_counted' });
+          return err(appError('PRECONDITION_FAILED', { params: { reason: 'same_principal' } }));
+        }
+        const cpRow = getRow(ctx, cp, LIMIT_KEYS[0]);
+        if (!cpRow || nowMs - Date.parse(cpRow.data.firstSeenAt) < COUNTERPARTY_MIN_AGE_MS) {
+          completions?.inc({ outcome: 'not_counted' });
+          return err(appError('PRECONDITION_FAILED', { params: { reason: 'counterparty_too_new' } }));
+        }
+        const pairPage = cRepo.query({ where: { pair: completionPairKey(submitter, cp) }, limit: 100 });
+        if (!pairPage.ok) return pairPage;
+        const recent = pairPage.value.items.some((r) => r.data.counted && nowMs - Date.parse(r.data.countedAt) < PAIR_COOLDOWN_MS);
+        if (recent) {
+          completions?.inc({ outcome: 'not_counted' });
+          return err(appError('PRECONDITION_FAILED', { params: { reason: 'pair_counted_recently' } }));
+        }
+      }
+
+      const rows = ensureRows(ctx, submitter);
+      if (!rows.ok) return rows;
+
+      // Record counted completion without storing amounts, obligations, or deal terms.
+      for (const cp of counterparties) {
+        const stored = cRepo.put(
+          ctx.ids.next(),
+          { completionCid: input.completion.completionCid, subjectKey: submitter, counterpartyKey: cp, countedAt: nowIso, counted: true },
+          { expectedRevision: 0 },
+        );
+        if (!stored.ok) return stored;
+      }
+
+      let finalDeals = 0;
+      let finalTier: Tier = 'new';
+      for (const rec of rows.value) {
+        const deals = Math.min(1000, rec.data.completedDeals + 1);
+        const computed = computeTier(nowMs - Date.parse(rec.data.firstSeenAt), deals, thresholds);
+        // Completion submissions only promote; demotion is the daily sweep's job.
+        const tier = TIERS.indexOf(computed) > TIERS.indexOf(rec.data.tier) ? computed : rec.data.tier;
+        const saved = commitRow(ctx, rec, { completedDeals: deals, tier, baseValue: TIER_TABLE[tier][rec.data.limitKey] }, 'tier');
+        if (!saved.ok) return saved;
+        finalDeals = deals;
+        finalTier = tier;
+      }
+
+      completions?.inc({ outcome: 'counted' });
+      return ok({ counted: true, completedDeals: finalDeals, tier: finalTier });
     },
   });
 
@@ -498,5 +698,8 @@ export function limitsDefinitions(options: LimitsOptions = {}) {
     },
   });
 
-  return { check, override, clearOverride, listMine, onRisk, onDeal, onAccount, onAction, all: [check, override, clearOverride, listMine, onRisk, onDeal, onAccount, onAction] as const };
+  return {
+    check, override, clearOverride, submitCompletion, listMine, onRisk, onDeal, onAccount, onAction,
+    all: [check, override, clearOverride, submitCompletion, listMine, onRisk, onDeal, onAccount, onAction] as const,
+  };
 }

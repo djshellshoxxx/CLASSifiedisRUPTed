@@ -52,6 +52,7 @@ export const moderationExportSections = [
     'moderation.policy_rule': 'published relay abuse policy rulebook',
     'moderation.report': 'content flag / moderation report record',
     'moderation.report_quarantine': 'rejected inbound report statements',
+    'moderation.counted_completion': 'relay-local account-limit completion dedupe and pair cooldown ledger',
   } },
 ];
 

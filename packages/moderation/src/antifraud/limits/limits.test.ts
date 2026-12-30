@@ -2,9 +2,10 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { createRoleTableAuthz, defineCommand, ok, z, type Actor, type EventEnvelope } from '@classrup/kernel';
 import { createTestKernel } from '@classrup/kernel/testing';
+import { didFromPublicKey, ed25519GetPublicKey, ed25519Sign, encodeBase64url, jcs } from '@classrup/security';
 import {
-  DEFAULT_THRESHOLDS, FLOW_LIMIT_KEYS, LIMITS_MODULE, LIMITS_ROLES, LIMIT_KEYS, TIER_TABLE, accountLimitRepo, computeEffective, computeTier, createRollingWindowCounter,
-  expireOverrides, limitChangedEvent, limitsDefinitions, purgeSubjectLimits, tierSweep, weeklyOverrideReport, type AccountLimit, type FlowCounterPort, type LimitKey, type Tier,
+  DEFAULT_THRESHOLDS, FLOW_LIMIT_KEYS, LIMITS_MODULE, LIMITS_ROLES, LIMIT_KEYS, TIER_TABLE, accountLimitRepo, computeEffective, computeTier, countedCompletionRepo, createRollingWindowCounter,
+  expireOverrides, limitChangedEvent, limitsDefinitions, purgeSubjectLimits, tierSweep, weeklyOverrideReport, type AccountLimit, type CompletionBody, type CountedCompletion, type FlowCounterPort, type LimitKey, type Tier,
 } from './index.ts';
 
 const DAY = 86_400_000;
@@ -27,8 +28,12 @@ function envelope(tenantId: string, type: string, payload: unknown, occurredAt: 
   };
 }
 
-function setup(opts: { flow?: FlowCounterPort; flowFailMode?: (k: LimitKey) => 'open' | 'closed'; start?: string | number } = {}) {
-  const defs = limitsDefinitions({ ...(opts.flow ? { flow: opts.flow } : {}), ...(opts.flowFailMode ? { flowFailMode: opts.flowFailMode } : {}) });
+function setup(opts: { flow?: FlowCounterPort; flowFailMode?: (k: LimitKey) => 'open' | 'closed'; start?: string | number; principalOf?: (did: string) => string } = {}) {
+  const defs = limitsDefinitions({
+    ...(opts.flow ? { flow: opts.flow } : {}),
+    ...(opts.flowFailMode ? { flowFailMode: opts.flowFailMode } : {}),
+    ...(opts.principalOf ? { principalOf: opts.principalOf } : {}),
+  });
   const maintenance = defineCommand({
     name: 'limits.maintenance.run', module: LIMITS_MODULE, capability: 'limits.maintenance.run', idempotent: false,
     input: z.strictObject({ what: z.enum(['sweep', 'expire']), strict: z.boolean().default(false) }),
@@ -396,15 +401,15 @@ describe('contracts and abuse', () => {
   it('TEST-PS-098-09.T06 definitions carry the spec names, capabilities and module, and the event payload validates against its schema', async () => {
     const s = setup();
     expect(s.defs.all.map((d) => d.name)).toEqual([
-      'moderation.accountlimit.check', 'moderation.accountlimit.override', 'moderation.accountlimit.clear_override', 'moderation.accountlimit.list_mine',
+      'moderation.accountlimit.check', 'moderation.accountlimit.override', 'moderation.accountlimit.clear_override', 'moderation.accountlimit.submit_completion', 'moderation.accountlimit.list_mine',
       'moderation.limits_risk', 'moderation.limits_deal', 'moderation.limits_account', 'moderation.limits_action',
     ]);
     for (const d of s.defs.all) expect(d.module).toBe('F12.S03.M04');
-    expect([s.defs.check.capability, s.defs.override.capability, s.defs.clearOverride.capability, s.defs.listMine.capability]).toEqual([
-      'moderation.accountlimit.check', 'moderation.accountlimit.override', 'moderation.accountlimit.clear_override', 'moderation.accountlimit.read_own',
+    expect([s.defs.check.capability, s.defs.override.capability, s.defs.clearOverride.capability, s.defs.submitCompletion.capability, s.defs.listMine.capability]).toEqual([
+      'moderation.accountlimit.check', 'moderation.accountlimit.override', 'moderation.accountlimit.clear_override', 'moderation.accountlimit.submit_completion', 'moderation.accountlimit.read_own',
     ]);
     expect(s.defs.check.surface).toBe('vault');
-    expect(s.defs.override.idempotent && s.defs.clearOverride.idempotent).toBe(true);
+    expect(s.defs.override.idempotent && s.defs.clearOverride.idempotent && s.defs.submitCompletion.idempotent).toBe(true);
     const ok1 = await s.k.cmd('moderation.accountlimit.override', { subjectKey: A, limitKey: 'listings_per_day', overrideValue: 30, reason: 'Verified shop selling stock', expiresInMs: 30 * DAY }, { actor: moderator(M1) });
     expect(ok1.ok).toBe(true);
     const event = s.limitEvents()[0];
@@ -458,3 +463,155 @@ describe('contracts and abuse', () => {
     expect(weeklyOverrideReport(s.k.audit, s.k.clock.now())).toEqual([]);
   });
 });
+
+describe('submit_completion (V07, V08, T17)', () => {
+  function makeKeypair(seedByte: number) {
+    const priv = new Uint8Array(32).fill(seedByte);
+    const pub = ed25519GetPublicKey(priv);
+    return { priv, did: didFromPublicKey(pub) };
+  }
+
+  function signCompletion(body: CompletionBody, kp: { priv: Uint8Array; did: string }) {
+    const bytes = new TextEncoder().encode(jcs(body));
+    return { did: kp.did, sig: encodeBase64url(ed25519Sign(bytes, kp.priv)) };
+  }
+
+  it('TEST-PS-098-09.T17 verifies two-party Ed25519 completion signatures, dedupes by completionCid, enforces anti-farming rules, and stores no amounts', async () => {
+    const kpA = makeKeypair(1);
+    const kpB = makeKeypair(2);
+    const kpC = makeKeypair(3);
+    const kpD = makeKeypair(4); // second device key linked to A's principal
+    const kpE = makeKeypair(5);
+    const kpF = makeKeypair(6);
+
+    const s = setup({
+      start: NOW - 40 * DAY,
+      principalOf: (did) => (did === kpD.did ? kpA.did : did),
+    });
+
+    // B, C, E, F first seen 40 days ago; A and D first seen 2 days ago.
+    await s.created(kpB.did);
+    await s.created(kpC.did);
+    await s.created(kpE.did);
+    await s.created(kpF.did);
+    s.k.clock.advance(38 * DAY);
+    await s.created(kpA.did);
+    await s.created(kpD.did);
+    s.k.clock.advance(2 * DAY);
+
+    // 1. Valid B-C completion signed by both parties -> counted once.
+    const bodyBC1: CompletionBody = { dealId: 'deal-1', dealCid: 'sha256-deal1', completionCid: 'sha256-comp1', outcome: 'completed' };
+    const r1 = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: bodyBC1, signatures: [signCompletion(bodyBC1, kpB), signCompletion(bodyBC1, kpC)] },
+      { actor: member(kpB.did) },
+    );
+    expect(r1.ok && r1.value.value).toEqual({ counted: true, completedDeals: 1, tier: 'new' });
+
+    // 2. Duplicate completionCid with a fresh Idempotency-Key -> idempotently returns stored result without double counting.
+    const r1Dup = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: bodyBC1, signatures: [signCompletion(bodyBC1, kpB), signCompletion(bodyBC1, kpC)] },
+      { actor: member(kpB.did) },
+    );
+    expect(r1Dup.ok && r1Dup.value.value).toEqual({ counted: true, completedDeals: 1, tier: 'new' });
+
+    // 3. Invalid signature -> FORBIDDEN (V07).
+    const badSig = { did: kpC.did, sig: encodeBase64url(new Uint8Array(64).fill(9)) };
+    const rBadSig = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: { ...bodyBC1, completionCid: 'sha256-comp-bad' }, signatures: [signCompletion({ ...bodyBC1, completionCid: 'sha256-comp-bad' }, kpB), badSig] },
+      { actor: member(kpB.did) },
+    );
+    expect(rBadSig.ok ? 'ok' : rBadSig.error.code).toBe('FORBIDDEN');
+
+    // 4. Submitter is not one of the signed parties -> FORBIDDEN (V07).
+    const rNotParty = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: { ...bodyBC1, completionCid: 'sha256-comp-other' }, signatures: [signCompletion({ ...bodyBC1, completionCid: 'sha256-comp-other' }, kpB), signCompletion({ ...bodyBC1, completionCid: 'sha256-comp-other' }, kpC)] },
+      { actor: member(kpA.did) },
+    );
+    expect(rNotParty.ok ? 'ok' : rNotParty.error.code).toBe('FORBIDDEN');
+
+    // 5. Same principal (A-D linked keys) -> PRECONDITION_FAILED with same_principal (V08).
+    const bodyAD: CompletionBody = { dealId: 'deal-ad', dealCid: 'sha256-ad', completionCid: 'sha256-comp-ad', outcome: 'completed' };
+    const rSamePrincipal = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: bodyAD, signatures: [signCompletion(bodyAD, kpA), signCompletion(bodyAD, kpD)] },
+      { actor: member(kpA.did) },
+    );
+    expect(rSamePrincipal.ok ? 'ok' : rSamePrincipal.error.code).toBe('PRECONDITION_FAILED');
+    if (!rSamePrincipal.ok) expect(rSamePrincipal.error.params).toMatchObject({ reason: 'same_principal' });
+
+    // 6. Counterparty first seen < 7 days ago (B submits completion with A who is 2 days old) -> counterparty_too_new (V08).
+    const bodyBA: CompletionBody = { dealId: 'deal-ba', dealCid: 'sha256-ba', completionCid: 'sha256-comp-ba', outcome: 'completed' };
+    const rTooNew = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: bodyBA, signatures: [signCompletion(bodyBA, kpB), signCompletion(bodyBA, kpA)] },
+      { actor: member(kpB.did) },
+    );
+    expect(rTooNew.ok ? 'ok' : rTooNew.error.code).toBe('PRECONDITION_FAILED');
+    if (!rTooNew.ok) expect(rTooNew.error.params).toMatchObject({ reason: 'counterparty_too_new' });
+
+    // 7. Second B-C completion within 30 days -> pair_counted_recently (V08).
+    const bodyBC2: CompletionBody = { dealId: 'deal-2', dealCid: 'sha256-deal2', completionCid: 'sha256-comp2', outcome: 'completed' };
+    const rPairRecent = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: bodyBC2, signatures: [signCompletion(bodyBC2, kpB), signCompletion(bodyBC2, kpC)] },
+      { actor: member(kpB.did) },
+    );
+    expect(rPairRecent.ok ? 'ok' : rPairRecent.error.code).toBe('PRECONDITION_FAILED');
+    if (!rPairRecent.ok) expect(rPairRecent.error.params).toMatchObject({ reason: 'pair_counted_recently' });
+
+    // 8. Reject extra fields like amount (never learns amounts or obligations).
+    const rAmount = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: { ...bodyBC2, amount: { amount: '100', currency: 'EUR' } }, signatures: [signCompletion(bodyBC2, kpB), signCompletion(bodyBC2, kpE)] },
+      { actor: member(kpB.did) },
+    );
+    expect(rAmount.ok ? 'ok' : rAmount.error.code).toBe('VALIDATION_FAILED');
+
+    // 9. Two more distinct eligible counterparties (B-E and B-F) promote B (40d old, 3 deals) to established immediately!
+    const bodyBE: CompletionBody = { dealId: 'deal-be', dealCid: 'sha256-be', completionCid: 'sha256-comp-be', outcome: 'completed' };
+    const r2 = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: bodyBE, signatures: [signCompletion(bodyBE, kpB), signCompletion(bodyBE, kpE)] },
+      { actor: member(kpB.did) },
+    );
+    expect(r2.ok && r2.value.value).toEqual({ counted: true, completedDeals: 2, tier: 'new' });
+
+    const bodyBF: CompletionBody = { dealId: 'deal-bf', dealCid: 'sha256-bf', completionCid: 'sha256-comp-bf', outcome: 'completed' };
+    const r3 = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: bodyBF, signatures: [signCompletion(bodyBF, kpB), signCompletion(bodyBF, kpF)] },
+      { actor: member(kpB.did) },
+    );
+    expect(r3.ok && r3.value.value).toEqual({ counted: true, completedDeals: 3, tier: 'established' });
+    expect(s.limitEvents().filter((e) => (e.payload as { subjectKey: string; cause: string }).subjectKey === kpB.did && (e.payload as { cause: string }).cause === 'tier')).toHaveLength(5);
+
+    // 10. Verify stored counted_completion rows contain no amounts and are purged with subject deletion.
+    const stored = await s.k.storage.read((tx) =>
+      tx.records.query<CountedCompletion>({ tenant: s.k.tenantId, type: countedCompletionRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 100 }),
+    );
+    expect(stored).toHaveLength(3);
+    expect(JSON.stringify(stored)).not.toContain('amount');
+
+    // After 30 days B-C pair cooldown lifts and another B-C completion is accepted.
+    s.k.clock.advance(30 * DAY);
+    const rAfterCooldown = await s.k.cmd(
+      'moderation.accountlimit.submit_completion',
+      { completion: bodyBC2, signatures: [signCompletion(bodyBC2, kpB), signCompletion(bodyBC2, kpC)] },
+      { actor: member(kpB.did) },
+    );
+    expect(rAfterCooldown.ok && rAfterCooldown.value.value).toEqual({ counted: true, completedDeals: 4, tier: 'established' });
+
+    // Subject purge cleans up both account_limit and counted_completion rows.
+    const purged = await s.k.cmd('limits.subject.purge', { subjectKey: kpB.did }, { actor: member(M1) });
+    expect(purged.ok && purged.value.value).toEqual({ removed: 5 });
+    const afterPurge = await s.k.storage.read((tx) =>
+      tx.records.query<CountedCompletion>({ tenant: s.k.tenantId, type: countedCompletionRepo.type, filters: [], orderSlot: 0, dir: 'asc', limit: 100 }),
+    );
+    expect(afterPurge).toHaveLength(0);
+  });
+});
+

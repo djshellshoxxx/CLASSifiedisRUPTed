@@ -74,3 +74,46 @@ export {
   type VerifyResult,
 } from './cryptography/signatures/index.ts';
 export * from './authz/index.ts';
+export * as keyManagement from './cryptography/management/index.ts';
+export * as incidentResponse from './incident/index.ts';
+export {
+  createKeyManagementBundle,
+  createKeyManagementService,
+  securityKeyManagementErrors,
+  securityKeyRegisteredEvent,
+  securityKeyRevokedEvent,
+  keyRecordRepo,
+  revokedKeyRepo,
+  revocationListHeadRepo,
+  revocationListEntryRepo,
+  keyMgmtMetaRepo,
+  computeKeyThumbprint,
+  computeKeyFingerprint,
+  formatKeyFingerprint,
+  signKeyRevocationStatement,
+  verifyKeyRevocationStatementSignature,
+  type KeyManagementBundle,
+  type KeyManagementService,
+  type KeyManagementServiceOptions,
+  type KeyRecord,
+  type KeyStatusResult,
+  type KeyRevocationStatement,
+  type SecurityKeyManagementErrorCode,
+} from './cryptography/management/index.ts';
+export {
+  createIncidentResponseBundle,
+  createIncidentResponseService,
+  evaluateContainmentGuard,
+  isReadOnlyExempt,
+  READ_ONLY_EXEMPT_COMMANDS,
+  containmentStateRepo,
+  securityIncidentResponseErrors,
+  type IncidentResponseBundle,
+  type IncidentResponseService,
+  type IncidentResponseServiceOptions,
+  type ContainmentSwitch,
+  type ContainmentSwitchState,
+  type ContainmentStatusOutput,
+  type SecurityIncidentResponseErrorCode,
+} from './incident/index.ts';
+

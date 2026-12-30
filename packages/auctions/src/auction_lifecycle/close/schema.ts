@@ -332,7 +332,7 @@ export const freezeClosesInput = strictObject({
 export type FreezeClosesInput = z.input<typeof freezeClosesInput>;
 
 export const freezeClosesOutput = strictObject({
-  frozenAuctionIds: z.array(uuidv7String()),
+  frozenAuctionIds: z.array(uuidv7String()).max(500),
 });
 export type FreezeClosesOutput = z.output<typeof freezeClosesOutput>;
 
@@ -366,7 +366,7 @@ export const resultPublicProjectionSchema = strictObject({
   resultCid: cidString(),
   // Seller and winner private fields (absent for non-party public viewers)
   winnerId: z.string().min(8).max(128).optional(),
-  deals: z.array(resultDealLinkSchema).optional(),
+  deals: z.array(resultDealLinkSchema).max(64).optional(),
   state: z.enum(RESULT_STATES).optional(),
   hostVoid: hostVoidInfoSchema.optional(),
 });
@@ -457,7 +457,7 @@ export const closeDealOpenedView = defineEvent(
   'P2',
   z.object({
     dealId: z.string().min(1).max(128),
-    contextRef: z.object({ type: z.string(), id: z.string() }),
+    contextRef: z.object({ type: z.string().max(64), id: z.string().max(128) }),
     buyerId: z.string().min(8).max(128).optional(),
   }),
 );
@@ -467,7 +467,7 @@ export const closeDealCompletedView = defineEvent(
   'P2',
   z.object({
     dealId: z.string().min(1).max(128),
-    contextRef: z.object({ type: z.string(), id: z.string() }),
+    contextRef: z.object({ type: z.string().max(64), id: z.string().max(128) }),
   }),
 );
 export const closeDealCancelledView = defineEvent(
@@ -476,7 +476,7 @@ export const closeDealCancelledView = defineEvent(
   'P2',
   z.object({
     dealId: z.string().min(1).max(128),
-    contextRef: z.object({ type: z.string(), id: z.string() }),
+    contextRef: z.object({ type: z.string().max(64), id: z.string().max(128) }),
   }),
 );
 export const closePaymentExpiredView = defineEvent(

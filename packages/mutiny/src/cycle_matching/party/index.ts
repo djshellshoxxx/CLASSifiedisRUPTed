@@ -238,7 +238,7 @@ export function matchingProfileDefinitions(options: MatchingProfileOptions = {})
       maxDistanceBucket: z.int().min(0).max(4).optional(),
       acceptsCompensation: z.boolean().optional(),
       pausedUntil: mutinyTimestampSchema.nullable().optional(),
-      excludedActorIds: z.array(mutinyDidSchema).optional(),
+      excludedActorIds: z.array(mutinyDidSchema).max(200).optional(),
       includeUnknownIdentities: z.boolean().optional(),
       regionL1: z.string().max(16).optional(),
       expectedRevision: z.int().min(0).optional(),

@@ -342,7 +342,7 @@ export function cycleEngineDefinitions(options: CycleEngineOptions = {}) {
       expansionBudget: z.int().min(1).max(100000).optional(),
       dryRun: z.boolean().optional(),
       /** Optional pre-admitted edges when loadGraphInputs port is not wired. */
-      edges: z.array(z.unknown()).optional(),
+      edges: z.array(z.unknown()).max(5000).optional(),
     }),
     async handler(ctx, input) {
       const actor = requireUserActor(ctx);
@@ -781,7 +781,7 @@ export function cycleEngineDefinitions(options: CycleEngineOptions = {}) {
       partition: z.string().min(4).max(4).optional(),
       lmax: z.int().optional(),
       scheduledAt: mutinyTimestampSchema,
-      edges: z.array(z.unknown()).optional(),
+      edges: z.array(z.unknown()).max(5000).optional(),
     }),
     async handler(ctx, input) {
       if (options.isRelayMatchingEnabled && !options.isRelayMatchingEnabled(ctx.tenantId)) {

@@ -685,7 +685,7 @@ export function reconciliationDefinitions(options: ReconciliationOptions) {
   const run = defineCommand({
     name: 'commerce.reconciliation.run',
     module: RECONCILIATION_MODULE,
-    // Spec capability: commerce.reconciliation.run; uses registered F09.S02 write capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.reconciliation.run; uses registered F09.S02 write capability until domain-capabilities.ts adds it.
     capability: 'commerce.receipt.issue',
     idempotent: true,
     input: z.strictObject({
@@ -881,7 +881,7 @@ export function reconciliationDefinitions(options: ReconciliationOptions) {
   const dismiss = defineCommand({
     name: 'commerce.reconciliation.dismiss',
     module: RECONCILIATION_MODULE,
-    // Spec capability: commerce.reconciliation.dismiss; uses registered F09.S02 write capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.reconciliation.dismiss; uses registered F09.S02 write capability until domain-capabilities.ts adds it.
     capability: 'commerce.receipt.issue',
     idempotent: true,
     input: z.strictObject({
@@ -926,7 +926,7 @@ export function reconciliationDefinitions(options: ReconciliationOptions) {
   const latest = defineQuery({
     name: 'commerce.reconciliation.latest',
     module: RECONCILIATION_MODULE,
-    // Spec capability: commerce.reconciliation.read; uses registered F09.S02 read capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.reconciliation.read; uses registered F09.S02 read capability until domain-capabilities.ts adds it.
     capability: 'commerce.receipt.read',
     input: z.strictObject({
       severity: reconciliationSeveritySchema.optional(),
@@ -951,7 +951,7 @@ export function reconciliationDefinitions(options: ReconciliationOptions) {
   const list = defineQuery({
     name: 'commerce.reconciliation.list',
     module: RECONCILIATION_MODULE,
-    // Spec capability: commerce.reconciliation.read; uses registered F09.S02 read capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.reconciliation.read; uses registered F09.S02 read capability until domain-capabilities.ts adds it.
     capability: 'commerce.receipt.read',
     input: z.strictObject({
       cursor: z.string().max(512).optional(),

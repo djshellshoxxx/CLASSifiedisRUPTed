@@ -1821,7 +1821,7 @@ export function privateMessagingDefinitions(options: PrivateMessagingOptions = {
     idempotent: true,
     input: z.strictObject({
       ownerDid: verifiedDid,
-      envelope: z.record(z.string(), z.unknown()),
+      envelope: z.record(z.string().max(128), z.unknown()),
     }),
     async handler(ctx, input) {
       // V22: relay-local in-process operator command only (never routable over HTTP).

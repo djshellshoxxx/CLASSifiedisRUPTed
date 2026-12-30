@@ -329,3 +329,33 @@ it('rejects a signed mirror whose envelope sequence disagrees with its payload s
   expect(code(await e.relay.cmd('notify.preference.mirror', { statement }, { actor: e.relayActor }))).toBe('PRECONDITION_FAILED');
   expect(val(await e.relay.ask('test.mirror.dump', {}, { actor: e.relayActor }))).toEqual(before);
 });
+
+it('F13.S02.M04 notify.preference.check evaluates in_app, os_alert, push, email, locks, activity, and channelActive', async () => {
+  const e = await setup();
+  // os_alert follows inApp; security is locked on; activity in_app/os_alert is locked off
+  expect(val(await e.vault.ask('notify.preference.check', { category: 'security', channel: 'in_app' }, { actor: e.actor })))
+    .toEqual({ allowed: true, locked: true, channelActive: true });
+  expect(val(await e.vault.ask('notify.preference.check', { category: 'security', channel: 'os_alert' }, { actor: e.actor })))
+    .toEqual({ allowed: true, locked: true, channelActive: true });
+  expect(val(await e.vault.ask('notify.preference.check', { category: 'activity', channel: 'in_app' }, { actor: e.actor })))
+    .toEqual({ allowed: false, locked: true, channelActive: false });
+  expect(val(await e.vault.ask('notify.preference.check', { category: 'activity', channel: 'push' }, { actor: e.actor })))
+    .toEqual({ allowed: true, locked: false, channelActive: false });
+
+  // Turning off offers inApp turns off os_alert too
+  val(await set(e, [{ category: 'offers', inApp: false, expectedRevision: 1 }]));
+  expect(val(await e.vault.ask('notify.preference.check', { category: 'offers', channel: 'os_alert' }, { actor: e.actor })))
+    .toEqual({ allowed: false, locked: false, channelActive: true });
+
+  // Opting into push marks channelActive true
+  await enableChannel(e, 'push');
+  expect(val(await e.vault.ask('notify.preference.check', { category: 'offers', channel: 'push' }, { actor: e.actor })))
+    .toEqual({ allowed: true, locked: false, channelActive: true });
+  expect(val(await e.vault.ask('notify.preference.check', { category: 'offers', channel: 'email' }, { actor: e.actor })))
+    .toEqual({ allowed: false, locked: false, channelActive: false });
+
+  // System actor (vault gate) allowed; foreign user forbidden; unknown category fails validation
+  expect(code(await e.vault.ask('notify.preference.check', { category: 'offers', channel: 'push' }, { actor: e.sysActor }))).toBe('ok');
+  expect(code(await e.vault.ask('notify.preference.check', { category: 'offers', channel: 'push' }, { actor: e.vault.user() }))).toBe('FORBIDDEN');
+  expect(code(await e.vault.ask('notify.preference.check', { category: 'nonexistent', channel: 'push' }, { actor: e.actor }))).toBe('VALIDATION_FAILED');
+});

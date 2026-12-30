@@ -302,7 +302,7 @@ export const freezeBidActivityInput = strictObject({
 export type FreezeBidActivityInput = z.input<typeof freezeBidActivityInput>;
 
 export const freezeBidActivityOutput = strictObject({
-  frozenAuctionIds: z.array(uuidv7String()),
+  frozenAuctionIds: z.array(uuidv7String()).max(500),
 });
 export type FreezeBidActivityOutput = z.output<typeof freezeBidActivityOutput>;
 
@@ -324,7 +324,7 @@ export const listBidsForAuctionInput = strictObject({
 });
 
 export const listBidsForAuctionOutput = strictObject({
-  items: z.array(publicLedgerEntrySchema),
+  items: z.array(publicLedgerEntrySchema).max(500),
   head: strictObject({
     seq: z.int().min(0),
     hash: cidString(),
@@ -341,7 +341,7 @@ export const listMyBidsInput = strictObject({
 });
 
 export const listMyBidsOutput = strictObject({
-  items: z.array(bidViewSchema),
+  items: z.array(bidViewSchema).max(500),
   nextCursor: z.string().max(512).optional(),
 });
 export type ListMyBidsOutput = z.output<typeof listMyBidsOutput>;

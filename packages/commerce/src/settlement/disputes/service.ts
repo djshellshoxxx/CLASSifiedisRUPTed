@@ -1339,7 +1339,7 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
   const listMediatorsQuery = defineQuery({
     name: 'commerce.dispute.list_mediators',
     module: DISPUTES_MODULE,
-    // Spec capability: commerce.dispute.mediator_list; uses registered read capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.dispute.mediator_list; uses registered read capability until domain-capabilities.ts adds it.
     capability: 'commerce.dispute.read',
     input: z.strictObject({ relayId: z.string().min(1).max(128) }),
     output: z.strictObject({ items: z.array(disputeMediatorDirectoryListingSchema).max(200) }),

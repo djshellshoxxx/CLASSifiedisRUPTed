@@ -673,7 +673,7 @@ export function cashTermsDefinitions(options: CashTermsOptions) {
   const set = defineCommand({
     name: 'commerce.cash_terms.set',
     module: CASH_MODULE,
-    // Spec capability: commerce.cash_terms.set; uses registered F09.S01 write capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.cash_terms.set; uses registered F09.S01 write capability until domain-capabilities.ts adds it.
     capability: 'commerce.deal.open',
     idempotent: true,
     input: z.strictObject({
@@ -814,7 +814,7 @@ export function cashTermsDefinitions(options: CashTermsOptions) {
   const accept = defineCommand({
     name: 'commerce.cash_terms.accept',
     module: CASH_MODULE,
-    // Spec capability: commerce.cash_terms.accept; uses registered F09.S01 write capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.cash_terms.accept; uses registered F09.S01 write capability until domain-capabilities.ts adds it.
     capability: 'commerce.payment.claim',
     idempotent: true,
     input: z.strictObject({
@@ -912,7 +912,7 @@ export function cashTermsDefinitions(options: CashTermsOptions) {
   const decline = defineCommand({
     name: 'commerce.cash_terms.decline',
     module: CASH_MODULE,
-    // Spec capability: commerce.cash_terms.decline; uses registered F09.S01 write capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.cash_terms.decline; uses registered F09.S01 write capability until domain-capabilities.ts adds it.
     capability: 'commerce.payment.claim',
     idempotent: true,
     input: z.strictObject({
@@ -986,7 +986,7 @@ export function cashTermsDefinitions(options: CashTermsOptions) {
   const get = defineQuery({
     name: 'commerce.cash_terms.get',
     module: CASH_MODULE,
-    // Spec capability: commerce.cash_terms.read; uses registered F09.S01 read capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.cash_terms.read; uses registered F09.S01 read capability until domain-capabilities.ts adds it.
     capability: 'commerce.deal.read',
     input: z.strictObject({
       dealId: z.string().regex(UUID_ANY_RE),

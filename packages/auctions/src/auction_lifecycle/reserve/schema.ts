@@ -220,7 +220,7 @@ export const auctionPublicProjectionSchema = strictObject({
   id: uuidv7String(),
   listingId: uuidv7String().optional(),
   listingCid: cidString().optional(),
-  listingCidHistory: z.array(cidString()),
+  listingCidHistory: z.array(cidString()).max(64),
   sellerId: z.string().min(8).max(128),
   hostRelayId: hostRelayIdSchema(),
   hostKeyId: decodableDid(),
@@ -446,7 +446,7 @@ export const listMineAuctionsInput = strictObject({
 });
 
 export const listMineAuctionsOutput = strictObject({
-  items: z.array(auctionSellerViewSchema),
+  items: z.array(auctionSellerViewSchema).max(200),
   nextCursor: z.string().max(512).optional(),
 });
 export type ListMineAuctionsOutput = z.output<typeof listMineAuctionsOutput>;
@@ -510,7 +510,7 @@ export const auctionFrozenPayloadSchema = strictObject({
     from: timestamp(),
     to: timestamp(),
   }),
-  causes: z.array(z.enum(FREEZE_CAUSES)).optional(),
+  causes: z.array(z.enum(FREEZE_CAUSES)).max(16).optional(),
   frozenAt: timestamp(),
   announcementCid: cidString().optional(),
   localStatus: z.enum(AUCTION_STATUSES).optional(),

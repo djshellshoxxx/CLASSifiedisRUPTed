@@ -147,7 +147,7 @@ export type ShillCheckInput = z.input<typeof shillCheckInput>;
 export const shillCheckOutput = strictObject({
   verdict: z.enum(['allow', 'deny']),
   checkId: uuidv7String().optional(),
-  flags: z.array(z.literal('linkage_stale')).optional(),
+  flags: z.array(z.literal('linkage_stale')).max(8).optional(),
 });
 export type ShillCheckOutput = z.output<typeof shillCheckOutput>;
 
@@ -189,7 +189,7 @@ export const listForReviewInput = strictObject({
 });
 
 export const listForReviewOutput = strictObject({
-  items: z.array(shillCheckViewSchema),
+  items: z.array(shillCheckViewSchema).max(200),
   nextCursor: z.string().max(512).optional(),
 });
 export type ListForReviewOutput = z.output<typeof listForReviewOutput>;
@@ -199,8 +199,8 @@ export const getPolicyInput = strictObject({
 });
 
 export const getPolicyOutput = strictObject({
-  controls: z.array(z.string()),
-  limits: z.array(z.string()),
+  controls: z.array(z.string().max(512)).max(64),
+  limits: z.array(z.string().max(512)).max(64),
   scoringVersion: z.literal(SHILL_SCORING_VERSION),
   thresholds: strictObject({
     flag: z.literal(60),
@@ -296,7 +296,7 @@ export const antiReviewOpenedView = defineEvent(
   z.object({
     reviewId: uuidv7String(),
     auctionId: uuidv7String(),
-    triggers: z.array(z.object({ kind: z.string(), ref: z.string() })),
+    triggers: z.array(z.object({ kind: z.string().max(64), ref: z.string().max(256) })).max(64),
   }),
 );
 export const antiReviewClosedView = defineEvent(
@@ -306,7 +306,7 @@ export const antiReviewClosedView = defineEvent(
   z.object({
     reviewId: uuidv7String(),
     auctionId: uuidv7String(),
-    confirmedCheckIds: z.array(uuidv7String()),
+    confirmedCheckIds: z.array(uuidv7String()).max(64),
   }),
 );
 export const antiAttestationAddedView = defineEvent(
@@ -314,7 +314,7 @@ export const antiAttestationAddedView = defineEvent(
   1,
   'P2',
   z.object({
-    kind: z.string(),
+    kind: z.string().max(64),
     subjectDid: z.string().min(8).max(128),
     issuerDid: z.string().min(8).max(128),
     attestationId: z.string().min(1).max(128),
@@ -338,9 +338,9 @@ export const antiPortableDocPublishedView = defineEvent(
   'P0',
   z.object({
     did: z.string().min(8).max(128),
-    activeKeys: z.array(z.string()).optional(),
-    revokedKeys: z.array(z.string()).optional(),
-    removedKeys: z.array(z.string()).optional(),
+    activeKeys: z.array(z.string().max(128)).max(64).optional(),
+    revokedKeys: z.array(z.string().max(128)).max(64).optional(),
+    removedKeys: z.array(z.string().max(128)).max(64).optional(),
   }),
 );
 export const antiDeletionCompletedView = defineEvent(

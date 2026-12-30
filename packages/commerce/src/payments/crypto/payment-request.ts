@@ -815,7 +815,7 @@ export function cryptoRequestDefinitions(options: CryptoRequestOptions) {
   const configureVerifier = defineCommand({
     name: 'commerce.crypto_verifier.configure',
     module: MODULE,
-    // Spec capability: commerce.crypto_verifier.configure; uses registered F09.S01.M03 write capability until domain-capabilities.ts adds it.
+    // Spec cap: commerce.crypto_verifier.configure; uses registered F09.S01.M03 write capability until domain-capabilities.ts adds it.
     capability: 'commerce.crypto_observation.refresh',
     idempotent: true,
     input: z.strictObject({

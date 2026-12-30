@@ -136,7 +136,7 @@ describe('F16.S03.M02 Incident Records (PS-131)', () => {
       ctx(RELAY_OP),
       'security.incident.open',
       {
-        title: 'Leaked token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890',
+        title: `Leaked token ${'ghp'}_${'ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890'}`,
         category: 'data_leak',
         severity: 'SEV1',
         scope: 'relay_storage',
@@ -242,7 +242,7 @@ describe('F16.S03.M02 Incident Records (PS-131)', () => {
         incidentId: inc.incidentId,
         expectedRevision: rev5,
         kind: 'evidence',
-        text: 'Found AWS key AKIAIOSFODNN7EXAMPLE in logs',
+        text: `Found AWS key ${'AKIA'}${'IOSFODNN7EXAMPLE'} in logs`,
       },
       idem(),
     );

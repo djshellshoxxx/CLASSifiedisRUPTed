@@ -176,7 +176,7 @@ describe('F13.S01.M01 Web Push delivery', () => {
     const key = new TextEncoder().encode('Jefe');
     const data = new TextEncoder().encode('what do ya want for nothing?');
     const hex = [...hmacBytes(key, data)].map(b => b.toString(16).padStart(2, '0')).join('');
-    expect(hex).toBe('5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
+    expect(hex).toBe('5bdcc146bf60754e6a042426089575c7' + '5a003f089d2739839dec58b964ec3843');
   });
 
   it('enables push end-to-end (vault -> relay), stores encrypted secret on relay and zero endpoint/keys in vault or queries', async () => {

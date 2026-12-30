@@ -1,15 +1,16 @@
 {
   "about": "Open issues found by the nightly Duet scan. Fix one, then delete its object from issues. Keep the file valid JSON.",
   "repo": "djshellshoxxx/classifiedisrupted",
-  "updated": "2026-12-29",
+  "updated": "2026-12-30",
   "scanned": {
-    "main": "953080ada1de061a5b0658efb2522fa51f81abc4",
+    "main": "63ea4a49e6c1922dce2bc721929cdd9a36d863f4",
     "prs": {
       "261": "62e87d2acbb4205b1858eb808057cc9b256d4995",
       "266": "e48e8b388aeb9fead8758a455a0c4b93500f2ad2",
-      "267": "0b53e27975718ef8099e35ea1ec58a812e4ddf0e"
+      "269": "35160cd2c3d8272d07b206beb28a18e13f5000c4",
+      "268": "1156b37072e313315957d781cab87adda71f6f2e"
     },
-    "notes": "Read only, no builds or tests. Covered up to 2026-12-28: apps/pwa, apps/relay, bazaar, commerce payments, disputes and receipts (issue, export, events), comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery and portable store, kernel storage and bus, moderation signal sweep, rate index, risk, limits consumers, spam evaluator and commands, governance goods commands, protocol-port adapters, sdk wasm JS wrapper, builders and relay client, cr-verify, tools and workflows, auctions sniping (verify.ts history and schema skimmed). PRs 260, 261, 263, 264, 265 read earlier. Added 2026-12-29: PR 266 and PR 267 source diffs read, no defect found; 266 fixes the signals consumer only, the rate consumer still expects subjectKeyHash. packages/privacy: export engine and registry, all module export sections, classification, redaction, retention helpers, image metadata parsers. packages/security: secrets loader and store, PWA audit bus wiring. Not covered or only skimmed: security audit chain verify, retention and anchors, roles, policy, evidence-verify, rewrap, scanner, redact, envelope signatures; privacy geohash; spam heuristics, rate engine math, limits tier maths, signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; governance jurisdictions, prohibited items, goods pack application; receipt ingest and verify, dispute open and mediator commands, currency and FX rates; blindmatch internals; kernel verified-blob, outbox dispatcher, sync sender. Owner-gated OD items not filed."
+    "notes": "Read only, no builds or tests. Covered up to 2026-12-28: apps/pwa, apps/relay, bazaar, commerce payments, disputes and receipts (issue, export, events), comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery and portable store, kernel storage and bus, moderation signal sweep, rate index, risk, limits consumers, spam evaluator and commands, governance goods commands, protocol-port adapters, sdk wasm JS wrapper, builders and relay client, cr-verify, tools and workflows, auctions sniping (verify.ts history and schema skimmed). PRs 260, 261, 263, 264, 265 read earlier. Added 2026-12-29: PR 266 and PR 267 source diffs read, no defect found; 266 fixes the signals consumer only, the rate consumer still expects subjectKeyHash. packages/privacy: export engine and registry, all module export sections, classification, redaction, retention helpers, image metadata parsers. packages/security: secrets loader and store, PWA audit bus wiring. Not covered or only skimmed: security audit chain verify, retention and anchors, roles, policy, evidence-verify, rewrap, scanner, redact, envelope signatures; privacy geohash; spam heuristics, rate engine math, limits tier maths, signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; governance jurisdictions, prohibited items, goods pack application; receipt ingest and verify, dispute open and mediator commands, currency and FX rates; blindmatch internals; kernel verified-blob, outbox dispatcher, sync sender. Owner-gated OD items not filed. Added 2026-12-30: main delta #267 and #270 (PWA block list, passphrase change, multi-part offer export, frozen offer and negotiation controls, notification categories) read, no new defect. PR 269: non-test TS, audit, verify CLI, parser-api and WASM source read, no defect found; matching ranking and cycle wire code and sdk validated_parse not read. PR 268 (158k lines) sampled only: relay server, config, outbound, session auth and store diffs; auctions bids proxy and close rules; parts of bazaar availability, mutiny recovery, mixed and currency, identity reputation, comms threads, discovery index_ops, federation hosted ingest; plus a script check of events, subscribers and duplicate names over all packages. PR 268 not read: all other module logic, including rentals, services, moderation, governance, platform, notify, security and privacy changes, commerce crypto and reconciliation, E2EE messaging, relay ops incident and recovery, relays module. Export size lead confirmed (withheld)."
   },
   "issues": [
     {
@@ -479,6 +480,136 @@
       "title": "Loaded-secrets gauge grows on every reload",
       "description": "recordLoadSuccess calls inc() on the gauge classrup_security_secrets_loaded, described as the count of loaded secrets by source. SecretStore.reload() loads every manifest entry again through loadSecret with the same metrics registry, and nothing resets the gauge. After one reload it shows twice the real number, and secrets read during a reload that then fails are counted too. The store has no app caller yet, so no live relay shows this today.",
       "suggested_fix": "Set the gauge per source from the current snapshot after a successful initial load or reload, instead of incrementing it inside loadSecret."
+    },
+    {
+      "id": "duet-a6a853b94e",
+      "type": "missing_wiring",
+      "severity": "high",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "apps/relay/src/server.ts",
+      "line": 748,
+      "title": "Relay queues outbound envelopes for peers but nothing ever sends them",
+      "description": "POST /api/v1/submit calls db.outbox.enqueueOutbound for every peer with an inboxUri and answers with queuedForPeers. The only sender is outbound.syncAll(), exposed as RelayServer.syncOutboundPeers(). A search of apps/ shows that only relay.test.ts calls it: main.ts does not, and server.ts sets timers for maintenance and backups only. In a running relay the rows stay 'prepared' until housekeeping marks them failed with EXPIRED, so federation push never happens.",
+      "suggested_fix": "Add a timer in startRelay that runs outbound.syncAll() without overlap (also once after start), clear it in close() and await the running pass before the database closes. Add a test that a submitted envelope reaches a peer without calling syncOutboundPeers by hand."
+    },
+    {
+      "id": "duet-3bab8328d9",
+      "type": "bug",
+      "severity": "low",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "apps/relay/src/config.ts",
+      "line": 128,
+      "title": "Missing or malformed relay signing key silently turns outbound sync off",
+      "description": "When the config has a signingKey block without privateKeyHex, the code reads RELAY_SECRET_SIGNING_KEY. If that variable is missing or is not 64 hex characters, signingKey just stays undefined and no error or log line is produced. syncAll() then returns all zeros, while submit still queues rows and reports queuedForPeers. An operator with a typo in the key sees a healthy relay that never federates.",
+      "suggested_fix": "Fail config loading with a clear message (without the value) when signingKey is configured but no valid key is found, as the other required secrets do."
+    },
+    {
+      "id": "duet-0241ce709b",
+      "type": "bug",
+      "severity": "low",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "apps/relay/src/store.ts",
+      "line": 770,
+      "title": "Finished rows in the relay outbound queue are never deleted",
+      "description": "relay_outbound_queue gets one row per envelope and peer. markDelivered, markFailed and markCancelled only change the state, and housekeeping only turns expired 'prepared' rows into 'failed'. There is no DELETE on the table anywhere in apps/relay/src, so finished rows pile up for the life of the relay and grow the database and every backup.",
+      "suggested_fix": "In housekeeping, delete delivered, cancelled and failed rows whose updated_at_ms is older than a fixed retention period, and add a test for it."
+    },
+    {
+      "id": "duet-b7996e33ab",
+      "type": "missing_wiring",
+      "severity": "high",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "packages/mutiny/src/value_balancing/mixed/index.ts",
+      "line": 171,
+      "title": "Barter compensation can never become settled, so cycles with a money leg never complete",
+      "description": "The spec moves a compensation leg from claimed to settled on commerce.payment.acknowledged or commerce.payment.finalized. No code in packages/mutiny/src writes status 'settled': the word appears only in the enum and in two reads. compensationSettledEvent is defined but never emitted, and the module has no subscriber. evaluateCycleCompletion in cycle_execution/recovery/index.ts (line 541) needs every compensation leg to be 'settled', so a cycle with a cash top-up stays in executing even after all items are received and paid.",
+      "suggested_fix": "Add subscribers in mixed/index.ts for the acknowledged and finalized payment events that match dealId and claimId, set the leg to settled and emit mutiny.compensation.settled. Subscribe to that event in recovery and re-run the completion check."
+    },
+    {
+      "id": "duet-31b470ebc5",
+      "type": "missing_wiring",
+      "severity": "high",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "packages/mutiny/src/index.ts",
+      "line": null,
+      "title": "None of the new barter modules reacts to any event",
+      "description": "The module specs under 02_LocalMutiny list consumed events for all 16 new modules, for example 14 for mod_lock, 16 for mod_consent and 12 for mod_dropouts. packages/mutiny/src has no defineSubscriber call at all, and the package exports no handler functions a host could subscribe instead. A cancelled or declined cycle therefore does not release locks through its event, a withdrawn or expired listing does not invalidate suggestions, and an identity.block.added event does not close proposals. mutiny.normalization.expired is defined in value_balancing/currency/index.ts but never emitted either.",
+      "suggested_fix": "Go through the consumed-event list of each mutiny module.spec.yaml and add a subscriber with a test for each, starting with lock, consent, dropouts and recovery. Export them in the definitions arrays so the bus registers them."
+    },
+    {
+      "id": "duet-75167f47f8",
+      "type": "missing_wiring",
+      "severity": "high",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "packages/identity/src/trust/reputation/index.ts",
+      "line": 564,
+      "title": "Nobody can post a review because no review window is ever opened",
+      "description": "identity.review.post looks up a review window row for the context (line 881). Windows are created only by openPendingReviewWindow and opened by activateReviewWindow. A search of packages/ and apps/ finds just the definitions of these two functions and of recordNoShowClaim, with no callers outside tests. The spec says they run on events such as commerce.deal.opened and commerce.deal.completed, but the package has no defineSubscriber call.",
+      "suggested_fix": "Add subscribers in reputationDefinitions for the deal, booking, rental and cycle opened and completed events that call the two window helpers, and for comms.meetup.no_show to call recordNoShowClaim. Test the path from a completed deal to a posted review."
+    },
+    {
+      "id": "duet-a9ba914beb",
+      "type": "missing_wiring",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "packages/comms/src/messaging/threads/index.ts",
+      "line": 1266,
+      "title": "Thread updates for blocks, departures, roster changes and expiry are never called",
+      "description": "applyDepartureNoticeToThreads (1266), applyLocalBlockToThreads (1338), applyContextRosterUpdate (1397) and sweepThreads (1494) hold the logic for what a thread does when a person is blocked, leaves or changes, and when it ages out. No non-test code calls any of them, and packages/comms/src has no defineSubscriber call. The mod_threads spec lists nine consumed events for this. After a block or a party change, existing threads keep their old participants and state.",
+      "suggested_fix": "Add subscribers for the block, mutiny party and context-closed events that call these helpers, plus a scheduled sweep command that calls sweepThreads. Include them in threadDefinitions."
+    },
+    {
+      "id": "duet-d4a967fd15",
+      "type": "missing_wiring",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "packages/discovery/src/search/index_ops/index.ts",
+      "line": 914,
+      "title": "The new search index is updated only by a manual rebuild",
+      "description": "searchIndexDefinitions returns commands for rebuild, promotions and stats. mod_index lists 26 consumed events, among them bazaar.listing.published, bazaar.listing.edited, bazaar.listing.closed and federation.record.accepted, but packages/discovery/src has no defineSubscriber call. A new listing does not appear in the index, and a closed or unpublished one stays in it, until someone runs discovery.search_document.rebuild.",
+      "suggested_fix": "Add subscribers that upsert or remove the single affected document (removeSearchDocument already exists) for the listing, federation record and tombstone events, and test publish, edit and close without a rebuild."
+    },
+    {
+      "id": "duet-aaef377b91",
+      "type": "missing_wiring",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "packages/bazaar/src/inventory/availability/index.ts",
+      "line": 1159,
+      "title": "New listings get no inventory item because bazaar.listing.created is never emitted",
+      "description": "The subscriber bazaar.inventory.listing_created is meant to create an item with onHand 1 for every sell, giveaway and rental listing. bazaar.listing.created is defined only as a view in this same file. The create command in packages/bazaar/src/listings/index.ts emits bazaar.listing.changed instead, although its spec says it emits bazaar.listing.created. A plain sell listing therefore has no InventoryItem, computed availability is 0 and a hold on it is refused, unless the owner sets the quantity by hand first.",
+      "suggested_fix": "Define bazaar.listing.created in listings/index.ts with the spec payload (listingId, ownerId, kind, categoryId, status) and emit it from the create command. Add a test that creates a listing and then places a hold."
+    },
+    {
+      "id": "duet-d1cbd7cd80",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-30",
+      "file": "packages/bazaar/src/inventory/availability/index.ts",
+      "line": 655,
+      "title": "Two different commands are both named bazaar.inventory.release",
+      "description": "The new availability module defines a command named bazaar.inventory.release. packages/bazaar/src/listings/index.ts line 261 already defines a command with that name, with a different input and capability, and it is part of bazaarDefinitions that the PWA registers. The two sets cannot share one bus: the kernel registry (packages/kernel/src/bus/define.ts line 147) throws 'duplicate command' as soon as both are registered, so the PWA cannot add the new module. The new module's tests do not show this because they load the new definitions alone.",
+      "suggested_fix": "Migrate the old hold and release commands to the new module, or rename one of them, and add a check that all exported definitions have unique names."
     }
   ]
 }

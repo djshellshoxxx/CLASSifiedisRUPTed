@@ -26,7 +26,6 @@ export * from './privacy.ts';
 
 export type OfferOptions = PricingPorts & { readonly contextTerms: OfferContextTerms };
 
-const MODULE = 'F01.S04.M01';
 const MAX_OPEN_PER_LISTING = 50;
 const RATE_PER_HOUR = 20;
 const GRACE_MS = DAY_MS;
@@ -195,14 +194,14 @@ export function offerDefinitions(options: OfferOptions) {
     return saved.ok ? ok({ offerId: row.id, revision: saved.value.revision, withdrawalCid: sent.value.cid, syncState: 'prepared' as const }) : saved;
   }
 
-  const make = defineCommand({ name: 'bazaar.offer.make', module: MODULE, capability: 'bazaar.offer.make', idempotent: true,
+  const make = defineCommand({ name: 'bazaar.offer.make', module: 'F01.S04.M01', capability: 'bazaar.offer.make', idempotent: true,
     input: z.strictObject({ ...makeFields, listingId: uuidv7(), listingEnvelope: z.unknown().optional(), relayId: z.string().min(1).max(253).optional(),
       variantId: uuidv7().optional(), quantity: z.int().min(1).max(100).default(1) })
       .refine((input) => (input.listingEnvelope === undefined) === (input.relayId === undefined), { path: ['relayId'], message: 'listingEnvelope and relayId go together.' }),
     async handler(ctx, input) { return isLocal(ctx) ? makeOffer(ctx, input) : err(appError('FORBIDDEN')); } });
 
   /** The buyer re-commits to a materially changed listing: the old offer is withdrawn and a new one made atomically. */
-  const reconfirm = defineCommand({ name: 'bazaar.offer.reconfirm', module: MODULE, capability: 'bazaar.offer.make', idempotent: true,
+  const reconfirm = defineCommand({ name: 'bazaar.offer.reconfirm', module: 'F01.S04.M01', capability: 'bazaar.offer.make', idempotent: true,
     input: z.strictObject({ ...makeFields, amount: amountSchema.optional(), offerId: uuidv7(), expectedRevision: z.int().min(1) }),
     async handler(ctx, input) {
       const found = open(ctx, input, 'buyer');
@@ -216,7 +215,7 @@ export function offerDefinitions(options: OfferOptions) {
         note: input.note ?? offer.note, expiresInMs: input.expiresInMs });
     } });
 
-  const withdraw = defineCommand({ name: 'bazaar.offer.withdraw', module: MODULE, capability: 'bazaar.offer.withdraw', idempotent: true, input: decideInput,
+  const withdraw = defineCommand({ name: 'bazaar.offer.withdraw', module: 'F01.S04.M01', capability: 'bazaar.offer.withdraw', idempotent: true, input: decideInput,
     handler(ctx, input) {
       const found = open(ctx, input, 'buyer');
       return found.ok ? withdrawOffer(ctx, found.value, 'buyer_withdrew') : found;
@@ -337,7 +336,7 @@ export function offerDefinitions(options: OfferOptions) {
     return saved.ok ? ok({ offerId: row.id, accepted: true, status: saved.value.data.status }) : saved;
   }
 
-  const receive = defineCommand({ name: 'bazaar.offer.receive', module: MODULE, capability: 'bazaar.offer.receive', idempotent: true,
+  const receive = defineCommand({ name: 'bazaar.offer.receive', module: 'F01.S04.M01', capability: 'bazaar.offer.receive', idempotent: true,
     input: z.strictObject({ envelope: z.unknown(), provenance: z.unknown().optional() }),
     handler: quarantiningIntake(offerIntakeQuarantineRepo, 'bazaar.offer.receive', REFUSED_INTAKE,
       async (ctx, input: { envelope?: unknown; provenance?: unknown }): Promise<Result<Inbound, AppError>> => {
@@ -354,7 +353,7 @@ export function offerDefinitions(options: OfferOptions) {
         return err(appError('UNSUPPORTED_SCHEMA_VERSION'));
       }) });
 
-  const accept = defineCommand({ name: 'bazaar.offer.accept', module: MODULE, capability: 'bazaar.offer.accept', idempotent: true,
+  const accept = defineCommand({ name: 'bazaar.offer.accept', module: 'F01.S04.M01', capability: 'bazaar.offer.accept', idempotent: true,
     // readConfirmed is the F08.S02.M02 attestation that the user saw the wording; it cannot be assumed here.
     input: z.strictObject({ offerId: uuidv7(), expectedRevision: z.int().min(1), readConfirmed: z.literal(true) }),
     async handler(ctx, input) {
@@ -407,7 +406,7 @@ export function offerDefinitions(options: OfferOptions) {
       return ok({ offerId: row.id, revision: saved.value.revision, dealId, holdId, consentCid: consentId, reservationCid: reserved.value.cid });
     } });
 
-  const reject = defineCommand({ name: 'bazaar.offer.reject', module: MODULE, capability: 'bazaar.offer.reject', idempotent: true,
+  const reject = defineCommand({ name: 'bazaar.offer.reject', module: 'F01.S04.M01', capability: 'bazaar.offer.reject', idempotent: true,
     // `countered` is reachable only through closeAsCountered, inside the F01.S04.M02 counter transaction.
     input: z.strictObject({ offerId: uuidv7(), expectedRevision: z.int().min(1), reason: z.literal('seller_rejected').default('seller_rejected') }),
     handler(ctx, input) {
@@ -417,7 +416,7 @@ export function offerDefinitions(options: OfferOptions) {
       return saved.ok ? ok({ offerId: saved.value.id, revision: saved.value.revision, decisionCid: saved.value.data.decisionCid }) : saved;
     } });
 
-  const resolveConflict = defineCommand({ name: 'bazaar.offer.resolve_conflict', module: MODULE, capability: 'bazaar.offer.resolve_conflict', idempotent: true,
+  const resolveConflict = defineCommand({ name: 'bazaar.offer.resolve_conflict', module: 'F01.S04.M01', capability: 'bazaar.offer.resolve_conflict', idempotent: true,
     // expectedRevision is the kept offer's. Optional, so a caller that does not send it keeps working.
     input: z.strictObject({ keepOfferId: uuidv7(), dropOfferIds: z.array(uuidv7()).min(1).max(10), expectedRevision: z.int().min(1).optional() }),
     handler(ctx, input) {
@@ -461,7 +460,7 @@ export function offerDefinitions(options: OfferOptions) {
     } });
 
   /** Seller vault expires at expiresAt silently; buyer vault waits 24 h more and sends a timeout close (PS-011-03.R05). */
-  const sweep = defineCommand({ name: 'bazaar.offer.sweep', module: MODULE, capability: 'bazaar.offer.sweep', idempotent: true,
+  const sweep = defineCommand({ name: 'bazaar.offer.sweep', module: 'F01.S04.M01', capability: 'bazaar.offer.sweep', idempotent: true,
     input: z.strictObject({ limit: z.int().min(1).max(500).default(500) }),
     handler(ctx, input) {
       if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
@@ -499,7 +498,7 @@ export function offerDefinitions(options: OfferOptions) {
   };
   const pageFields = { cursor: z.string().regex(/^\d{1,9}$/).optional(), limit: z.int().min(1).max(50).default(50) };
 
-  const listForListing = defineQuery({ name: 'bazaar.offer.list_for_listing', module: MODULE, capability: 'bazaar.offer.read_as_seller',
+  const listForListing = defineQuery({ name: 'bazaar.offer.list_for_listing', module: 'F01.S04.M01', capability: 'bazaar.offer.read_as_seller',
     input: z.strictObject({ ...pageFields, listingId: uuidv7(), status: z.enum(['made', 'all']).default('made'), sort: z.enum(['amount_desc', 'created_desc']).default('created_desc') }),
     handler(ctx, input) {
       const listing = ctx.tx.repo(listingRepo).get(input.listingId);
@@ -516,7 +515,7 @@ export function offerDefinitions(options: OfferOptions) {
       return ok(page(rows, input.cursor, input.limit));
     } });
 
-  const listMine = defineQuery({ name: 'bazaar.offer.list_mine', module: MODULE, capability: 'bazaar.offer.read_own',
+  const listMine = defineQuery({ name: 'bazaar.offer.list_mine', module: 'F01.S04.M01', capability: 'bazaar.offer.read_own',
     input: z.strictObject({ ...pageFields, status: offerStatusSchema.optional() }),
     handler(ctx, input) {
       if (!isLocal(ctx)) return err(appError('FORBIDDEN'));
@@ -527,7 +526,7 @@ export function offerDefinitions(options: OfferOptions) {
     } });
 
   // Event consumers. Seller vault: listing, inventory and block events. Buyer vault: mirror and consent events.
-  const onListingEdited = defineSubscriber({ name: 'bazaar.offer.listing_edited', module: MODULE, events: [listingEditedView],
+  const onListingEdited = defineSubscriber({ name: 'bazaar.offer.listing_edited', module: 'F01.S04.M01', events: [listingEditedView],
     handler(ctx, event) {
       if (!event.payload.material) return ok(undefined);
       const local = asLocal(ctx);
@@ -538,12 +537,12 @@ export function offerDefinitions(options: OfferOptions) {
       }
       return ok(undefined);
     } });
-  const onListingEnded = defineSubscriber({ name: 'bazaar.offer.listing_ended', module: MODULE, events: [listingChangedView],
+  const onListingEnded = defineSubscriber({ name: 'bazaar.offer.listing_ended', module: 'F01.S04.M01', events: [listingChangedView],
     handler(ctx, event) {
       if (!['unpublished', 'closed', 'archived', 'expired', 'sold'].includes(event.payload.action)) return ok(undefined);
       return endOpenOffers(asLocal(ctx), event.payload.listingId, 'listing_unavailable');
     } });
-  const onInventoryHeld = defineSubscriber({ name: 'bazaar.offer.inventory_held', module: MODULE, events: [inventoryChangedView],
+  const onInventoryHeld = defineSubscriber({ name: 'bazaar.offer.inventory_held', module: 'F01.S04.M01', events: [inventoryChangedView],
     handler(ctx, event) {
       // No module emits bazaar.inventory.depleted yet: an active hold on a single item means the last unit is taken.
       if (event.payload.state !== 'active') return ok(undefined);
@@ -557,7 +556,7 @@ export function offerDefinitions(options: OfferOptions) {
     const saved = save(ctx, row, { status: 'frozen' });
     return saved.ok ? ok(undefined) : saved;
   }
-  const onInventoryConflict = defineSubscriber({ name: 'bazaar.offer.inventory_conflict', module: MODULE, events: [inventoryConflictView],
+  const onInventoryConflict = defineSubscriber({ name: 'bazaar.offer.inventory_conflict', module: 'F01.S04.M01', events: [inventoryConflictView],
     handler(ctx, event) {
       const holds = new Set(event.payload.holdIds ?? []);
       const local = asLocal(ctx);
@@ -569,7 +568,7 @@ export function offerDefinitions(options: OfferOptions) {
       }
       return ok(undefined);
     } });
-  const onBlock = defineSubscriber({ name: 'bazaar.offer.block_added', module: MODULE, events: [blockAddedView],
+  const onBlock = defineSubscriber({ name: 'bazaar.offer.block_added', module: 'F01.S04.M01', events: [blockAddedView],
     handler(ctx, event) {
       const { blockerDid, blockedDid } = event.payload;
       if (blockerDid !== me()) return ok(undefined);
@@ -598,12 +597,12 @@ export function offerDefinitions(options: OfferOptions) {
     }
     return ok(undefined);
   }
-  const onMirrorUpdate = defineSubscriber({ name: 'bazaar.offer.record_accepted', module: MODULE, events: [recordAcceptedView],
+  const onMirrorUpdate = defineSubscriber({ name: 'bazaar.offer.record_accepted', module: 'F01.S04.M01', events: [recordAcceptedView],
     handler(ctx, event) {
       if (event.payload.type !== 'classrup.bazaar.listing/v1') return ok(undefined);
       return refreshFromMirror(asLocal(ctx), (offer) => offer.sellerId === event.payload.author, false);
     } });
-  const onTombstone = defineSubscriber({ name: 'bazaar.offer.tombstone_applied', module: MODULE, events: [tombstoneAppliedView],
+  const onTombstone = defineSubscriber({ name: 'bazaar.offer.tombstone_applied', module: 'F01.S04.M01', events: [tombstoneAppliedView],
     handler(ctx, event) {
       const { targetCid, issuerKind } = event.payload;
       // Only the author's own tombstone withdraws a signed statement; a relay removal changes no offer.
@@ -611,7 +610,7 @@ export function offerDefinitions(options: OfferOptions) {
       return refreshFromMirror(asLocal(ctx), (offer) => offer.listingCid === targetCid || options.listingView(ctx.tx, offer.listingId, { sellerId: offer.sellerId })?.listingCid === targetCid, true);
     } });
 
-  const onConsent = defineSubscriber({ name: 'bazaar.offer.consent_received', module: MODULE, events: [consentReceivedView],
+  const onConsent = defineSubscriber({ name: 'bazaar.offer.consent_received', module: 'F01.S04.M01', events: [consentReceivedView],
     async handler(ctx, event) {
       if (event.payload.subjectType !== 'bazaar_offer') return ok(undefined);
       const row = ctx.tx.repo(offerRepo).get(event.payload.subjectRef);
@@ -642,7 +641,7 @@ export function offerDefinitions(options: OfferOptions) {
       return ok(undefined);
     } });
 
-  const onConflictDetected = defineSubscriber({ name: 'bazaar.offer.conflict_detected', module: MODULE, events: [conflictDetectedView],
+  const onConflictDetected = defineSubscriber({ name: 'bazaar.offer.conflict_detected', module: 'F01.S04.M01', events: [conflictDetectedView],
     handler(ctx, event) {
       for (const offerId of frozenIds(event.payload.freezeScope, 'bazaar_offer')) {
         const frozen = freeze(asLocal(ctx), ctx.tx.repo(offerRepo).get(offerId));
@@ -650,7 +649,7 @@ export function offerDefinitions(options: OfferOptions) {
       }
       return ok(undefined);
     } });
-  const onConflictResolved = defineSubscriber({ name: 'bazaar.offer.conflict_resolved', module: MODULE, events: [conflictResolvedView],
+  const onConflictResolved = defineSubscriber({ name: 'bazaar.offer.conflict_resolved', module: 'F01.S04.M01', events: [conflictResolvedView],
     handler(ctx, event) {
       const local = asLocal(ctx);
       for (const offerId of frozenIds(event.payload.freezeScope, 'bazaar_offer')) {
@@ -671,7 +670,7 @@ export function offerDefinitions(options: OfferOptions) {
       }
       return ok(undefined);
     } });
-  const onDealCancelled = defineSubscriber({ name: 'bazaar.offer.deal_cancelled', module: MODULE, events: [dealCancelledView],
+  const onDealCancelled = defineSubscriber({ name: 'bazaar.offer.deal_cancelled', module: 'F01.S04.M01', events: [dealCancelledView],
     handler(ctx, event) {
       const local = asLocal(ctx);
       const found = ctx.tx.repo(offerRepo).query({ where: { deal: event.payload.dealId }, limit: 10 });
@@ -688,7 +687,7 @@ export function offerDefinitions(options: OfferOptions) {
       return ok(undefined);
     } });
 
-  const onDealCompleted = defineSubscriber({ name: 'bazaar.offer.deal_completed', module: MODULE, events: [dealCompletedView],
+  const onDealCompleted = defineSubscriber({ name: 'bazaar.offer.deal_completed', module: 'F01.S04.M01', events: [dealCompletedView],
     handler(ctx, event) {
       const local = asLocal(ctx);
       const found = ctx.tx.repo(offerRepo).query({ where: { deal: event.payload.dealId }, limit: 10 });

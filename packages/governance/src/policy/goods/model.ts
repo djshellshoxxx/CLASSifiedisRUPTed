@@ -10,10 +10,12 @@ export const MAX_PACK_BYTES = 1024 * 1024;
 export const MAX_TRUSTED_PUBLISHERS = 10;
 export const MAX_APPLIES_PER_DAY = 20;
 export const MAX_PENDING_PACKS = 10;
+export const MAX_RELAY_UPLOADS_PER_DAY = 10;
 export const KEEP_PACKS = 3;
 export const DAY_MS = 86_400_000;
 export const PENDING_TTL_MS = 30 * DAY_MS;
 export const RETIRE_AFTER_DEPRECATION_MS = 30 * DAY_MS;
+export const TAXONOMY_RELAY_RECEIPT_SCHEMA = 'classrup.platform.relay_receipt/v1';
 
 export const goodsErrors = defineErrors({
   GOVERNANCE_CATEGORY_TREE_INVALID: { status: 422, retryable: false },
@@ -113,6 +115,40 @@ export const stateRepo = defineRepo({ type: 'governance.taxonomy_state', schema:
 export const VAULT_STATE_ID = 'vault';
 export const publisherStateId = (publisherId: string): string => `pub:${publisherId}`;
 
+export const taxonomyRelayReceiptSchema = z.strictObject({
+  schema: z.literal(TAXONOMY_RELAY_RECEIPT_SCHEMA),
+  relayId: z.string().min(1).max(200),
+  receivedAt: timestamp(),
+  cid: z.string().min(1).max(200),
+  keyId: z.string().min(1).max(200),
+  sig: z.string().min(1).max(500),
+});
+export type TaxonomyRelayReceipt = z.output<typeof taxonomyRelayReceiptSchema>;
+
+export const taxonomyRelayRecordSchema = z.strictObject({
+  publisherId: publisherDid,
+  version: z.int().min(1),
+  packCid: z.string().min(1).max(200),
+  status: z.enum(['active', 'superseded']),
+  envelope: z.looseObject({ cid: z.string().max(512), type: z.string().max(256) }),
+  receipt: taxonomyRelayReceiptSchema,
+  uploadedAt: timestamp(),
+});
+export type TaxonomyRelayRecord = z.output<typeof taxonomyRelayRecordSchema>;
+
+export const taxonomyRelayRepo = defineRepo({
+  type: 'governance.taxonomy_relay',
+  schema: taxonomyRelayRecordSchema,
+  indexes: { publisher: (d) => d.publisherId, status: (d) => d.status, cid: (d) => d.packCid },
+});
+
+export const TAXONOMY_RELAY_LOG_ID = 'taxonomy_relay_uploads';
+export const taxonomyRelayLogRepo = defineRepo({
+  type: 'governance.taxonomy_relay_log',
+  schema: z.strictObject({ uploads: z.array(timestamp()).max(100000) }),
+  indexes: {},
+});
+
 export const categoryChanged = defineEvent(
   'governance.category.changed',
   1,
@@ -124,6 +160,8 @@ export const categoryChanged = defineEvent(
     mergedInto: z.string().max(4096).optional(),
     packVersion: z.int().min(1),
     publisherId: z.string().max(512),
+    packCid: z.string().max(200).optional(),
+    scope: z.enum(['vault', 'relay']).optional(),
   }),
 );
 

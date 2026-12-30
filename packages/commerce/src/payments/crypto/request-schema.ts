@@ -116,9 +116,33 @@ export const chainObservationSchema = z.strictObject({
   lastProgressAt: timestamp(),
   reorgCount: z.int().min(0),
   disagreement: z.boolean(),
+  postFinalWatchUntil: z.int().min(0).optional(),
+  deepReorgAlertAt: timestamp().optional(),
+  budgetPausedAt: timestamp().optional(),
   revision: z.int().min(1),
 });
 export type ChainObservation = z.output<typeof chainObservationSchema>;
+
+export const cryptoVerifierEndpointKindSchema = z.enum(['own-node', 'esplora', 'evm-jsonrpc', 'relay']);
+export type CryptoVerifierEndpointKind = z.output<typeof cryptoVerifierEndpointKindSchema>;
+
+export const cryptoVerifierEndpointSchema = z.strictObject({
+  kind: cryptoVerifierEndpointKindSchema,
+  url: z.string().min(1).max(512),
+  apiKeyRef: z.string().min(1).max(128).optional(),
+});
+export type CryptoVerifierEndpointConfig = z.output<typeof cryptoVerifierEndpointSchema>;
+
+export const cryptoVerifierConfigSchema = z.strictObject({
+  chainId: cryptoChainIdSchema,
+  endpoints: z.array(cryptoVerifierEndpointSchema).min(1).max(2),
+  quorum: z.union([z.literal(1), z.literal(2)]).default(1),
+  testedAt: timestamp(),
+  ok: z.boolean(),
+  consent: z.enum(['granted', 'missing']),
+  revision: z.int().min(1),
+});
+export type CryptoVerifierConfig = z.output<typeof cryptoVerifierConfigSchema>;
 
 export const cryptoRequestRepo = defineRepo({
   type: 'commerce.crypto_request',
@@ -141,6 +165,39 @@ export const chainObservationRepo = defineRepo({
     status: (o) => o.status,
   },
 });
+
+export const cryptoVerifierConfigRepo = defineRepo({
+  type: 'commerce.crypto_verifier_config',
+  schema: cryptoVerifierConfigSchema,
+  indexes: {},
+});
+
+/** Honest status label for a ChainObservation (PS-068-03.R06/R07/R08, never "N of 0"). */
+export function formatObservationLabel(
+  obs: ChainObservation,
+  claim?: { readonly ackCid?: string; readonly verification?: { readonly source?: string } },
+): string {
+  if (obs.disagreement) return 'endpoint disagreement';
+  if (obs.budgetPausedAt) return 'verification paused - check budget reached';
+  if (obs.status === 'final') {
+    if (obs.deepReorgAlertAt) return 'deep-reorg alert';
+    if (claim?.ackCid && claim.verification?.source === 'chain') {
+      return "final - confirmed by the payee's verifier (signed)";
+    }
+    return obs.observerRole === 'payer'
+      ? 'final per your verifier; payee has not confirmed'
+      : 'final per your verifier';
+  }
+  if (obs.status === 'confirmed') {
+    return obs.finalityPolicy === 'evm-finalized-tag' || obs.requiredConfirmations <= 0
+      ? 'awaiting finalized checkpoint'
+      : `confirmed ${obs.confirmations} of ${obs.requiredConfirmations} per your verifier`;
+  }
+  if (obs.status === 'pending') return 'pending confirmation';
+  if (obs.status === 'reorged') return 'reorged';
+  if (obs.status === 'mismatched' || obs.status === 'failed') return 'transaction does not match request';
+  return 'claimed (unverified)';
+}
 
 const routed = {
   claimId: uuidv7(),

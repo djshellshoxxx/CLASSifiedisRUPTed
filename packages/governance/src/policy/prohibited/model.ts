@@ -15,10 +15,12 @@ export const MAX_EMERGENCY_ACTIVE = 5;
 export const MAX_TRUSTED_PUBLISHERS = 10;
 export const MAX_APPLIES_PER_DAY = 20;
 export const MAX_PENDING_PACKS = 10;
+export const MAX_RELAY_UPLOADS_PER_DAY = 10;
 export const KEEP_PACKS = 3;
 export const DAY_MS = 86_400_000;
 export const EMERGENCY_MAX_MS = 7 * DAY_MS;
 export const PENDING_TTL_MS = 30 * DAY_MS;
+export const RULE_RELAY_RECEIPT_SCHEMA = 'classrup.platform.relay_receipt/v1';
 
 export const ruleErrors = defineErrors({
   GOVERNANCE_RULE_SCOPE_INVALID: { status: 422, retryable: false },
@@ -117,17 +119,54 @@ export const stateRepo = defineRepo({ type: 'governance.rule_state', schema: sta
 export const VAULT_STATE_ID = 'vault';
 export const publisherStateId = (publisherId: string): string => `pub:${publisherId}`;
 
+export const ruleRelayReceiptSchema = z.strictObject({
+  schema: z.literal(RULE_RELAY_RECEIPT_SCHEMA),
+  relayId: z.string().min(1).max(200),
+  receivedAt: timestamp(),
+  cid: z.string().min(1).max(200),
+  keyId: z.string().min(1).max(200),
+  sig: z.string().min(1).max(500),
+});
+export type RuleRelayReceipt = z.output<typeof ruleRelayReceiptSchema>;
+
+export const ruleRelayRecordSchema = z.strictObject({
+  publisherId: publisherDid,
+  version: z.int().min(1),
+  packCid: z.string().min(1).max(200),
+  status: z.enum(['active', 'superseded']),
+  envelope: z.looseObject({ cid: z.string().max(512), type: z.string().max(256) }),
+  receipt: ruleRelayReceiptSchema,
+  uploadedAt: timestamp(),
+});
+export type RuleRelayRecord = z.output<typeof ruleRelayRecordSchema>;
+
+export const ruleRelayRepo = defineRepo({
+  type: 'governance.rule_relay',
+  schema: ruleRelayRecordSchema,
+  indexes: { publisher: (d) => d.publisherId, status: (d) => d.status, cid: (d) => d.packCid },
+});
+
+export const RULE_RELAY_LOG_ID = 'rule_relay_uploads';
+export const ruleRelayLogRepo = defineRepo({
+  type: 'governance.rule_relay_log',
+  schema: z.strictObject({ uploads: z.array(timestamp()).max(100000) }),
+  indexes: {},
+});
+
 export const ruleChanged = defineEvent(
   'governance.prohibited_rule.changed',
   1,
   'P0',
   z.strictObject({
+    ruleId: z.string().max(512).optional(),
     ruleKey: z.string().max(512),
     version: z.int().min(1),
     change: z.enum(['activated', 'retired', 'emergency_expired']),
     action: actionSchema,
     rulesetVersion: z.int().min(0),
     publisherId: z.string().max(512),
+    packCid: z.string().max(200).optional(),
+    scope: z.enum(['vault', 'relay']).optional(),
   }),
 );
 

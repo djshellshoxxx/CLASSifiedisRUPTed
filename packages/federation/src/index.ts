@@ -192,3 +192,9 @@ export {
 export * from './relay_sync/ingest_gate/index.ts';
 export * from './relay_sync/tombstone/index.ts';
 export * from './relay_sync/inbox/index.ts';
+export * from './protocol/records/index.ts';
+export * from './relay_sync/delivery/index.ts';
+export * from './relay_sync/conflicts/index.ts';
+export * from './interop/trust/index.ts';
+export * from './interop/blocklists/index.ts';
+export * from './interop/migration/index.ts';

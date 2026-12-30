@@ -19,9 +19,11 @@
     "./valuation/currency": "./src/valuation/currency/index.ts",
     "./valuation/rates": "./src/valuation/rates/index.ts",
     "./payments/noncustodial": "./src/payments/noncustodial/index.ts",
+    "./payments/cash": "./src/payments/cash/index.ts",
     "./payments/crypto": "./src/payments/crypto/index.ts",
     "./settlement/receipts": "./src/settlement/receipts/index.ts",
-    "./settlement/disputes": "./src/settlement/disputes/index.ts"
+    "./settlement/disputes": "./src/settlement/disputes/index.ts",
+    "./settlement/reconciliation": "./src/settlement/reconciliation/index.ts"
   },
   "devDependencies": {
     "@classrup/i18n": "workspace:*"

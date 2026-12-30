@@ -7,9 +7,10 @@ import {
   type ApplyRulePackInput, type ApplyRulePackOutput, type ProhibitedOptions,
 } from './pack.ts';
 import {
-  EMERGENCY_MAX_MS, KINDS, MAX_EMERGENCY_ACTIVE, MAX_EVAL_CODE_POINTS, MAX_PACK_BYTES, RULES_MODULE, RULE_PACK_TYPE, actionSchema, dataToEntry, expired, kindSchema, normalizeKeywords, reasonKeySchema, ruleError,
-  ruleKeySchema, ruleMachine, ruleRepo, stateRepo, utf8Length, wordCount, rulePayloadSchema,
-  type RuleData, type RuleEntry,
+  DAY_MS, EMERGENCY_MAX_MS, KINDS, MAX_EMERGENCY_ACTIVE, MAX_EVAL_CODE_POINTS, MAX_PACK_BYTES, MAX_RELAY_UPLOADS_PER_DAY, RULES_MODULE, RULE_PACK_TYPE, RULE_RELAY_LOG_ID, RULE_RELAY_RECEIPT_SCHEMA,
+  actionSchema, dataToEntry, expired, kindSchema, normalizeKeywords, reasonKeySchema, ruleError,
+  ruleKeySchema, ruleMachine, ruleRelayLogRepo, ruleRelayRepo, ruleRepo, stateRepo, utf8Length, wordCount, rulePayloadSchema,
+  type RuleData, type RuleEntry, type RuleRelayReceipt,
 } from './model.ts';
 import { evaluateRules, inScope } from './evaluate.ts';
 
@@ -264,10 +265,150 @@ export function prohibitedDefinitions(options: ProhibitedOptions) {
     },
   });
 
+  const relayUpload = defineCommand({
+    name: 'governance.prohibited_rule.relay_upload',
+    module: RULES_MODULE,
+    capability: 'governance.prohibited_rule.relay_publish',
+    idempotent: true,
+    surface: 'relay',
+    input: z.strictObject({ envelope: ENVELOPE }),
+    async handler(ctx, input) {
+      let size: number;
+      try { size = utf8Length(input.envelope); } catch { return err(appError('VALIDATION_FAILED')); }
+      if (size > MAX_PACK_BYTES) return err(appError('PAYLOAD_TOO_LARGE'));
+      if (input.envelope.type !== RULE_PACK_TYPE) {
+        return err(input.envelope.type.startsWith('classrup.governance.rule_pack/') ? appError('UNSUPPORTED_SCHEMA_VERSION') : appError('VALIDATION_FAILED'));
+      }
+      let verified;
+      try { verified = await options.verifyPack(structuredClone(input.envelope)); } catch { return err(ruleError('GOVERNANCE_RULE_PACK_REJECTED')); }
+      if (verified.type !== RULE_PACK_TYPE || verified.cid !== input.envelope.cid) return err(ruleError('GOVERNANCE_RULE_PACK_REJECTED'));
+
+      // CAP-9: relay accepts pack uploads only from its operator key.
+      const operatorId = options.relayOperatorId?.();
+      if (!operatorId || verified.author !== operatorId || ctx.actor.kind === 'anonymous' || (ctx.actor.kind !== 'system' && ctx.actor.id !== operatorId)) {
+        return err(appError('FORBIDDEN'));
+      }
+
+      const parsed = rulePayloadSchema.safeParse(verified.payload);
+      if (!parsed.success) return err(appError('VALIDATION_FAILED'));
+      const payload = parsed.data;
+      if (payload.publisherId !== verified.author) return err(appError('FORBIDDEN'));
+
+      const rRepo = ctx.tx.repo(ruleRelayRepo);
+      const existing = collectAll(rRepo, { cid: verified.cid })[0];
+      if (existing) {
+        return ok({ packVersion: existing.data.version, packCid: existing.data.packCid, relayReceipt: existing.data.receipt });
+      }
+
+      // Rate limit: 10 uploads per day per operator key.
+      const logRepo = ctx.tx.repo(ruleRelayLogRepo);
+      const logRec = logRepo.get(RULE_RELAY_LOG_ID);
+      const recentUploads = (logRec?.data.uploads ?? []).filter((t) => Date.parse(t) > ctx.clock.now() - DAY_MS);
+      if (recentUploads.length >= MAX_RELAY_UPLOADS_PER_DAY) {
+        return err(appError('RATE_LIMITED', { retryAfterMs: Math.max(1, Date.parse(recentUploads[0]!) + DAY_MS - ctx.clock.now()) }));
+      }
+
+      const swept = expireEmergencyRules(ctx);
+      if (!swept.ok) return swept;
+      const plan = planRulePack(ctx, payload);
+      if (!plan.ok) return plan;
+
+      const now = nowIso(ctx);
+      const relayId = options.relayId?.() ?? 'relay:local';
+      const applied = await applyRulePlan(ctx, options, plan.value, {
+        envelope: input.envelope,
+        cid: verified.cid,
+        provenance: { originRelay: relayId, receivedAt: now },
+        trustNow: false,
+        enforceProposals: true,
+        scope: 'relay',
+      });
+      if (!applied.ok) return applied;
+
+      let relayReceipt: RuleRelayReceipt;
+      if (options.signRelayReceipt) {
+        relayReceipt = await options.signRelayReceipt(verified.cid, now);
+      } else {
+        const receiptSig = await sha256Hex(`${relayId}|${verified.cid}|${now}`);
+        relayReceipt = {
+          schema: RULE_RELAY_RECEIPT_SCHEMA,
+          relayId,
+          receivedAt: now,
+          cid: verified.cid,
+          keyId: operatorId,
+          sig: `sig-${receiptSig.slice(0, 40)}`,
+        };
+      }
+
+      for (const prior of collectAll(rRepo, { status: 'active' })) {
+        const s = rRepo.put(prior.id, { ...prior.data, status: 'superseded' }, { expectedRevision: prior.revision });
+        if (!s.ok) return s;
+      }
+      const saved = rRepo.put(
+        ctx.ids.next(),
+        {
+          publisherId: payload.publisherId,
+          version: payload.version,
+          packCid: verified.cid,
+          status: 'active',
+          envelope: input.envelope,
+          receipt: relayReceipt,
+          uploadedAt: now,
+        },
+        { expectedRevision: 0 },
+      );
+      if (!saved.ok) return saved;
+      const logSaved = logRepo.put(RULE_RELAY_LOG_ID, { uploads: [...recentUploads, now] }, { expectedRevision: logRec?.revision ?? 0 });
+      if (!logSaved.ok) return logSaved;
+
+      return ok({ packVersion: payload.version, packCid: verified.cid, relayReceipt });
+    },
+  });
+
+  const relayLatest = defineQuery({
+    name: 'governance.prohibited_rule.relay_latest',
+    module: RULES_MODULE,
+    capability: 'governance.prohibited_rule.relay_read',
+    surface: 'relay',
+    auth: 'public',
+    input: z.strictObject({ sinceVersion: z.int().min(0).optional() }),
+    handler(
+      ctx,
+      input,
+    ): Result<
+      | { readonly notModified: true; readonly packVersion: number }
+      | {
+          readonly notModified: false;
+          readonly packVersion: number;
+          readonly packCid: string;
+          readonly envelope: { readonly cid: string; readonly type: string; readonly [k: string]: unknown };
+          readonly receipt: RuleRelayReceipt;
+        },
+      AppError
+    > {
+      const active = collectAll(ctx.tx.repo(ruleRelayRepo), { status: 'active' }).sort((a, b) => b.data.version - a.data.version);
+      const latest = active[0];
+      if (!latest) return err(appError('NOT_FOUND'));
+      if (input.sinceVersion !== undefined && latest.data.version <= input.sinceVersion) {
+        return ok({ notModified: true as const, packVersion: latest.data.version });
+      }
+      return ok({
+        notModified: false as const,
+        packVersion: latest.data.version,
+        packCid: latest.data.packCid,
+        envelope: latest.data.envelope,
+        receipt: latest.data.receipt,
+      });
+    },
+  });
+
   /** Statement type to handler for the composition root's inbound router; runs inside a command transaction. */
   const statementHandlers = {
     [RULE_PACK_TYPE]: (ctx: CommandContext, statement: ApplyRulePackInput): Promise<Result<ApplyRulePackOutput, AppError>> => receiveRulePack(ctx, options, statement),
   } as const;
 
-  return { draft, retire, releasePack, applyPack, evaluate, get, listActive, statementHandlers, all: [draft, retire, releasePack, applyPack, evaluate, get, listActive] as const };
+  return {
+    draft, retire, releasePack, applyPack, relayUpload, evaluate, get, listActive, relayLatest, statementHandlers,
+    all: [draft, retire, releasePack, applyPack, relayUpload, evaluate, get, listActive, relayLatest] as const,
+  };
 }

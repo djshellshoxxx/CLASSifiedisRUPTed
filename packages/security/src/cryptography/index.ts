@@ -27,3 +27,29 @@ export interface StatementSigner {
   sign(bytes: Uint8Array): Promise<Uint8Array>;
   lock(): void;
 }
+
+export {
+  E2EE_ALGORITHM,
+  E2EE_KEY_BYTES,
+  E2EE_NONCE_BYTES,
+  E2EE_SEAL_DOMAIN,
+  E2EE_TAG_BYTES,
+  E2EE_WRAP_DOMAIN,
+  SEALED_BUCKET_BYTES,
+  aeadDecrypt,
+  aeadEncrypt,
+  agreeX25519,
+  agreementPrivateKeyOf,
+  agreementPublicKeyOf,
+  e2eeErrors,
+  generateE2eeKey,
+  padToBucket,
+  sealForDevices,
+  unpadFromBucket,
+  unsealForDevice,
+  unwrapKeyForDevice,
+  wrapKeyForDevice,
+  type SealedRecipientTarget,
+  type WrappedKeyMaterial,
+} from './e2ee.ts';
+

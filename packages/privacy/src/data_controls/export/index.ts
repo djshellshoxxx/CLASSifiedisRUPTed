@@ -1,8 +1,9 @@
-// F10.S01.M03 Data export: the orchestrator of CTR-IOX-001 IOX-5. Each module owns its export section; this
-// composes them into one signed classrup-export/v1 JSON Lines bundle. It never yields a partial bundle.
-// Not built yet: the ExportJob state machine, encrypted 7-day storage, media parts and import (IOX-2).
+// F10.S01.M03 Data export & import: the orchestrator of CTR-IOX-001 (IOX-1, IOX-2, IOX-5).
+// Each module owns its export section; this composes them into one signed classrup-export/v1 JSON Lines bundle,
+// manages ExportJob lifecycle with 7-day encrypted storage expiry, and provides the IOX-2 verified importer.
 import { appError, canonicalJson, err, ok, sha256Hex, type AppError, type Result } from '@classrup/kernel';
 import { redactForExport } from '../../security_boundaries/model/index.ts';
+import type { ExportBundlePartInfo } from './importer.ts';
 import { exportErrors, type ExportSectionPort } from './registry.ts';
 
 export const EXPORT_MODULE = 'F10.S01.M03';
@@ -17,6 +18,7 @@ export interface ExportManifest {
   readonly counts: Readonly<Record<string, number>>;
   readonly sha256: Readonly<Record<string, string>>;
   readonly sectionExportedAt: Readonly<Record<string, string>>;
+  readonly part?: ExportBundlePartInfo;
 }
 
 export interface ExportBundleOptions {
@@ -25,6 +27,7 @@ export interface ExportBundleOptions {
   /** The principal's device key; `sign` returns the encoded signature of the manifest's canonical JSON without `signature`. */
   readonly signer: { readonly principal: string; sign(bytes: Uint8Array): Promise<string> };
   readonly includeMedia?: boolean;
+  readonly part?: ExportBundlePartInfo;
   readonly now?: () => Date;
 }
 
@@ -62,10 +65,93 @@ export async function buildExportBundle(sections: readonly ExportSectionPort[], 
     sectionExportedAt[info.name] = at;
     body.push(...lines);
   }
-  const manifest: ExportManifest = { format: EXPORT_FORMAT, exportedAt, accountId: options.accountId, did: options.signer.principal,
-    modules: [...new Set(ordered.map(({ info }) => info.moduleId))].sort(), counts, sha256: hashes, sectionExportedAt };
+  const manifest: ExportManifest = {
+    format: EXPORT_FORMAT,
+    exportedAt,
+    accountId: options.accountId,
+    did: options.signer.principal,
+    modules: [...new Set(ordered.map(({ info }) => info.moduleId))].sort(),
+    counts,
+    sha256: hashes,
+    sectionExportedAt,
+    ...(options.part !== undefined ? { part: options.part } : {}),
+  };
   const signature = await options.signer.sign(new TextEncoder().encode(canonicalJson(manifest)));
   return ok({ manifest, text: `${canonicalJson({ ...manifest, signature })}\n${body.join('')}` });
 }
 
-export { exportErrors, recordSection, registerExportSection, userExportSections, REQUIRED_EXPORT_SECTIONS, type ExportRecordContext, type ExportRecordSpec, type ExportSectionDefinition, type ExportSectionInfo, type ExportSectionPort } from './registry.ts';
+export {
+  exportErrors,
+  recordSection,
+  registerExportSection,
+  userExportSections,
+  REQUIRED_EXPORT_SECTIONS,
+  type ExportRecordContext,
+  type ExportRecordSpec,
+  type ExportSectionDefinition,
+  type ExportSectionInfo,
+  type ExportSectionPort,
+} from './registry.ts';
+
+export {
+  IMPORT_MAX_PARTS,
+  IMPORT_PREVIEW_TTL_MS,
+  createImportCoordinator,
+  parseAndVerifyExportBundle,
+  parseAndVerifyExportBundleSet,
+  type BundleDeviceKey,
+  type BundleHandleInput,
+  type BundleRecordLine,
+  type ExportBundlePartInfo,
+  type ImportCommitReport,
+  type ImportCommitSectionReport,
+  type ImportConflict,
+  type ImportCoordinator,
+  type ImportCoordinatorOptions,
+  type ImportGuardPort,
+  type ImportPreviewReport,
+  type ImportPreviewSectionReport,
+  type ImportSectionContext,
+  type ImportSectionPort,
+  type ImportSectionResult,
+  type ImportSkippedInvalid,
+  type ManifestSignatureVerifier,
+  type ParsedExportBundle,
+  type ParsedExportManifest,
+  type StoredImportPreview,
+} from './importer.ts';
+
+export {
+  EXPORT_ACTIVE_TIMEOUT_MS,
+  EXPORT_EXPIRY_MS,
+  EXPORT_FRESH_UNLOCK_MS,
+  EXPORT_JOB_STATUSES,
+  EXPORT_MAX_BYTES,
+  EXPORT_MAX_SECTIONS,
+  EXPORT_RATE_WINDOW_MS,
+  EXPORT_REQUESTS_PER_24H,
+  EXPORT_RESUME_WINDOW_MS,
+  EXPORT_SECTION_STATES,
+  EXPORT_STORAGE_HEADROOM_FACTOR,
+  completeExportJob,
+  createMemoryExportBundleStore,
+  exportDefinitions,
+  exportExpiredEvent,
+  exportFailedEvent,
+  exportJobMachine,
+  exportJobPartSchema,
+  exportJobRepo,
+  exportJobSchema,
+  exportJobSectionSchema,
+  exportReadyEvent,
+  failExportJob,
+  sweepExpiredExportJobs,
+  type ExportBundleStorePort,
+  type ExportDownloadHandle,
+  type ExportJobPart,
+  type ExportJobRecord,
+  type ExportJobSection,
+  type ExportJobStatus,
+  type ExportModuleOptions,
+  type ExportSectionState,
+} from './jobs.ts';

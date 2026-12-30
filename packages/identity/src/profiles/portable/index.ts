@@ -40,3 +40,25 @@ export {
   type RevokedUnionEntry,
   type StoredPortableDoc,
 } from './store.ts';
+export {
+  MAX_PUBLISH_PER_HOUR_PER_DID,
+  MAX_PUBLISH_PER_HOUR_PER_IP,
+  MAX_PUBLISH_REVOCATIONS,
+  MAX_RELAY_VERSIONS_PER_DID,
+  PORTABLE_MODULE,
+  STALE_AGE_MS,
+  portableDocDefinitions,
+  portableDocPublishedEvent,
+  portableDocRecordSchema,
+  portableDocRepo,
+  type BlockFilterPort,
+  type IdentityRefreshPort,
+  type KeyLinkagePort,
+  type KeyStatusPort,
+  type ListedRelaysPort,
+  type OwnIdentitySnapshot,
+  type PortableDocOptions,
+  type PortableDocRecordData,
+  type SameOwnerLinkPort,
+} from './commands.ts';
+

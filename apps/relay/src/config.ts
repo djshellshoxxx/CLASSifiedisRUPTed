@@ -24,6 +24,12 @@ const peer = z.strictObject({
   requestPublicKey: didKey,
   statementKeys: z.array(didKey),
   quota: z.strictObject({ windowSeconds: positiveInt, maxBatches: positiveInt, maxEnvelopes: positiveInt }),
+  inboxUri: inboxUri.optional(),
+});
+
+const signingKeySchema = z.strictObject({
+  keyId: z.string().min(1),
+  privateKeyHex: z.string().regex(/^[0-9a-fA-F]{64}$/, 'must be a 32-byte hex Ed25519 private key').optional(),
 });
 
 const schema = z.strictObject({
@@ -41,6 +47,10 @@ const schema = z.strictObject({
   recordRetentionDays: positiveInt.max(36_500).optional(),
   /** Off when absent. The key comes from the environment (RELAY_BACKUP_KEY_FILE), never from this file. */
   backups: z.strictObject({ directory: z.string().min(1) }).optional(),
+  /** Optional local Ed25519 signing identity used for outbound RFC 9421 peer sync pushes. */
+  signingKey: signingKeySchema.optional(),
+  /** Max envelopes pushed per outbound batch to a peer inbox (default 100). */
+  outboundBatchSize: positiveInt.max(100).optional(),
   peers: z.array(peer),
   blocklist: z
     .strictObject({
@@ -50,6 +60,11 @@ const schema = z.strictObject({
     })
     .prefault({}),
 });
+
+export interface RelaySigningKeyConfig {
+  readonly keyId: string;
+  readonly privateKey: Uint8Array;
+}
 
 export interface RelayConfig {
   readonly host: string;
@@ -66,6 +81,10 @@ export interface RelayConfig {
   readonly recordRetentionMs?: number;
   /** Where encrypted backups go; absent means no backups. */
   readonly backupDirectory?: string;
+  /** Optional local signing identity for outbound RFC 9421 peer sync. */
+  readonly signingKey?: RelaySigningKeyConfig;
+  /** Max envelopes per outbound batch (default 100). */
+  readonly outboundBatchSize?: number;
   /** Allowlisted peers by request key id. */
   readonly peers: Readonly<Record<string, RelayPeer>>;
   readonly blocklist: {
@@ -73,6 +92,14 @@ export interface RelayConfig {
     readonly dids: readonly string[];
     readonly cids: readonly string[];
   };
+}
+
+function decodeHexPrivateKey(hex: string): Uint8Array {
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i += 1) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
 }
 
 /** `baseDir` anchors a relative `databasePath`. Throws with the offending field paths, never their values. */
@@ -93,7 +120,15 @@ export function parseRelayConfig(input: unknown, baseDir: string): RelayConfig {
       requestPublicKey: key.value,
       statementKeys: p.statementKeys,
       quota: { windowMs: p.quota.windowSeconds * 1000, maxBatches: p.quota.maxBatches, maxEnvelopes: p.quota.maxEnvelopes },
+      ...(p.inboxUri !== undefined ? { inboxUri: p.inboxUri } : {}),
     };
+  }
+  let signingKey: RelaySigningKeyConfig | undefined;
+  if (value.signingKey !== undefined) {
+    const hex = value.signingKey.privateKeyHex ?? process.env['RELAY_SECRET_SIGNING_KEY'];
+    if (hex && /^[0-9a-fA-F]{64}$/.test(hex)) {
+      signingKey = { keyId: value.signingKey.keyId, privateKey: decodeHexPrivateKey(hex) };
+    }
   }
   return {
     host: value.listen.host,
@@ -107,6 +142,8 @@ export function parseRelayConfig(input: unknown, baseDir: string): RelayConfig {
     maxConcurrentBatches: value.maxConcurrentBatches,
     ...(value.recordRetentionDays === undefined ? {} : { recordRetentionMs: value.recordRetentionDays * 86_400_000 }),
     ...(value.backups === undefined ? {} : { backupDirectory: resolve(baseDir, value.backups.directory) }),
+    ...(signingKey !== undefined ? { signingKey } : {}),
+    ...(value.outboundBatchSize !== undefined ? { outboundBatchSize: value.outboundBatchSize } : {}),
     peers,
     blocklist: value.blocklist,
   };

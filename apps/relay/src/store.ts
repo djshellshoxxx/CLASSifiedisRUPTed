@@ -14,6 +14,7 @@ import type {
   InboxTombstone,
   NonceStore,
   PeerQuotaPort,
+  ProtocolEnvelope,
   RelayInboxStorePort,
   RelayInboxTx,
 } from '@classrup/federation';
@@ -85,6 +86,36 @@ CREATE INDEX inbox_tombstone_pending ON inbox_tombstone (author, retain_until_ms
   WHERE json_extract(data, '$.pendingTarget') = 1;
 `,
   },
+  {
+    // CAP-10 hashed bearer sessions, outbound federation queue, and indexed pending-tombstone target lookup.
+    id: 'relay:0005_auth_and_outbound',
+    sql: `
+CREATE INDEX IF NOT EXISTS inbox_tombstone_pending_target ON inbox_tombstone (json_extract(data, '$.target'))
+  WHERE json_extract(data, '$.pendingTarget') = 1;
+CREATE TABLE IF NOT EXISTS relay_session (
+  token_hash TEXT PRIMARY KEY,
+  principal TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  last_used_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS relay_session_expires ON relay_session (expires_at_ms);
+CREATE TABLE IF NOT EXISTS relay_outbound_queue (
+  id TEXT PRIMARY KEY,
+  cid TEXT NOT NULL,
+  peer_relay_id TEXT NOT NULL,
+  state TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  rounds_completed INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  last_error_code TEXT,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS relay_outbound_active ON relay_outbound_queue (cid, peer_relay_id)
+  WHERE state IN ('prepared', 'paused');
+CREATE INDEX IF NOT EXISTS relay_outbound_due ON relay_outbound_queue (peer_relay_id, state, next_attempt_at_ms);
+`,
+  },
 ];
 
 /** Expired record contents removed per maintenance pass; the rest follows on the next one. */
@@ -108,11 +139,83 @@ export interface RelayDirectory {
   isKeyRevoked(author: string, key: string, cid: string, nowMs: number): Promise<boolean>;
 }
 
+/** Hashed opaque bearer session issued by CAP-10 `/api/v1/auth/verify`. */
+export interface RelaySessionRow {
+  readonly tokenHash: string;
+  readonly principal: string;
+  readonly createdAtMs: number;
+  readonly lastUsedAtMs: number;
+  readonly expiresAtMs: number;
+}
+
+export interface RelaySessionStore {
+  put(session: RelaySessionRow): Promise<void>;
+  get(tokenHash: string): Promise<RelaySessionRow | undefined>;
+  touch(tokenHash: string, lastUsedAtMs: number): Promise<void>;
+  delete(tokenHash: string): Promise<boolean>;
+  purgeExpired(nowMs: number): Promise<number>;
+}
+
+export interface RelayOutboundRow {
+  readonly id: string;
+  readonly cid: string;
+  readonly peerRelayId: string;
+  readonly state: 'prepared' | 'delivered' | 'failed' | 'paused' | 'cancelled';
+  readonly attempts: number;
+  readonly roundsCompleted: number;
+  readonly nextAttemptAtMs: number;
+  readonly expiresAtMs: number;
+  readonly lastErrorCode?: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface RelayPublicOutboxPage {
+  readonly envelopes: readonly ProtocolEnvelope[];
+  readonly nextCursor?: string;
+}
+
+export interface RelayOutboxStore {
+  /** Cursor-paginated public accepted envelopes and unexpired author tombstones for `GET /fed/v1/outbox`. */
+  listPublic(query: {
+    readonly since?: string;
+    readonly author?: string;
+    readonly limit: number;
+    readonly nowMs: number;
+  }): Promise<RelayPublicOutboxPage>;
+  /** Queues an outbound push for `(cid, peerRelayId)`; idempotent while active. */
+  enqueueOutbound(entry: {
+    readonly id: string;
+    readonly cid: string;
+    readonly peerRelayId: string;
+    readonly nowMs: number;
+    readonly expiresAtMs: number;
+  }): Promise<boolean>;
+  /** Lists due `prepared` outbound entries for `peerRelayId`, ordered oldest first. */
+  listDueOutbound(peerRelayId: string, nowMs: number, limit: number): Promise<readonly RelayOutboundRow[]>;
+  /** Resolves the signed envelope for a queued cid (returns undefined if purged/tombstoned). */
+  getEnvelopeByCid(cid: string): Promise<ProtocolEnvelope | undefined>;
+  markDelivered(id: string, nowMs: number): Promise<void>;
+  markRetry(
+    id: string,
+    attempts: number,
+    roundsCompleted: number,
+    nextAttemptAtMs: number,
+    lastErrorCode: string,
+    nowMs: number,
+  ): Promise<void>;
+  markFailed(id: string, attempts: number, lastErrorCode: string, nowMs: number): Promise<void>;
+  markCancelled(id: string, nowMs: number): Promise<void>;
+  pruneExpiredOutbound(nowMs: number): Promise<number>;
+}
+
 export interface RelayDatabase {
   readonly store: RelayInboxStorePort<InboxItemOutcome>;
   readonly nonces: NonceStore;
   readonly quotas: PeerQuotaPort;
   readonly directory: RelayDirectory;
+  readonly sessions: RelaySessionStore;
+  readonly outbox: RelayOutboxStore;
   /** Removes the content of records received before the cutoff and keeps their stubs. Returns how many. */
   expireContent(receivedBeforeMs: number): Promise<number>;
   /** Runs `fn` while no inbox transaction is open; needed by any other writer of the same database file. */
@@ -480,11 +583,237 @@ export function openRelayDatabase(path: string, options: { readonly walArchived?
       }),
   };
 
+  const sessions: RelaySessionStore = {
+    put: (session) =>
+      exclusive(() => {
+        run(
+          `INSERT INTO relay_session (token_hash, principal, created_at_ms, last_used_at_ms, expires_at_ms)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (token_hash) DO UPDATE SET principal = excluded.principal, last_used_at_ms = excluded.last_used_at_ms,
+             expires_at_ms = excluded.expires_at_ms`,
+          session.tokenHash,
+          session.principal,
+          session.createdAtMs,
+          session.lastUsedAtMs,
+          session.expiresAtMs,
+        );
+      }),
+    get: (tokenHash) =>
+      exclusive(() => {
+        const row = get(
+          'SELECT token_hash, principal, created_at_ms, last_used_at_ms, expires_at_ms FROM relay_session WHERE token_hash = ?',
+          tokenHash,
+        );
+        if (!row) return undefined;
+        return {
+          tokenHash: String(row['token_hash']),
+          principal: String(row['principal']),
+          createdAtMs: Number(row['created_at_ms']),
+          lastUsedAtMs: Number(row['last_used_at_ms']),
+          expiresAtMs: Number(row['expires_at_ms']),
+        };
+      }),
+    touch: (tokenHash, lastUsedAtMs) =>
+      exclusive(() => {
+        run('UPDATE relay_session SET last_used_at_ms = ? WHERE token_hash = ?', lastUsedAtMs, tokenHash);
+      }),
+    delete: (tokenHash) =>
+      exclusive(() => run('DELETE FROM relay_session WHERE token_hash = ?', tokenHash) > 0),
+    purgeExpired: (nowMs) =>
+      exclusive(() => run('DELETE FROM relay_session WHERE expires_at_ms <= ?', nowMs)),
+  };
+
+  function encodePublicCursor(receivedAtMs: number, cid: string): string {
+    return Buffer.from(JSON.stringify([receivedAtMs, cid]), 'utf8').toString('base64url');
+  }
+
+  function decodePublicCursor(cursor: string): readonly [number, string] | null {
+    try {
+      const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as unknown;
+      if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === 'number' && Number.isFinite(parsed[0]) && typeof parsed[1] === 'string') {
+        return [parsed[0], parsed[1]];
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function rowToOutbound(row: Row): RelayOutboundRow {
+    const lastErr = row['last_error_code'];
+    return {
+      id: String(row['id']),
+      cid: String(row['cid']),
+      peerRelayId: String(row['peer_relay_id']),
+      state: String(row['state']) as RelayOutboundRow['state'],
+      attempts: Number(row['attempts']),
+      roundsCompleted: Number(row['rounds_completed']),
+      nextAttemptAtMs: Number(row['next_attempt_at_ms']),
+      expiresAtMs: Number(row['expires_at_ms']),
+      ...(typeof lastErr === 'string' ? { lastErrorCode: lastErr } : {}),
+      createdAtMs: Number(row['created_at_ms']),
+      updatedAtMs: Number(row['updated_at_ms']),
+    };
+  }
+
+  const outbox: RelayOutboxStore = {
+    listPublic: ({ since, author, limit, nowMs }) =>
+      exclusive(() => {
+        const after = since !== undefined ? decodePublicCursor(since) : null;
+        if (since !== undefined && after === null) {
+          throw new Error('INVALID_CURSOR');
+        }
+        const entries: { receivedAtMs: number; cid: string; envelope: ProtocolEnvelope }[] = [];
+        const seenCids = new Set<string>();
+
+        const recRows = (
+          author !== undefined
+            ? prepare(
+                `SELECT cid, received_at_ms, data FROM inbox_record
+                 WHERE status = 'accepted' AND json_type(data, '$.envelope') IS NOT NULL AND author = ?`,
+              ).all(author)
+            : prepare(
+                `SELECT cid, received_at_ms, data FROM inbox_record
+                 WHERE status = 'accepted' AND json_type(data, '$.envelope') IS NOT NULL`,
+              ).all()
+        ) as Row[];
+
+        for (const r of recRows) {
+          const parsed = JSON.parse(String(r['data'])) as InboxRecord;
+          if (!parsed.envelope || parsed.type === 'classrup.federation.tombstone/v1') continue;
+          const payload = parsed.envelope.payload as Record<string, unknown>;
+          if (
+            parsed.type === 'classrup.bazaar.listing/v1'
+              ? payload['federationOptIn'] !== true
+              : payload['federationOptIn'] === false
+          ) {
+            continue;
+          }
+          const cid = String(r['cid']);
+          seenCids.add(cid);
+          entries.push({ receivedAtMs: Number(r['received_at_ms']), cid, envelope: parsed.envelope });
+        }
+
+        const stoneRows = (
+          author !== undefined
+            ? prepare(
+                `SELECT cid, data FROM inbox_tombstone
+                 WHERE json_extract(data, '$.pendingTarget') IS NOT 1 AND retain_until_ms > ? AND author = ?`,
+              ).all(nowMs, author)
+            : prepare(
+                `SELECT cid, data FROM inbox_tombstone
+                 WHERE json_extract(data, '$.pendingTarget') IS NOT 1 AND retain_until_ms > ?`,
+              ).all(nowMs)
+        ) as Row[];
+
+        for (const r of stoneRows) {
+          const cid = String(r['cid']);
+          if (seenCids.has(cid)) continue;
+          const parsed = JSON.parse(String(r['data'])) as InboxTombstone;
+          if (!parsed.envelope) continue;
+          seenCids.add(cid);
+          entries.push({ receivedAtMs: parsed.receivedAtMs, cid, envelope: parsed.envelope });
+        }
+
+        entries.sort((a, b) => (a.receivedAtMs !== b.receivedAtMs ? a.receivedAtMs - b.receivedAtMs : a.cid < b.cid ? -1 : a.cid > b.cid ? 1 : 0));
+        const filtered = after
+          ? entries.filter((e) => e.receivedAtMs > after[0] || (e.receivedAtMs === after[0] && e.cid > after[1]))
+          : entries;
+        const page = filtered.slice(0, limit);
+        const last = page[page.length - 1];
+        const nextCursor = last ? encodePublicCursor(last.receivedAtMs, last.cid) : since;
+        return {
+          envelopes: page.map((e) => e.envelope),
+          ...(nextCursor !== undefined ? { nextCursor } : {}),
+        };
+      }),
+    enqueueOutbound: ({ id, cid, peerRelayId, nowMs, expiresAtMs }) =>
+      atomically(
+        () =>
+          run(
+            `INSERT INTO relay_outbound_queue
+               (id, cid, peer_relay_id, state, attempts, rounds_completed, next_attempt_at_ms, expires_at_ms, created_at_ms, updated_at_ms)
+             VALUES (?, ?, ?, 'prepared', 0, 0, ?, ?, ?, ?)
+             ON CONFLICT (cid, peer_relay_id) WHERE state IN ('prepared', 'paused') DO NOTHING`,
+            id,
+            cid,
+            peerRelayId,
+            nowMs,
+            expiresAtMs,
+            nowMs,
+            nowMs,
+          ) === 1,
+      ),
+    listDueOutbound: (peerRelayId, nowMs, limit) =>
+      exclusive(() => {
+        const rows = prepare(
+          `SELECT id, cid, peer_relay_id, state, attempts, rounds_completed, next_attempt_at_ms, expires_at_ms,
+                  last_error_code, created_at_ms, updated_at_ms
+           FROM relay_outbound_queue
+           WHERE peer_relay_id = ? AND state = 'prepared' AND next_attempt_at_ms <= ? AND expires_at_ms > ?
+           ORDER BY created_at_ms ASC, rowid ASC
+           LIMIT ?`,
+        ).all(peerRelayId, nowMs, nowMs, limit) as Row[];
+        return rows.map(rowToOutbound);
+      }),
+    getEnvelopeByCid: (cid) =>
+      exclusive(() => {
+        const rec = getRecord(cid);
+        if (rec && rec.type !== 'classrup.federation.tombstone/v1' && rec.status === 'accepted' && rec.envelope) {
+          return rec.envelope;
+        }
+        const stone = one<InboxTombstone>('SELECT data FROM inbox_tombstone WHERE cid = ?', cid);
+        return stone?.envelope;
+      }),
+    markDelivered: (id, nowMs) =>
+      exclusive(() => {
+        run("UPDATE relay_outbound_queue SET state = 'delivered', updated_at_ms = ? WHERE id = ?", nowMs, id);
+      }),
+    markRetry: (id, attempts, roundsCompleted, nextAttemptAtMs, lastErrorCode, nowMs) =>
+      exclusive(() => {
+        run(
+          `UPDATE relay_outbound_queue
+           SET attempts = ?, rounds_completed = ?, next_attempt_at_ms = ?, last_error_code = ?, updated_at_ms = ?
+           WHERE id = ?`,
+          attempts,
+          roundsCompleted,
+          nextAttemptAtMs,
+          lastErrorCode,
+          nowMs,
+          id,
+        );
+      }),
+    markFailed: (id, attempts, lastErrorCode, nowMs) =>
+      exclusive(() => {
+        run(
+          "UPDATE relay_outbound_queue SET state = 'failed', attempts = ?, last_error_code = ?, updated_at_ms = ? WHERE id = ?",
+          attempts,
+          lastErrorCode,
+          nowMs,
+          id,
+        );
+      }),
+    markCancelled: (id, nowMs) =>
+      exclusive(() => {
+        run("UPDATE relay_outbound_queue SET state = 'cancelled', updated_at_ms = ? WHERE id = ?", nowMs, id);
+      }),
+    pruneExpiredOutbound: (nowMs) =>
+      exclusive(() =>
+        run(
+          "UPDATE relay_outbound_queue SET state = 'failed', last_error_code = 'EXPIRED', updated_at_ms = ? WHERE state = 'prepared' AND expires_at_ms <= ?",
+          nowMs,
+          nowMs,
+        ),
+      ),
+  };
+
   return {
     store,
     nonces,
     quotas,
     directory,
+    sessions,
+    outbox,
     expireContent: (receivedBeforeMs) =>
       atomically(() => {
         const due = prepare(
@@ -508,6 +837,12 @@ export function openRelayDatabase(path: string, options: { readonly walArchived?
     housekeeping: (nowMs, { checkpoint = true } = {}) =>
       exclusive(() => {
         run('DELETE FROM inbox_nonce WHERE expires_at_ms <= ?', nowMs);
+        run('DELETE FROM relay_session WHERE expires_at_ms <= ?', nowMs);
+        run(
+          "UPDATE relay_outbound_queue SET state = 'failed', last_error_code = 'EXPIRED', updated_at_ms = ? WHERE state = 'prepared' AND expires_at_ms <= ?",
+          nowMs,
+          nowMs,
+        );
         if (checkpoint) db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
       }),
     snapshot: (target) =>

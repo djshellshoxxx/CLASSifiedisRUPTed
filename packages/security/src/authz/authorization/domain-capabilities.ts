@@ -3,6 +3,7 @@
 // Grants follow each module's authorization_capabilities.md; where no spec names a role the entry is the most
 // restrictive one its caller can pass. Handlers still re-check the resource relationship inside the transaction (CAP-2).
 import type { CapabilityDefinitionEntry, Role } from './types.ts';
+import { WAVE4_DOMAIN_CAPABILITY_ENTRIES } from './domain-capabilities-wave4.ts';
 
 type Surface = CapabilityDefinitionEntry['surface'];
 type Extra = Pick<CapabilityDefinitionEntry, 'allowedRoles' | 'allowWhenSuspended' | 'allowVaultOwnerRead'>;
@@ -191,4 +192,5 @@ export const DOMAIN_CAPABILITY_ENTRIES: readonly CapabilityDefinitionEntry[] = O
   system('relay.signals.sweep', 'F12.S03.M02', 'relay'),
   system('relay.moderation.apply', 'F12.S02.M01', 'relay'),
   system('relay.channel_identifier.purge', 'F13.S02.M03', 'relay'),
+  ...WAVE4_DOMAIN_CAPABILITY_ENTRIES,
 ]);

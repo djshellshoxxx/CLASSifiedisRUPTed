@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@classrup/kernel": "workspace:*",
+    "@noble/ciphers": "2.4.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0"
   },

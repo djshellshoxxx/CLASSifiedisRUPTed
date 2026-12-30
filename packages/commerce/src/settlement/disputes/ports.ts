@@ -1,4 +1,4 @@
-import type { DisputeContextRef, DisputeMediatorDirectoryEntry, DisputeParty } from './schema.ts';
+import type { DisputeContextRef, DisputeMediatorDirectoryEntry, DisputeMediatorDirectoryListing, DisputeParty } from './schema.ts';
 
 export interface ResolvedDisputeContext {
   readonly parties: readonly DisputeParty[];
@@ -12,6 +12,7 @@ export interface DisputeContextPort {
 
 export interface DisputeMediatorDirectoryPort {
   verifyEntry(entry: DisputeMediatorDirectoryEntry): boolean;
+  listEntries?(relayId: string): Promise<readonly DisputeMediatorDirectoryListing[]> | readonly DisputeMediatorDirectoryListing[];
 }
 
 export interface DisputeBlockPort {

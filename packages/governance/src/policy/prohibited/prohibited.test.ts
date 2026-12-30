@@ -362,4 +362,77 @@ describe('governance.prohibited_rule behaviour from the spec edge cases', () => 
     await pub.val('governance.prohibited_rule.retire', { ruleKey: 'scratch_rule', expectedRevision: scratch.revision });
     expect((await pub.dumpAll())['rules']!.find((r) => r.id === scratch.id)!.data.status).toBe('retired');
   });
+
+  it('TEST-PS-146-09.T23 relay_upload applies operator pack as hosting policy, rejects non-operators, serves byte-identical relay_latest and enforces 10/day limit', async () => {
+    const k = createTestKernel();
+    const approved = new Set([PROPOSAL]);
+    const defs = prohibitedDefinitions({
+      localPublisherId: () => undefined,
+      relayOperatorId: () => PK1,
+      relayId: () => 'relay:berlin.example',
+      signPack: async () => { throw new Error('unused'); },
+      verifyPack: verify,
+      proposalApproved: (id) => approved.has(id),
+    });
+    const goods = goodsDefinitions({
+      localPublisherId: () => undefined,
+      signPack: async () => { throw new Error('unused'); },
+      verifyPack: verify,
+      proposalApproved: () => false,
+    });
+    k.registry.add(...defs.all, ...goods.all);
+    expect(defs.all).toHaveLength(9);
+
+    const taxonomy = await sign(PK1, TAXONOMY_PACK_TYPE, { publisherId: PK1, version: 1, fullSnapshot: true, changelogEntry: 'seed', releasedAt: AT, categories: TAXONOMY }, 1);
+    expect((await k.cmd('governance.category.apply_pack', { envelope: taxonomy, provenance: { receivedAt: AT }, trustPublisher: true })).ok).toBe(true);
+
+    // Before upload, relay_latest returns NOT_FOUND.
+    const emptyLatest = await k.ask('governance.prohibited_rule.relay_latest', {}, { actor: { kind: 'anonymous' } });
+    expect(emptyLatest.ok ? 'OK' : emptyLatest.error.code).toBe('NOT_FOUND');
+
+    // Non-operator upload is FORBIDDEN.
+    const foreignPack = await packFrom(PK2, 1, [entry('foreign_rule')]);
+    const foreignRes = await k.cmd('governance.prohibited_rule.relay_upload', { envelope: foreignPack }, { actor: { kind: 'user', id: PK2, roles: ['member'] } });
+    expect(foreignRes.ok ? 'OK' : foreignRes.error.code).toBe('FORBIDDEN');
+
+    // Operator upload succeeds and applies hosting policy with relay-local event.
+    const opPack = await packFrom(PK1, 1, [entry('counterfeit_goods', { keywords: ['replica'] })]);
+    const up = await k.cmd('governance.prohibited_rule.relay_upload', { envelope: opPack }, { actor: { kind: 'user', id: PK1, roles: ['operator'] } });
+    expect(up.ok).toBe(true);
+    if (up.ok) {
+      expect(up.value.value).toMatchObject({ packVersion: 1, packCid: opPack.cid, relayReceipt: { relayId: 'relay:berlin.example', cid: opPack.cid } });
+    }
+    const relayEvents = k.events.filter((e) => e.type === 'governance.prohibited_rule.changed');
+    expect(relayEvents).toHaveLength(1);
+    expect(relayEvents[0]!.payload).toMatchObject({ ruleKey: 'counterfeit_goods', scope: 'relay', packCid: opPack.cid });
+
+    // Idempotent replay returns same receipt with no duplicate events.
+    const replay = await k.cmd('governance.prohibited_rule.relay_upload', { envelope: opPack }, { actor: { kind: 'user', id: PK1, roles: ['operator'] } });
+    expect(replay.ok).toBe(true);
+    expect(k.events.filter((e) => e.type === 'governance.prohibited_rule.changed')).toHaveLength(1);
+
+    // Relay evaluates against uploaded operator pack.
+    const evalRes = await k.ask('governance.prohibited_rule.evaluate', { kind: 'sell', categoryId: PHONES, title: 'Cheap replica phone' });
+    expect(evalRes.ok && (evalRes.value.value as { verdict: string }).verdict).toBe('block');
+
+    // Anonymous relay_latest serves byte-identical envelope and honours sinceVersion.
+    const latest = await k.ask('governance.prohibited_rule.relay_latest', {}, { actor: { kind: 'anonymous' } });
+    expect(latest.ok).toBe(true);
+    if (latest.ok) {
+      expect(latest.value.value).toMatchObject({ notModified: false, packVersion: 1, packCid: opPack.cid });
+      expect((latest.value.value as { envelope: unknown }).envelope).toEqual(opPack);
+    }
+    const notMod = await k.ask('governance.prohibited_rule.relay_latest', { sinceVersion: 1 }, { actor: { kind: 'anonymous' } });
+    expect(notMod.ok && notMod.value.value).toEqual({ notModified: true, packVersion: 1 });
+
+    // Rate limit: 10 uploads per day per operator key (11th rejected).
+    for (let v = 2; v <= 10; v++) {
+      const p = await packFrom(PK1, v, [entry('counterfeit_goods', { keywords: ['replica'] })]);
+      const r = await k.cmd('governance.prohibited_rule.relay_upload', { envelope: p }, { actor: { kind: 'user', id: PK1, roles: ['operator'] } });
+      expect(r.ok).toBe(true);
+    }
+    const eleventh = await packFrom(PK1, 11, [entry('counterfeit_goods', { keywords: ['replica'] })]);
+    const limited = await k.cmd('governance.prohibited_rule.relay_upload', { envelope: eleventh }, { actor: { kind: 'user', id: PK1, roles: ['operator'] } });
+    expect(limited.ok ? 'OK' : limited.error.code).toBe('RATE_LIMITED');
+  });
 });

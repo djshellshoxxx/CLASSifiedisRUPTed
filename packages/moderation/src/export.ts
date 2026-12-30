@@ -31,8 +31,29 @@ export const moderationExportSections = [
   section({ name: 'moderation.folded', moduleId: 'F12.S02.M02', records: [{ repo: spamFoldedRepo, schema: 'classrup.moderation.spam_folded/v1', class: 'P3', mine: about('ownerKey') }],
     excluded: { 'moderation.spam_fingerprint': "hashes of other users' content", 'moderation.spam_key_obs': 'hashed observations of peers' } }),
   section({ name: 'moderation.limits', moduleId: 'F12.S03.M04', records: [{ repo: accountLimitRepo, schema: 'classrup.moderation.accountlimit/v1', class: 'P2', mine: about('subjectKey') }] }),
-  // The rate module keeps no user data in the vault.
-  { name: 'moderation.rate', moduleId: 'F12.S03.M03', recordTypes: [], excluded: { 'moderation.ratepolicy': 'service policy configuration' } },
+  // The rate and relay-side moderation modules keep service policy, encrypted evidence, or relay case state.
+  { name: 'moderation.rate', moduleId: 'F12.S03.M03', recordTypes: [], excluded: {
+    'moderation.ratepolicy': 'service policy configuration',
+    'moderation.action': 'relay moderation enforcement action ledger',
+    'moderation.action_quarantine': 'rejected inbound enforcement statements',
+    'moderation.advisory_subscription': 'local advisory feed subscription settings',
+    'moderation.appeal': 'moderation appeal case record',
+    'moderation.appeal_action_meta': 'derived appeal linkage metadata',
+    'moderation.appeal_quarantine': 'rejected inbound appeal statements',
+    'moderation.case': 'relay moderation case queue',
+    'moderation.evidence_access': 'relay moderator evidence access audit log',
+    'moderation.evidence_blob': 'encrypted reporter-disclosed evidence blob (PRV-9)',
+    'moderation.evidence_preview': 'ephemeral pre-consent disclosure preview',
+    'moderation.evidence_snapshot': 'relay moderation evidence snapshot metadata',
+    'moderation.key': 'relay moderation sealing key registry',
+    'moderation.local_hide': 'private local hide list (P3)',
+    'moderation.policy_gov_draft': 'governance-proposed abuse policy draft',
+    'moderation.policy_review': 'relay abuse policy review queue',
+    'moderation.policy_rule': 'published relay abuse policy rulebook',
+    'moderation.report': 'content flag / moderation report record',
+    'moderation.report_quarantine': 'rejected inbound report statements',
+    'moderation.counted_completion': 'relay-local account-limit completion dedupe and pair cooldown ledger',
+  } },
 ];
 
 moderationExportSections.forEach(dataExport.registerExportSection);

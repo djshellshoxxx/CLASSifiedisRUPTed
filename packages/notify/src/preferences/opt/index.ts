@@ -5,18 +5,22 @@ import { appError, canonicalJson, defineCommand, defineErrors, defineEvent, defi
   type AppError, type CommandContext, type ConsumerContext, type QueryContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord,
   decodableDid,
 } from '@classrup/kernel';
-import { encodeBase64url, sha256 } from '@classrup/security';
-import { CHANNEL_IDENTIFIERS_STATEMENT, channelIdentifiersSchema, channelIdentifiersStatementSchema, dropChannelIdentifiers, identifierRepo,
+import { encodeBase64url } from '@classrup/security';
+import { constantTimeEqual, hashHex, hmacToken, iso } from '../../shared.ts';
+import { CHANNEL_IDENTIFIERS_STATEMENT, CHANNEL_PURGE_MAX_INTERVAL_MS, CHANNEL_WITHDRAWAL_PURGE_HOURS, channelIdentifiersSchema, channelIdentifiersStatementSchema, dropChannelIdentifiers, identifierRepo,
   type ChannelIdentifiers, type ChannelIdentifiersStatement } from './identifiers.ts';
 
-export { CHANNEL_IDENTIFIERS_STATEMENT, CHANNEL_PURGE_MAX_INTERVAL_MS, channelIdentifiersSchema, channelIdentifiersStatementSchema, identifierRepo, type ChannelIdentifiers, type ChannelIdentifiersStatement } from './identifiers.ts';
+export { CHANNEL_IDENTIFIERS_STATEMENT, CHANNEL_PURGE_MAX_INTERVAL_MS, CHANNEL_WITHDRAWAL_PURGE_HOURS, channelIdentifiersSchema, channelIdentifiersStatementSchema, identifierRepo, type ChannelIdentifiers, type ChannelIdentifiersStatement } from './identifiers.ts';
 
 export const MODULE = 'F13.S02.M03';
 export const CHANNEL_CONSENT_STATEMENT = 'classrup.notify.channel_consent/v1';
+export const CHANNEL_WITHDRAWAL_RECEIPT_STATEMENT = 'classrup.notify.channel_withdrawal_receipt/v1';
 export const CHANNELS = ['push', 'email'] as const;
 export type Channel = (typeof CHANNELS)[number];
 const WITHDRAWN_VIA = ['settings', 'unsubscribe_link', 'privacy_withdrawal', 'account_deletion', 'relay_policy'] as const;
 export type WithdrawnVia = (typeof WITHDRAWN_VIA)[number];
+const RELAY_RECEIPT_VIA = ['unsubscribe_link', 'relay_policy', 'expired'] as const;
+export type RelayReceiptVia = (typeof RELAY_RECEIPT_VIA)[number];
 const DAY_MS = 86_400_000;
 export const CONSENT_TTL_MS = 365 * DAY_MS;
 export const RECONFIRM_LEAD_MS = 14 * DAY_MS;
@@ -28,6 +32,7 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 export const optErrors = defineErrors({
   NOTIFY_CHANNEL_UNSUPPORTED: { status: 422, retryable: false },
   NOTIFY_UNSUBSCRIBE_TOKEN_INVALID: { status: 404, retryable: false },
+  NOTIFY_CHANNEL_RECEIPT_INVALID: { status: 422, retryable: false },
 });
 
 const consentSchema = z.strictObject({
@@ -47,6 +52,21 @@ export const consentRepo = defineRepo({ type: 'notify.channel_consent', schema: 
 } });
 const changeRepo = defineRepo({ type: 'notify.consent_change', schema: z.strictObject({ count: z.int().min(0) }), indexes: {} });
 
+/** Relay-side per-user change feed of relay-signed withdrawal/expiry receipts for notify.channel.list_changes. */
+const changeFeedEntrySchema = z.strictObject({
+  userDid: decodableDid(),
+  consentId: z.string().min(1).max(64),
+  changeSeq: z.int().min(1),
+  via: z.enum(RELAY_RECEIPT_VIA),
+  effectiveAt: timestamp(),
+  receipt: z.looseObject({ cid: z.string().min(1).max(200) }),
+});
+export type ChannelChangeEntry = z.output<typeof changeFeedEntrySchema>;
+export const changeFeedRepo = defineRepo({ type: 'notify.channel_change', schema: changeFeedEntrySchema, indexes: {
+  owner: d => d.userDid,
+} });
+const changeSeqRepo = defineRepo({ type: 'notify.channel_change_seq', schema: z.strictObject({ seq: z.int().min(0) }), indexes: {} });
+
 /** Canonical statement body of classrup.notify.channel_consent/v1. The channel is a string so a relay can answer unknown channels as unsupported. */
 export const consentStatementSchema = z.strictObject({
   consentId: z.string().min(1).max(64), userDid: decodableDid(), relayId: z.string().min(1).max(253), channel: z.string().min(1).max(32), status: z.enum(['granted', 'withdrawn']),
@@ -54,6 +74,19 @@ export const consentStatementSchema = z.strictObject({
   withdrawnAtClaim: timestamp().optional(), withdrawnVia: z.enum(WITHDRAWN_VIA).optional(),
 }).refine(v => (v.status === 'granted' ? v.withdrawnAtClaim === undefined && v.withdrawnVia === undefined : v.withdrawnAtClaim !== undefined && v.withdrawnVia !== undefined));
 export type ConsentStatement = z.output<typeof consentStatementSchema>;
+
+/** Relay-signed withdrawal/expiry receipt body (classrup.notify.channel_withdrawal_receipt/v1). */
+export const withdrawalReceiptSchema = z.strictObject({
+  consentId: z.string().min(1).max(64),
+  targetCid: z.string().min(1).max(200),
+  userDid: decodableDid(),
+  channel: z.enum(CHANNELS),
+  relayId: z.string().min(1).max(253),
+  via: z.enum(RELAY_RECEIPT_VIA),
+  effectiveAt: timestamp(),
+  changeSeq: z.int().min(1),
+});
+export type WithdrawalReceipt = z.output<typeof withdrawalReceiptSchema>;
 
 export const optedIn = defineEvent('notify.channel.opted_in', 1, 'P2', z.strictObject({ consentId: z.string().max(512), userDid: z.string().max(512), relayId: z.string().max(512), channel: z.enum(CHANNELS), expiresAt: timestamp() }));
 export const optedOut = defineEvent('notify.channel.opted_out', 1, 'P2', z.strictObject({ consentId: z.string().max(512), userDid: z.string().max(512), relayId: z.string().max(512), channel: z.enum(CHANNELS), via: z.enum([...WITHDRAWN_VIA, 'expired']) }));
@@ -78,6 +111,12 @@ export interface ChannelRelayOptions {
   randomBytes(length: number): Uint8Array;
   /** Mailbox destination for relay-signed statements addressed to the user's vault. */
   returnDestination?(userDid: string): string;
+  /** Optional relay HMAC key for stateless RFC 8058 one-click unsubscribe tokens (rotated yearly). */
+  readonly unsubscribeKey?: Uint8Array;
+  /** Optional retained previous unsubscribe HMAC keys during rotation overlap. */
+  readonly previousUnsubscribeKeys?: readonly Uint8Array[];
+  /** Optional base URL for one-click unsubscribe links (e.g. https://relay.example/u). */
+  readonly unsubscribeBaseUrl?: string;
   /** Relay storage-key encryption for PRV-10 identifiers, bound to `consentId`. Without it none are accepted. */
   readonly identifierCipher?: {
     seal(plaintext: string, consentId: string): Promise<string>;
@@ -103,14 +142,14 @@ export interface ChannelOptions {
 }
 
 type WriteCtx = Pick<CommandContext, 'tx' | 'emit' | 'clock' | 'ids'>;
-const iso = (ms: number) => new Date(ms).toISOString();
 const effective = (d: ChannelConsent, now: number): ChannelConsent['status'] => (d.status === 'granted' && Date.parse(d.expiresAt) <= now ? 'expired' : d.status);
 
 /**
- * PRV-10 purge job: removes every identifier whose consent is no longer active. The composition root runs it in a
- * transaction with the expiry sweep; it must run at least once every CHANNEL_PURGE_MAX_INTERVAL_MS (24 h).
+ * PRV-10 purge job: removes every identifier whose consent is no longer active (missing, withdrawn, or expired),
+ * and cleans up cleared removal tombstones older than CHANNEL_PURGE_MAX_INTERVAL_MS (24 h).
+ * The composition root runs it in a transaction with the expiry sweep; it must run at least once every 24 h.
  */
-export function purgeChannelIdentifiers(ctx: Pick<WriteCtx, 'tx' | 'clock'>): number {
+export function purgeChannelIdentifiers(ctx: Pick<WriteCtx, 'tx' | 'clock'>, nowMs = ctx.clock.now()): number {
   let purged = 0;
   let cursor: string | undefined;
   do {
@@ -118,7 +157,9 @@ export function purgeChannelIdentifiers(ctx: Pick<WriteCtx, 'tx' | 'clock'>): nu
     if (!page.ok) throw new Error(`channel identifier purge failed: ${page.error.code}`);
     for (const rec of page.value.items) {
       const consent = ctx.tx.repo(consentRepo).get(rec.id);
-      if (consent && consent.data.userDid === rec.data.userDid && effective(consent.data, ctx.clock.now()) === 'granted') continue;
+      const consentActive = consent !== undefined && consent.data.userDid === rec.data.userDid && effective(consent.data, nowMs) === 'granted';
+      const staleTombstone = rec.data.sealed === undefined && nowMs - Date.parse(rec.data.issuedAt) >= CHANNEL_PURGE_MAX_INTERVAL_MS;
+      if (consentActive && !staleTombstone) continue;
       if (dropChannelIdentifiers(ctx.tx, rec.id)) purged++;
     }
     cursor = page.value.nextCursor;
@@ -126,18 +167,9 @@ export function purgeChannelIdentifiers(ctx: Pick<WriteCtx, 'tx' | 'clock'>): nu
   return purged;
 }
 
-const utf8 = new TextEncoder();
-function tokenHashHex(token: string): string {
-  const digest = sha256(utf8.encode(token));
-  let hex = '';
-  for (let i = 0; i < digest.length; i++) hex += digest[i]!.toString(16).padStart(2, '0');
-  return hex;
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  return diff === 0;
+/** Derives a stateless RFC 8058 one-click unsubscribe token for a consent under a relay HMAC key. */
+export function deriveUnsubscribeToken(key: Uint8Array, consentId: string, channel: Channel): string {
+  return hmacToken(key, `${consentId}\u0001${channel}`);
 }
 
 /** Granted, unexpired consent a relay may send on (T02 of the specification: no consent, no send). */
@@ -297,14 +329,107 @@ export function optDefinitions(options: ChannelOptions) {
     },
   });
 
+  /** Signs and appends a relay-side withdrawal/expiry receipt to the user's change feed for notify.channel.list_changes. */
+  async function issueRelayChangeReceipt(ctx: WriteCtx, rec: StoredRecord<ChannelConsent>, via: RelayReceiptVia, effectiveAt: string): Promise<Result<{ changeSeq: number; receipt: SignedEnvelope }, AppError>> {
+    const relay = options.relay;
+    if (!relay) return err(appError('FEATURE_DISABLED'));
+    const seqRepo = ctx.tx.repo(changeSeqRepo);
+    const curSeq = seqRepo.get(rec.data.userDid);
+    const changeSeq = (curSeq?.data.seq ?? 0) + 1;
+    const savedSeq = seqRepo.put(rec.data.userDid, { seq: changeSeq }, { expectedRevision: curSeq?.revision ?? 0 });
+    if (!savedSeq.ok) return savedSeq;
+    const payload: WithdrawalReceipt = {
+      consentId: rec.id,
+      targetCid: rec.data.statementCid,
+      userDid: rec.data.userDid,
+      channel: rec.data.channel,
+      relayId: relay.relayId,
+      via,
+      effectiveAt,
+      changeSeq,
+    };
+    let receipt: SignedEnvelope;
+    try {
+      receipt = structuredClone(await options.signStatement(CHANNEL_WITHDRAWAL_RECEIPT_STATEMENT, payload, changeSeq, null));
+      const verified = await options.verifyStatement(receipt);
+      if (verified.author !== options.localPrincipal() || verified.type !== CHANNEL_WITHDRAWAL_RECEIPT_STATEMENT || canonicalJson(verified.payload) !== canonicalJson(payload) || verified.cid !== receipt.cid) {
+        return err(appError('FORBIDDEN'));
+      }
+    } catch { return err(appError('VALIDATION_FAILED')); }
+    const entryId = `${rec.data.userDid}\u0001${String(changeSeq).padStart(12, '0')}`;
+    const stored = ctx.tx.repo(changeFeedRepo).put(entryId, {
+      userDid: rec.data.userDid, consentId: rec.id, changeSeq, via, effectiveAt, receipt,
+    }, { expectedRevision: 0 });
+    if (!stored.ok) return stored;
+    return ok({ changeSeq, receipt });
+  }
+
+  /** Relay-side in-process withdrawal port (RelayWithdrawalPort): verified complaints & operator policy withdrawals. */
+  async function recordRelayWithdrawal(ctx: WriteCtx, consentId: string, via: RelayReceiptVia): Promise<Result<{ consentId: string; status: 'withdrawn' | 'expired'; changeSeq: number }, AppError>> {
+    const relay = options.relay;
+    if (!relay) return err(appError('FEATURE_DISABLED'));
+    const repo = ctx.tx.repo(consentRepo);
+    const rec = repo.get(consentId);
+    if (!rec || rec.data.relayId !== relay.relayId) return err(appError('NOT_FOUND'));
+    const now = ctx.clock.now();
+    const at = iso(now);
+    const targetStatus: 'withdrawn' | 'expired' = via === 'expired' ? 'expired' : 'withdrawn';
+    if (rec.data.status === targetStatus) {
+      const existing = ctx.tx.repo(changeFeedRepo).query({ where: { owner: rec.data.userDid }, limit: 500 });
+      const prev = existing.ok ? existing.value.items.find(e => e.data.consentId === rec.id) : undefined;
+      return ok({ consentId: rec.id, status: targetStatus, changeSeq: prev?.data.changeSeq ?? 0 });
+    }
+    const { unsubscribeTokenHash: _hash, ...rest } = rec.data;
+    const nextData: ChannelConsent = targetStatus === 'expired'
+      ? { ...rest, status: 'expired' }
+      : { ...rest, status: 'withdrawn', withdrawnAtClaim: at, withdrawnVia: via as WithdrawnVia };
+    const saved = repo.put(rec.id, nextData, { expectedRevision: rec.revision });
+    if (!saved.ok) return saved;
+    dropChannelIdentifiers(ctx.tx, rec.id);
+    const issued = await issueRelayChangeReceipt(ctx, saved.value, via, at);
+    if (!issued.ok) return issued;
+    ctx.emit(optedOut, { aggregate: { type: 'channel_consent', id: rec.id }, revision: saved.value.revision, payload: optedOutPayload(rec.id, rec.data, via) });
+    return ok({ consentId: rec.id, status: targetStatus, changeSeq: issued.value.changeSeq });
+  }
+
+  /** Relay-side in-process token port (UnsubscribeTokenPort) for RFC 8058 List-Unsubscribe headers. */
+  async function unsubscribeUrlFor(ctx: WriteCtx, consentId: string): Promise<Result<{ url: string; token: string }, AppError>> {
+    const relay = options.relay;
+    if (!relay) return err(appError('FEATURE_DISABLED'));
+    const rec = ctx.tx.repo(consentRepo).get(consentId);
+    if (!rec || effective(rec.data, ctx.clock.now()) !== 'granted') return err(appError('NOT_FOUND'));
+    let token: string;
+    if (relay.unsubscribeKey) {
+      token = deriveUnsubscribeToken(relay.unsubscribeKey, rec.id, rec.data.channel);
+    } else {
+      const minted = await mintUnsubscribeToken(ctx, consentId);
+      if (!minted.ok) return minted;
+      token = minted.value;
+    }
+    const base = (relay.unsubscribeBaseUrl ?? `https://${relay.relayId}/u`).replace(/\/+$/, '');
+    return ok({ url: `${base}/${rec.id}.${token}`, token });
+  }
+
   const unsubscribe = defineCommand({ name: 'notify.channel.unsubscribe', module: MODULE, capability: 'notify.channel.unsubscribe', surface: 'relay', auth: 'public', idempotent: true, deliveryEligible: true,
-    input: z.strictObject({ token: z.string().max(512) }),
+    input: z.strictObject({ token: z.string().max(512), consentId: z.string().min(1).max(64).optional() }),
     async handler(ctx, input) {
       const invalid = () => err(optErrors.make('NOTIFY_UNSUBSCRIBE_TOKEN_INVALID'));
       if (!TOKEN_RE.test(input.token)) return invalid();
-      const hash = tokenHashHex(input.token);
-      const page = ctx.tx.repo(consentRepo).query({ where: { token: hash }, limit: 2 });
-      const rec = page.ok ? page.value.items.find(r => r.data.unsubscribeTokenHash !== undefined && timingSafeEqual(r.data.unsubscribeTokenHash, hash)) : undefined;
+      let rec: StoredRecord<ChannelConsent> | undefined;
+      const relay = options.relay;
+      if (input.consentId !== undefined && relay?.unsubscribeKey) {
+        const candidate = ctx.tx.repo(consentRepo).get(input.consentId);
+        if (candidate && candidate.data.relayId === relay.relayId) {
+          const keys = [relay.unsubscribeKey, ...(relay.previousUnsubscribeKeys ?? [])];
+          const matched = keys.some(k => constantTimeEqual(deriveUnsubscribeToken(k, candidate.id, candidate.data.channel), input.token));
+          if (matched) rec = candidate;
+        }
+      }
+      if (!rec) {
+        const hash = hashHex(input.token);
+        const page = ctx.tx.repo(consentRepo).query({ where: { token: hash }, limit: 2 });
+        rec = page.ok ? page.value.items.find(r => r.data.unsubscribeTokenHash !== undefined && constantTimeEqual(r.data.unsubscribeTokenHash, hash)) : undefined;
+      }
       if (!rec) return invalid();
       const d = rec.data;
       if (d.status === 'withdrawn' && d.withdrawnVia === 'unsubscribe_link') return ok({ channel: d.channel, status: 'withdrawn' as const });
@@ -314,13 +439,114 @@ export function optDefinitions(options: ChannelOptions) {
       const saved = ctx.tx.repo(consentRepo).put(rec.id, { ...d, status: 'withdrawn', withdrawnAtClaim: at, withdrawnVia: 'unsubscribe_link' }, { expectedRevision: rec.revision });
       if (!saved.ok) return saved;
       dropChannelIdentifiers(ctx.tx, rec.id);
-      const destination = options.relay?.returnDestination?.(d.userDid);
+      if (relay) await issueRelayChangeReceipt(ctx, saved.value, 'unsubscribe_link', at);
+      ctx.emit(optedOut, { aggregate: { type: 'channel_consent', id: rec.id }, revision: saved.value.revision, payload: optedOutPayload(rec.id, d, 'unsubscribe_link') });
+      const destination = relay?.returnDestination?.(d.userDid);
       if (destination) {
         const signed = await sign(statementOf(rec.id, d, 'withdrawn', 'unsubscribe_link', at), 2, d.statementCid, options.localPrincipal());
         if (!signed.ok) return signed;
         ctx.tx.sync.enqueue(destination, signed.value);
       }
       return ok({ channel: d.channel, status: 'withdrawn' as const });
+    },
+  });
+
+  /** Vault command: ingests one relay-signed withdrawal/expiry receipt fetched via notify.channel.list_changes. */
+  const applyRelayChange = defineCommand({ name: 'notify.channel.apply_relay_change', module: MODULE, capability: 'notify.channel.apply_relay_change', idempotent: true,
+    input: z.strictObject({ relayId: z.string().min(1).max(253), receipt: z.unknown() }),
+    async handler(ctx, input) {
+      const principal = localActor(ctx);
+      if (!principal) return err(appError('FORBIDDEN'));
+      let verified: VerifiedStatement;
+      try { verified = await options.verifyStatement(structuredClone(input.receipt)); } catch { return err(optErrors.make('NOTIFY_CHANNEL_RECEIPT_INVALID')); }
+      if (!options.isRelaySigner?.(input.relayId, verified.author)) return err(optErrors.make('NOTIFY_CHANNEL_RECEIPT_INVALID'));
+
+      const repo = ctx.tx.repo(consentRepo);
+      if (verified.type === CHANNEL_WITHDRAWAL_RECEIPT_STATEMENT) {
+        const parsed = withdrawalReceiptSchema.safeParse(verified.payload);
+        if (!parsed.success) return err(appError('VALIDATION_FAILED'));
+        const p = parsed.data;
+        if (p.relayId !== input.relayId) return err(optErrors.make('NOTIFY_CHANNEL_RECEIPT_INVALID'));
+        const rec = repo.get(p.consentId);
+        if (!rec || rec.data.userDid !== principal || rec.data.relayId !== input.relayId || rec.data.userDid !== p.userDid || rec.data.channel !== p.channel) return err(appError('NOT_FOUND'));
+        if (rec.data.statementCid !== p.targetCid) return err(optErrors.make('NOTIFY_CHANNEL_RECEIPT_INVALID'));
+        if (rec.data.status !== 'granted') {
+          return ok({ consentId: rec.id, status: rec.data.status, via: rec.data.withdrawnVia ?? 'expired', applied: false });
+        }
+        const { unsubscribeTokenHash: _hash, ...rest } = rec.data;
+        const nextStatus: 'withdrawn' | 'expired' = p.via === 'expired' ? 'expired' : 'withdrawn';
+        const nextData: ChannelConsent = p.via === 'expired'
+          ? { ...rest, status: 'expired', withdrawalCid: verified.cid }
+          : { ...rest, status: 'withdrawn', withdrawnAtClaim: p.effectiveAt, withdrawnVia: p.via, withdrawalCid: verified.cid };
+        const saved = repo.put(rec.id, nextData, { expectedRevision: rec.revision });
+        if (!saved.ok) return saved;
+        ctx.emit(optedOut, { aggregate: { type: 'channel_consent', id: rec.id }, revision: saved.value.revision, payload: optedOutPayload(rec.id, rec.data, p.via) });
+        return ok({ consentId: rec.id, status: nextStatus, via: p.via, applied: true });
+      }
+      if (verified.type === CHANNEL_CONSENT_STATEMENT) {
+        const parsed = consentStatementSchema.safeParse(verified.payload);
+        if (!parsed.success) return err(appError('VALIDATION_FAILED'));
+        const p = parsed.data;
+        if (p.status !== 'withdrawn' || p.relayId !== input.relayId) return err(optErrors.make('NOTIFY_CHANNEL_RECEIPT_INVALID'));
+        const rec = repo.get(p.consentId);
+        if (!rec || rec.data.userDid !== principal || rec.data.relayId !== input.relayId || rec.data.userDid !== p.userDid || rec.data.channel !== p.channel) return err(appError('NOT_FOUND'));
+        if (rec.data.status !== 'granted') {
+          return ok({ consentId: rec.id, status: rec.data.status, via: rec.data.withdrawnVia ?? 'expired', applied: false });
+        }
+        const via: WithdrawnVia = p.withdrawnVia === 'relay_policy' ? 'relay_policy' : 'unsubscribe_link';
+        const { unsubscribeTokenHash: _hash, ...rest } = rec.data;
+        const saved = repo.put(rec.id, { ...rest, status: 'withdrawn', withdrawnAtClaim: p.withdrawnAtClaim ?? iso(ctx.clock.now()), withdrawnVia: via, withdrawalCid: verified.cid }, { expectedRevision: rec.revision });
+        if (!saved.ok) return saved;
+        ctx.emit(optedOut, { aggregate: { type: 'channel_consent', id: rec.id }, revision: saved.value.revision, payload: optedOutPayload(rec.id, rec.data, via) });
+        return ok({ consentId: rec.id, status: 'withdrawn' as const, via, applied: true });
+      }
+      return err(optErrors.make('NOTIFY_CHANNEL_RECEIPT_INVALID'));
+    },
+  });
+
+  /** Relay internal command (5-min expiry sweep + CTR-PRV-001:PRV-10 24-hour channel identifier purge job). */
+  const expireSweep = defineCommand({ name: 'notify.channel.expire_sweep', module: MODULE, capability: 'notify.channel.expire', surface: 'relay', idempotent: true,
+    input: z.strictObject({ now: timestamp().optional(), batchSize: z.int().min(1).max(1000).default(500) }),
+    async handler(ctx, input) {
+      if (ctx.actor.kind !== 'system' && ctx.actor.kind !== 'relay') return err(appError('FORBIDDEN'));
+      const relay = options.relay;
+      if (!relay) return err(appError('FEATURE_DISABLED'));
+      const nowMs = input.now !== undefined ? Date.parse(input.now) : ctx.clock.now();
+      const nowIso = iso(nowMs);
+      const page = ctx.tx.repo(consentRepo).query({ where: { expiry: { lte: nowIso } }, limit: input.batchSize });
+      if (!page.ok) return page;
+      let expired = 0;
+      let receipts = 0;
+      for (const rec of page.value.items) {
+        if (rec.data.relayId !== relay.relayId) continue;
+        const res = expireRecord(ctx, rec);
+        if (!res.ok) return res;
+        expired++;
+        const issued = await issueRelayChangeReceipt(ctx, res.value, 'expired', nowIso);
+        if (issued.ok) receipts++;
+      }
+      // PRV-10: purge every remaining identifier whose consent is withdrawn/expired or stale cleared tombstone (> 24 h).
+      const identifiersPurged = purgeChannelIdentifiers(ctx, nowMs);
+      return ok({ expired, receipts, identifiersPurged });
+    },
+  });
+
+  /** Relay query: lists relay-signed withdrawal/expiry receipts for the authenticated user since sinceSeq. */
+  const listChanges = defineQuery({ name: 'notify.channel.list_changes', module: MODULE, capability: 'notify.channel.read_changes', surface: 'relay',
+    input: z.strictObject({ sinceSeq: z.int().min(0).default(0), limit: z.int().min(1).max(100).default(100) }),
+    handler(ctx: QueryContext, input) {
+      if (ctx.actor.kind === 'anonymous') return err(appError('UNAUTHENTICATED'));
+      if (!options.relay) return err(appError('FEATURE_DISABLED'));
+      if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
+      const page = ctx.tx.repo(changeFeedRepo).query({ where: { owner: ctx.actor.id }, limit: 500 });
+      if (!page.ok) return page;
+      const filtered = page.value.items
+        .map(r => r.data)
+        .filter(e => e.changeSeq > input.sinceSeq)
+        .sort((a, b) => a.changeSeq - b.changeSeq)
+        .slice(0, input.limit);
+      const nextSeq = filtered.length > 0 ? filtered[filtered.length - 1]!.changeSeq : input.sinceSeq;
+      return ok({ items: filtered.map(e => e.receipt), nextSeq });
     },
   });
 
@@ -423,7 +649,7 @@ export function optDefinitions(options: ChannelOptions) {
     const rec = ctx.tx.repo(consentRepo).get(consentId);
     if (!rec || effective(rec.data, ctx.clock.now()) !== 'granted') return err(appError('NOT_FOUND'));
     const token = encodeBase64url(relay.randomBytes(32));
-    const saved = ctx.tx.repo(consentRepo).put(rec.id, { ...rec.data, unsubscribeTokenHash: tokenHashHex(token) }, { expectedRevision: rec.revision });
+    const saved = ctx.tx.repo(consentRepo).put(rec.id, { ...rec.data, unsubscribeTokenHash: hashHex(token) }, { expectedRevision: rec.revision });
     return saved.ok ? ok(token) : saved;
   }
 
@@ -470,7 +696,8 @@ export function optDefinitions(options: ChannelOptions) {
   const onDeletionRequested = defineSubscriber({ name: 'notify.channel_deletion_requested', module: MODULE, events: [deletionRequested], deliveryEligible: true,
     handler: ctx => withdrawMatching(ctx, 'account_deletion', () => true) });
 
-  return { optIn, optOut, register, unsubscribe, shareIdentifiers, setIdentifiers, getMine, onPrivacyWithdrawn, onDeletionRequested, statementHandlers,
-    sweepExpiredConsents, mintUnsubscribeToken, identifiersForSend, purgeChannelIdentifiers,
-    all: [optIn, optOut, register, unsubscribe, shareIdentifiers, setIdentifiers, getMine, onPrivacyWithdrawn, onDeletionRequested] as const };
+  return { optIn, optOut, applyRelayChange, register, unsubscribe, expireSweep, shareIdentifiers, setIdentifiers, getMine, listChanges,
+    onPrivacyWithdrawn, onDeletionRequested, statementHandlers,
+    sweepExpiredConsents, mintUnsubscribeToken, unsubscribeUrlFor, recordRelayWithdrawal, identifiersForSend, purgeChannelIdentifiers,
+    all: [optIn, optOut, applyRelayChange, register, unsubscribe, expireSweep, shareIdentifiers, setIdentifiers, getMine, listChanges, onPrivacyWithdrawn, onDeletionRequested] as const };
 }

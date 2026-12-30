@@ -11,7 +11,9 @@
   },
   "dependencies": {
     "@classrup/kernel": "workspace:*",
+    "@classrup/security": "workspace:*",
     "@classrup/privacy": "workspace:*",
+    "@classrup/commerce": "workspace:*",
     "@classrup/discovery": "workspace:*",
     "@classrup/federation": "workspace:*"
   },

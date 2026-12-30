@@ -1,14 +1,15 @@
 // F18.S01.M03 Goods taxonomy (PS-144): signed taxonomy packs, a read-only mirror per vault, and the
 // publisher-side authoring commands. Configuration, not law; ADR-0016: no central authority.
-import { appError, canonicalJson, defineCommand, defineQuery, err, ok, timestamp, uuidv7, z, type CommandContext, type Result, type AppError } from '@classrup/kernel';
+import { appError, canonicalJson, defineCommand, defineQuery, err, ok, sha256Hex, timestamp, uuidv7, z, type CommandContext, type Result, type AppError } from '@classrup/kernel';
 import {
   applyValidatedPack, loadPublisherState, receivePack, validatePackAgainstMirror,
   type ApplyPackInput, type ApplyPackOutput, type GoodsOptions,
 } from './pack.ts';
 import {
-  GOODS_MODULE, MAX_CATEGORIES, MAX_CHILDREN, MAX_DEPTH, MAX_PACK_BYTES, RETIRE_AFTER_DEPRECATION_MS, TAXONOMY_PACK_TYPE, categoryMachine, categoryRepo, eventFor, goodsError,
-  namesSchema, packPayloadSchema, publisherStateId, stagedRepo, stateRepo, treeInvalid, utf8Length, validateTree,
-  type PackEntry, type PackPayload, type StagedData,
+  DAY_MS, GOODS_MODULE, MAX_CATEGORIES, MAX_CHILDREN, MAX_DEPTH, MAX_PACK_BYTES, MAX_RELAY_UPLOADS_PER_DAY, RETIRE_AFTER_DEPRECATION_MS, TAXONOMY_PACK_TYPE, TAXONOMY_RELAY_LOG_ID, TAXONOMY_RELAY_RECEIPT_SCHEMA,
+  categoryMachine, categoryRepo, eventFor, goodsError,
+  namesSchema, packPayloadSchema, publisherStateId, stagedRepo, stateRepo, taxonomyRelayLogRepo, taxonomyRelayRepo, treeInvalid, utf8Length, validateTree,
+  type PackEntry, type PackPayload, type StagedData, type TaxonomyRelayReceipt,
 } from './model.ts';
 import { activePublisherOf, collectAll, nodeOf, pickName, resolveIn } from './view.ts';
 
@@ -287,10 +288,148 @@ export function goodsDefinitions(options: GoodsOptions) {
     },
   });
 
+  const relayUpload = defineCommand({
+    name: 'governance.category.relay_upload',
+    module: GOODS_MODULE,
+    capability: 'governance.category.relay_publish',
+    idempotent: true,
+    surface: 'relay',
+    input: z.strictObject({ envelope: ENVELOPE }),
+    async handler(ctx, input) {
+      let size: number;
+      try { size = utf8Length(input.envelope); } catch { return err(appError('VALIDATION_FAILED')); }
+      if (size > MAX_PACK_BYTES) return err(appError('PAYLOAD_TOO_LARGE'));
+      if (input.envelope.type !== TAXONOMY_PACK_TYPE) {
+        return err(input.envelope.type.startsWith('classrup.governance.taxonomy_pack/') ? appError('UNSUPPORTED_SCHEMA_VERSION') : appError('VALIDATION_FAILED'));
+      }
+      let verified;
+      try { verified = await options.verifyPack(structuredClone(input.envelope)); } catch { return err(appError('FORBIDDEN')); }
+      if (verified.type !== TAXONOMY_PACK_TYPE || verified.cid !== input.envelope.cid) return err(appError('FORBIDDEN'));
+
+      // CAP-9: relay accepts taxonomy pack uploads only from a registered operator key of this relay.
+      const operatorId = options.relayOperatorId?.();
+      if (!operatorId || verified.author !== operatorId || ctx.actor.kind === 'anonymous' || (ctx.actor.kind !== 'system' && ctx.actor.id !== operatorId)) {
+        return err(appError('FORBIDDEN'));
+      }
+
+      const parsed = packPayloadSchema.safeParse(verified.payload);
+      if (!parsed.success) return err(appError('VALIDATION_FAILED'));
+      const payload = parsed.data;
+      if (payload.publisherId !== verified.author) return err(appError('FORBIDDEN'));
+
+      const rRepo = ctx.tx.repo(taxonomyRelayRepo);
+      const existing = collectAll(rRepo, { cid: verified.cid })[0];
+      if (existing) {
+        return ok({ packVersion: existing.data.version, packCid: existing.data.packCid, relayReceipt: existing.data.receipt });
+      }
+
+      // Rate limit: 10 packs per day per operator key.
+      const logRepo = ctx.tx.repo(taxonomyRelayLogRepo);
+      const logRec = logRepo.get(TAXONOMY_RELAY_LOG_ID);
+      const recentUploads = (logRec?.data.uploads ?? []).filter((t) => Date.parse(t) > ctx.clock.now() - DAY_MS);
+      if (recentUploads.length >= MAX_RELAY_UPLOADS_PER_DAY) {
+        return err(appError('RATE_LIMITED', { retryAfterMs: Math.max(1, Date.parse(recentUploads[0]!) + DAY_MS - ctx.clock.now()) }));
+      }
+
+      const checked = validatePackAgainstMirror(ctx, payload);
+      if (!checked.ok) return checked;
+
+      const now = nowIso(ctx);
+      const relayId = options.relayId?.() ?? 'relay:local';
+      const applied = await applyValidatedPack(ctx, options, checked.value, {
+        envelope: input.envelope,
+        cid: verified.cid,
+        provenance: { originRelay: relayId, receivedAt: now },
+        trustNow: false,
+        enforceProposals: true,
+        scope: 'relay',
+      });
+      if (!applied.ok) return applied;
+
+      let relayReceipt: TaxonomyRelayReceipt;
+      if (options.signRelayReceipt) {
+        relayReceipt = await options.signRelayReceipt(verified.cid, now);
+      } else {
+        const receiptSig = await sha256Hex(`${relayId}|${verified.cid}|${now}`);
+        relayReceipt = {
+          schema: TAXONOMY_RELAY_RECEIPT_SCHEMA,
+          relayId,
+          receivedAt: now,
+          cid: verified.cid,
+          keyId: operatorId,
+          sig: `sig-${receiptSig.slice(0, 40)}`,
+        };
+      }
+
+      for (const prior of collectAll(rRepo, { status: 'active' })) {
+        const s = rRepo.put(prior.id, { ...prior.data, status: 'superseded' }, { expectedRevision: prior.revision });
+        if (!s.ok) return s;
+      }
+      const saved = rRepo.put(
+        ctx.ids.next(),
+        {
+          publisherId: payload.publisherId,
+          version: payload.version,
+          packCid: verified.cid,
+          status: 'active',
+          envelope: input.envelope,
+          receipt: relayReceipt,
+          uploadedAt: now,
+        },
+        { expectedRevision: 0 },
+      );
+      if (!saved.ok) return saved;
+      const logSaved = logRepo.put(TAXONOMY_RELAY_LOG_ID, { uploads: [...recentUploads, now] }, { expectedRevision: logRec?.revision ?? 0 });
+      if (!logSaved.ok) return logSaved;
+
+      return ok({ packVersion: payload.version, packCid: verified.cid, relayReceipt });
+    },
+  });
+
+  const relayLatest = defineQuery({
+    name: 'governance.category.relay_latest',
+    module: GOODS_MODULE,
+    capability: 'governance.category.relay_read',
+    surface: 'relay',
+    auth: 'public',
+    input: z.strictObject({ sinceVersion: z.int().min(0).optional() }),
+    handler(
+      ctx,
+      input,
+    ): Result<
+      | { readonly notModified: true; readonly packVersion: number }
+      | {
+          readonly notModified: false;
+          readonly packVersion: number;
+          readonly packCid: string;
+          readonly envelope: { readonly cid: string; readonly type: string; readonly [k: string]: unknown };
+          readonly receipt: TaxonomyRelayReceipt;
+        },
+      AppError
+    > {
+      const active = collectAll(ctx.tx.repo(taxonomyRelayRepo), { status: 'active' }).sort((a, b) => b.data.version - a.data.version);
+      const latest = active[0];
+      if (!latest) return err(appError('NOT_FOUND'));
+      if (input.sinceVersion !== undefined && latest.data.version <= input.sinceVersion) {
+        return ok({ notModified: true as const, packVersion: latest.data.version });
+      }
+      return ok({
+        notModified: false as const,
+        packVersion: latest.data.version,
+        packCid: latest.data.packCid,
+        envelope: latest.data.envelope,
+        receipt: latest.data.receipt,
+      });
+    },
+  });
+
   /** Statement type to handler for the composition root's inbound router; runs inside a command transaction. */
   const statementHandlers = {
     [TAXONOMY_PACK_TYPE]: (ctx: CommandContext, statement: ApplyPackInput): Promise<Result<ApplyPackOutput, AppError>> => receivePack(ctx, options, statement),
   } as const;
 
-  return { create, update, move, setStatus, releasePack, applyPack, get, listChildren, tree, resolve, statementHandlers, all: [create, update, move, setStatus, releasePack, applyPack, get, listChildren, tree, resolve] as const };
+  return {
+    create, update, move, setStatus, releasePack, applyPack, relayUpload, get, listChildren, tree, resolve, relayLatest, statementHandlers,
+    all: [create, update, move, setStatus, releasePack, applyPack, relayUpload, get, listChildren, tree, resolve, relayLatest] as const,
+  };
 }

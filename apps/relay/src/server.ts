@@ -3,12 +3,22 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  FEDERATION_INBOX_ERRORS,
+  FEDERATION_PORTABLE_ERRORS,
+  FEDERATION_RECORDS_ERRORS,
+  MAX_PROTOCOL_ENVELOPE_BYTES,
+  OUTBOX_ENTRY_TTL_MS,
+  computeContentDigest,
   createInMemoryBlocklist,
   createInMemoryPeerRegistry,
+  didKeyDecode,
   didKeyEncode,
   federationSignatureErrors,
+  ingestHostedEnvelope,
   ingestRelayBatch,
   runRelayInboxMaintenance,
+  verifyRequest,
+  type HostedIngestOutcome,
   type RelayInboxDeps,
   type RelayInboxMaintenanceResult,
   type RelayPeer,
@@ -23,22 +33,34 @@ import {
   createUuidV7Generator,
   noopLogger,
   ok,
+  toIso,
   toProblemJson,
   type AppError,
   type Clock,
   type Logger,
 } from '@classrup/kernel';
 import { KERNEL_SQL_MIGRATIONS, createNodeSecretEnvFsPort, startHttpServer, type HttpHandler } from '@classrup/kernel/node';
-import { loadSecretSync } from '@classrup/security';
+import { loadSecretSync, parseStrictJson } from '@classrup/security';
 import { createRelayAuthz } from './authz.ts';
 import type { RelayConfig } from './config.ts';
 import { loadBackupKey } from './ops/backups/artifact.ts';
 import { createBackupRuntime, type BackupRuntime } from './ops/backups/runtime.ts';
+import { createOutboundSyncDispatcher, type OutboundSyncSummary } from './outbound.ts';
 import { renderSchemas } from './schemas.ts';
+import { createRelaySessionAuth } from './session-auth.ts';
 import { createRelaySignals, loadAuditPepper } from './signals.ts';
 import { RELAY_SQL_MIGRATIONS, openRelayDatabase } from './store.ts';
 
 const INBOX_PATH = '/fed/v1/inbox';
+const OUTBOX_PATH = '/fed/v1/outbox';
+const SUBMIT_PATH = '/api/v1/submit';
+const AUTH_CHALLENGE_PATH = '/api/v1/auth/challenge';
+const AUTH_VERIFY_PATH = '/api/v1/auth/verify';
+const AUTH_LOGOUT_PATH = '/api/v1/auth/logout';
+const MAX_AUTH_BODY_BYTES = 4096;
+const DEFAULT_OUTBOX_LIMIT = 50;
+const MAX_OUTBOX_LIMIT = 100;
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 /** How often the backup schedule is looked at; it decides what is due. */
 const BACKUP_TICK_MS = 60_000;
 /** The only request headers the signature check reads. */
@@ -58,6 +80,8 @@ export interface RunningRelay {
   readonly port: number;
   /** Runs one maintenance pass after any pass already queued. */
   runMaintenance(): Promise<MaintenanceSummary>;
+  /** Drains due outbound federation batches to configured peers using RFC 9421 signed pushes. */
+  syncOutboundPeers(): Promise<OutboundSyncSummary>;
   /** Stops the timer, drains in-flight requests and closes the database. */
   close(): Promise<void>;
 }
@@ -115,6 +139,70 @@ function readBody(req: IncomingMessage, limit: number): Promise<Buffer | 'too_la
       if (!req.complete) resolve(null);
     });
   });
+}
+
+function extractSignedHeaders(req: IncomingMessage): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const name of SIGNED_HEADERS) {
+    const value = req.headers[name];
+    if (typeof value === 'string') headers[name] = value;
+  }
+  return headers;
+}
+
+async function readStrictJsonBody(
+  req: IncomingMessage,
+  limit: number,
+  ctx: RequestContext,
+): Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly reply: Reply }> {
+  const body = await readBody(req, limit);
+  if (body === 'too_large') {
+    return { ok: false, reply: problem(appError('PAYLOAD_TOO_LARGE', { params: { limitBytes: limit } }), ctx, { connection: 'close' }) };
+  }
+  if (body === null) {
+    return { ok: false, reply: problem(appError('VALIDATION_FAILED', { fields: [{ path: 'body', code: 'INCOMPLETE' }] }), ctx) };
+  }
+  try {
+    const text = UTF8_DECODER.decode(body);
+    return { ok: true, value: parseStrictJson(text, { maxBytes: limit, maxDepth: 8 }) };
+  } catch {
+    return { ok: false, reply: problem(appError('VALIDATION_FAILED', { fields: [{ path: 'body', code: 'INVALID_JSON' }] }), ctx) };
+  }
+}
+
+function submitOutcomeToError(outcome: HostedIngestOutcome): AppError {
+  const code = outcome.code;
+  if (code === 'FEDERATION_AUTHOR_NOT_OWNED') return FEDERATION_RECORDS_ERRORS.make('FEDERATION_AUTHOR_NOT_OWNED');
+  if (
+    code === 'FEDERATION_NOT_ACCEPTED' ||
+    code === 'FEDERATION_RECORD_TIME_INVALID' ||
+    code === 'FEDERATION_TOMBSTONED' ||
+    code === 'FEDERATION_TOMBSTONE_UNAUTHORIZED' ||
+    code === 'FEDERATION_CHAIN_FORK'
+  ) {
+    return FEDERATION_INBOX_ERRORS.make(code);
+  }
+  if (code === 'FEDERATION_SIGNER_ROLE_INVALID') {
+    return FEDERATION_PORTABLE_ERRORS.make('FEDERATION_SIGNER_ROLE_INVALID');
+  }
+  if (
+    code === 'FED_SIGNATURE_INVALID' ||
+    code === 'FEDERATION_CID_MISMATCH' ||
+    code === 'FEDERATION_ENVELOPE_NOT_CANONICALIZABLE' ||
+    code === 'FEDERATION_DID_UNSUPPORTED'
+  ) {
+    return federationSignatureErrors.make(code);
+  }
+  if (code === 'FORBIDDEN') {
+    return appError('FORBIDDEN', outcome.reason ? { params: { reason: outcome.reason } } : undefined);
+  }
+  if (code === 'RATE_LIMITED') {
+    return appError('RATE_LIMITED', { retryAfterMs: 1000 });
+  }
+  if (code === 'DEPENDENCY_UNAVAILABLE') {
+    return appError('DEPENDENCY_UNAVAILABLE', { params: { dependency: 'relay_submit' } });
+  }
+  return appError('VALIDATION_FAILED', { fields: [{ path: 'envelope', code: code ?? 'REJECTED' }] });
 }
 
 export async function startRelay(options: {
@@ -196,6 +284,32 @@ export async function startRelay(options: {
     federationKilled: () => config.federationOff,
   };
 
+  const publicOriginPrefix = config.inboxUri.slice(0, -INBOX_PATH.length);
+  const submitUri = `${publicOriginPrefix}${SUBMIT_PATH}`;
+  const blockedRelays = new Set(config.blocklist.relayIds);
+  const sessionAuth = createRelaySessionAuth({
+    relayId: config.inboxUri,
+    tenantScope: config.tenantScope,
+    sessions: db.sessions,
+    directory: db.directory,
+    clock,
+  });
+  const outbound = createOutboundSyncDispatcher({
+    db,
+    config,
+    clock,
+    logger: log.child({ module: 'relay.outbound' }),
+  });
+
+  /** Unique active peers configured with an outbound inbox URL. */
+  const outboundPeerRelayIds = (): string[] => {
+    const ids = new Set<string>();
+    for (const peer of Object.values(config.peers)) {
+      if (peer.inboxUri && !blockedRelays.has(peer.relayId)) ids.add(peer.relayId);
+    }
+    return [...ids];
+  };
+
   let draining = false;
   let inFlight = 0;
   let uploads = 0;
@@ -203,11 +317,7 @@ export async function startRelay(options: {
 
   async function inbox(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
     if (req.method !== 'POST') return { status: 405, body: { status: 'method_not_allowed' }, headers: { allow: 'POST' } };
-    const headers: Record<string, string> = {};
-    for (const name of SIGNED_HEADERS) {
-      const value = req.headers[name];
-      if (typeof value === 'string') headers[name] = value;
-    }
+    const headers = extractSignedHeaders(req);
     const refuseUnread = (error: AppError): Reply => {
       req.resume();
       return problem(error, ctx, { connection: 'close' });
@@ -246,6 +356,226 @@ export async function startRelay(options: {
     }
   }
 
+  async function authChallenge(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
+    if (req.method !== 'POST') return { status: 405, body: { status: 'method_not_allowed' }, headers: { allow: 'POST' } };
+    if (draining) {
+      req.resume();
+      return problem(appError('DEPENDENCY_UNAVAILABLE', { params: { dependency: 'relay_draining' } }), ctx, { connection: 'close' });
+    }
+    const parsed = await readStrictJsonBody(req, MAX_AUTH_BODY_BYTES, ctx);
+    if (!parsed.ok) return parsed.reply;
+    const issued = sessionAuth.issueChallenge(parsed.value);
+    if (!issued.ok) return problem(issued.error, ctx);
+    return { status: 200, body: issued.value };
+  }
+
+  async function authVerify(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
+    if (req.method !== 'POST') return { status: 405, body: { status: 'method_not_allowed' }, headers: { allow: 'POST' } };
+    if (draining) {
+      req.resume();
+      return problem(appError('DEPENDENCY_UNAVAILABLE', { params: { dependency: 'relay_draining' } }), ctx, { connection: 'close' });
+    }
+    const parsed = await readStrictJsonBody(req, MAX_AUTH_BODY_BYTES, ctx);
+    if (!parsed.ok) return parsed.reply;
+    const verified = await sessionAuth.verifyChallenge(parsed.value);
+    if (!verified.ok) {
+      ctx.log.warn('auth.verify_failed', { code: verified.error.code });
+      return problem(verified.error, ctx);
+    }
+    ctx.log.info('auth.session_issued', { did: verified.value.did });
+    return { status: 200, body: verified.value };
+  }
+
+  async function authLogout(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
+    if (req.method !== 'POST') return { status: 405, body: { status: 'method_not_allowed' }, headers: { allow: 'POST' } };
+    req.resume();
+    const res = await sessionAuth.logout(req.headers.authorization);
+    if (!res.ok) return problem(res.error, ctx, { 'www-authenticate': 'Bearer' });
+    return { status: 200, body: res.value };
+  }
+
+  async function submitEnvelope(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
+    if (req.method !== 'POST') return { status: 405, body: { status: 'method_not_allowed' }, headers: { allow: 'POST' } };
+    const refuseUnread = (error: AppError, extraHeaders: Record<string, string> = {}): Reply => {
+      req.resume();
+      return problem(error, ctx, { connection: 'close', ...extraHeaders });
+    };
+    if (draining) return refuseUnread(appError('DEPENDENCY_UNAVAILABLE', { params: { dependency: 'relay_draining' } }));
+
+    const authHeader = req.headers.authorization;
+    const hasBearer = typeof authHeader === 'string' && authHeader.trim().startsWith('Bearer ');
+    const sigHeaders = extractSignedHeaders(req);
+    const hasSigHeaders = Object.keys(sigHeaders).length === SIGNED_HEADERS.length;
+    if (!hasBearer && !hasSigHeaders) {
+      return refuseUnread(appError('UNAUTHENTICATED'), { 'www-authenticate': 'Bearer' });
+    }
+
+    let authenticatedDid: string | undefined;
+    if (hasBearer) {
+      const authed = await sessionAuth.authenticateBearer(authHeader);
+      if (!authed.ok) {
+        return refuseUnread(authed.error, authed.error.status === 401 ? { 'www-authenticate': 'Bearer' } : {});
+      }
+      authenticatedDid = authed.value.did;
+    }
+
+    if (uploads >= config.maxConcurrentBatches) return refuseUnread(appError('RATE_LIMITED', { retryAfterMs: 1000 }));
+    uploads += 1;
+    try {
+      const submitLimit = Math.min(config.maxBodyBytes, MAX_PROTOCOL_ENVELOPE_BYTES);
+      const body = await readBody(req, submitLimit);
+      if (body === 'too_large') {
+        return problem(appError('PAYLOAD_TOO_LARGE', { params: { limitBytes: submitLimit } }), ctx, { connection: 'close' });
+      }
+      if (body === null) {
+        return problem(appError('VALIDATION_FAILED', { fields: [{ path: 'body', code: 'INCOMPLETE' }] }), ctx);
+      }
+
+      if (authenticatedDid === undefined) {
+        const verifiedReq = await verifyRequest(
+          { method: 'POST', targetUri: submitUri, headers: sigHeaders, body },
+          async (keyid) => {
+            const decoded = didKeyDecode(keyid);
+            if (!decoded.ok) return null;
+            if (await db.directory.isKeyRevoked(keyid, keyid, '', clock.now())) return null;
+            return { publicKey: decoded.value, kind: 'device' as const };
+          },
+          db.nonces,
+          clock.now(),
+          { profile: 'device' },
+        );
+        if (!verifiedReq.ok) {
+          ctx.log.warn('submit.auth_failed', { code: verifiedReq.error.code });
+          return problem(verifiedReq.error, ctx);
+        }
+        authenticatedDid = verifiedReq.value.keyid;
+      }
+
+      let bodyText: string;
+      try {
+        bodyText = UTF8_DECODER.decode(body);
+      } catch {
+        return problem(appError('VALIDATION_FAILED', { fields: [{ path: 'body', code: 'INVALID_UTF8' }] }), ctx);
+      }
+
+      const outcome = await ingestHostedEnvelope(bodyText, authenticatedDid, {
+        tenantScope: config.tenantScope,
+        store: db.store,
+        clock,
+        blocklist: deps.blocklist,
+        authz: deps.authz,
+        ...(deps.authzOptions ? { authzOptions: deps.authzOptions } : {}),
+        ...(deps.suspensions ? { suspensions: deps.suspensions } : {}),
+      });
+      items.inc({ outcome: outcome.status, code: outcome.code ?? 'OK' });
+
+      if (outcome.status === 'rejected' || outcome.status === 'quarantined') {
+        ctx.log.warn('submit.rejected', { status: outcome.status, code: outcome.code });
+        return problem(submitOutcomeToError(outcome), ctx);
+      }
+
+      const nowMs = clock.now();
+      let queuedForPeers = 0;
+      if (outcome.federateEligible && !config.federationOff) {
+        for (const peerRelayId of outboundPeerRelayIds()) {
+          const inserted = await db.outbox.enqueueOutbound({
+            id: correlationIds.next(),
+            cid: outcome.cid,
+            peerRelayId,
+            nowMs,
+            expiresAtMs: nowMs + OUTBOX_ENTRY_TTL_MS,
+          });
+          if (inserted) queuedForPeers += 1;
+        }
+      }
+
+      ctx.log.info('submit.envelope', { cid: outcome.cid, status: outcome.status, queuedForPeers });
+      return {
+        status: 200,
+        body: {
+          cid: outcome.cid,
+          status: outcome.status,
+          ...(outcome.chainGap ? { chainGap: true } : {}),
+          ...(outcome.deletion ? { deletion: outcome.deletion } : {}),
+          queuedForPeers,
+          receipt: {
+            relayId: config.tenantScope,
+            cid: outcome.cid,
+            receivedAt: toIso(nowMs),
+            digest: computeContentDigest(body),
+          },
+        },
+      };
+    } finally {
+      uploads -= 1;
+    }
+  }
+
+  async function outboxPull(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
+    if (req.method !== 'GET') return { status: 405, body: { status: 'method_not_allowed' }, headers: { allow: 'GET' } };
+    if (config.federationOff) {
+      return problem(appError('FEATURE_DISABLED', { params: { reason: 'federation_killed' } }), ctx);
+    }
+
+    // If a peer signed the pull request with RFC 9421, verify it and check the relay blocklist.
+    if (req.headers['signature-input'] !== undefined || req.headers['signature'] !== undefined) {
+      const sigHeaders = extractSignedHeaders(req);
+      if (Object.keys(sigHeaders).length !== SIGNED_HEADERS.length) {
+        return problem(federationSignatureErrors.make('FEDERATION_REQUEST_SIGNATURE_INVALID'), ctx);
+      }
+      let peerRelayId: string | undefined;
+      const verified = await verifyRequest(
+        { method: 'GET', targetUri: `${publicOriginPrefix}${req.url ?? OUTBOX_PATH}`, headers: sigHeaders, body: '' },
+        async (keyid) => {
+          const peer = await findPeer(keyid);
+          if (!peer) return null;
+          peerRelayId = peer.relayId;
+          return { publicKey: peer.requestPublicKey, kind: 'peer_relay' as const };
+        },
+        db.nonces,
+        clock.now(),
+        { profile: 'relay' },
+      );
+      if (!verified.ok) return problem(verified.error, ctx);
+      if (peerRelayId !== undefined && (await deps.blocklist.isBlocked({ relayId: peerRelayId })) !== false) {
+        return problem(FEDERATION_INBOX_ERRORS.make('FEDERATION_NOT_ACCEPTED'), ctx);
+      }
+    }
+
+    const parsedUrl = new URL(req.url ?? OUTBOX_PATH, 'http://localhost');
+    const sinceParam = parsedUrl.searchParams.get('since') ?? undefined;
+    const authorParam = parsedUrl.searchParams.get('author') ?? undefined;
+    const limitParam = parsedUrl.searchParams.get('limit');
+    let limit = DEFAULT_OUTBOX_LIMIT;
+    if (limitParam !== null) {
+      if (!/^[1-9][0-9]*$/.test(limitParam)) {
+        return problem(appError('VALIDATION_FAILED', { fields: [{ path: 'limit', code: 'invalid_limit' }] }), ctx);
+      }
+      limit = Number(limitParam);
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_OUTBOX_LIMIT) {
+        return problem(appError('VALIDATION_FAILED', { fields: [{ path: 'limit', code: 'limit_out_of_range' }] }), ctx);
+      }
+    }
+    if (authorParam !== undefined && !didKeyDecode(authorParam).ok) {
+      return problem(appError('VALIDATION_FAILED', { fields: [{ path: 'author', code: 'invalid_did_key' }] }), ctx);
+    }
+
+    try {
+      const page = await db.outbox.listPublic({
+        ...(sinceParam !== undefined && sinceParam.length > 0 ? { since: sinceParam } : {}),
+        ...(authorParam !== undefined ? { author: authorParam } : {}),
+        limit,
+        nowMs: clock.now(),
+      });
+      return { status: 200, body: page };
+    } catch (error) {
+      if (error instanceof Error && error.message === 'INVALID_CURSOR') {
+        return problem(appError('VALIDATION_FAILED', { fields: [{ path: 'since', code: 'invalid_cursor' }] }), ctx);
+      }
+      throw error;
+    }
+  }
+
   /** OBS-6: database writable, migrations recorded, outbox lag under 60 s. */
   async function ready(): Promise<Reply> {
     const writable = await db.writable();
@@ -270,6 +600,11 @@ export async function startRelay(options: {
   async function route(req: IncomingMessage, ctx: RequestContext): Promise<Reply> {
     const path = (req.url ?? '/').split('?', 1)[0];
     if (path === INBOX_PATH) return inbox(req, ctx);
+    if (path === OUTBOX_PATH) return outboxPull(req, ctx);
+    if (path === SUBMIT_PATH) return submitEnvelope(req, ctx);
+    if (path === AUTH_CHALLENGE_PATH) return authChallenge(req, ctx);
+    if (path === AUTH_VERIFY_PATH) return authVerify(req, ctx);
+    if (path === AUTH_LOGOUT_PATH) return authLogout(req, ctx);
     if (path === '/readyz' && req.method === 'GET') return ready();
     if (path === '/metrics' && req.method === 'GET') return exposeMetrics(req, ctx);
     if (path === '/api/v1/schemas' && req.method === 'GET') return { status: 200, body: { schemas } };
@@ -410,6 +745,7 @@ export async function startRelay(options: {
   return {
     port: server.port,
     runMaintenance,
+    syncOutboundPeers: () => outbound.syncAll(),
     async close() {
       clearInterval(timer);
       clearInterval(backupTimer);

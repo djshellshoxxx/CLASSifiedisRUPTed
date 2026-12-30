@@ -303,3 +303,43 @@ export function isHourlyPublicUuidV7(id: string): boolean {
   const ms = Number.parseInt(id.replace(/-/g, '').slice(0, 12), 16);
   return Number.isSafeInteger(ms) && ms >= 0 && ms % HOUR_MS === 0;
 }
+
+export {
+  RECOVERY_WORD_COUNT,
+  createRecoveryKitCore,
+  decryptRecoveryKitCore,
+  deriveRecoveryKeyMaterial,
+  generateRecoveryWords,
+  parseRecoveryWordsInput,
+  validateRecoveryWords,
+} from './mnemonic.ts';
+
+export {
+  CONTESTED_RECOVERY_EXPIRY_MS,
+  NOTICE_RATE_WINDOW_MS,
+  OBSERVED_NOTICE_EXPIRY_MS,
+  PENDING_RECOVERY_EXPIRY_MS,
+  RECOVERY_KIT_NOTICE_PREFIX,
+  RECOVERY_KIT_NOTICE_TYPE,
+  RECOVERY_MODULE,
+  VERIFY_REMINDER_MS,
+  hasVerifiedRecoveryKit,
+  recoveryCancelledEvent,
+  recoveryCompletedEvent,
+  recoveryDefinitions,
+  recoveryKitCreatedEvent,
+  recoveryKitNoticePayloadSchema,
+  recoveryKitNoticeSchema,
+  recoveryKitRecordSchema,
+  recoveryKitRepo,
+  recoveryRequestedEvent,
+  signRecoveryKitNotice,
+  sweepExpiredRecoveries,
+  verifyRecoveryKitNotice,
+  type RecoveryKitData,
+  type RecoveryKitNoticePayload,
+  type RecoveryKitNoticeStatement,
+  type RecoveryOptions,
+  type RecoveryPortablePort,
+} from './commands.ts';
+

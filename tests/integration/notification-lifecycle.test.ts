@@ -273,3 +273,46 @@ it('says how to recover when the preference list has no cycle setting', async ()
     await expect(f.inbox.refresh()).rejects.toThrow('Notification preferences could not be read. Refresh notifications and try again.');
   } finally { await f.close(); }
 });
+
+it('saves and resets the offers notification preference independently of barter updates', async () => {
+  const f = await preferencesFixture();
+  const offers = f.nodes.find(node => node.id === 'notify-offers')!;
+  const reset = f.nodes.find(node => node.textContent === 'Reset notification preferences to defaults')!;
+  try {
+    expect(offers.checked).toBe(true);
+    offers.checked = false; offers.fire('change');
+    await f.inbox.refresh();
+    expect(offers.checked).toBe(false);
+    f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', {
+      cells: [{ category: 'offers', inApp: false, expectedRevision: 1 }],
+    });
+    expect(await f.query('notify.preference.get_matrix', {})).toMatchObject({
+      cells: expect.arrayContaining([
+        expect.objectContaining({ category: 'offers', inApp: false, revision: 2 }),
+        expect.objectContaining({ category: 'cycles', inApp: true, revision: 1 }),
+      ]),
+    });
+    reset.click(); await f.flush();
+    expect(offers.checked).toBe(true);
+    expect(f.cycles.checked).toBe(true);
+  } finally { await f.close(); }
+});
+
+it('submits both cycles and offers atomically when both categories changed', async () => {
+  const f = await preferencesFixture();
+  const offers = f.nodes.find(node => node.id === 'notify-offers')!;
+  try {
+    f.edit(false);
+    offers.checked = false; offers.fire('change');
+    f.submit(); await f.flush();
+    expect(f.command).toHaveBeenLastCalledWith('notify.preference.set', {
+      cells: [
+        { category: 'cycles', inApp: false, expectedRevision: 1 },
+        { category: 'offers', inApp: false, expectedRevision: 1 },
+      ],
+    });
+    expect(f.cycles.checked).toBe(false);
+    expect(offers.checked).toBe(false);
+  } finally { await f.close(); }
+});

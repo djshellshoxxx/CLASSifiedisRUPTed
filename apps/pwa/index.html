@@ -168,6 +168,22 @@
 <p class="note" data-i18n="shell.restore_note">Restore is allowed only into an empty vault. Imports fail without partially replacing existing data.</p>
 <button id="export-data" type="button" class="secondary" data-i18n="shell.export_data">Export all my data</button>
 <p class="note" data-i18n="shell.export_note">The export is a signed, readable file of your records. It is not encrypted and cannot restore a vault, so keep it somewhere safe.</p>
+<details id="rotate-passphrase-panel">
+<summary data-i18n="shell.change_passphrase_summary">Change vault passphrase</summary>
+<form id="rotate-passphrase-form">
+<label><span data-i18n="shell.current_passphrase">Current vault passphrase</span><input id="rotate-current-passphrase" name="current-passphrase" type="password" required minlength="12" maxlength="256" autocomplete="current-password" autocapitalize="none" spellcheck="false">
+</label>
+<button type="button" class="secondary reveal" data-reveal="rotate-current-passphrase" aria-controls="rotate-current-passphrase">Show passphrase</button>
+<label><span data-i18n="shell.new_passphrase">New vault passphrase</span><input id="rotate-next-passphrase" name="next-passphrase" type="password" required minlength="12" maxlength="256" autocomplete="new-password" autocapitalize="none" spellcheck="false">
+</label>
+<button type="button" class="secondary reveal" data-reveal="rotate-next-passphrase" aria-controls="rotate-next-passphrase">Show passphrase</button>
+<label><span data-i18n="shell.confirm_new_passphrase">Confirm new vault passphrase</span><input id="rotate-confirm-passphrase" name="confirm-passphrase" type="password" required minlength="12" maxlength="256" autocomplete="new-password" autocapitalize="none" spellcheck="false">
+</label>
+<button type="button" class="secondary reveal" data-reveal="rotate-confirm-passphrase" aria-controls="rotate-confirm-passphrase">Show passphrase</button>
+<p class="note" data-i18n="shell.change_passphrase_note">Changing the passphrase re-encrypts all records in this local vault. Download a new encrypted backup afterward.</p>
+<button type="submit" data-i18n="shell.change_passphrase_submit">Update vault passphrase</button>
+</form>
+</details>
 </section>
 <section id="market" aria-label="Offers and payments" data-i18n-label="shell.market_section"></section>
 <section id="barter" aria-label="Barter coordination" data-i18n-label="shell.barter_section">

@@ -527,9 +527,10 @@ async function connect(session: UnlockedVault): Promise<void> {
     maintenanceQueued = true;
     void vaultAction(refresh, { retry: true }).finally(() => { maintenanceQueued = false; });
   }, 60_000);
-  await command('market.pwa.prepare', {});
+  // Restore persisted blocks before any startup command drains outbox notifications.
   const savedBlocks = z.object({ blockedOwners: z.array(z.string()) }).parse(await query('pwa.blocklist.get', {}));
   barterView.setBlockedOwners(savedBlocks.blockedOwners);
+  await command('market.pwa.prepare', {});
   await showBackupAge();
   await runForSession(session, () => unlocked, syncNotifications);
   await runForSession(session, () => unlocked, () => locationView.refresh());

@@ -1,6 +1,7 @@
 // Integration coverage for P3 PWA workflows: persistent encrypted block list & block propagation,
 // bounded multi-part exchange chunking, holdActive projection, disputed claim acknowledgement,
 // signed deal completion export, buffered payment diagnostics, and passphrase rotation error mapping.
+import { readFileSync } from 'node:fs';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
 import {
@@ -68,21 +69,25 @@ async function openComposedVault(
   const outbox = createOutboxDispatcher({ registry, storage: session.storage, clock, ids, origin: `vault:${session.principal}` });
   const user = { kind: 'user' as const, id: session.principal, roles: ['member'] };
   const context = { actor: user, tenantId: session.principal };
-  const command = async (operation: string, input: unknown) => {
+  const dispatchRaw = async (operation: string, input: unknown) => {
     const result = await bus.dispatch({ ...context, actor: actorFor(operation, user) }, operation, input, { idempotencyKey: ids.next() });
     if (!result.ok) throw new Error(`${operation}: ${result.error.code}`);
-    await drainNotificationDelivery(outbox, session.storage, registry);
     return result.value.value;
+  };
+  const command = async (operation: string, input: unknown) => {
+    const value = await dispatchRaw(operation, input);
+    await drainNotificationDelivery(outbox, session.storage, registry);
+    return value;
   };
   const query = async <T = unknown>(operation: string, input: unknown): Promise<T> => {
     const result = await bus.query(context, operation, input);
     if (!result.ok) throw new Error(`${operation}: ${result.error.code}`);
     return result.value.value as T;
   };
-  await command('market.pwa.prepare', {});
   const savedBlocks = await query<{ blockedOwners: string[] }>('pwa.blocklist.get', {});
   barter.setMatchingPolicy({ enabled: false, blockedOwners: savedBlocks.blockedOwners });
-  return { session, clock, barter, command, query, drain: () => drainNotificationDelivery(outbox, session.storage, registry) };
+  await command('market.pwa.prepare', {});
+  return { session, clock, barter, command, dispatchRaw, query, drain: () => drainNotificationDelivery(outbox, session.storage, registry) };
 }
 
 interface MarketOverview {
@@ -279,6 +284,54 @@ describe('P3 PWA feature workflows', () => {
 
     await seller.session.lock();
     await buyer.session.lock();
+  }, 60_000);
+
+  it('restores persisted block policy before startup commands drain pending outbox notifications', async () => {
+    const mainSource = readFileSync(new URL('../../apps/pwa/src/main.ts', import.meta.url), 'utf8');
+    const blockGetIndex = mainSource.indexOf("query('pwa.blocklist.get'");
+    const setBlockedIndex = mainSource.indexOf('barterView.setBlockedOwners(savedBlocks.blockedOwners)');
+    const prepareIndex = mainSource.indexOf("command('market.pwa.prepare'");
+    expect(blockGetIndex).toBeGreaterThan(-1);
+    expect(setBlockedIndex).toBeGreaterThan(blockGetIndex);
+    expect(prepareIndex).toBeGreaterThan(setBlockedIndex);
+
+    const sellerIdb = new IDBFactory();
+    const now = new Date().toISOString();
+    const seller = await openComposedVault('p3-startup-seller', sellerIdb, 'create', undefined, now);
+    const blockedBuyer = await openComposedVault('p3-startup-blocked-buyer', new IDBFactory(), 'create', undefined, now);
+    const allowedBuyer = await openComposedVault('p3-startup-allowed-buyer', new IDBFactory(), 'create', undefined, now);
+
+    const listingId = createHourlyPublicUuidV7(seller.clock.now());
+    await seller.command('bazaar.listing.create', listingInput(listingId, 'Field Recorder'));
+    const pub = await seller.command('bazaar.listing.publish', { listingId, expectedRevision: 1 }) as { envelope: { cid: string } };
+    await blockedBuyer.command('discovery.listing.retain', { envelope: pub.envelope });
+    await allowedBuyer.command('discovery.listing.retain', { envelope: pub.envelope });
+
+    const blockedOffer = await blockedBuyer.command('bazaar.offer.make', {
+      listingId, listingCid: pub.envelope.cid, amount: { amount: '10000', currency: 'CAD' },
+    }) as { offerId: string };
+    const allowedOffer = await allowedBuyer.command('bazaar.offer.make', {
+      listingId, listingCid: pub.envelope.cid, amount: { amount: '11000', currency: 'CAD' },
+    }) as { offerId: string };
+
+    const blockedEnvs = exportStatementsForOffer(await blockedBuyer.query<MarketOverview>('market.pwa.overview', {}), blockedOffer.offerId, undefined, blockedBuyer.clock.now());
+    const allowedEnvs = exportStatementsForOffer(await allowedBuyer.query<MarketOverview>('market.pwa.overview', {}), allowedOffer.offerId, undefined, allowedBuyer.clock.now());
+
+    // Leave both bazaar.offer.made outbox events undelivered when the persisted block list is saved and the vault locks.
+    for (const env of blockedEnvs) await seller.dispatchRaw('bazaar.offer.receive', { envelope: env });
+    for (const env of allowedEnvs) await seller.dispatchRaw('bazaar.offer.receive', { envelope: env });
+    await seller.dispatchRaw('pwa.blocklist.set', { blockedOwners: [blockedBuyer.session.principal] });
+    await seller.session.lock();
+
+    // Reopening restores persisted blocks before market.pwa.prepare drains the outbox.
+    const reopened = await openComposedVault('p3-startup-seller', sellerIdb, 'unlock', undefined, now);
+    const inbox = await reopened.query<{ items: { templateKey: string; ref?: { type: string; id: string } }[] }>('notify.notification.list_mine', { limit: 20 });
+    expect(inbox.items).toHaveLength(1);
+    expect(inbox.items[0]).toMatchObject({ templateKey: 'notify.tpl.offers.made', ref: { type: 'offer', id: allowedOffer.offerId } });
+
+    await reopened.session.lock();
+    await blockedBuyer.session.lock();
+    await allowedBuyer.session.lock();
   }, 60_000);
 
   it('maps passphrase rotation errors to localized shell messages', () => {

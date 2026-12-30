@@ -24,6 +24,7 @@ export interface BarterMountOptions {
   readonly refreshListings?: () => Promise<void>;
   readonly setMatchingPolicy: (policy: MatchingPolicy) => void;
   readonly saveBlockedOwners?: (blockedOwners: readonly string[]) => Promise<void>;
+  readonly afterBlockedOwnersSaved?: () => Promise<void>;
   readonly onBlockedOwnersChange?: () => void;
 }
 const short = (value: string): string => value.length <= 24 ? value : `${value.slice(0, 12)}…${value.slice(-8)}`;
@@ -89,7 +90,9 @@ export function mountBarter(options: BarterMountOptions) {
       }
       if (destroyed) return;
       blocked.value = current.blockedOwners.join('\n');
-      if (options.saveBlockedOwners) options.message(t('barter.blocked_saved'));
+      // Persistence already committed: keep the committed block policy even if a post-commit refresh fails.
+      await options.afterBlockedOwnersSaved?.();
+      if (!destroyed && options.saveBlockedOwners) options.message(t('barter.blocked_saved'));
     });
   };
   const policyChanged = (): void => {

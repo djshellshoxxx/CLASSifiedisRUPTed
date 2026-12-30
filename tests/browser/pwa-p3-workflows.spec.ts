@@ -92,6 +92,64 @@ test('vault passphrase rotation validates confirmation, re-encrypts storage, rej
   await expect(page.locator('#listings')).toContainText('Rotated bookshelf');
 });
 
+test('passphrases from 12 to 1024 UTF-8 bytes (>256 ASCII and multibyte boundaries) round-trip through backup, restore, lock, reopen and export while invalid lengths fail explicitly', async ({ page }) => {
+  await page.goto('/');
+
+  // Invalid lengths (<12 bytes, >1024 ASCII bytes, >1024 multibyte UTF-8 bytes) fail explicitly without silent truncation.
+  for (const invalid of ['short-11-by', 'a'.repeat(1025), 'é'.repeat(513)]) {
+    await page.locator('[name="vault"]').fill('invalid-pass-vault');
+    await page.locator('[name="passphrase"]').fill(invalid);
+    await page.getByRole('button', { name: 'Create a new vault', exact: true }).click();
+    await expect(page.locator('#error')).toContainText('12–1024 UTF-8 bytes');
+  }
+
+  // Round-trip >256 ASCII (300 bytes) and exact 1024-byte multibyte UTF-8 (512 x 2-byte chars) passphrases.
+  const cases = [
+    { name: 'long-ascii', restored: 'long-ascii-restored', title: 'Long ASCII Item', pass: `${'a'.repeat(290)}-end-2026!` },
+    { name: 'multibyte-1024', restored: 'multibyte-1024-restored', title: 'Multibyte 1024 Item', pass: 'é'.repeat(512) },
+    { name: 'multibyte-12', restored: 'multibyte-12-restored', title: 'Multibyte 12 Item', pass: '日本語の' },
+  ] as const;
+
+  for (const entry of cases) {
+    await open(page, entry.name, 'Create a new vault', entry.pass);
+    await publishListing(page, entry.title);
+    await expect(page.locator('#listings')).toContainText(entry.title);
+
+    // Backup export must reject invalid length explicitly and preserve exact >256 / multibyte passphrase.
+    await page.locator('#backup-password').fill('é'.repeat(513));
+    await page.getByRole('button', { name: 'Download encrypted backup', exact: true }).click();
+    await expect(page.locator('#error')).toContainText('12–1024 UTF-8 bytes');
+
+    await page.locator('#backup-password').fill(entry.pass);
+    const backup = await downloaded(page, () => page.getByRole('button', { name: 'Download encrypted backup', exact: true }).click());
+    await expect(page.locator('#status')).toContainText('Encrypted backup downloaded');
+
+    await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
+    await expect(page.locator('#access')).toBeVisible();
+
+    const restoreDetails = page.locator('#access details');
+    if (await restoreDetails.getAttribute('open') === null) await restoreDetails.locator('summary').click();
+    await page.locator('[name="restore-name"]').fill(entry.restored);
+    await page.locator('[name="restore-password"]').fill(entry.pass);
+    await page.locator('#restore-file').setInputFiles(file(backup));
+    await page.getByRole('button', { name: 'Restore backup', exact: true }).click();
+    await expect(page.locator('#status')).toContainText('Backup restored');
+    await expect(page.locator('#listings')).toContainText(entry.title);
+
+    // Lock, reopen restored vault with exact passphrase, and export encrypted backup again.
+    await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
+    await open(page, entry.restored, 'Unlock', entry.pass);
+    await expect(page.locator('#listings')).toContainText(entry.title);
+
+    await page.locator('#backup-password').fill(entry.pass);
+    const reExported = await downloaded(page, () => page.getByRole('button', { name: 'Download encrypted backup', exact: true }).click());
+    expect(reExported.byteLength).toBeGreaterThan(0);
+
+    await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
+    await expect(page.locator('#access')).toBeVisible();
+  }
+});
+
 test('persistent block list hides blocked peers across search, barter and lock/unlock and closes open offers', async ({ browser }) => {
   const seller = await (await browser.newContext()).newPage();
   const buyer = await (await browser.newContext()).newPage();
@@ -148,10 +206,13 @@ test('disputed CAD claim can be confirmed by the payee, completed deal exports s
   await expect(buyer.locator('#status')).toContainText('File processed');
   const sent = await downloaded(buyer, () => bought.getByRole('button', { name: 'Record that I sent payment' }).click());
 
-  // Importing a payment claim before its deal arrives warns that it is only buffered in memory.
+  // Importing a payment claim before its deal arrives warns that it is only buffered in memory,
+  // including when the same file is imported again before the deal arrives.
   const observer = await (await browser.newContext()).newPage();
   await observer.goto('/');
   await open(observer, 'buffer-observer', 'Create a new vault');
+  await give(observer, sent);
+  await expect(observer.locator('#status')).toContainText('Waiting in memory for an earlier offer or agreement file: 1 payment statement(s)');
   await give(observer, sent);
   await expect(observer.locator('#status')).toContainText('Waiting in memory for an earlier offer or agreement file: 1 payment statement(s)');
 
@@ -197,10 +258,15 @@ test.beforeAll(async () => {
     stdin: {
       contents: `
         import { mountMarket, EXCHANGE_FORMAT } from './apps/pwa/src/market.ts';
+        import { mountBarter } from './apps/pwa/src/barter.ts';
         const commands = [];
         const downloads = [];
         const messages = [];
         let buffered = 0;
+        let currentPolicy = { enabled: false, blockedOwners: [] };
+        let failPersist = false;
+        let failPostRefresh = false;
+        let lastActionError = '';
         const me = 'did:key:z6Mkseller00000000000000000000000000000000000001';
         const buyer1 = 'did:key:z6Mkbuyer000000000000000000000000000000000000001';
         const buyer2 = 'did:key:z6Mkbuyer000000000000000000000000000000000000002';
@@ -259,9 +325,22 @@ test.beforeAll(async () => {
             download(name, content) { downloads.push({ name, content }); },
           });
           await view.refresh();
+          mountBarter({
+            container: document.getElementById('barter'),
+            session: { principal: me, identity: { principal: me, sign: async () => new Uint8Array(64), lock() {} } },
+            async query() { return { own: [], retained: [], wants: [], coordinations: [], holds: [], unsentListingIds: [] }; },
+            async command() { return {}; },
+            async action(fn) { try { await fn(); } catch (err) { lastActionError = err instanceof Error ? err.message : String(err); } },
+            message(text) { messages.push(text); },
+            download() {},
+            setMatchingPolicy(p) { currentPolicy = p; },
+            async saveBlockedOwners() { if (failPersist) throw new Error('PERSIST_FAILED'); },
+            async afterBlockedOwnersSaved() { if (failPostRefresh) throw new Error('RATE_LIMITED'); },
+          });
           return { commands, downloads, messages, EXCHANGE_FORMAT };
         }
-        export function inspect() { return { commands, downloads, messages }; }
+        export function setBlockFailureMode(persist, refresh) { failPersist = persist; failPostRefresh = refresh; lastActionError = ''; }
+        export function inspect() { return { commands, downloads, messages, currentPolicy, lastActionError }; }
       `,
       loader: 'ts',
       resolveDir: fileURLToPath(new URL('../../', import.meta.url)),
@@ -276,11 +355,11 @@ test.beforeAll(async () => {
   marketFixtureBundle = result.outputFiles[0]!.text;
 });
 
-test('market UI renders crypto warnings, frozen offer/negotiation/deal recovery controls, and listing-changed negotiation guard', async ({ page }) => {
+test('market UI renders crypto warnings, frozen offer/negotiation/deal recovery controls, listing-changed guard, and barter block-policy retention on post-commit refresh failure', async ({ page }) => {
   const production = await page.request.get('/');
   expect(production.ok()).toBe(true);
   const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Market P3</title>'
-    + '<script defer src="/__market_p3_test.js"></script></head><body><main id="market"></main></body></html>';
+    + '<script defer src="/__market_p3_test.js"></script></head><body><main id="market"></main><section id="barter"></section></body></html>';
   await page.route('**/__market_p3_test.html', route => route.fulfill({
     status: 200,
     headers: { ...production.headers(), 'content-length': String(Buffer.byteLength(html)) },
@@ -326,4 +405,20 @@ test('market UI renders crypto warnings, frozen offer/negotiation/deal recovery 
   await page.locator('.a11y-dialog').getByRole('button', { name: 'Keep this negotiation', exact: true }).click();
   const afterKeep = await page.evaluate(() => (window as unknown as { __marketP3Test: { inspect(): { commands: { name: string }[] } } }).__marketP3Test.inspect());
   expect(afterKeep.commands.some(c => c.name === 'bazaar.negotiation.keep_frozen')).toBe(true);
+
+  // Barter block list rolls back on persistence failure, but retains committed policy if only post-commit refresh fails.
+  const validPeerDid = 'did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp';
+  type FixtureApi = { setBlockFailureMode(p: boolean, r: boolean): void; inspect(): { currentPolicy: { blockedOwners: string[] }; lastActionError: string } };
+  await page.evaluate(() => (window as unknown as { __marketP3Test: FixtureApi }).__marketP3Test.setBlockFailureMode(true, false));
+  await page.locator('#barter textarea').fill(validPeerDid);
+  await page.locator('#barter').getByRole('button', { name: 'Save block list', exact: true }).click();
+  const afterPersistFail = await page.evaluate(() => (window as unknown as { __marketP3Test: FixtureApi }).__marketP3Test.inspect());
+  expect(afterPersistFail.lastActionError).toBe('PERSIST_FAILED');
+  expect(afterPersistFail.currentPolicy.blockedOwners).toEqual([]);
+
+  await page.evaluate(() => (window as unknown as { __marketP3Test: FixtureApi }).__marketP3Test.setBlockFailureMode(false, true));
+  await page.locator('#barter').getByRole('button', { name: 'Save block list', exact: true }).click();
+  const afterRefreshFail = await page.evaluate(() => (window as unknown as { __marketP3Test: FixtureApi }).__marketP3Test.inspect());
+  expect(afterRefreshFail.lastActionError).toBe('RATE_LIMITED');
+  expect(afterRefreshFail.currentPolicy.blockedOwners).toEqual([validPeerDid]);
 });

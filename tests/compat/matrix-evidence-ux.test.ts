@@ -300,7 +300,12 @@ describe('CTR-UX-001:UX-5 no accounts or logins; unlock relies on the 3.3.8 assi
   it('UX-5 pasting into passphrase fields is never blocked by markup or script', () => {
     const shell = [html, ...shellSources.map(read)].join('\n');
     absent(shell, /\bonpaste\b|['"]paste['"]|\boncopy\b|\boncut\b|clipboardData/i);
-    for (const name of ['passphrase', 'restore-password', 'backup-password', 'rotate-current-passphrase', 'rotate-next-passphrase', 'rotate-confirm-passphrase']) expect(attr(named(name), 'autocomplete'), name).not.toBe('off');
+    for (const name of ['passphrase', 'restore-password', 'backup-password', 'rotate-current-passphrase', 'rotate-next-passphrase', 'rotate-confirm-passphrase']) {
+      const input = named(name);
+      expect(attr(input, 'autocomplete'), name).not.toBe('off');
+      expect(attr(input, 'maxlength'), name).toBeUndefined();
+      expect(attr(input, 'minlength'), name).toBeUndefined();
+    }
     expect(named('restore-file')).toMatch(/type="file"/);
     expect(attr(named('restore-file'), 'accept')).toBe('application/json,.json');
   });

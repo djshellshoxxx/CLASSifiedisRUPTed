@@ -41,7 +41,7 @@ interface Classified { readonly messageKey: ShellKey; readonly params?: Params |
 // used to choose a catalog key here; the text itself is never displayed.
 export const LIBRARY_ERRORS: readonly (readonly [RegExp, ShellKey])[] = [
   [/^Incorrect passphrase or damaged encrypted data$/, 'error.passphrase'],
-  [/^Use a passphrase of /, 'error.passphrase_length'],
+  [/^(Use a passphrase of |Invalid passphrase$)/, 'error.passphrase_length'],
   [/^Vault already exists$/, 'error.vault_exists'],
   [/^Vault does not exist$/, 'error.vault_missing'],
   [/^Vault session already open$/, 'error.vault_open'],

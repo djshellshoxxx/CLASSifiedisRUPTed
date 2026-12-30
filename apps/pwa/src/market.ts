@@ -327,17 +327,48 @@ export function mountMarket(options: MarketMountOptions) {
           return envelope.data;
         });
         const known = new Set((await load()).statements.map((item) => item.envelope.cid));
-        const beforeBuffered = await bufferedCount();
+        const bufferedByDeal = new Map<string, Set<string>>();
+        const envelopeDealId = (envelope: StoredStatementEnvelope): string => {
+          const body = envelope.payload as Record<string, unknown> | null;
+          if (!body || typeof body !== 'object') return '';
+          if (envelope.type === 'classrup.commerce.deal/v1' && typeof body['id'] === 'string') return body['id'];
+          return typeof body['dealId'] === 'string' ? body['dealId'] : '';
+        };
         let applied = 0; let buffered = 0; let failed = 0; let failure: unknown;
         for (const envelope of envelopes) {
           const target = envelope.author === me || destroyed ? undefined : route(envelope);
           if (!target) continue;
+          const dealId = target.name === 'commerce.statement.ingest' ? envelopeDealId(envelope) : '';
+          const checkDrain = bufferedByDeal.size > 0;
+          const beforeStep = checkDrain ? await bufferedCount() : undefined;
           try {
             const result = await command(target.name, target.input) as { outcome?: string; quarantineReason?: string; accepted?: boolean };
-            if (result.outcome === 'buffered') buffered++;
-            else if (result.outcome === 'quarantined' || result.outcome === 'dropped' || (result.quarantineReason && result.quarantineReason !== 'duplicate')) failed++;
-            else if (result.accepted === false) continue;
-            else applied++;
+            if (result.outcome === 'buffered') {
+              buffered++;
+              let set = bufferedByDeal.get(dealId);
+              if (!set) { set = new Set(); bufferedByDeal.set(dealId, set); }
+              set.add(envelope.cid);
+            } else if (result.outcome === 'quarantined' || result.outcome === 'dropped' || (result.quarantineReason && result.quarantineReason !== 'duplicate')) {
+              failed++;
+            } else if (result.accepted === false) {
+              continue;
+            } else {
+              applied++;
+              if (checkDrain && beforeStep !== undefined) {
+                const afterStep = await bufferedCount();
+                const drained = afterStep !== undefined ? Math.max(0, beforeStep - afterStep) : 0;
+                if (drained > 0) {
+                  const pendingForDeal = bufferedByDeal.get(dealId);
+                  if (pendingForDeal) {
+                    if (drained >= pendingForDeal.size) bufferedByDeal.delete(dealId);
+                    else {
+                      let remaining = drained;
+                      for (const cid of pendingForDeal) { if (remaining-- <= 0) break; pendingForDeal.delete(cid); }
+                    }
+                  }
+                }
+              }
+            }
           } catch (error) {
             if (destroyed) throw error;
             failed++; failure ??= error;
@@ -346,8 +377,9 @@ export function mountMarket(options: MarketMountOptions) {
         await refresh();
         const data = await load();
         const afterBuffered = await bufferedCount();
-        const stillBuffered = beforeBuffered !== undefined && afterBuffered !== undefined
-          ? Math.max(0, afterBuffered - beforeBuffered) : buffered;
+        let trackedBuffered = 0;
+        for (const set of bufferedByDeal.values()) trackedBuffered += set.size;
+        const stillBuffered = afterBuffered !== undefined ? Math.min(trackedBuffered, afterBuffered) : trackedBuffered;
         const replies = data.statements.filter((item) => !known.has(item.envelope.cid));
         for (const offer of data.offers) {
           const streams = streamsOfOffer(data, offer);

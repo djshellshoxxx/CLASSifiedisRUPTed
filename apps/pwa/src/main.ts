@@ -464,6 +464,8 @@ async function connect(session: UnlockedVault): Promise<void> {
     setMatchingPolicy: barterRuntime.setMatchingPolicy,
     async saveBlockedOwners(blockedOwners) {
       await command('pwa.blocklist.set', { blockedOwners: [...blockedOwners] });
+    },
+    async afterBlockedOwnersSaved() {
       if (!isCurrent()) return;
       blindMatch?.invalidateResults();
       await refreshPeers();
@@ -596,6 +598,15 @@ element<HTMLSelectElement>('vault-idle-minutes').addEventListener('change', even
   const input = event.currentTarget as HTMLSelectElement;
   sessionProtection?.setIdleMinutes(Number(input.value));
 });
+const utf8 = new TextEncoder();
+/** Matches packages/identity: validate exact 12-1024 UTF-8 bytes explicitly without silent truncation. */
+function assertPassphraseBytes(passphrase: string): void {
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(passphrase)) {
+    throw new UiError('error.passphrase_length');
+  }
+  const bytes = utf8.encode(passphrase).byteLength;
+  if (bytes < 12 || bytes > 1024) throw new UiError('error.passphrase_length');
+}
 element<HTMLFormElement>('unlock-form').addEventListener('submit', event => {
   event.preventDefault(); const form = event.currentTarget as HTMLFormElement;
   const submitter = (event as SubmitEvent).submitter as HTMLButtonElement | null;
@@ -608,6 +619,7 @@ element<HTMLFormElement>('unlock-form').addEventListener('submit', event => {
     }
     let vault: Awaited<ReturnType<typeof openVault>> | undefined;
     try {
+      assertPassphraseBytes(passphrase);
       element('access-progress').textContent = t('shell.opening_vault');
       await waitForStorageClose();
       if (!globalThis.isSecureContext || !crypto.subtle) throw new UiError('error.insecure_context');
@@ -692,7 +704,11 @@ async function showBackupAge(): Promise<void> {
 element('backup').addEventListener('click', () => { void vaultAction(async () => {
   const password = element<HTMLInputElement>('backup-password');
   const session = current().vault;
-  try { download(session, 'classrup-encrypted-backup.json', await session.exportBackup(password.value)); message(t('shell.backup_downloaded')); }
+  try {
+    assertPassphraseBytes(password.value);
+    download(session, 'classrup-encrypted-backup.json', await session.exportBackup(password.value));
+    message(t('shell.backup_downloaded'));
+  }
   finally { password.value = ''; passphrases.hideAll(); }
   await runForSession(session, () => unlocked, () => recordBackup(session.storage, session.principal));
   await showBackupAge();
@@ -715,6 +731,8 @@ element<HTMLFormElement>('rotate-passphrase-form').addEventListener('submit', ev
     const session = current().vault;
     try {
       if (nextPassphrase !== confirmPassphrase) throw new UiError('error.passphrase_mismatch');
+      assertPassphraseBytes(currentPassphrase);
+      assertPassphraseBytes(nextPassphrase);
       const rotate = session.rotatePassphrase;
       if (!rotate) throw new UiError('error.operation_failed');
       await runForSession(session, () => unlocked, () => rotate.call(session, currentPassphrase, nextPassphrase));
@@ -739,6 +757,7 @@ element<HTMLFormElement>('restore-form').addEventListener('submit', event => {
     }
     let vault: Awaited<ReturnType<typeof openVault>> | undefined;
     try {
+      assertPassphraseBytes(passphrase);
       element('access-progress').textContent = t('shell.restoring');
       await waitForStorageClose();
       await loadDomain();

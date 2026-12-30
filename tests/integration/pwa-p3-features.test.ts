@@ -285,5 +285,6 @@ describe('P3 PWA feature workflows', () => {
     expect(describeError(new Error('Vault storage rotating')).text).toMatch(/storage changed/i);
     expect(describeError(new Error('Vault passphrase rotation conflict')).text).toMatch(/storage changed/i);
     expect(describeError(new UiError('error.passphrase_mismatch')).text).toMatch(/do not match/i);
+    expect(describeError(new Error('Invalid passphrase')).text).toMatch(/12–1024 UTF-8 bytes/i);
   });
 });

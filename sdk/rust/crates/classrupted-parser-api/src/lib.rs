@@ -181,12 +181,12 @@ pub use limits::{
     DEFAULT_MAX_STAGES, DEFAULT_MAX_STEPS, DEFAULT_TIME_BUDGET_MS,
 };
 pub use parser::{
-    normalize_media_type_essence, run_parser, Capabilities, MediaType, ParseOutcome, ParseRequest,
-    Parser, Provenance, UntrustedDocument,
+    normalize_media_type_essence, run_parser, run_parser_with_memory_budget, Capabilities,
+    MediaType, ParseOutcome, ParseRequest, Parser, Provenance, UntrustedDocument,
 };
 pub use pipeline::{
-    run_pipeline, ParseStage, PipelineLimits, PipelineOutcome, StageInput, StageProvenance,
-    StageRole, SyntheticNormalizeStage,
+    run_pipeline, run_pipeline_with_hook, ParseStage, ParserStageAdapter, PipelineLimits,
+    PipelineOutcome, StageInput, StageProvenance, StageRole, SyntheticNormalizeStage,
 };
 pub use registry::{registry, Cons, Empty, ParserInfo, Registry, StaticRegistry};
 pub use synthetic::{SyntheticParser, SYNTHETIC_MEDIA_TYPE};

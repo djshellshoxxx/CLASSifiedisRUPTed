@@ -10,8 +10,8 @@
 //! | [`crypto`] | `classrupted-crypto` | `Hasher`/`Verifier`/`Signer`/`Rng` traits, SHA-256, `did:key`, strict Ed25519 |
 //! | [`envelope`] | `classrupted-core` | signed protocol envelope: build, sign, verify (VS01..VS12), RFC 9421 request signatures |
 //! | [`chain`] | `classrupted-core` | chain placement, dedup, gap buffer, tombstone and record-time rules |
-//! | [`matching`] | `classrupted-matching` (feature `matching`) | bounded cycle discovery, local filter matcher |
-//! | [`parser_api`] | `classrupted-parser-api` (feature `parser-api`) | parser/ingest trait contracts and CRP-IP-004 strict validation bridge |
+//! | [`matching`] | `classrupted-matching` (feature `matching`) | bounded cycle discovery (`cycle`, incl. `prepared`, `weighted`, `wire`), local filter matcher (`local`, incl. `prepared`), relevance/fairness ranking (`ranking`, incl. `relevance`, `fairness`, `wire`) |
+//! | [`parser_api`] | `classrupted-parser-api` (feature `parser-api`) | parser/ingest trait contracts (`MemoryBudget`, `ParserStageAdapter`, pipelines) and CRP-IP-004 `validated_parse` strict validation & pipeline helpers (`ValidationOptions`, `validate_pipeline_outcome`, `run_and_validate_pipeline_strict`, `provenance_ext_object`) |
 //!
 //! # Design contract
 //!
@@ -83,18 +83,22 @@ pub mod chain {
     pub use classrupted_core::chain::*;
 }
 
-/// Bounded cycle discovery and the local filter matcher.
+/// Bounded cycle discovery (`prepared`, `weighted`, `wire`), local filter matcher (`prepared`),
+/// and relevance/fairness ranking (`relevance`, `fairness`, `wire`).
 #[cfg(feature = "matching")]
 pub mod matching {
     pub use classrupted_matching::*;
 }
 
-/// Parser/ingest trait contracts and the CRP-IP-004 host-side strict validation bridge.
+/// Parser/ingest trait contracts and the CRP-IP-004 host-side strict validation & pipeline bridge.
 /// No parsing algorithms are provided.
 #[cfg(feature = "parser-api")]
 pub mod parser_api {
     pub use crate::validated_parse::{
-        run_and_validate_parser, validate_parse_outcome, ParseValidationError, ValidatedDocument,
+        run_and_validate_parser, run_and_validate_pipeline_strict, run_and_validate_pipeline_with,
+        run_and_validate_registry_with, validate_parse_outcome, validate_parse_outcome_with,
+        validate_pipeline_outcome, ParseValidationError, SchemaCheck, ValidatedDocument,
+        ValidationOptions,
     };
     pub use classrupted_parser_api::*;
 }

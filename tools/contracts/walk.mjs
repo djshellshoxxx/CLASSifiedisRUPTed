@@ -5,7 +5,7 @@
 import { lstatSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
-const SKIP = new Set(['.git', 'node_modules', 'dist', 'coverage', '.vite', 'playwright-report', 'test-results']);
+const SKIP = new Set(['.git', 'node_modules', 'dist', 'coverage', '.vite', 'playwright-report', 'test-results', 'target']);
 
 /** Recursively lists regular files under dir whose path matches the predicate. Symlinks are skipped. */
 export function walkFiles(dir, predicate = () => true, out = []) {

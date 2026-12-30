@@ -235,7 +235,7 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
     );
   });
 
-  it('TEST-PS-085-09.T04 rejects 63/65-byte sigs, padded base64, and 31-byte keys with documented codes', () => {
+  it('CTR-FED-001:FED-2 TEST-PS-085-09.T04 rejects 63/65-byte sigs, padded base64, and 31-byte keys with documented codes', () => {
     const signed = unwrap(signProtocolEnvelope(makeDraft(), rootSeed));
     const sig63 = encodeBase64url(new Uint8Array(63));
     const sig65 = encodeBase64url(new Uint8Array(65));
@@ -746,7 +746,7 @@ describe('F11.S01.M03 Envelope & HTTP Signatures (PS-085)', () => {
     const specFiles: string[] = [];
     const walkSpecs = (dir: string): void => {
       for (const ent of readdirSync(dir, { withFileTypes: true })) {
-        if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'dist') continue;
+        if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'dist' || ent.name === 'target') continue;
         const p = join(dir, ent.name);
         if (ent.isDirectory()) walkSpecs(p);
         else if (ent.name === 'module.spec.yaml') specFiles.push(p);

@@ -5,7 +5,7 @@
 //  - idempotent by tombstone cid; retention is fixed at first receipt (180 days) and never extended by replays;
 //  - a later copy of a tombstoned listing (same cid, or same author and listing at or before the tombstone's chain
 //    position) is refused until retention lapses; an author's own later chain position stays allowed.
-import { uuidv7, z } from '@classrup/kernel';
+import { decodableDid, uuidv7, z } from '@classrup/kernel';
 import { retention } from '@classrup/privacy';
 import { verifyEnvelope, type Envelope, type VerifiedEnvelope } from '../../envelope.ts';
 
@@ -17,7 +17,7 @@ const DEFAULT_PRUNE_LIMIT = 500;
 // shape is restated here instead of importing a same-layer package).
 const tombstonePayloadSchema = z.strictObject({
   listingId: uuidv7(),
-  ownerId: z.string().startsWith('did:key:').max(128),
+  ownerId: decodableDid(),
   revision: z.int().min(1),
   target: z.string().min(1).max(200),
   reason: z.enum(['owner', 'policy_changed', 'closed', 'archived', 'account_deleted']),

@@ -107,6 +107,13 @@ if ((regen)); then
       fi
     fi
   done
+
+  # 3b. offline audit evidence vectors (cross-language Rust/TS parity)
+  if out="$(node "$root/packages/security/scripts/gen-audit-evidence-vectors.mjs" --check 2>&1)"; then
+    ok "packages/security/scripts/gen-audit-evidence-vectors.mjs --check ($out)"
+  else
+    bad "audit-evidence-v1.json: $(printf '%s' "$out" | tr '\n' ' ')"
+  fi
 fi
 
 if ((fail)); then

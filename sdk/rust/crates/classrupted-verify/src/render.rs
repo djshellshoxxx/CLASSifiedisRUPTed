@@ -225,3 +225,101 @@ pub(crate) fn entry_hash(h: &EntryHash) -> String {
     }
     out
 }
+
+pub(crate) fn inspection_json(i: &Inspection) -> Result<String, String> {
+    let range = i.range.map_or(classrupted_codec::Value::Null, |r| {
+        json_object([
+            ("seqFrom", json_number(r.from)),
+            ("seqTo", json_number(r.to)),
+        ])
+    });
+    let signers = i
+        .checkpoint_signers
+        .iter()
+        .map(|d| classrupted_codec::Value::String(d.clone()))
+        .collect();
+    canonical_line(&json_object([
+        ("verified", classrupted_codec::Value::Bool(false)),
+        (
+            "evidenceFormat",
+            classrupted_codec::Value::String(i.evidence_format.as_str().into()),
+        ),
+        ("disclosed", json_number(i.disclosed)),
+        ("redacted", json_number(i.redacted)),
+        ("checkpoints", json_number(i.checkpoints)),
+        ("range", range),
+        (
+            "exporter",
+            i.exporter
+                .as_ref()
+                .map_or(classrupted_codec::Value::Null, |d| {
+                    classrupted_codec::Value::String(d.clone())
+                }),
+        ),
+        (
+            "checkpointSigners",
+            classrupted_codec::Value::Array(signers),
+        ),
+        ("failure", classrupted_codec::Value::Null),
+    ]))
+}
+
+pub(crate) fn unreadable_json(failure: &Failure) -> Result<String, String> {
+    let opt = |n: Option<u64>| n.map_or(classrupted_codec::Value::Null, json_number);
+    let failure_obj = json_object([
+        (
+            "code",
+            classrupted_codec::Value::String(failure.code.as_str().into()),
+        ),
+        ("line", opt(failure.line)),
+        ("seq", opt(failure.seq)),
+    ]);
+    canonical_line(&json_object([
+        ("verified", classrupted_codec::Value::Bool(false)),
+        ("evidenceFormat", classrupted_codec::Value::Null),
+        ("disclosed", json_number(0)),
+        ("redacted", json_number(0)),
+        ("checkpoints", json_number(0)),
+        ("range", classrupted_codec::Value::Null),
+        ("exporter", classrupted_codec::Value::Null),
+        (
+            "checkpointSigners",
+            classrupted_codec::Value::Array(Vec::new()),
+        ),
+        ("failure", failure_obj),
+    ]))
+}
+
+pub(crate) fn entry_hash_json(h: &EntryHash) -> Result<String, String> {
+    canonical_line(&json_object([
+        ("seq", json_number(h.seq)),
+        (
+            "computed",
+            classrupted_codec::Value::String(h.computed.clone()),
+        ),
+        ("stated", classrupted_codec::Value::String(h.stated.clone())),
+        ("matches", classrupted_codec::Value::Bool(h.matches())),
+    ]))
+}
+
+fn json_number(n: u64) -> classrupted_codec::Value {
+    classrupted_codec::Value::Number(n as f64)
+}
+
+fn json_object<const N: usize>(
+    members: [(&str, classrupted_codec::Value); N],
+) -> classrupted_codec::Value {
+    let mut map = classrupted_codec::Object::new();
+    for (key, value) in members {
+        map.insert(String::from(key), value);
+    }
+    classrupted_codec::Value::Object(map)
+}
+
+fn canonical_line(value: &classrupted_codec::Value) -> Result<String, String> {
+    let mut text =
+        classrupted_codec::canonicalize(value, &classrupted_codec::CanonOptions::default())
+            .map_err(|e| format!("cannot encode JSON output: {e}"))?;
+    text.push('\n');
+    Ok(text)
+}

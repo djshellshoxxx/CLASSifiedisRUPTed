@@ -36,6 +36,8 @@ pub enum LegacyInputErrorKind {
     EntryJson(CodecError),
     /// An entry has a missing, unknown, mistyped or out-of-range member.
     EntryShape,
+    /// More checkpoints than an evidence file may have lines.
+    TooManyCheckpoints,
     /// The checkpoints are not a strict JSON array.
     CheckpointJson(CodecError),
     /// A checkpoint is neither a statement nor a stored record of one.
@@ -65,6 +67,7 @@ impl fmt::Display for LegacyInputError {
             LegacyInputErrorKind::TooManyEntries => f.write_str("too many entries")?,
             LegacyInputErrorKind::EntryJson(e) => write!(f, "entries are not strict JSON ({e})")?,
             LegacyInputErrorKind::EntryShape => f.write_str("not an audit entry")?,
+            LegacyInputErrorKind::TooManyCheckpoints => f.write_str("too many checkpoints")?,
             LegacyInputErrorKind::CheckpointJson(e) => {
                 write!(f, "checkpoints are not strict JSON ({e})")?;
             }
@@ -113,27 +116,36 @@ pub fn verify_legacy(
 /// limit that did not exist when such logs were written, but not longer than any strict JSON
 /// document ([`ParseOptions::default`]).
 pub(crate) fn read_entries(input: &[u8]) -> Result<Vec<Record>, LegacyInputError> {
+    read_entries_with_limit(input, EvidenceLimits::FORMAT_DEFAULT.max_lines)
+}
+
+pub(crate) fn read_entries_with_limit(
+    input: &[u8],
+    max_entries: u64,
+) -> Result<Vec<Record>, LegacyInputError> {
+    let limit = max_entries.min(EvidenceLimits::FORMAT_DEFAULT.max_lines);
     let mut records = Vec::new();
     if let Some(elements) = array_body(input) {
         for_each_element(elements, EntryJson, |index, entry| {
-            push_entry(&mut records, entry, index)
+            push_entry_with_limit(&mut records, entry, index, limit)
         })?;
     } else if !input.is_empty() {
         let lines = input.strip_suffix(b"\n").unwrap_or(input);
         for (index, line) in lines.split(|b| *b == b'\n').enumerate() {
             let entry = parse(line).map_err(|e| LegacyInputError::at(EntryJson(e), index))?;
-            push_entry(&mut records, &entry, index)?;
+            push_entry_with_limit(&mut records, &entry, index, limit)?;
         }
     }
     Ok(records)
 }
 
-fn push_entry(
+fn push_entry_with_limit(
     records: &mut Vec<Record>,
     entry: &Value,
     index: usize,
+    max_entries: u64,
 ) -> Result<(), LegacyInputError> {
-    if count(index) >= EvidenceLimits::FORMAT_DEFAULT.max_lines {
+    if count(index) >= max_entries {
         return Err(LegacyInputError::new(LegacyInputErrorKind::TooManyEntries));
     }
     let record = entry
@@ -145,7 +157,29 @@ fn push_entry(
     Ok(())
 }
 
+#[cfg(test)]
+fn push_entry(
+    records: &mut Vec<Record>,
+    entry: &Value,
+    index: usize,
+) -> Result<(), LegacyInputError> {
+    push_entry_with_limit(
+        records,
+        entry,
+        index,
+        EvidenceLimits::FORMAT_DEFAULT.max_lines,
+    )
+}
+
 fn read_checkpoints(input: &[u8]) -> Result<Vec<Checkpoint>, LegacyInputError> {
+    read_checkpoints_with_limit(input, EvidenceLimits::FORMAT_DEFAULT.max_lines)
+}
+
+fn read_checkpoints_with_limit(
+    input: &[u8],
+    max_checkpoints: u64,
+) -> Result<Vec<Checkpoint>, LegacyInputError> {
+    let limit = max_checkpoints.min(EvidenceLimits::FORMAT_DEFAULT.max_lines);
     let Some(elements) = array_body(input) else {
         return Err(LegacyInputError::new(
             parse(input).map_or_else(CheckpointJson, |_| CheckpointShape),
@@ -153,12 +187,40 @@ fn read_checkpoints(input: &[u8]) -> Result<Vec<Checkpoint>, LegacyInputError> {
     };
     let mut checkpoints = Vec::new();
     for_each_element(elements, CheckpointJson, |index, value| {
-        let checkpoint = Checkpoint::from_statement_or_stored(value)
-            .map_err(|ShapeError| LegacyInputError::at(CheckpointShape, index))?;
-        checkpoints.push(checkpoint);
-        Ok(())
+        push_checkpoint_with_limit(&mut checkpoints, value, index, limit)
     })?;
     Ok(checkpoints)
+}
+
+fn push_checkpoint_with_limit(
+    checkpoints: &mut Vec<Checkpoint>,
+    value: &Value,
+    index: usize,
+    max_checkpoints: u64,
+) -> Result<(), LegacyInputError> {
+    if count(index) >= max_checkpoints {
+        return Err(LegacyInputError::new(
+            LegacyInputErrorKind::TooManyCheckpoints,
+        ));
+    }
+    let checkpoint = Checkpoint::from_statement_or_stored(value)
+        .map_err(|ShapeError| LegacyInputError::at(CheckpointShape, index))?;
+    checkpoints.push(checkpoint);
+    Ok(())
+}
+
+#[cfg(test)]
+fn push_checkpoint(
+    checkpoints: &mut Vec<Checkpoint>,
+    value: &Value,
+    index: usize,
+) -> Result<(), LegacyInputError> {
+    push_checkpoint_with_limit(
+        checkpoints,
+        value,
+        index,
+        EvidenceLimits::FORMAT_DEFAULT.max_lines,
+    )
 }
 
 fn parse(input: &[u8]) -> Result<Value, CodecError> {
@@ -252,6 +314,46 @@ mod tests {
         let kind = |index| push_entry(&mut Vec::new(), &Value::Null, index).map_err(|e| e.kind);
         assert_eq!(kind(1_999_999), Err(EntryShape));
         assert_eq!(kind(2_000_000), Err(LegacyInputErrorKind::TooManyEntries));
+    }
+
+    #[test]
+    fn bare_log_checkpoints_are_capped_at_the_evidence_line_limit() {
+        let kind =
+            |index| push_checkpoint(&mut Vec::new(), &Value::Null, index).map_err(|e| e.kind);
+        assert_eq!(kind(1_999_999), Err(CheckpointShape));
+        assert_eq!(
+            kind(2_000_000),
+            Err(LegacyInputErrorKind::TooManyCheckpoints)
+        );
+
+        let did = classrupted_crypto::did_from_public_key(
+            &classrupted_crypto::ed25519::public_key_from_seed(
+                &classrupted_crypto::SecretSeed::from_bytes([1u8; 32]),
+            ),
+        );
+        let cp = alloc::format!(
+            concat!(
+                r#"{{"schema":"classrup.security.audit_anchor/v1","id":"checkpoint-1","#,
+                r#""seqFrom":1,"seqTo":1,"rootHash":"{hash}","publishedAt":"2026-01-01T00:00:00.000Z","#,
+                r#""signerDid":"{did}","signature":"{sig}"}}"#
+            ),
+            hash = "a".repeat(64),
+            did = did,
+            sig = "A".repeat(86),
+        );
+        let two = alloc::format!("[{cp},{cp}]");
+        let three = alloc::format!("[{cp},{cp},{cp}]");
+
+        assert_eq!(
+            read_checkpoints_with_limit(two.as_bytes(), 2)
+                .unwrap()
+                .len(),
+            2
+        );
+        let err = read_checkpoints_with_limit(three.as_bytes(), 2).unwrap_err();
+        assert_eq!(err.kind, LegacyInputErrorKind::TooManyCheckpoints);
+        assert_eq!(err.position, None);
+        assert_eq!(err.to_string(), "too many checkpoints");
     }
 
     #[test]

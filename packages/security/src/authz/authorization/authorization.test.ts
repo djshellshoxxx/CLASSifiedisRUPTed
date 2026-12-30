@@ -52,6 +52,9 @@ import {
   DEFAULT_CAPABILITY_ENTRIES,
   hashScopedIdempotencyKey,
   loadCapabilitiesFromDefinitions,
+  roleApprovalPayloadSchema,
+  roleAssignedEventSchema,
+  roleStatementPayloadSchema,
   SECURITY_CLASSIFICATION_MAPS,
   SECURITY_SQL_MIGRATIONS,
   securityAuthorizationErrors,
@@ -2777,5 +2780,55 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     expect((await vault.authorize(member, 'discovery.ranking_config.read_public', undefined, request)).allow).toBe(true);
     expect((await vault.authorize(member, 'comms.curator_list.update', undefined, request)).allow).toBe(false);
     expect((await vault.authorize({ ...member, roles: ['operator'] }, 'comms.curator_list.update', undefined, request)).allow).toBe(true);
+  });
+
+  it('DIV-06: rejects non-decodable synthetic did:key strings on role statements, approvals, and events', () => {
+    const fakeDid = 'did:key:z6MkiY62766b1L4v9Q8L3k4x5B6c7D8e9F1g2H3j4K5m6N7';
+    const sig = 'A'.repeat(86);
+    const ts = '2026-12-21T10:00:00.000Z';
+
+    const stmt = {
+      schema: 'classrup.security.role_statement/v1' as const,
+      id: 'stmt_12345678',
+      statementType: 'grant' as const,
+      issuerDid: ADMIN_1.did,
+      subjectDid: USER_OTHER.did,
+      tenantScope: 'relay',
+      role: 'moderator' as const,
+      issuedAt: ts,
+      approvedBy: ADMIN_2.did,
+      signature: sig,
+    };
+    expect(roleStatementPayloadSchema.safeParse(stmt).success).toBe(true);
+    expect(roleStatementPayloadSchema.safeParse({ ...stmt, issuerDid: fakeDid }).success).toBe(false);
+    expect(roleStatementPayloadSchema.safeParse({ ...stmt, subjectDid: fakeDid }).success).toBe(false);
+    expect(roleStatementPayloadSchema.safeParse({ ...stmt, approvedBy: fakeDid }).success).toBe(false);
+
+    const approval = {
+      schema: 'classrup.security.role_approval/v1' as const,
+      id: 'appr_12345678',
+      assignmentId: 'asgn_1',
+      approverDid: ADMIN_1.did,
+      subjectDid: USER_OTHER.did,
+      tenantScope: 'relay',
+      role: 'admin' as const,
+      approvedAt: ts,
+      signature: sig,
+    };
+    expect(roleApprovalPayloadSchema.safeParse(approval).success).toBe(true);
+    expect(roleApprovalPayloadSchema.safeParse({ ...approval, approverDid: fakeDid }).success).toBe(false);
+    expect(roleApprovalPayloadSchema.safeParse({ ...approval, subjectDid: fakeDid }).success).toBe(false);
+
+    const assigned = {
+      assignmentId: 'asgn_1',
+      subjectDid: USER_OTHER.did,
+      tenantScope: 'relay',
+      role: 'moderator' as const,
+      via: 'assign' as const,
+      breakGlass: false,
+      grantedAt: ts,
+    };
+    expect(roleAssignedEventSchema.safeParse(assigned).success).toBe(true);
+    expect(roleAssignedEventSchema.safeParse({ ...assigned, subjectDid: fakeDid }).success).toBe(false);
   });
 });

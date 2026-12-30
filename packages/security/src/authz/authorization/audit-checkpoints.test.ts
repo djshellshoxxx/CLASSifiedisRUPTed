@@ -255,6 +255,9 @@ describe('checkpoint statement encoding', () => {
     const { purgeBoundary: _dropped, ...without } = signed;
     expect(verifyAuditAnchorSignature(without, PIN)).toBe(false);
     expect(auditAnchorStatementSchema.safeParse({ ...signed, purgeBoundary: { ...purgeBoundary, extra: 1 } }).success).toBe(false);
+    // DIV-06: synthetic did:key strings matching regex length but not valid Ed25519 multicodec base58btc must be rejected.
+    const syntheticNonDecodableDid = 'did:key:z6MkiY62766b1L4v9Q8L3k4x5B6c7D8e9F1g2H3j4K5m6N7';
+    expect(auditAnchorStatementSchema.safeParse({ ...signed, signerDid: syntheticNonDecodableDid }).success).toBe(false);
   });
 
   it('adds the boundary columns to the canonical schema and the classification map', () => {

@@ -46,11 +46,11 @@ pub use checkpoint::Checkpoint;
 pub use code::{Assurance, EvidenceFormat, FailureCode, Limitation, Verdict};
 pub use container::EvidenceLimits;
 pub use entry::{hash_entry, EntryError, EntryHash};
-pub use inspect::{inspect, Inspection};
+pub use inspect::{inspect, inspect_with_limits, Inspection};
 pub use legacy::{verify_legacy, LegacyInputError, LegacyInputErrorKind};
 pub use policy::{CheckpointSigner, PolicyError, TrustPolicy};
 pub use report::{Counts, Failure, Report, SeqRange};
-pub use verifier::{verify_evidence, EvidenceVerifier};
+pub use verifier::{verify_evidence, verify_evidence_with_limits, EvidenceVerifier};
 
 /// `schema` of an evidence manifest.
 pub const EVIDENCE_SCHEMA: &str = "classrup.security.audit_evidence/v1";

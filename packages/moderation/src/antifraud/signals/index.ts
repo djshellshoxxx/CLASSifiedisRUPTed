@@ -371,10 +371,11 @@ const d = (kind: SignalKind, over: Partial<{ weight: number; halfLifeDays: numbe
 
 const MAPPINGS = [
   mapping({
-    slug: 'spam_detected', type: 'moderation.spam.detected', module: 'F12.S02.M02', privacy: 'P2', payload: z.object({ subjectKeyHash: text(), score: z.number().min(0).max(100), targetCid: z.string().max(200).optional() }),
+    slug: 'spam_detected', type: 'moderation.spam.detected', module: 'F12.S02.M02', privacy: 'P2', payload: z.object({ subjectKey: text(128).optional(), subjectKeyHash: text().optional(), score: z.number().min(0).max(100), targetCid: z.string().max(200).optional() }),
     derive(p, env, ctx) {
-      const subject = didOrUndefined(ctx.resolveSubjectKey?.(p.subjectKeyHash));
-      if (!subject || p.score < 50) return [];
+      const legacySubject = p.subjectKeyHash === undefined ? undefined : didOrUndefined(ctx.resolveSubjectKey?.(p.subjectKeyHash));
+      const subject = p.subjectKey === undefined ? legacySubject : didOrUndefined(p.subjectKey);
+      if (!subject || (legacySubject !== undefined && legacySubject !== subject) || p.score < 50) return [];
       // weight 5 per 10 score points above 50 (at least 1 for an emitted detection)
       const weight = Math.max(1, Math.min(100, Math.round((5 * (p.score - 50)) / 10)));
       return [{ ...d('spam_detected', { weight }), subjectKey: subject, sourceEventId: env.eventId, evidenceRef: p.targetCid, sourceModule: 'F12.S02.M02' }];
@@ -429,10 +430,12 @@ const MAPPINGS = [
   }),
 ] as const;
 
-const disputeResolvedView = defineEvent('commerce.dispute.resolved', 1, 'P2', z.object({ caseId: text(), resolution: z.string().max(40).optional() }));
+const disputeOutcomePayload = z.object({ caseId: text(), resolution: z.string().max(40).optional() });
+const disputeResolvedView = defineEvent('commerce.dispute.resolved', 1, 'P2', disputeOutcomePayload);
+const disputeWithdrawnView = defineEvent('commerce.dispute.withdrawn', 1, 'P2', disputeOutcomePayload);
 
 /** Events the module maps to signals (fixed per rulesVersion), for composition-root wiring and contract tests. */
-export const CONSUMED_EVENT_TYPES: readonly string[] = [...MAPPINGS.map((m) => m.type), 'commerce.dispute.resolved'];
+export const CONSUMED_EVENT_TYPES: readonly string[] = [...MAPPINGS.map((m) => m.type), 'commerce.dispute.resolved', 'commerce.dispute.withdrawn'];
 
 // ---------------------------------------------------------------------------------------------- definitions
 
@@ -599,12 +602,13 @@ export function signalsDefinitions(options: SignalsOptions = {}) {
   });
 
   const onDisputeResolved = defineSubscriber({
-    name: 'moderation.signals_dispute_resolved', module: SIGNALS_MODULE, events: [disputeResolvedView],
+    name: 'moderation.signals_dispute_resolved', module: SIGNALS_MODULE, events: [disputeResolvedView, disputeWithdrawnView],
     handler(ctx: ConsumerContext, env) {
       if (!trusted(env)) return ok(undefined);
       const { caseId, resolution } = env.payload;
-      const respondentPrevailed = resolution === 'no_fault_close' || resolution === 'lapsed';
-      const openerPrevailed = resolution === 'refund_claimed' || resolution === 'return_agreed';
+      const withdrawn = env.type === 'commerce.dispute.withdrawn';
+      const respondentPrevailed = withdrawn || resolution === 'no_fault_close' || resolution === 'lapsed';
+      const openerPrevailed = !withdrawn && (resolution === 'refund_claimed' || resolution === 'return_agreed');
       if (!respondentPrevailed && !openerPrevailed) return ok(undefined);
       const page = ctx.tx.repo(signalRepo).query({ where: { ref: caseId }, limit: 100 });
       if (!page.ok) return page;

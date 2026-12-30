@@ -110,8 +110,8 @@ describe('P3 PWA feature workflows', () => {
     const sellerIdb = new IDBFactory();
     const buyerIdb = new IDBFactory();
     const now = new Date().toISOString();
-    const seller = await openComposedVault('seller', sellerIdb, 'create', undefined, now);
-    const buyer = await openComposedVault('buyer', buyerIdb, 'create', undefined, now);
+    const seller = await openComposedVault('p3-block-seller', sellerIdb, 'create', undefined, now);
+    const buyer = await openComposedVault('p3-block-buyer', buyerIdb, 'create', undefined, now);
 
     const listingA = createHourlyPublicUuidV7(seller.clock.now());
     const listingB = createHourlyPublicUuidV7(seller.clock.now());
@@ -156,12 +156,12 @@ describe('P3 PWA feature workflows', () => {
     const backup = await buyer.session.exportBackup(PASS);
     await buyer.session.lock();
 
-    const reopened = await openComposedVault('buyer', buyerIdb, 'unlock', undefined, now);
+    const reopened = await openComposedVault('p3-block-buyer', buyerIdb, 'unlock', undefined, now);
     expect(await reopened.query<{ blockedOwners: string[] }>('pwa.blocklist.get', {})).toEqual({ blockedOwners: [seller.session.principal] });
     expect(reopened.barter.isBlocked(seller.session.principal)).toBe(true);
     await reopened.session.lock();
 
-    const restored = await openComposedVault('buyer-restored', new IDBFactory(), 'restore', backup, now);
+    const restored = await openComposedVault('p3-block-buyer-restored', new IDBFactory(), 'restore', backup, now);
     expect(await restored.query<{ blockedOwners: string[] }>('pwa.blocklist.get', {})).toEqual({ blockedOwners: [seller.session.principal] });
     await restored.session.lock();
     await seller.session.lock();
@@ -198,8 +198,8 @@ describe('P3 PWA feature workflows', () => {
 
   it('lets a payee confirm a disputed non-crypto claim, exports signed completion proof, tracks buffered statements, and projects holdActive', async () => {
     const now = new Date().toISOString();
-    const seller = await openComposedVault('seller-market', new IDBFactory(), 'create', undefined, now);
-    const buyer = await openComposedVault('buyer-market', new IDBFactory(), 'create', undefined, now);
+    const seller = await openComposedVault('p3-market-seller', new IDBFactory(), 'create', undefined, now);
+    const buyer = await openComposedVault('p3-market-buyer', new IDBFactory(), 'create', undefined, now);
 
     const listingId = createHourlyPublicUuidV7(seller.clock.now());
     await seller.command('bazaar.listing.create', listingInput(listingId, 'Studio Monitor'));
@@ -230,7 +230,7 @@ describe('P3 PWA feature workflows', () => {
     const claimEnv = (await buyer.query<MarketOverview>('market.pwa.overview', {})).statements.find(s => s.envelope.type === 'classrup.commerce.payment_claim/v1')!.envelope;
 
     // Out-of-order diagnostics check on a third vault with no deal: claim buffers and increments diagnostics.buffered.
-    const observer = await openComposedVault('observer-buffer', new IDBFactory(), 'create', undefined, now);
+    const observer = await openComposedVault('p3-market-observer', new IDBFactory(), 'create', undefined, now);
     const beforeDiag = await observer.query<{ buffered: number }>('commerce.statement.diagnostics', {});
     const ingested = await observer.command('commerce.statement.ingest', { envelope: claimEnv }) as { outcome?: string };
     const afterDiag = await observer.query<{ buffered: number }>('commerce.statement.diagnostics', {});

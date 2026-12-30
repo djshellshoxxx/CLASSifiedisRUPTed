@@ -6,6 +6,7 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   canonicalizeBytes,
+  decodeBase64,
   didFromPublicKey,
   ed25519GetPublicKey,
   ed25519Sign,
@@ -34,6 +35,7 @@ import {
   parseAuditTrustPolicy,
   verifyAuditEvidence,
   verifyLegacyAuditLog,
+  type AuditEvidenceLimits,
   type AuditReport,
 } from './evidence-verify.ts';
 import { AUDIT_GENESIS_PREV_HASH, type AuditAnchor, type AuditEntry } from './types.ts';
@@ -485,6 +487,21 @@ describe('verifyAuditEvidence: framing and shape', () => {
     }
   });
 
+  it('allows lowering maxLineBytes but never raising it', () => {
+    const lines = linesOf(bytes);
+    const maxLen = Math.max(...lines.map((l) => encoder.encode(l).length));
+    const exact = verifyAuditEvidence(bytes, POLICY, { maxLineBytes: maxLen });
+    expect(exact.ok && exact.value.verdict).toBe('verified');
+    const manifestLen = encoder.encode(lines[0]!).length;
+    const tooSmall = verifyAuditEvidence(bytes, POLICY, { maxLineBytes: manifestLen - 1 });
+    expect(tooSmall.ok && tooSmall.value.failure).toEqual({ code: 'line_too_long', line: 1, seq: null });
+    for (const maxLineBytes of [0, -1, 1.5, Number.NaN, AUDIT_EVIDENCE_MAX_LINE_BYTES + 1]) {
+      const res = verifyAuditEvidence(bytes, POLICY, { maxLineBytes });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error.fields).toEqual([{ path: 'limits.maxLineBytes', code: 'OUT_OF_RANGE' }]);
+    }
+  });
+
   it('checks the framing of a line before its length, and its length before the line limit', () => {
     const [manifest] = linesOf(bytes);
     const long = 'x'.repeat(AUDIT_EVIDENCE_MAX_LINE_BYTES + 1);
@@ -492,6 +509,8 @@ describe('verifyAuditEvidence: framing and shape', () => {
     expect(failure(`${manifest}\n${long}`)).toEqual({ code: 'line_framing_invalid', line: 2, seq: null });
     const limited = verifyAuditEvidence(`${manifest}\n${long}\n`, POLICY, { maxLines: 1 });
     expect(limited.ok && limited.value.failure).toEqual({ code: 'line_too_long', line: 2, seq: null });
+    const custom = verifyAuditEvidence(`${manifest}\n${'x'.repeat(601)}\n`, POLICY, { maxLines: 1, maxLineBytes: 600 });
+    expect(custom.ok && custom.value.failure).toEqual({ code: 'line_too_long', line: 2, seq: null });
   });
 
   it('never throws and never repeats input content for mutated evidence', () => {
@@ -547,12 +566,21 @@ describe('verifyLegacyAuditLog', () => {
       return `${res.error.fields?.[0]?.path}:${res.error.fields?.[0]?.code}`;
     };
     const line = JSON.stringify(entries[0]);
-    for (const bad of ['', ' ', '[]', '[', '{}', `${line}\n\n${line}`, `[${line},]`, `[${line}]x`, line.replace('"seq":1', '"seq":1,"seq":1'), line.replace('"seq":1', '"seq":1,"extra":1')]) {
+    for (const bad of ['', ' ', '[]', '[', '{}', `${line}\n\n${line}`, `[${line},]`, `[${line}]x`, line.replace('"seq":1', '"seq":1,"seq":1'), line.replace('"seq":1', '"seq":1,"extra":1'), line.replace(SECRET_REASON, '\ud800')]) {
       expect(code({ entries: bad }), bad.slice(0, 20)).toMatch(/^entries:/);
     }
-    for (const bad of ['', '{}', '[1]', '[', cps.replace('"id"', '"statementId"')]) {
+    for (const bad of ['', '{}', '[1]', '[', cps.replace('"id"', '"statementId"'), cps.replace('2026', '20\ud800')]) {
       expect(code({ entries: line, checkpoints: bad }), bad.slice(0, 20)).toBe('checkpoints:INVALID_CHECKPOINTS');
     }
+  });
+
+  it('caps bare log string parts by UTF-8 byte length, not UTF-16 length', () => {
+    // 89,478,486 '€' chars = 89,478,486 UTF-16 code units (< 256 MiB), but 268,435,458 UTF-8 bytes (> 256 MiB).
+    const hugeEntry = JSON.stringify({ ...entries[0], reason: '€'.repeat(89_478_486) });
+    expect(hugeEntry.length).toBeLessThan(256 * 1024 * 1024);
+    const res = verifyLegacyAuditLog({ entries: hugeEntry }, POLICY);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error.fields).toEqual([{ path: 'entries', code: 'INVALID_ENTRIES' }]);
   });
 });
 
@@ -586,6 +614,8 @@ describe('conformance vectors', () => {
     readonly name: string;
     readonly kind: 'container' | 'legacy';
     readonly evidence?: string;
+    readonly evidenceBase64?: string;
+    readonly limits?: AuditEvidenceLimits;
     readonly entries?: string;
     readonly checkpoints?: string | null;
     readonly policy: string;
@@ -595,14 +625,15 @@ describe('conformance vectors', () => {
 
   it.each(doc.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
     const policy = doc.policies[c.policy];
+    const evidence = c.evidenceBase64 !== undefined ? decodeBase64(c.evidenceBase64) : c.evidence!;
     const res = c.kind === 'container'
-      ? verifyAuditEvidence(c.evidence!, policy)
+      ? verifyAuditEvidence(evidence, policy, c.limits ?? {})
       : verifyLegacyAuditLog({ entries: c.entries!, checkpoints: c.checkpoints ?? null }, policy);
     if (!res.ok) throw new Error(`usage error ${JSON.stringify(res.error)}`);
     expect(decoder.decode(canonicalAuditReport(res.value))).toBe(jcs(c.expect));
   });
 
-  it('covers every failure code that fits in a small file', () => {
+  it('covers every failure code (35/35)', () => {
     const codes = new Set(doc.cases.map((c) => c.expect.failure?.code).filter((code) => code !== undefined));
     expect([...codes].sort()).toEqual([
       'anchor_chain_mismatch', 'anchor_duplicate', 'anchor_prefix_missing', 'anchor_root_mismatch', 'anchor_sequence_gap',
@@ -610,7 +641,7 @@ describe('conformance vectors', () => {
       'anchor_signer_revoked', 'anchor_signer_untrusted', 'anchor_time_invalid', 'body_digest_mismatch',
       'duplicate_or_out_of_order_seq', 'entry_hash_mismatch', 'evidence_empty', 'evidence_version_unsupported',
       'exporter_signature_missing', 'exporter_untrusted', 'held_checkpoint_invalid', 'history_rewritten', 'invalid_anchor_range', 'line_framing_invalid',
-      'line_json_invalid', 'line_order_invalid', 'line_shape_invalid', 'line_too_long', 'manifest_count_mismatch',
+      'line_json_invalid', 'line_limit_exceeded', 'line_order_invalid', 'line_shape_invalid', 'line_too_long', 'manifest_count_mismatch',
       'manifest_signature_invalid', 'prev_hash_mismatch', 'purge_boundary_invalid', 'rollback_detected', 'sequence_gap',
       'tail_truncated_before_anchor',
     ]);

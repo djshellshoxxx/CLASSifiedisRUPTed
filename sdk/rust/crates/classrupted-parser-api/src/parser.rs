@@ -2,7 +2,7 @@
 //! executor that enforces the contract around a call.
 
 use crate::error::ParseError;
-use crate::limits::{ParseClock, ParseContext, ParseLimits};
+use crate::limits::{MemoryBudget, ParseClock, ParseContext, ParseLimits};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -511,7 +511,38 @@ where
     P: Parser + ?Sized,
     D: Fn(&[u8]) -> [u8; SHA256_LEN],
 {
-    run_checked(parser, None, request, limits, clock, digest)
+    run_checked_with_memory_budget(
+        parser,
+        None,
+        request,
+        limits,
+        MemoryBudget::PROTOCOL_DEFAULT,
+        clock,
+        digest,
+    )
+}
+
+/// Runs `parser` under host enforcement with an explicit cooperative [`MemoryBudget`].
+///
+/// Identical to [`run_parser`], except the [`ParseContext`] handed to `parser` starts with
+/// `memory_budget` instead of [`MemoryBudget::PROTOCOL_DEFAULT`].
+///
+/// # Errors
+/// Any [`ParseError`], including [`ParseError::MemoryBudgetExceeded`] when cooperative memory
+/// charges exceed `memory_budget.max_bytes()`.
+pub fn run_parser_with_memory_budget<P, D>(
+    parser: &P,
+    request: &ParseRequest<'_>,
+    limits: &ParseLimits,
+    memory_budget: MemoryBudget,
+    clock: &mut dyn ParseClock,
+    digest: &D,
+) -> Result<ParseOutcome, ParseError>
+where
+    P: Parser + ?Sized,
+    D: Fn(&[u8]) -> [u8; SHA256_LEN],
+{
+    run_checked_with_memory_budget(parser, None, request, limits, memory_budget, clock, digest)
 }
 
 /// [`run_parser`] that additionally requires the parser's (single) `id()` read to equal `expected_id`:
@@ -521,6 +552,30 @@ pub(crate) fn run_checked<P, D>(
     expected_id: Option<&str>,
     request: &ParseRequest<'_>,
     limits: &ParseLimits,
+    clock: &mut dyn ParseClock,
+    digest: &D,
+) -> Result<ParseOutcome, ParseError>
+where
+    P: Parser + ?Sized,
+    D: Fn(&[u8]) -> [u8; SHA256_LEN],
+{
+    run_checked_with_memory_budget(
+        parser,
+        expected_id,
+        request,
+        limits,
+        MemoryBudget::PROTOCOL_DEFAULT,
+        clock,
+        digest,
+    )
+}
+
+fn run_checked_with_memory_budget<P, D>(
+    parser: &P,
+    expected_id: Option<&str>,
+    request: &ParseRequest<'_>,
+    limits: &ParseLimits,
+    memory_budget: MemoryBudget,
     clock: &mut dyn ParseClock,
     digest: &D,
 ) -> Result<ParseOutcome, ParseError>
@@ -562,7 +617,7 @@ where
     let input_sha256 = digest(request.bytes);
     let config_sha256 = digest(request.config);
 
-    let mut ctx = ParseContext::new(limits, clock);
+    let mut ctx = ParseContext::with_memory_budget(limits, clock, memory_budget);
     let document = parser.parse(request, &mut ctx)?;
 
     if !is_label(document.kind(), 64, b"._/-") {

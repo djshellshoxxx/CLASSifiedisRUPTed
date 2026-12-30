@@ -4,7 +4,10 @@
 //! `floor`, and JS-compatible `round6` are implemented directly in IEEE-754 double precision.
 
 use crate::cycle::MAX_SAFE_INTEGER;
-use alloc::collections::BTreeSet;
+#[cfg(feature = "nfc")]
+use crate::local::UnicodeNfc;
+use crate::local::{lowercase, TextNormalizer};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -16,7 +19,8 @@ use core::fmt;
 pub const DAY_MS: i64 = 86_400_000;
 /// Hard ceiling on the promotion multiplier (`min(1 + promotion_boost, 1.25)`).
 pub const PROMOTION_CAP_MULTIPLIER: f64 = 1.25;
-/// Maximum `document_id` length in UTF-16 code units (`boundedString({ min: 1, max: 200 })`).
+/// Maximum `document_id` length in Unicode scalar values / code points
+/// (`boundedString({ min: 1, max: 200 })`, CTR-SCH-001:SCH-6).
 pub const MAX_DOCUMENT_ID_UNITS: usize = 200;
 
 /// Coarse distance bucket matching TypeScript `DISTANCE_BUCKETS`.
@@ -151,6 +155,25 @@ pub enum ConfigOrigin {
     RelayPublished,
 }
 
+impl ConfigOrigin {
+    /// Wire string representation matching TypeScript `ScoringConfig['origin']`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConfigOrigin::Bundled => "bundled",
+            ConfigOrigin::RelayPublished => "relay_published",
+        }
+    }
+
+    /// Parses a wire string into a [`ConfigOrigin`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "bundled" => Some(ConfigOrigin::Bundled),
+            "relay_published" => Some(ConfigOrigin::RelayPublished),
+            _ => None,
+        }
+    }
+}
+
 /// Subset of a `RankingConfig` required by pure scoring functions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScoringConfig {
@@ -162,29 +185,32 @@ pub struct ScoringConfig {
     pub version: u32,
 }
 
+/// Bundled default ranking parameters matching TypeScript `DEFAULT_RANKING_PARAMS`.
+pub const DEFAULT_RANKING_PARAMS: RankingParams = RankingParams {
+    weights: RankingWeights {
+        text: 0.6,
+        recency: 0.25,
+        distance: 0.15,
+    },
+    bm25: Bm25Params {
+        title_weight: 5.0,
+        body_weight: 1.0,
+        k: 3.0,
+    },
+    recency_half_life_days: 14,
+    distance_weights: DistanceWeights {
+        lt5: 1.0,
+        km5_10: 0.85,
+        km10_25: 0.65,
+        km25_50: 0.4,
+        gt50: 0.2,
+    },
+    promotion_boost: 0.15,
+};
+
 /// Bundled default scoring configuration matching TypeScript `DEFAULT_RANKING_CONFIG`.
 pub const DEFAULT_RANKING_CONFIG: ScoringConfig = ScoringConfig {
-    params: RankingParams {
-        weights: RankingWeights {
-            text: 0.6,
-            recency: 0.25,
-            distance: 0.15,
-        },
-        bm25: Bm25Params {
-            title_weight: 5.0,
-            body_weight: 1.0,
-            k: 3.0,
-        },
-        recency_half_life_days: 14,
-        distance_weights: DistanceWeights {
-            lt5: 1.0,
-            km5_10: 0.85,
-            km10_25: 0.65,
-            km25_50: 0.4,
-            gt50: 0.2,
-        },
-        promotion_boost: 0.15,
-    },
+    params: DEFAULT_RANKING_PARAMS,
     origin: ConfigOrigin::Bundled,
     version: 1,
 };
@@ -192,7 +218,7 @@ pub const DEFAULT_RANKING_CONFIG: ScoringConfig = ScoringConfig {
 /// Input candidate to [`explain_components`] and [`rank_candidates`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RankCandidate {
-    /// Document identifier (`1..=200` UTF-16 code units).
+    /// Document identifier (`1..=200` Unicode scalar values, matching `boundedString({ min: 1, max: 200 })`).
     pub document_id: String,
     /// Local first-seen RFC 3339 millisecond timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`).
     pub first_seen_at: String,
@@ -301,7 +327,7 @@ pub struct ScoredCandidate {
 pub enum RankingError {
     /// `ctx.now` is outside JS safe integer range.
     InvalidNow,
-    /// `document_id` is empty or exceeds 200 UTF-16 code units.
+    /// `document_id` is empty or exceeds 200 Unicode scalar values.
     InvalidDocumentId,
     /// A timestamp field is not a canonical RFC 3339 millisecond UTC timestamp.
     InvalidTimestamp,
@@ -313,8 +339,14 @@ pub enum RankingError {
     MissingDistanceBucket,
     /// Two candidates share the same `document_id`.
     DuplicateDocumentId,
-    /// `ScoringConfig` has a non-finite parameter, zero half-life, or zero active weight sum.
+    /// `ScoringConfig` or `RankingParams` failed validation.
     InvalidConfig,
+    /// Region cell failed geohash base32 validation (`^[0-9b-hjkmnp-z]{1,5}$`).
+    InvalidRegionCell,
+    /// Region port returned a negative or non-finite kilometre distance.
+    InvalidDistance,
+    /// Wire-level JSON object or field failed strict schema validation.
+    InvalidInput,
 }
 
 impl RankingError {
@@ -329,6 +361,9 @@ impl RankingError {
             RankingError::MissingDistanceBucket => "DISTANCE_BUCKET_REQUIRED",
             RankingError::DuplicateDocumentId => "DUPLICATE_DOCUMENT_ID",
             RankingError::InvalidConfig => "INVALID_CONFIG",
+            RankingError::InvalidRegionCell => "INVALID_CELL",
+            RankingError::InvalidDistance => "INVALID_DISTANCE",
+            RankingError::InvalidInput => "VALIDATION_FAILED",
         }
     }
 }
@@ -437,14 +472,8 @@ pub(crate) fn pow_half(x: f64) -> f64 {
 }
 
 fn is_valid_doc_id(s: &str) -> bool {
-    let mut units = 0usize;
-    for ch in s.chars() {
-        units += ch.len_utf16();
-        if units > MAX_DOCUMENT_ID_UNITS {
-            return false;
-        }
-    }
-    units >= 1
+    let count = s.chars().take(MAX_DOCUMENT_ID_UNITS + 1).count();
+    (1..=MAX_DOCUMENT_ID_UNITS).contains(&count)
 }
 
 /// Computes the explainable relevance score for one candidate.
@@ -717,6 +746,888 @@ pub(crate) fn parse_timestamp(s: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     Some(days * DAY_MS + hour * 3_600_000 + minute * 60_000 + second * 1000 + millis)
+}
+
+/// Maximum Unicode scalar values allowed in a ranking-config `reasonNote`
+/// (`boundedString({ max: 280 })`).
+pub const MAX_REASON_NOTE_CODE_POINTS: usize = 280;
+
+fn abs_f64(x: f64) -> f64 {
+    f64::from_bits(x.to_bits() & !(1u64 << 63))
+}
+
+fn is_finite_in(x: f64, lo: f64, hi: f64) -> bool {
+    x.is_finite() && x >= lo && x <= hi
+}
+
+/// Returns `true` iff `params.weights` sum to `1.0` within `1e-9` (TS `weightsSumToOne`).
+pub fn weights_sum_to_one(params: &RankingParams) -> bool {
+    let sum = params.weights.text + params.weights.recency + params.weights.distance;
+    sum.is_finite() && abs_f64(sum - 1.0) <= 1e-9
+}
+
+/// Returns `true` iff `params.distance_weights` are non-increasing from `lt5` to `gt50`
+/// (TS `distanceNonIncreasing`).
+pub fn distance_non_increasing(params: &RankingParams) -> bool {
+    let d = &params.distance_weights;
+    d.lt5 >= d.km5_10 && d.km5_10 >= d.km10_25 && d.km10_25 >= d.km25_50 && d.km25_50 >= d.gt50
+}
+
+/// Validates [`RankingParams`] against the exact bounds and refinements of TypeScript
+/// `rankingParamsSchema`.
+///
+/// # Errors
+/// Returns [`RankingError::InvalidConfig`] if any field is out of bounds, non-finite, weights do
+/// not sum to `1.0` within `1e-9`, or distance weights are not non-increasing.
+pub fn validate_ranking_params(params: &RankingParams) -> Result<(), RankingError> {
+    let w = &params.weights;
+    let b = &params.bm25;
+    let d = &params.distance_weights;
+    let ok = is_finite_in(w.text, 0.05, 0.9)
+        && is_finite_in(w.recency, 0.05, 0.9)
+        && is_finite_in(w.distance, 0.05, 0.9)
+        && is_finite_in(b.title_weight, 1.0, 10.0)
+        && is_finite_in(b.body_weight, 1.0, 10.0)
+        && is_finite_in(b.k, 1.0, 10.0)
+        && (1..=90).contains(&params.recency_half_life_days)
+        && is_finite_in(d.lt5, 0.05, 1.0)
+        && is_finite_in(d.km5_10, 0.05, 1.0)
+        && is_finite_in(d.km10_25, 0.05, 1.0)
+        && is_finite_in(d.km25_50, 0.05, 1.0)
+        && is_finite_in(d.gt50, 0.05, 1.0)
+        && is_finite_in(params.promotion_boost, 0.0, 0.25)
+        && weights_sum_to_one(params)
+        && distance_non_increasing(params);
+    if ok {
+        Ok(())
+    } else {
+        Err(RankingError::InvalidConfig)
+    }
+}
+
+/// Validates a full [`ScoringConfig`] (`version >= 1` plus [`validate_ranking_params`]).
+///
+/// # Errors
+/// Returns [`RankingError::InvalidConfig`] if `version == 0` or `params` fails schema validation.
+pub fn validate_scoring_config(config: &ScoringConfig) -> Result<(), RankingError> {
+    if config.version == 0 {
+        return Err(RankingError::InvalidConfig);
+    }
+    validate_ranking_params(&config.params)
+}
+
+/// Returns `true` iff `note` satisfies `reasonNoteSchema` (`boundedString({ max: 280 })`).
+pub fn is_valid_reason_note(note: &str) -> bool {
+    note.chars().take(MAX_REASON_NOTE_CODE_POINTS + 1).count() <= MAX_REASON_NOTE_CODE_POINTS
+}
+
+/// Port supplied by the geoprivacy layer through the composition root; only coarse cells cross it.
+pub trait RegionPort {
+    /// Returns the distance in kilometres between two validated coarse geohash cells.
+    fn cell_distance_km(&self, from_cell: &str, to_cell: &str) -> f64;
+}
+
+impl<F: Fn(&str, &str) -> f64> RegionPort for F {
+    fn cell_distance_km(&self, from_cell: &str, to_cell: &str) -> f64 {
+        self(from_cell, to_cell)
+    }
+}
+
+/// Returns `true` iff `cell` matches `^[0123456789bcdefghjkmnpqrstuvwxyz]{1,5}$`.
+pub fn is_valid_region_cell(cell: &str) -> bool {
+    let len = cell.len();
+    (1..=5).contains(&len)
+        && cell.bytes().all(|b| {
+            matches!(
+                b,
+                b'0'..=b'9' | b'b'..=b'h' | b'j'..=b'k' | b'm'..=b'n' | b'p'..=b'z'
+            )
+        })
+}
+
+/// Computes the coarse [`DistanceBucket`] between two validated coarse cells via `region`
+/// (TS `distanceBucketBetweenCells`).
+///
+/// # Errors
+/// Returns [`RankingError::InvalidRegionCell`] if either cell is malformed, or
+/// [`RankingError::InvalidDistance`] if `region.cell_distance_km` returns negative/non-finite.
+pub fn distance_bucket_between_cells<R: RegionPort + ?Sized>(
+    region: &R,
+    document_cell: &str,
+    query_cell: &str,
+) -> Result<DistanceBucket, RankingError> {
+    if !is_valid_region_cell(document_cell) || !is_valid_region_cell(query_cell) {
+        return Err(RankingError::InvalidRegionCell);
+    }
+    distance_bucket_for_km(region.cell_distance_km(document_cell, query_cell))
+        .ok_or(RankingError::InvalidDistance)
+}
+
+/// Document field name attributed by multi-attribute text relevance scoring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextFieldName {
+    /// Title field (`"title"`).
+    Title,
+    /// Tags field (`"tags"`).
+    Tags,
+    /// Description/body field (`"description"`).
+    Description,
+}
+
+impl TextFieldName {
+    /// Wire string representation matching TypeScript `TextFieldName`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TextFieldName::Title => "title",
+            TextFieldName::Tags => "tags",
+            TextFieldName::Description => "description",
+        }
+    }
+
+    /// Parses a wire string into a [`TextFieldName`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "title" => Some(TextFieldName::Title),
+            "tags" => Some(TextFieldName::Tags),
+            "description" => Some(TextFieldName::Description),
+            _ => None,
+        }
+    }
+}
+
+/// Classification of a single token match produced by [`score_text_relevance_with`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextMatchKind {
+    /// Exact normalized token equality (`"exact"`).
+    Exact,
+    /// Bounded prefix match (`"prefix"`).
+    Prefix,
+    /// Single-edit Levenshtein approximate match on `>= 5`-char tokens (`"approximate"`).
+    Approximate,
+}
+
+impl TextMatchKind {
+    /// Wire string representation matching TypeScript `TextMatchKind`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TextMatchKind::Exact => "exact",
+            TextMatchKind::Prefix => "prefix",
+            TextMatchKind::Approximate => "approximate",
+        }
+    }
+
+    /// Parses a wire string into a [`TextMatchKind`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "exact" => Some(TextMatchKind::Exact),
+            "prefix" => Some(TextMatchKind::Prefix),
+            "approximate" => Some(TextMatchKind::Approximate),
+            _ => None,
+        }
+    }
+}
+
+/// Borrowed multi-attribute text fields for [`score_text_relevance_with`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextDocument<'a> {
+    /// Document title.
+    pub title: &'a str,
+    /// Optional document tags.
+    pub tags: Option<&'a [&'a str]>,
+    /// Optional document description/body text.
+    pub description: Option<&'a str>,
+}
+
+/// Optional average field token lengths used by BM25 length normalization.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AvgFieldLengths {
+    /// Average title length in tokens (default `5.0`, must be positive finite).
+    pub title: Option<f64>,
+    /// Average tags length in tokens (default `4.0`, must be positive finite).
+    pub tags: Option<f64>,
+    /// Average description length in tokens (default `25.0`, must be positive finite).
+    pub description: Option<f64>,
+}
+
+/// Extended BM25 configuration matching TypeScript `TextBm25Config`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextBm25Config {
+    /// Title field weight (finite, `>= 0`).
+    pub title_weight: f64,
+    /// Description/body field weight (finite, `>= 0`).
+    pub body_weight: f64,
+    /// Normalization constant `k` from [`Bm25Params`].
+    pub k: f64,
+    /// Optional tag field weight (defaults to `(title_weight + body_weight) / 2.0`).
+    pub tag_weight: Option<f64>,
+    /// Optional BM25 term-frequency saturation parameter `k1` (default `1.2`, finite `>= 0`).
+    pub k1: Option<f64>,
+    /// Optional BM25 length normalization parameter `b` (default `0.75`, finite in `0.0..=1.0`).
+    pub b: Option<f64>,
+    /// Optional average field lengths.
+    pub avg_field_lengths: Option<AvgFieldLengths>,
+    /// Optional minimum fraction of active query terms that must match (default `0.6`, in `0.0..=1.0`).
+    pub min_term_coverage: Option<f64>,
+}
+
+impl TextBm25Config {
+    /// Constructs a [`TextBm25Config`] from [`Bm25Params`] with default optional parameters.
+    pub const fn from_bm25(params: Bm25Params) -> Self {
+        Self {
+            title_weight: params.title_weight,
+            body_weight: params.body_weight,
+            k: params.k,
+            tag_weight: None,
+            k1: None,
+            b: None,
+            avg_field_lengths: None,
+            min_term_coverage: None,
+        }
+    }
+}
+
+impl From<Bm25Params> for TextBm25Config {
+    fn from(params: Bm25Params) -> Self {
+        Self::from_bm25(params)
+    }
+}
+
+/// One matched query term attributed to a specific document field and match kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermMatch {
+    /// Normalized query term.
+    pub query_term: String,
+    /// Normalized document token that produced the highest-weight match in `field`.
+    pub matched_token: String,
+    /// Document field where the match occurred.
+    pub field: TextFieldName,
+    /// Match classification (`Exact`, `Prefix`, or `Approximate`).
+    pub kind: TextMatchKind,
+    /// Levenshtein edit distance (`0` for exact/prefix, `1` for approximate).
+    pub edit_distance: u8,
+}
+
+/// Output of multi-attribute approximate text relevance scoring (TS `TextRelevanceResult`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRelevanceResult {
+    /// Negative BM25-style score compatible with [`explain_components`] (`0.0` means no match).
+    pub bm25: f64,
+    /// Highest-contributing field, or `None` when `bm25 == 0.0`.
+    pub match_field: Option<TextFieldName>,
+    /// Fraction of active query terms matched (`0.0..=1.0`).
+    pub coverage: f64,
+    /// Active query terms that matched, in query order.
+    pub matched_terms: Vec<String>,
+    /// Best per-field exact matches.
+    pub exact_matches: Vec<TermMatch>,
+    /// Best per-field bounded prefix matches.
+    pub prefix_matches: Vec<TermMatch>,
+    /// Best per-field single-edit approximate matches.
+    pub approximate_matches: Vec<TermMatch>,
+    /// Query tokens suppressed by the `< 2`-char or stop-noise guards.
+    pub suppressed_noise_tokens: Vec<String>,
+}
+
+impl TextRelevanceResult {
+    /// Returns a zero-score empty result preserving `suppressed_noise_tokens`.
+    pub fn empty(suppressed_noise_tokens: Vec<String>) -> Self {
+        Self {
+            bm25: 0.0,
+            match_field: None,
+            coverage: 0.0,
+            matched_terms: Vec::new(),
+            exact_matches: Vec::new(),
+            prefix_matches: Vec::new(),
+            approximate_matches: Vec::new(),
+            suppressed_noise_tokens,
+        }
+    }
+}
+
+/// Candidate input for [`rank_with_approximate_match_with`] (TS `ApproximateRankCandidate`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApproximateRankCandidate {
+    /// Document identifier (`1..=200` Unicode scalar values).
+    pub document_id: String,
+    /// Local first-seen RFC 3339 millisecond UTC timestamp.
+    pub first_seen_at: String,
+    /// Optional claimed publication timestamp (backdate-only).
+    pub claimed_published_at: Option<String>,
+    /// Optional coarse distance bucket (required when `ctx.has_distance` is true).
+    pub distance_bucket: Option<DistanceBucket>,
+    /// Optional promotion flag.
+    pub promoted: Option<bool>,
+    /// Optional promotion expiry RFC 3339 millisecond UTC timestamp.
+    pub promoted_until: Option<String>,
+    /// Document title used for text relevance scoring when `ctx.has_text` is true.
+    pub title: String,
+    /// Optional document tags.
+    pub tags: Option<Vec<String>>,
+    /// Optional document description/body text.
+    pub description: Option<String>,
+    /// Optional deduplication key used by [`deduplicate_ranked_candidates_with`].
+    pub dedup_key: Option<String>,
+}
+
+/// Scored candidate returned by [`rank_with_approximate_match_with`] (TS `ApproximateScoredCandidate`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApproximateScoredCandidate {
+    /// Candidate document identifier.
+    pub document_id: String,
+    /// Score component breakdown.
+    pub components: ScoreComponents,
+    /// Ordered explanation entries.
+    pub explain: Vec<ExplainKey>,
+    /// True iff the result must display the Promoted label.
+    pub promoted_label: bool,
+    /// Final score rounded to six decimals (equals `components.final_score`).
+    pub score: f64,
+    /// Original `first_seen_at` timestamp string.
+    pub first_seen_at: String,
+    /// Parsed `first_seen_at` epoch milliseconds (used for deterministic tie-breaks).
+    pub first_seen_at_ms: i64,
+    /// Structured text relevance match attribution.
+    pub text_match: TextRelevanceResult,
+    /// Optional deduplication key propagated from the input candidate.
+    pub dedup_key: Option<String>,
+}
+
+/// Accessor trait enabling deterministic ranking comparison and deduplication across both
+/// [`ScoredCandidate`] and [`ApproximateScoredCandidate`].
+pub trait RankedCandidateRef {
+    /// Final rounded score.
+    fn score(&self) -> f64;
+    /// Parsed `first_seen_at` epoch milliseconds.
+    fn first_seen_at_ms(&self) -> i64;
+    /// Document identifier.
+    fn document_id(&self) -> &str;
+    /// Optional deduplication key (defaults to `None`, falling back to `document_id`).
+    fn dedup_key(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl RankedCandidateRef for ScoredCandidate {
+    fn score(&self) -> f64 {
+        self.score
+    }
+    fn first_seen_at_ms(&self) -> i64 {
+        self.first_seen_at_ms
+    }
+    fn document_id(&self) -> &str {
+        &self.document_id
+    }
+}
+
+impl RankedCandidateRef for ApproximateScoredCandidate {
+    fn score(&self) -> f64 {
+        self.score
+    }
+    fn first_seen_at_ms(&self) -> i64 {
+        self.first_seen_at_ms
+    }
+    fn document_id(&self) -> &str {
+        &self.document_id
+    }
+    fn dedup_key(&self) -> Option<&str> {
+        self.dedup_key.as_deref()
+    }
+}
+
+fn compare_ranked_ref<T: RankedCandidateRef>(a: &T, b: &T) -> Ordering {
+    let sa = if a.score() == 0.0 { 0.0 } else { a.score() };
+    let sb = if b.score() == 0.0 { 0.0 } else { b.score() };
+    sb.total_cmp(&sa)
+        .then_with(|| b.first_seen_at_ms().cmp(&a.first_seen_at_ms()))
+        .then_with(|| cmp_utf16(a.document_id(), b.document_id()))
+}
+
+const MIN_FUZZY_TOKEN_LEN: usize = 5;
+const MIN_PREFIX_QUERY_LEN: usize = 3;
+const DEFAULT_MIN_TERM_COVERAGE: f64 = 0.6;
+const MATCH_MULT_EXACT: f64 = 1.0;
+const MATCH_MULT_PREFIX: f64 = 0.75;
+const MATCH_MULT_APPROX: f64 = 0.45;
+const TAG_EXACT_BOOST: f64 = 1.25;
+const TAG_PREFIX_BOOST: f64 = 1.1;
+
+fn is_stop_noise_token(token: &str) -> bool {
+    matches!(
+        token,
+        "a" | "an"
+            | "the"
+            | "and"
+            | "or"
+            | "of"
+            | "to"
+            | "in"
+            | "on"
+            | "for"
+            | "with"
+            | "is"
+            | "it"
+            | "by"
+            | "at"
+            | "as"
+            | "be"
+            | "from"
+            | "that"
+            | "this"
+    )
+}
+
+fn tokenize_normalized(input: &str, text: &dyn TextNormalizer) -> Vec<String> {
+    let nfc = text.nfc(input);
+    let lowered = lowercase(&nfc);
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in lowered.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else if let Some(s) = start.take() {
+            if let Some(tok) = lowered.get(s..idx) {
+                tokens.push(String::from(tok));
+            }
+        }
+    }
+    if let Some(s) = start {
+        if let Some(tok) = lowered.get(s..) {
+            tokens.push(String::from(tok));
+        }
+    }
+    tokens
+}
+
+fn levenshtein_at_most_one(a: &str, b: &str) -> u8 {
+    if a == b {
+        return 0;
+    }
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let la = ac.len();
+    let lb = bc.len();
+    if la.abs_diff(lb) > 1 {
+        return 2;
+    }
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut edits = 0u8;
+    while i < la && j < lb {
+        if ac.get(i) == bc.get(j) {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        edits += 1;
+        if edits > 1 {
+            return 2;
+        }
+        if la > lb {
+            i += 1;
+        } else if lb > la {
+            j += 1;
+        } else {
+            i += 1;
+            j += 1;
+        }
+    }
+    if i < la || j < lb {
+        edits += 1;
+    }
+    if edits <= 1 {
+        1
+    } else {
+        2
+    }
+}
+
+struct TokenHit {
+    kind: TextMatchKind,
+    edit_distance: u8,
+    weight: f64,
+}
+
+fn classify_token_match(query_term: &str, doc_token: &str) -> Option<TokenHit> {
+    if doc_token == query_term {
+        return Some(TokenHit {
+            kind: TextMatchKind::Exact,
+            edit_distance: 0,
+            weight: MATCH_MULT_EXACT,
+        });
+    }
+    let q_len = query_term.chars().count();
+    let d_len = doc_token.chars().count();
+    if q_len >= MIN_PREFIX_QUERY_LEN
+        && doc_token.starts_with(query_term)
+        && d_len <= q_len.saturating_mul(2).saturating_add(2)
+    {
+        return Some(TokenHit {
+            kind: TextMatchKind::Prefix,
+            edit_distance: 0,
+            weight: MATCH_MULT_PREFIX,
+        });
+    }
+    if q_len >= MIN_FUZZY_TOKEN_LEN
+        && d_len >= MIN_FUZZY_TOKEN_LEN
+        && q_len.abs_diff(d_len) <= 1
+        && levenshtein_at_most_one(query_term, doc_token) == 1
+    {
+        return Some(TokenHit {
+            kind: TextMatchKind::Approximate,
+            edit_distance: 1,
+            weight: MATCH_MULT_APPROX,
+        });
+    }
+    None
+}
+
+fn split_query_terms(query: &str, text: &dyn TextNormalizer) -> (Vec<String>, Vec<String>) {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut active_terms: Vec<String> = Vec::new();
+    let mut suppressed_noise_tokens: Vec<String> = Vec::new();
+    for token in tokenize_normalized(query, text) {
+        if token.chars().take(2).count() < 2 || is_stop_noise_token(&token) {
+            suppressed_noise_tokens.push(token);
+            continue;
+        }
+        if seen.insert(token.clone()) {
+            active_terms.push(token);
+        }
+    }
+    (active_terms, suppressed_noise_tokens)
+}
+
+/// Pure, deterministic multi-attribute BM25-style text relevance matching TypeScript
+/// `scoreTextRelevance`, using an injected [`TextNormalizer`] for NFC normalization.
+///
+/// Fails closed (returns `bm25 == 0.0`) on invalid or non-finite configuration values, noise-only
+/// queries, or matches below `min_term_coverage`.
+pub fn score_text_relevance_with(
+    query: &str,
+    doc: &TextDocument<'_>,
+    bm25_config: &TextBm25Config,
+    text: &dyn TextNormalizer,
+) -> TextRelevanceResult {
+    let (active_terms, suppressed_noise_tokens) = split_query_terms(query, text);
+    if active_terms.is_empty() {
+        return TextRelevanceResult::empty(suppressed_noise_tokens);
+    }
+
+    let title_weight = bm25_config.title_weight;
+    let body_weight = bm25_config.body_weight;
+    let k1 = bm25_config.k1.unwrap_or(1.2);
+    let b = bm25_config.b.unwrap_or(0.75);
+    let tag_weight = bm25_config
+        .tag_weight
+        .unwrap_or((title_weight + body_weight) / 2.0);
+    let min_coverage = bm25_config
+        .min_term_coverage
+        .unwrap_or(DEFAULT_MIN_TERM_COVERAGE);
+    let avg = bm25_config.avg_field_lengths.unwrap_or_default();
+    let avg_title = avg.title.unwrap_or(5.0);
+    let avg_tags = avg.tags.unwrap_or(4.0);
+    let avg_description = avg.description.unwrap_or(25.0);
+
+    let is_nonneg = |n: f64| n.is_finite() && n >= 0.0;
+    let is_pos = |n: f64| n.is_finite() && n > 0.0;
+    if !is_pos(avg_title)
+        || !is_pos(avg_tags)
+        || !is_pos(avg_description)
+        || !is_nonneg(title_weight)
+        || !is_nonneg(body_weight)
+        || !is_nonneg(tag_weight)
+        || !is_nonneg(k1)
+        || !is_finite_in(b, 0.0, 1.0)
+        || !is_finite_in(min_coverage, 0.0, 1.0)
+    {
+        return TextRelevanceResult::empty(suppressed_noise_tokens);
+    }
+
+    let title_tokens = tokenize_normalized(doc.title, text);
+    let mut tag_tokens = Vec::new();
+    if let Some(tags) = doc.tags {
+        for tag in tags {
+            tag_tokens.extend(tokenize_normalized(tag, text));
+        }
+    }
+    let desc_tokens = tokenize_normalized(doc.description.unwrap_or(""), text);
+
+    let fields = [
+        (TextFieldName::Title, title_tokens, title_weight, avg_title),
+        (TextFieldName::Tags, tag_tokens, tag_weight, avg_tags),
+        (
+            TextFieldName::Description,
+            desc_tokens,
+            body_weight,
+            avg_description,
+        ),
+    ];
+
+    let mut matched_term_set: BTreeSet<&str> = BTreeSet::new();
+    let mut exact_matches: Vec<TermMatch> = Vec::new();
+    let mut prefix_matches: Vec<TermMatch> = Vec::new();
+    let mut approximate_matches: Vec<TermMatch> = Vec::new();
+    let mut title_total = 0.0_f64;
+    let mut tags_total = 0.0_f64;
+    let mut desc_total = 0.0_f64;
+
+    for (field_name, tokens, weight, avg_len) in &fields {
+        if tokens.is_empty() {
+            continue;
+        }
+        let norm_factor = k1 * (1.0 - b + b * ((tokens.len() as f64) / avg_len.max(1.0)));
+        for q_term in &active_terms {
+            let mut tf = 0.0_f64;
+            let mut best: Option<(TextMatchKind, u8, &str, f64)> = None;
+            for tok in tokens {
+                let Some(hit) = classify_token_match(q_term, tok) else {
+                    continue;
+                };
+                let boost = if *field_name == TextFieldName::Tags {
+                    match hit.kind {
+                        TextMatchKind::Exact => TAG_EXACT_BOOST,
+                        TextMatchKind::Prefix => TAG_PREFIX_BOOST,
+                        TextMatchKind::Approximate => 1.0,
+                    }
+                } else {
+                    1.0
+                };
+                tf += hit.weight * boost;
+                if best.is_none_or(|b_hit| hit.weight > b_hit.3) {
+                    best = Some((hit.kind, hit.edit_distance, tok.as_str(), hit.weight));
+                }
+            }
+            if let Some((kind, edit_distance, matched_token, _)) = best {
+                if tf > 0.0 {
+                    matched_term_set.insert(q_term.as_str());
+                    let entry = TermMatch {
+                        query_term: q_term.clone(),
+                        matched_token: String::from(matched_token),
+                        field: *field_name,
+                        kind,
+                        edit_distance,
+                    };
+                    match kind {
+                        TextMatchKind::Exact => exact_matches.push(entry),
+                        TextMatchKind::Prefix => prefix_matches.push(entry),
+                        TextMatchKind::Approximate => approximate_matches.push(entry),
+                    }
+                    let contrib = weight * ((tf * (k1 + 1.0)) / (tf + norm_factor));
+                    match field_name {
+                        TextFieldName::Title => title_total += contrib,
+                        TextFieldName::Tags => tags_total += contrib,
+                        TextFieldName::Description => desc_total += contrib,
+                    }
+                }
+            }
+        }
+    }
+
+    let matched_terms: Vec<String> = active_terms
+        .iter()
+        .filter(|t| matched_term_set.contains(t.as_str()))
+        .cloned()
+        .collect();
+    let coverage = (matched_terms.len() as f64) / (active_terms.len() as f64);
+    if matched_terms.is_empty() || coverage + 1e-12 < min_coverage {
+        return TextRelevanceResult::empty(suppressed_noise_tokens);
+    }
+
+    let raw_positive = (title_total + tags_total + desc_total) * (0.5 + 0.5 * coverage);
+    let rounded = round6(raw_positive);
+    let bm25 = if rounded == 0.0 { 0.0 } else { -rounded };
+    let match_field = if title_total >= tags_total && title_total >= desc_total && title_total > 0.0
+    {
+        Some(TextFieldName::Title)
+    } else if tags_total >= desc_total && tags_total > 0.0 {
+        Some(TextFieldName::Tags)
+    } else if desc_total > 0.0 {
+        Some(TextFieldName::Description)
+    } else {
+        None
+    };
+
+    TextRelevanceResult {
+        bm25,
+        match_field,
+        coverage,
+        matched_terms,
+        exact_matches,
+        prefix_matches,
+        approximate_matches,
+        suppressed_noise_tokens,
+    }
+}
+
+/// Convenience wrapper for [`score_text_relevance_with`] using [`UnicodeNfc`].
+#[cfg(feature = "nfc")]
+pub fn score_text_relevance(
+    query: &str,
+    doc: &TextDocument<'_>,
+    bm25_config: &TextBm25Config,
+) -> TextRelevanceResult {
+    score_text_relevance_with(query, doc, bm25_config, &UnicodeNfc)
+}
+
+/// Scores candidates via multi-attribute approximate text matching, filters out non-matching
+/// false positives when `ctx.has_text` is true, and delegates final scoring and deterministic
+/// ordering to [`explain_components`] and [`compare_scored`] order (TS `rankWithApproximateMatch`).
+///
+/// Validates core candidate fields, required `distance_bucket`, and `document_id` uniqueness
+/// before skipping non-matching candidates so malformed rows never silently vanish.
+pub fn rank_with_approximate_match_with(
+    query: &str,
+    candidates: &[ApproximateRankCandidate],
+    config: &ScoringConfig,
+    ctx: ScoreContext,
+    text: &dyn TextNormalizer,
+) -> Result<Vec<ApproximateScoredCandidate>, RankingError> {
+    if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&ctx.now) {
+        return Err(RankingError::InvalidNow);
+    }
+    let bm25_cfg = TextBm25Config::from_bm25(config.params.bm25);
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut out: Vec<ApproximateScoredCandidate> = Vec::new();
+
+    for candidate in candidates {
+        if !is_valid_doc_id(&candidate.document_id) {
+            return Err(RankingError::InvalidDocumentId);
+        }
+        let first_seen_at_ms =
+            parse_timestamp(&candidate.first_seen_at).ok_or(RankingError::InvalidTimestamp)?;
+        if let Some(ts) = &candidate.claimed_published_at {
+            if parse_timestamp(ts).is_none() {
+                return Err(RankingError::InvalidTimestamp);
+            }
+        }
+        if let Some(ts) = &candidate.promoted_until {
+            if parse_timestamp(ts).is_none() {
+                return Err(RankingError::InvalidTimestamp);
+            }
+        }
+        if ctx.has_distance && candidate.distance_bucket.is_none() {
+            return Err(RankingError::MissingDistanceBucket);
+        }
+        if !seen.insert(candidate.document_id.as_str()) {
+            return Err(RankingError::DuplicateDocumentId);
+        }
+
+        let text_match = if ctx.has_text {
+            let tag_refs: Option<Vec<&str>> = candidate
+                .tags
+                .as_ref()
+                .map(|ts| ts.iter().map(String::as_str).collect());
+            let doc = TextDocument {
+                title: &candidate.title,
+                tags: tag_refs.as_deref(),
+                description: candidate.description.as_deref(),
+            };
+            score_text_relevance_with(query, &doc, &bm25_cfg, text)
+        } else {
+            TextRelevanceResult::empty(Vec::new())
+        };
+        if ctx.has_text && text_match.bm25 == 0.0 {
+            continue;
+        }
+
+        let rank_cand = RankCandidate {
+            document_id: candidate.document_id.clone(),
+            first_seen_at: candidate.first_seen_at.clone(),
+            claimed_published_at: candidate.claimed_published_at.clone(),
+            bm25: if ctx.has_text {
+                Some(text_match.bm25)
+            } else {
+                None
+            },
+            distance_bucket: candidate.distance_bucket,
+            promoted: candidate.promoted,
+            promoted_until: candidate.promoted_until.clone(),
+        };
+        let explanation = explain_components(&rank_cand, config, ctx)?;
+        out.push(ApproximateScoredCandidate {
+            document_id: explanation.document_id,
+            score: explanation.components.final_score,
+            components: explanation.components,
+            explain: explanation.explain,
+            promoted_label: explanation.promoted_label,
+            first_seen_at: candidate.first_seen_at.clone(),
+            first_seen_at_ms,
+            text_match,
+            dedup_key: candidate.dedup_key.clone(),
+        });
+    }
+
+    out.sort_by(compare_ranked_ref);
+    Ok(out)
+}
+
+/// Convenience wrapper for [`rank_with_approximate_match_with`] using [`UnicodeNfc`].
+#[cfg(feature = "nfc")]
+pub fn rank_with_approximate_match(
+    query: &str,
+    candidates: &[ApproximateRankCandidate],
+    config: &ScoringConfig,
+    ctx: ScoreContext,
+) -> Result<Vec<ApproximateScoredCandidate>, RankingError> {
+    rank_with_approximate_match_with(query, candidates, config, ctx, &UnicodeNfc)
+}
+
+/// Deterministic duplicate-candidate suppression using a custom key selector and injected
+/// [`TextNormalizer`]: retains the single highest-ranked representative per NFC-normalized key,
+/// independent of input order (TS `deduplicateRankedCandidates`).
+pub fn deduplicate_ranked_candidates_by_with<T, F>(
+    candidates: &[T],
+    key_of: F,
+    text: &dyn TextNormalizer,
+) -> Vec<T>
+where
+    T: RankedCandidateRef + Clone,
+    F: Fn(&T) -> &str,
+{
+    let mut winners: BTreeMap<String, T> = BTreeMap::new();
+    for candidate in candidates {
+        let key = text.nfc(key_of(candidate));
+        match winners.get(&key) {
+            Some(prev) if compare_ranked_ref(candidate, prev) != Ordering::Less => {}
+            _ => {
+                winners.insert(key, candidate.clone());
+            }
+        }
+    }
+    let mut out: Vec<T> = winners.into_values().collect();
+    out.sort_by(compare_ranked_ref);
+    out
+}
+
+/// Deterministic duplicate-candidate suppression using `dedup_key` (falling back to `document_id`)
+/// and an injected [`TextNormalizer`].
+pub fn deduplicate_ranked_candidates_with<T: RankedCandidateRef + Clone>(
+    candidates: &[T],
+    text: &dyn TextNormalizer,
+) -> Vec<T> {
+    deduplicate_ranked_candidates_by_with(
+        candidates,
+        |c| c.dedup_key().unwrap_or_else(|| c.document_id()),
+        text,
+    )
+}
+
+/// Convenience wrapper for [`deduplicate_ranked_candidates_with`] using [`UnicodeNfc`].
+#[cfg(feature = "nfc")]
+pub fn deduplicate_ranked_candidates<T: RankedCandidateRef + Clone>(candidates: &[T]) -> Vec<T> {
+    deduplicate_ranked_candidates_with(candidates, &UnicodeNfc)
+}
+
+/// Convenience wrapper for [`deduplicate_ranked_candidates_by_with`] using [`UnicodeNfc`].
+#[cfg(feature = "nfc")]
+pub fn deduplicate_ranked_candidates_by<T, F>(candidates: &[T], key_of: F) -> Vec<T>
+where
+    T: RankedCandidateRef + Clone,
+    F: Fn(&T) -> &str,
+{
+    deduplicate_ranked_candidates_by_with(candidates, key_of, &UnicodeNfc)
 }
 
 #[cfg(test)]

@@ -92,6 +92,7 @@ node protocol/tools/check-ip-boundary.mjs
 ## 5. Verification & Environment Disclosures
 
 - **Patch verification on `main` (`6217d5ad`):** All 6 `.patch` files pass `git apply --check`.
+- **2026-12-28 rebase & automated guard (`181dc0a9` / `feat/sdk-protocol-consolidation-20261228`):** Rebased `OD-01-license-and-publish.patch` (adding `classrupted-audit` and `classrupted-verify` hunks), `OD-02-pwa-protocol-wire-cutover.patch`, and `OD-34-reserve-top-level-proto.patch` against current `main`. Added `tests/tooling/staged-patches.test.mjs` so `corepack pnpm run test:tooling` automatically runs `git apply --check` on all 6 staged patches and prevents silent patch rot.
 - **Compile/test spot-checks in temporary detached worktree (`6217d5ad`):**
   - `OD-01`: `cargo metadata --locked` + `cargo check --locked --workspace` PASS.
   - `OD-02`: `node --test tests/tooling/pages-demo.test.mjs` 5/5 PASS.

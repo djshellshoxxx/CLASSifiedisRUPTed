@@ -7,11 +7,12 @@
 
 use crate::error::ParseError;
 use crate::limits::{
-    ParseClock, ParseContext, ParseLimits, DEFAULT_MAX_MEMORY_BYTES, DEFAULT_MAX_STAGES,
+    MemoryBudget, ParseClock, ParseContext, ParseLimits, DEFAULT_MAX_MEMORY_BYTES,
+    DEFAULT_MAX_STAGES,
 };
 use crate::parser::{
     is_label, is_parser_id, is_version, normalize_media_type_essence, ParseOutcome, ParseRequest,
-    Provenance, UntrustedDocument,
+    Parser, Provenance, UntrustedDocument,
 };
 use alloc::format;
 use alloc::string::String;
@@ -86,6 +87,82 @@ pub trait ParseStage {
     ) -> Result<UntrustedDocument, ParseError>;
 }
 
+/// Adapts any [`Parser`] into a [`ParseStage`] so existing parsers plug directly into
+/// [`run_pipeline`] and [`run_pipeline_with_hook`].
+///
+/// On stage 0 (`input.stage_index == 0`), checks `parser.capabilities().media_types` when a media
+/// type is present on the request. On every stage, enforces `parser.capabilities().max_input_bytes`
+/// before delegating to [`Parser::parse`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParserStageAdapter<P> {
+    parser: P,
+    role: StageRole,
+}
+
+impl<P> ParserStageAdapter<P> {
+    /// Wraps `parser` as a pipeline stage with the given [`StageRole`].
+    pub const fn new(parser: P, role: StageRole) -> Self {
+        Self { parser, role }
+    }
+
+    /// Wraps `parser` as a [`StageRole::Extract`] pipeline stage.
+    pub const fn extract(parser: P) -> Self {
+        Self {
+            parser,
+            role: StageRole::Extract,
+        }
+    }
+
+    /// Borrows the wrapped parser.
+    pub const fn inner(&self) -> &P {
+        &self.parser
+    }
+
+    /// Unwraps and returns the underlying parser.
+    pub fn into_inner(self) -> P {
+        self.parser
+    }
+}
+
+impl<P: Parser> ParseStage for ParserStageAdapter<P> {
+    fn id(&self) -> &str {
+        self.parser.id()
+    }
+
+    fn version(&self) -> &str {
+        self.parser.version()
+    }
+
+    fn role(&self) -> StageRole {
+        self.role
+    }
+
+    fn process(
+        &self,
+        input: &StageInput<'_>,
+        ctx: &mut ParseContext<'_>,
+    ) -> Result<UntrustedDocument, ParseError> {
+        let caps = self.parser.capabilities();
+        if input.stage_index == 0 {
+            if let Some(media_type) = input.media_type {
+                if !caps.accepts_media_type(media_type) {
+                    return Err(ParseError::UnsupportedMediaType);
+                }
+            }
+        }
+        if let Some(own_limit) = caps.max_input_bytes {
+            if input.bytes.len() > own_limit {
+                return Err(ParseError::InputTooLarge);
+            }
+        }
+        let mut request = ParseRequest::new(input.bytes).with_config(input.config);
+        if let Some(media_type) = input.media_type {
+            request = request.with_media_type(media_type);
+        }
+        self.parser.parse(&request, ctx)
+    }
+}
+
 /// Resource limits governing a multi-stage pipeline execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -138,6 +215,18 @@ impl PipelineLimits {
     pub const fn with_max_memory_bytes(mut self, max_memory_bytes: usize) -> Self {
         self.max_memory_bytes = max_memory_bytes;
         self
+    }
+
+    /// Sets [`PipelineLimits::max_memory_bytes`] from a [`MemoryBudget`].
+    #[must_use]
+    pub const fn with_memory_budget(mut self, budget: MemoryBudget) -> Self {
+        self.max_memory_bytes = budget.max_bytes();
+        self
+    }
+
+    /// Returns the configured cumulative [`MemoryBudget`].
+    pub const fn memory_budget(&self) -> MemoryBudget {
+        MemoryBudget::new(self.max_memory_bytes)
     }
 }
 
@@ -243,45 +332,52 @@ impl PipelineOutcome {
     }
 }
 
-/// Executes `stages` sequentially under cumulative budgets and host-side output enforcement after
-/// every stage.
+/// Executes `stages` sequentially under cumulative budgets, host-side output checks, and a
+/// host-injected per-stage validation hook `on_stage_output` invoked immediately after each stage's
+/// bound checks and **before** the next stage executes.
+///
+/// This enables a host (such as `classrupted-sdk`) to strictly re-parse every intermediate stage's
+/// JSON output with `classrupted_codec::parse_strict_bytes` without this crate depending on any
+/// codec (preserving `CRP-IP-001`).
 ///
 /// # Errors
-/// * [`ParseError::InvalidConfig`] if `stages` is empty.
-/// * [`ParseError::StageLimitExceeded`] if `stages.len() > limits.max_stages`.
-/// * [`ParseError::UnsupportedMediaType`] if `request.media_type` is malformed.
-/// * [`ParseError::InputTooLarge`] if `request.bytes.len() > limits.parse_limits.max_input_bytes`
-///   or an intermediate stage output exceeds `limits.parse_limits.max_input_bytes`.
-/// * Any [`ParseError`] produced by stage identity validation, stage execution, or host checks.
-pub fn run_pipeline<D>(
+/// Returns `E` from any [`ParseError`] (converted via `From<ParseError>`) or from
+/// `on_stage_output`.
+pub fn run_pipeline_with_hook<D, V, E>(
     stages: &[&dyn ParseStage],
     request: &ParseRequest<'_>,
     limits: &PipelineLimits,
     clock: &mut dyn ParseClock,
     digest: &D,
-) -> Result<PipelineOutcome, ParseError>
+    mut on_stage_output: V,
+) -> Result<PipelineOutcome, E>
 where
     D: Fn(&[u8]) -> [u8; SHA256_LEN],
+    V: FnMut(usize, &UntrustedDocument) -> Result<(), E>,
+    E: From<ParseError>,
 {
     if stages.is_empty() {
-        return Err(ParseError::InvalidConfig);
+        return Err(E::from(ParseError::InvalidConfig));
     }
     if stages.len() > limits.max_stages {
-        return Err(ParseError::StageLimitExceeded);
+        return Err(E::from(ParseError::StageLimitExceeded));
     }
     let normalized_media = if let Some(raw_media) = request.media_type {
-        Some(normalize_media_type_essence(raw_media).ok_or(ParseError::UnsupportedMediaType)?)
+        Some(
+            normalize_media_type_essence(raw_media)
+                .ok_or_else(|| E::from(ParseError::UnsupportedMediaType))?,
+        )
     } else {
         None
     };
     if request.bytes.len() > limits.parse_limits.max_input_bytes {
-        return Err(ParseError::InputTooLarge);
+        return Err(E::from(ParseError::InputTooLarge));
     }
 
     let root_input_sha256 = digest(request.bytes);
     let config_sha256 = digest(request.config);
     let mut ctx =
-        ParseContext::with_memory_limit(&limits.parse_limits, clock, limits.max_memory_bytes);
+        ParseContext::with_memory_budget(&limits.parse_limits, clock, limits.memory_budget());
 
     let mut prev_doc: Option<UntrustedDocument> = None;
     let mut prev_digest = root_input_sha256;
@@ -294,7 +390,7 @@ where
         let stage_version = String::from(stage.version());
         let role = stage.role();
         if !is_parser_id(&stage_id) || !is_version(&stage_version) {
-            return Err(ParseError::InvalidParserIdentity);
+            return Err(E::from(ParseError::InvalidParserIdentity));
         }
 
         let stage_input = match &prev_doc {
@@ -315,29 +411,31 @@ where
         };
 
         let steps_before = ctx.steps();
-        let doc = stage.process(&stage_input, &mut ctx)?;
+        let doc = stage.process(&stage_input, &mut ctx).map_err(E::from)?;
         let stage_steps = ctx.steps().saturating_sub(steps_before);
 
         if !is_label(doc.kind(), 64, b"._/-") {
-            return Err(ParseError::InvalidOutput);
+            return Err(E::from(ParseError::InvalidOutput));
         }
         if doc.json().len() > limits.parse_limits.max_output_bytes {
-            return Err(ParseError::OutputTooLarge);
+            return Err(E::from(ParseError::OutputTooLarge));
         }
         if core::str::from_utf8(doc.json()).is_err() {
-            return Err(ParseError::InvalidOutput);
+            return Err(E::from(ParseError::InvalidOutput));
         }
-        doc.check_json_bounds(&limits.parse_limits)?;
+        doc.check_json_bounds(&limits.parse_limits)
+            .map_err(E::from)?;
         if ctx.steps() > limits.parse_limits.max_steps {
-            return Err(ParseError::StepBudgetExceeded);
+            return Err(E::from(ParseError::StepBudgetExceeded));
         }
         if ctx.memory_bytes() > ctx.max_memory_bytes() {
-            return Err(ParseError::MemoryBudgetExceeded);
+            return Err(E::from(ParseError::MemoryBudgetExceeded));
         }
-        ctx.check_time()?;
+        ctx.check_time().map_err(E::from)?;
         if idx + 1 < stages.len() && doc.json().len() > limits.parse_limits.max_input_bytes {
-            return Err(ParseError::InputTooLarge);
+            return Err(E::from(ParseError::InputTooLarge));
         }
+        on_stage_output(idx, &doc)?;
 
         let output_sha256 = digest(doc.json());
         stage_provs.push(StageProvenance {
@@ -357,7 +455,7 @@ where
         prev_doc = Some(doc);
     }
 
-    let final_doc = prev_doc.ok_or(ParseError::Internal)?;
+    let final_doc = prev_doc.ok_or_else(|| E::from(ParseError::Internal))?;
     let provenance = Provenance::new(
         last_stage_id,
         last_stage_version,
@@ -374,6 +472,31 @@ where
         document: final_doc,
         provenance,
         stages: stage_provs,
+    })
+}
+
+/// Executes `stages` sequentially under cumulative budgets and host-side output enforcement after
+/// every stage.
+///
+/// # Errors
+/// * [`ParseError::InvalidConfig`] if `stages` is empty.
+/// * [`ParseError::StageLimitExceeded`] if `stages.len() > limits.max_stages`.
+/// * [`ParseError::UnsupportedMediaType`] if `request.media_type` is malformed.
+/// * [`ParseError::InputTooLarge`] if `request.bytes.len() > limits.parse_limits.max_input_bytes`
+///   or an intermediate stage output exceeds `limits.parse_limits.max_input_bytes`.
+/// * Any [`ParseError`] produced by stage identity validation, stage execution, or host checks.
+pub fn run_pipeline<D>(
+    stages: &[&dyn ParseStage],
+    request: &ParseRequest<'_>,
+    limits: &PipelineLimits,
+    clock: &mut dyn ParseClock,
+    digest: &D,
+) -> Result<PipelineOutcome, ParseError>
+where
+    D: Fn(&[u8]) -> [u8; SHA256_LEN],
+{
+    run_pipeline_with_hook(stages, request, limits, clock, digest, |_, _| {
+        Ok::<(), ParseError>(())
     })
 }
 

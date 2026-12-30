@@ -5,9 +5,9 @@ name: Rust SDK and protocol
 on:
   push:
     branches: [main]
-    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'tests/integration/sdk-relay-*.test.ts', 'apps/relay/**', 'apps/pwa/index.html', '.github/workflows/rust-sdk.yml']
+    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'tests/integration/sdk-relay-*.test.ts', 'apps/relay/**', 'apps/pwa/index.html', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.github/workflows/rust-sdk.yml']
   pull_request:
-    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'tests/integration/sdk-relay-*.test.ts', 'apps/relay/**', 'apps/pwa/index.html', '.github/workflows/rust-sdk.yml']
+    paths: ['sdk/rust/**', 'protocol/**', 'packages/protocol-port/**', 'tests/fixtures/federation/**', 'tests/integration/pwa-protocol-rust-sdk.test.ts', 'tests/integration/sdk-relay-*.test.ts', 'apps/relay/**', 'apps/pwa/index.html', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.github/workflows/rust-sdk.yml']
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:

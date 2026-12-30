@@ -11,12 +11,16 @@ on:
       - 'sdk/rust/crates/classrupted-types/**'
       - 'sdk/rust/crates/classrupted-codec/**'
       - 'sdk/rust/crates/classrupted-crypto/**'
+      - 'sdk/rust/Cargo.toml'
       - 'sdk/rust/Cargo.lock'
+      - 'sdk/rust/rust-toolchain.toml'
       - 'packages/security/src/authz/authorization/**'
       - 'packages/security/scripts/**'
       - 'tools/toolchain/**'
       - 'tools/supply/**'
       - 'tools/boundary/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
       - '.github/workflows/verifier.yml'
   pull_request:
     paths:
@@ -25,12 +29,16 @@ on:
       - 'sdk/rust/crates/classrupted-types/**'
       - 'sdk/rust/crates/classrupted-codec/**'
       - 'sdk/rust/crates/classrupted-crypto/**'
+      - 'sdk/rust/Cargo.toml'
       - 'sdk/rust/Cargo.lock'
+      - 'sdk/rust/rust-toolchain.toml'
       - 'packages/security/src/authz/authorization/**'
       - 'packages/security/scripts/**'
       - 'tools/toolchain/**'
       - 'tools/supply/**'
       - 'tools/boundary/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
       - '.github/workflows/verifier.yml'
   workflow_dispatch:
 concurrency:

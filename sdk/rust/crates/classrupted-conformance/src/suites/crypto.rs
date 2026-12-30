@@ -134,3 +134,48 @@ pub(super) fn did_key(ctx: &Context, r: &mut Runner<'_>) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// `crypto/did-key-strict.json`: legacy (`did.decode`) and strict (`did.decode_strict`) decode
+/// across small-order, non-canonical, off-curve, non-torsion-free, and valid prime-order keys.
+pub(super) fn did_key_strict(ctx: &Context, r: &mut Runner<'_>) -> Result<(), String> {
+    let doc = ctx.load("crypto/did-key-strict.json")?;
+    for c in a(&doc, "cases") {
+        let id = s(c, "id");
+        let did = s(c, "did");
+        let want = s(c, "pk_hex");
+        let accept_legacy = s(c, "expect_legacy") == "accept";
+        r.case(
+            &format!("{id} legacy"),
+            "did.decode",
+            json!({ "did": did }),
+            move |ans| {
+                if accept_legacy {
+                    Verdict::of(result_of(ans).and_then(|x| same_str(x, "pk_hex", want)))
+                } else {
+                    Verdict::of(is_error(ans, Some(DID_UNSUPPORTED)))
+                }
+            },
+        );
+        let accept_strict = s(c, "expect_strict") == "accept";
+        let want_err = match s(c, "strict_error_code") {
+            "" => DID_UNSUPPORTED,
+            code => code,
+        };
+        r.case(
+            &format!("{id} strict"),
+            "did.decode_strict",
+            json!({ "did": did }),
+            move |ans| {
+                if accept_strict {
+                    Verdict::of(result_of(ans).and_then(|x| same_str(x, "pk_hex", want)))
+                } else {
+                    Verdict::of(is_error(ans, Some(want_err)))
+                }
+            },
+        );
+        if r.aborted() {
+            break;
+        }
+    }
+    Ok(())
+}

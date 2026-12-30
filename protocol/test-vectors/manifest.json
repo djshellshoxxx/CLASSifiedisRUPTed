@@ -41,6 +41,7 @@
         "CRP-LOC-015",
         "CRP-LOC-016",
         "CRP-LOC-017",
+        "CRP-LOC-017a",
         "CRP-LOC-018",
         "CRP-LOC-020",
         "CRP-LOC-021",
@@ -549,6 +550,7 @@
         "CRP-SIG-043",
         "CRP-SIG-044",
         "CRP-SIG-045",
+        "CRP-SIG-045a",
         "CRP-SIG-046",
         "CRP-SIG-047",
         "CRP-SIG-048"
@@ -625,6 +627,7 @@
         "CRP-CYC-134",
         "CRP-CYC-140",
         "CRP-CYC-141",
+        "CRP-CYC-141a",
         "CRP-CYC-142",
         "CRP-CYC-150",
         "CRP-CYC-151",

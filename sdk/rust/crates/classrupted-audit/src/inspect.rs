@@ -4,7 +4,7 @@ use crate::checkpoint::Checkpoint;
 use crate::code::{EvidenceFormat, FailureCode};
 use crate::container::{count, Container, EvidenceLimits};
 use crate::entry::Record;
-use crate::legacy::read_entries;
+use crate::legacy::{read_entries_with_limit, LegacyInputErrorKind};
 use crate::report::{Failure, SeqRange};
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -37,7 +37,19 @@ pub struct Inspection {
 ///
 /// The [`Failure`] of the first line that cannot be read as either format.
 pub fn inspect(input: &[u8]) -> Result<Inspection, Failure> {
-    match Container::read(input, EvidenceLimits::FORMAT_DEFAULT) {
+    inspect_with_limits(input, EvidenceLimits::FORMAT_DEFAULT)
+}
+
+/// Reads an evidence file or a bare log with tighter container limits and says what it claims,
+/// without verifying it. Values above [`EvidenceLimits::FORMAT_DEFAULT`] are clamped to the
+/// format default.
+///
+/// # Errors
+///
+/// The [`Failure`] of the first line that cannot be read as either format.
+pub fn inspect_with_limits(input: &[u8], limits: EvidenceLimits) -> Result<Inspection, Failure> {
+    let limits = limits.tightened();
+    match Container::read(input, limits) {
         Ok(container) => Ok(summary(
             EvidenceFormat::AuditEvidenceV1,
             &container.records,
@@ -49,9 +61,15 @@ pub fn inspect(input: &[u8]) -> Result<Inspection, Failure> {
         )),
         // A bare log is not a container from its first line on, or is but for its framing.
         Err(failure) if failure.line == Some(1) && !is_container_only(failure.code) => {
-            match read_entries(input) {
+            match read_entries_with_limit(input, limits.max_lines) {
                 Ok(records) if !records.is_empty() => {
                     Ok(summary(EvidenceFormat::LegacyEntries, &records, &[], None))
+                }
+                Err(err) if err.kind == LegacyInputErrorKind::TooManyEntries => {
+                    Err(Failure::at_line(
+                        FailureCode::LineLimitExceeded,
+                        limits.max_lines.saturating_add(1),
+                    ))
                 }
                 _ => Err(failure),
             }

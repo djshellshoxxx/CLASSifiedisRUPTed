@@ -509,3 +509,309 @@ fn run_and_validate_registry_and_pipeline_and_provenance_ext() {
         &sha256(pipe_doc.canonical_bytes())
     );
 }
+
+#[test]
+fn validation_options_registry_and_pipeline_helpers_and_strict_intermediate_validation() {
+    use classrupted_sdk::codec::ParseOptions;
+    use classrupted_sdk::parser_api::{
+        registry, run_and_validate_pipeline_strict, run_and_validate_pipeline_with,
+        run_and_validate_registry_with, run_pipeline, validate_parse_outcome_with,
+        validate_pipeline_outcome, ParseStage, ParserStageAdapter, PipelineLimits, Registry,
+        StageInput, StageRole, SyntheticNormalizeStage, ValidationOptions,
+    };
+    use std::cell::Cell;
+
+    // 1. ValidationOptions wraps ParseOptions + optional schema_check.
+    let float_parser = EchoJsonParser::new(br#"{"v":1.5}"#);
+    let req = ParseRequest::new(b"x").with_media_type("application/x-test");
+    let reg = registry().with(float_parser);
+
+    let reject_floats =
+        ValidationOptions::from_limits(&Limits::PROTOCOL_DEFAULT).with_reject_floats(true);
+    let err = run_and_validate_registry_with(
+        &reg,
+        "test.hostile",
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &reject_floats,
+        &mut StoppedClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        ParseValidationError::Codec(CodecError::FloatNotAllowed)
+    );
+
+    let require_kind = |kind: &str, _val: &Value| {
+        if kind == "expected/v1" {
+            Ok(())
+        } else {
+            Err(ParseError::InvalidOutput)
+        }
+    };
+    let with_schema = ValidationOptions::new(ParseOptions::from_limits(&Limits::PROTOCOL_DEFAULT))
+        .with_schema_check(&require_kind);
+    let schema_err = run_and_validate_registry_with(
+        &reg,
+        "test.hostile",
+        &req,
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &with_schema,
+        &mut StoppedClock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        schema_err,
+        ParseValidationError::Parser(ParseError::InvalidOutput)
+    );
+
+    let synth_outcome = run_parser(
+        &SyntheticParser::new(),
+        &ParseRequest::new(b"ok\n").with_media_type(SYNTHETIC_MEDIA_TYPE),
+        &ParseLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &sha256,
+    )
+    .unwrap();
+    let vdoc = validate_parse_outcome_with(
+        &synth_outcome,
+        &ValidationOptions::from_limits(&Limits::PROTOCOL_DEFAULT),
+    )
+    .unwrap();
+    assert!(vdoc.stages().is_empty());
+    let ext_obj = vdoc
+        .provenance_ext_object(Limits::PROTOCOL_DEFAULT.max_ext_bytes)
+        .unwrap();
+    assert!(!ext_obj.contains_key("stages"));
+    assert_eq!(
+        Value::Object(ext_obj),
+        vdoc.provenance_ext(Limits::PROTOCOL_DEFAULT.max_ext_bytes)
+            .unwrap()
+    );
+
+    // 2. validate_pipeline_outcome & run_and_validate_pipeline_with attach multi-stage provenance.
+    let stage0 = SyntheticNormalizeStage::new();
+    let stage1 = ParserStageAdapter::extract(SyntheticParser::new());
+    let pipe_req = ParseRequest::new(b"  a\r\nb  ");
+    let raw_pipe = run_pipeline(
+        &[&stage0, &stage1],
+        &pipe_req,
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &sha256,
+    )
+    .unwrap();
+    let from_outcome = validate_pipeline_outcome(
+        &raw_pipe,
+        &ValidationOptions::from_limits(&Limits::PROTOCOL_DEFAULT),
+    )
+    .unwrap();
+    let from_runner = run_and_validate_pipeline_with(
+        &[&stage0, &stage1],
+        &pipe_req,
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &ValidationOptions::from_limits(&Limits::PROTOCOL_DEFAULT),
+        &mut StoppedClock,
+    )
+    .unwrap();
+    assert_eq!(from_outcome, from_runner);
+    assert_eq!(from_runner.stages().len(), 2);
+
+    let pipe_ext = from_runner
+        .provenance_ext_object(Limits::PROTOCOL_DEFAULT.max_ext_bytes)
+        .unwrap();
+    let stages_arr = pipe_ext
+        .get("stages")
+        .and_then(Value::as_array)
+        .expect("pipeline provenance_ext_object must include stages array");
+    assert_eq!(stages_arr.len(), 2);
+    assert_eq!(
+        stages_arr[0]
+            .as_object()
+            .unwrap()
+            .get("stageId")
+            .and_then(Value::as_str),
+        Some("synthetic.normalize")
+    );
+    assert_eq!(
+        stages_arr[1]
+            .as_object()
+            .unwrap()
+            .get("stageId")
+            .and_then(Value::as_str),
+        Some("synthetic")
+    );
+
+    // 3. run_and_validate_pipeline_strict closes the intermediate-stage gap!
+    struct BadIntermediateStage(&'static [u8]);
+    impl ParseStage for BadIntermediateStage {
+        fn id(&self) -> &str {
+            "test.bad-stage0"
+        }
+        fn version(&self) -> &str {
+            "0.1.0"
+        }
+        fn role(&self) -> StageRole {
+            StageRole::Normalize
+        }
+        fn process(
+            &self,
+            _input: &StageInput<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ctx.charge(1)?;
+            Ok(UntrustedDocument::new("test.bad/v1", self.0.to_vec()))
+        }
+    }
+
+    struct CleanStage1<'a>(&'a Cell<usize>);
+    impl ParseStage for CleanStage1<'_> {
+        fn id(&self) -> &str {
+            "test.clean-stage1"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn role(&self) -> StageRole {
+            StageRole::Extract
+        }
+        fn process(
+            &self,
+            _input: &StageInput<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            self.0.set(self.0.get() + 1);
+            ctx.charge(1)?;
+            Ok(UntrustedDocument::new(
+                "test.clean/v1",
+                br#"{"ok":true}"#.to_vec(),
+            ))
+        }
+    }
+
+    let cases: &[(&str, &[u8], CodecError)] = &[
+        (
+            "duplicate key",
+            br#"{"a":1,"a":2}"#,
+            CodecError::DuplicateKey,
+        ),
+        ("broken syntax", b"{broken", CodecError::ExpectedString),
+        (
+            "lone surrogate",
+            br#"{"s":"\uD800"}"#,
+            CodecError::LoneSurrogate,
+        ),
+        (
+            "utf8 bom",
+            b"\xEF\xBB\xBF{\"a\":1}",
+            CodecError::ByteOrderMark,
+        ),
+    ];
+
+    for &(label, bad_bytes, expected_err) in cases {
+        let bad0 = BadIntermediateStage(bad_bytes);
+        let stage1_calls = Cell::new(0usize);
+        let clean1 = CleanStage1(&stage1_calls);
+
+        // Non-strict run_and_validate_pipeline_with only validates the final output, so clean1 runs.
+        let non_strict = run_and_validate_pipeline_with(
+            &[&bad0, &clean1],
+            &ParseRequest::new(b"src"),
+            &PipelineLimits::PROTOCOL_DEFAULT,
+            &ValidationOptions::from_limits(&Limits::PROTOCOL_DEFAULT),
+            &mut StoppedClock,
+        );
+        assert!(non_strict.is_ok(), "{label}: non-strict runs stage1");
+        assert_eq!(stage1_calls.get(), 1, "{label}");
+
+        // Strict run_and_validate_pipeline_strict rejects stage 0 BEFORE stage 1 ever runs!
+        stage1_calls.set(0);
+        let strict_err = run_and_validate_pipeline_strict(
+            &[&bad0, &clean1],
+            &ParseRequest::new(b"src"),
+            &PipelineLimits::PROTOCOL_DEFAULT,
+            &ValidationOptions::from_limits(&Limits::PROTOCOL_DEFAULT),
+            &mut StoppedClock,
+        )
+        .unwrap_err();
+        assert_eq!(
+            strict_err,
+            ParseValidationError::Codec(expected_err),
+            "{label}"
+        );
+        assert_eq!(
+            stage1_calls.get(),
+            0,
+            "{label}: stage 1 must never see unvalidated intermediate JSON"
+        );
+    }
+
+    // Valid multi-stage pipeline passes run_and_validate_pipeline_strict cleanly.
+    let strict_ok = run_and_validate_pipeline_strict(
+        &[&stage0, &stage1],
+        &pipe_req,
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &ValidationOptions::from_limits(&Limits::PROTOCOL_DEFAULT),
+        &mut StoppedClock,
+    )
+    .unwrap();
+    assert_eq!(strict_ok, from_runner);
+}
+
+#[cfg(feature = "ed25519")]
+#[test]
+fn provenance_ext_object_attaches_directly_to_portable_envelope() {
+    use classrupted_sdk::crypto::ed25519::{Ed25519Signer, Ed25519Verifier};
+    use classrupted_sdk::crypto::{did_from_public_key, SecretSeed, Signer};
+    use classrupted_sdk::envelope::{
+        sign_envelope, verify_envelope_bytes, EnvelopeDraft, Profile, SignOptions, VerifyOptions,
+    };
+    use classrupted_sdk::parser_api::{
+        run_and_validate_pipeline_strict, ParserStageAdapter, PipelineLimits,
+        SyntheticNormalizeStage, ValidationOptions,
+    };
+
+    let stage0 = SyntheticNormalizeStage::new();
+    let stage1 = ParserStageAdapter::extract(SyntheticParser::new());
+    let doc = run_and_validate_pipeline_strict(
+        &[&stage0, &stage1],
+        &ParseRequest::new(b"hello\r\nworld\n"),
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &ValidationOptions::from_limits(&Limits::PROTOCOL_DEFAULT),
+        &mut StoppedClock,
+    )
+    .unwrap();
+
+    let ext = doc
+        .provenance_ext_object(Limits::PROTOCOL_DEFAULT.max_ext_bytes)
+        .unwrap();
+    let signer = Ed25519Signer::from_seed(&SecretSeed::from_bytes([9; 32]));
+    let author = did_from_public_key(&signer.public_key());
+    let draft = EnvelopeDraft::new(
+        doc.kind(),
+        author.clone(),
+        "2026-12-28T10:00:00.000Z",
+        1,
+        doc.value().clone(),
+    )
+    .ext(ext);
+    let env = sign_envelope(
+        &draft,
+        &signer,
+        None,
+        &SignOptions::new()
+            .profile(Profile::Portable)
+            .strict_did_keys(true),
+    )
+    .unwrap();
+    let wire = env.to_canonical_json(&Limits::PROTOCOL_DEFAULT).unwrap();
+    let verified = verify_envelope_bytes(
+        wire.as_bytes(),
+        &VerifyOptions::new(1_798_452_000_000)
+            .profile(Profile::Portable)
+            .strict_did_keys(true),
+        &Ed25519Verifier,
+    )
+    .unwrap();
+    assert_eq!(verified.author, author);
+}

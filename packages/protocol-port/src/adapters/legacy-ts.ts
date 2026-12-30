@@ -345,6 +345,32 @@ export function createLegacyTsPort(): ExtendedProtocolPort {
     return name === null ? null : portErr('PORT_INTERNAL', `federationCryptoOps.${name} was replaced after this port was created: refusing to hash, sign or verify (fail closed)`);
   };
 
+  const runCanonicalize = (value: unknown): Promise<PortResult<Uint8Array>> =>
+    guard(() => {
+      let snap: unknown;
+      try {
+        snap = snapshotValue(value, LIMITS.maxDepth);
+      } catch (e) {
+        return fromSnapshotError(e, 'value');
+      }
+      try {
+        return portOk(canonicalize(snap, { maxDepth: LIMITS.maxDepth }));
+      } catch (e) {
+        const code = classifyThrow(e);
+        if (code === 'PORT_INTERNAL') throw e; // upstream drift or option misuse: surfaces as PORT_INTERNAL via guard
+        return portErr(code, `not canonicalizable: ${e instanceof Error ? e.message : 'unknown'}`, e);
+      }
+    });
+
+  const runHash = (bytes: Uint8Array): Promise<PortResult<string>> =>
+    guard(() => (isBytes(bytes) ? portOk(sha256Base64url(bytes)) : portErr('PORT_INVALID_INPUT', 'bytes must be a Uint8Array')));
+
+  const runEncodeDid = (publicKey: Uint8Array): Promise<PortResult<string>> =>
+    guard(() => (isBytes(publicKey) ? fromLegacy(didKeyEncode(publicKey)) : portErr('PORT_INVALID_INPUT', 'publicKey must be a Uint8Array')));
+
+  const runDecodeDid = (did: string): Promise<PortResult<Uint8Array>> =>
+    guard(() => (typeof did === 'string' ? fromLegacy(didKeyDecode(did)) : portErr('PORT_INVALID_INPUT', 'did must be a string')));
+
   const port: ExtendedProtocolPort = Object.freeze<ExtendedProtocolPort>({
     buildRelayBatch(input: RelayBatchInput, secretKey: Uint8Array): Promise<ExtensionResult<SignedRelayBatch>> {
       return guardLegacy<SignedRelayBatch>(async () => {
@@ -418,27 +444,8 @@ export function createLegacyTsPort(): ExtendedProtocolPort {
       return { implementation: TEMPORARY_ADAPTER.id, protocolVersion: 1, sdkVersion: null };
     },
 
-    canonicalize(value: unknown): Promise<PortResult<Uint8Array>> {
-      return guard(() => {
-        let snap: unknown;
-        try {
-          snap = snapshotValue(value, LIMITS.maxDepth);
-        } catch (e) {
-          return fromSnapshotError(e, 'value');
-        }
-        try {
-          return portOk(canonicalize(snap, { maxDepth: LIMITS.maxDepth }));
-        } catch (e) {
-          const code = classifyThrow(e);
-          if (code === 'PORT_INTERNAL') throw e; // upstream drift or option misuse: surfaces as PORT_INTERNAL via guard
-          return portErr(code, `not canonicalizable: ${e instanceof Error ? e.message : 'unknown'}`, e);
-        }
-      });
-    },
-
-    sha256Base64url(bytes: Uint8Array): Promise<PortResult<string>> {
-      return guard(() => (isBytes(bytes) ? portOk(sha256Base64url(bytes)) : portErr('PORT_INVALID_INPUT', 'bytes must be a Uint8Array')));
-    },
+    canonicalize: runCanonicalize,
+    sha256Base64url: runHash,
 
     cidOf(envelope: EnvelopeDraft | Readonly<Record<string, unknown>>): Promise<PortResult<string>> {
       return guard(async () => {
@@ -456,13 +463,8 @@ export function createLegacyTsPort(): ExtendedProtocolPort {
       });
     },
 
-    didKeyEncode(publicKey: Uint8Array): Promise<PortResult<string>> {
-      return guard(() => (isBytes(publicKey) ? fromLegacy(didKeyEncode(publicKey)) : portErr('PORT_INVALID_INPUT', 'publicKey must be a Uint8Array')));
-    },
-
-    didKeyDecode(did: string): Promise<PortResult<Uint8Array>> {
-      return guard(() => (typeof did === 'string' ? fromLegacy(didKeyDecode(did)) : portErr('PORT_INVALID_INPUT', 'did must be a string')));
-    },
+    didKeyEncode: runEncodeDid,
+    didKeyDecode: runDecodeDid,
 
     signEnvelope(draft: EnvelopeDraft, secretKey: Uint8Array): Promise<PortResult<SignedEnvelope>> {
       return guard(async () => {

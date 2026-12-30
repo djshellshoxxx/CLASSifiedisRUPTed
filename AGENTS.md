@@ -15,12 +15,14 @@ Local-first classifieds and cyclic barter with user-held Ed25519 keys (`did:key`
 
 ```sh
 node tools/inventory/locate.mjs --summary                  # Repo inventory counts
+node tools/inventory/locate.mjs --graph                    # Live Rust/TS dependency & boundary graph
 node tools/inventory/locate.mjs <subsystem|Fxx|PS-nnn|pkg> # Specs, contracts, paths, crates, tests, ODs
 node tools/inventory/locate.mjs --changed                  # Affected pkgs/crates + targeted checks
 node tools/inventory/locate.mjs --check-links              # Validate doc path references
 ```
 
 - **22-subsystem map**: [docs/NAVIGATION.md](docs/NAVIGATION.md)
+- **SDK & protocol state + scoped guides**: [docs/protocol/ENGINEERING_STATE.md](docs/protocol/ENGINEERING_STATE.md), [sdk/rust/AGENTS.md](sdk/rust/AGENTS.md), [protocol/AGENTS.md](protocol/AGENTS.md), [packages/protocol-port/AGENTS.md](packages/protocol-port/AGENTS.md)
 - **Branch, ownership & supply-chain tools**: [docs/development/ENGINEERING_TOOLS.md](docs/development/ENGINEERING_TOOLS.md)
 - **Ownership**: `docs/development/OWNERSHIP.json` (`node tools/inventory/ownership.mjs who <path>`)
 

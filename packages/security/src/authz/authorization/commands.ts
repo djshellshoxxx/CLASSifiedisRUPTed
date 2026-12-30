@@ -4,6 +4,7 @@
 import {
   actorKey,
   createSystemClock,
+  decodableDid,
   defineCommand,
   defineEvent,
   defineQuery,
@@ -41,7 +42,6 @@ import {
   approveRoleInputSchema,
   assignRoleInputSchema,
   bootstrapRoleInputSchema,
-  DID_KEY_RE,
   listAnchorsInputSchema,
   listAuditEntriesInputSchema,
   listRoleAssignmentsInputSchema,
@@ -55,7 +55,7 @@ import {
 
 export const roleAssignedEventSchema = z.strictObject({
   assignmentId: z.string().max(512).min(1),
-  subjectDid: z.string().regex(DID_KEY_RE),
+  subjectDid: decodableDid(),
   tenantScope: z.string().max(512).regex(TENANT_SCOPE_RE),
   role: z.enum(ROLES),
   via: z.enum(['bootstrap', 'break_glass', 'propose', 'approve', 'assign', 'import', 'system']),

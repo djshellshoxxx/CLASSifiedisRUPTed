@@ -204,6 +204,15 @@ impl<'a> ParseContext<'a> {
         Self::with_memory_limit(limits, clock, DEFAULT_MAX_MEMORY_BYTES)
     }
 
+    /// Starts a budget with an explicit cooperative [`MemoryBudget`]; reads the clock once.
+    pub fn with_memory_budget(
+        limits: &'a ParseLimits,
+        clock: &'a mut dyn ParseClock,
+        budget: MemoryBudget,
+    ) -> Self {
+        Self::with_memory_limit(limits, clock, budget.max_bytes())
+    }
+
     /// Starts a budget with an explicit cooperative memory ceiling; reads the clock once.
     pub fn with_memory_limit(
         limits: &'a ParseLimits,
@@ -255,6 +264,11 @@ impl<'a> ParseContext<'a> {
     /// Configured cooperative memory ceiling in bytes.
     pub fn max_memory_bytes(&self) -> usize {
         self.max_memory_bytes
+    }
+
+    /// Configured cooperative [`MemoryBudget`].
+    pub const fn memory_budget(&self) -> MemoryBudget {
+        MemoryBudget::new(self.max_memory_bytes)
     }
 
     /// Remaining cooperative memory budget in bytes (saturating at 0).

@@ -16,8 +16,9 @@ use classrupted_codec::{
     Value,
 };
 use classrupted_parser_api::{
-    run_parser, run_pipeline, ParseClock, ParseError, ParseLimits, ParseOutcome, ParseRequest,
-    ParseStage, Parser, PipelineLimits, Provenance, Registry, StageProvenance,
+    run_parser, run_pipeline, run_pipeline_with_hook, ParseClock, ParseError, ParseLimits,
+    ParseOutcome, ParseRequest, ParseStage, Parser, PipelineLimits, PipelineOutcome, Provenance,
+    Registry, StageProvenance, UntrustedDocument,
 };
 use classrupted_types::limits::SHA256_LEN;
 use classrupted_types::{ErrorCode, Limits};
@@ -97,6 +98,80 @@ impl fmt::Display for ParseValidationError {
 
 impl core::error::Error for ParseValidationError {}
 
+/// Caller-supplied schema validation callback over `(document_kind, parsed_value)`.
+pub type SchemaCheck<'a> = &'a dyn Fn(&str, &Value) -> Result<(), ParseError>;
+
+/// Options controlling CRP-IP-004 host-side strict validation.
+///
+/// Wraps [`ParseOptions`] (raw byte limit, nesting depth, canonical byte limit, float rejection,
+/// BOM policy) plus an optional post-parse [`SchemaCheck`].
+#[derive(Clone, Copy)]
+pub struct ValidationOptions<'a> {
+    /// Strict JSON parser and canonicalization bounds.
+    pub parse_options: ParseOptions,
+    /// Optional schema check invoked on `(kind, value)` after strict parsing and canonicalization.
+    pub schema_check: Option<SchemaCheck<'a>>,
+}
+
+impl ValidationOptions<'static> {
+    /// Creates validation options wrapping an explicit [`ParseOptions`] with no schema hook.
+    pub const fn new(parse_options: ParseOptions) -> Self {
+        Self {
+            parse_options,
+            schema_check: None,
+        }
+    }
+
+    /// Derives validation options from protocol [`Limits`] (`BomPolicy::Reject`, floats allowed,
+    /// no schema hook).
+    pub fn from_limits(limits: &Limits) -> Self {
+        Self {
+            parse_options: ParseOptions::from_limits(limits),
+            schema_check: None,
+        }
+    }
+}
+
+impl<'a> ValidationOptions<'a> {
+    /// Sets whether non-integer JSON numbers are rejected.
+    #[must_use]
+    pub const fn with_reject_floats(mut self, reject_floats: bool) -> Self {
+        self.parse_options.reject_floats = reject_floats;
+        self
+    }
+
+    /// Sets the UTF-8 byte-order-mark policy.
+    #[must_use]
+    pub const fn with_bom(mut self, bom: BomPolicy) -> Self {
+        self.parse_options.bom = bom;
+        self
+    }
+
+    /// Attaches a post-parse schema check callback.
+    #[must_use]
+    pub fn with_schema_check<'b>(self, schema_check: SchemaCheck<'b>) -> ValidationOptions<'b> {
+        ValidationOptions {
+            parse_options: self.parse_options,
+            schema_check: Some(schema_check),
+        }
+    }
+}
+
+impl Default for ValidationOptions<'static> {
+    fn default() -> Self {
+        Self::from_limits(&Limits::PROTOCOL_DEFAULT)
+    }
+}
+
+impl fmt::Debug for ValidationOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidationOptions")
+            .field("parse_options", &self.parse_options)
+            .field("has_schema_check", &self.schema_check.is_some())
+            .finish()
+    }
+}
+
 fn hex_encode_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len().saturating_mul(2));
@@ -119,14 +194,98 @@ fn check_safe_input_len(input_len: u64) -> Result<(), ParseValidationError> {
     Ok(())
 }
 
+fn check_safe_usize(n: usize) -> Result<f64, ParseValidationError> {
+    let v =
+        u64::try_from(n).map_err(|_| ParseValidationError::Parser(ParseError::InputTooLarge))?;
+    check_safe_input_len(v)?;
+    Ok(v as f64)
+}
+
+fn check_safe_u64(v: u64) -> Result<f64, ParseValidationError> {
+    check_safe_input_len(v)?;
+    Ok(v as f64)
+}
+
+fn strict_parse_and_canonicalize(
+    doc: &UntrustedDocument,
+    parse_options: &ParseOptions,
+) -> Result<(Value, String), ParseValidationError> {
+    if parse_options.max_bytes == Some(0) {
+        return Err(ParseValidationError::Codec(CodecError::InvalidOption));
+    }
+    // Preserve ParseOptions's derived max_raw_bytes when max_raw_bytes is None and max_bytes is Some,
+    // while keeping max_bytes: None on parse_strict_bytes so canonicalize runs only once.
+    let effective_raw = match (parse_options.max_raw_bytes, parse_options.max_bytes) {
+        (Some(raw), _) => Some(raw),
+        (None, Some(max_b)) => Some(max_b.saturating_mul(2).max(max_b.saturating_add(4096))),
+        (None, None) => None,
+    };
+    let inner_parse_opts = ParseOptions {
+        max_bytes: None,
+        max_depth: parse_options.max_depth,
+        max_raw_bytes: effective_raw,
+        reject_floats: parse_options.reject_floats,
+        bom: parse_options.bom,
+    };
+    let value =
+        parse_strict_bytes(doc.json(), &inner_parse_opts).map_err(ParseValidationError::Codec)?;
+    let canon_opts = CanonOptions {
+        max_bytes: parse_options.max_bytes,
+        max_depth: parse_options.max_depth,
+        reject_floats: parse_options.reject_floats,
+    };
+    let canonical_json = canonicalize(&value, &canon_opts).map_err(ParseValidationError::Codec)?;
+    Ok((value, canonical_json))
+}
+
+fn stage_provenance_to_value(stage: &StageProvenance) -> Result<Value, ParseValidationError> {
+    let mut obj = Object::new();
+    obj.insert(
+        String::from("stageIndex"),
+        Value::Number(check_safe_usize(stage.stage_index())?),
+    );
+    obj.insert(
+        String::from("stageId"),
+        Value::String(String::from(stage.stage_id())),
+    );
+    obj.insert(
+        String::from("stageVersion"),
+        Value::String(String::from(stage.stage_version())),
+    );
+    obj.insert(
+        String::from("role"),
+        Value::String(String::from(stage.role().as_str())),
+    );
+    obj.insert(
+        String::from("inputSha256"),
+        Value::String(hex_encode_lower(stage.input_sha256())),
+    );
+    obj.insert(
+        String::from("outputSha256"),
+        Value::String(hex_encode_lower(stage.output_sha256())),
+    );
+    obj.insert(
+        String::from("outputLen"),
+        Value::Number(check_safe_usize(stage.output_len())?),
+    );
+    obj.insert(
+        String::from("outputKind"),
+        Value::String(String::from(stage.output_kind())),
+    );
+    obj.insert(
+        String::from("stepsCharged"),
+        Value::Number(check_safe_u64(stage.steps_charged())?),
+    );
+    Ok(Value::Object(obj))
+}
+
 /// A parser output that has crossed the CRP-IP-004 host-side strict validation boundary.
 ///
-/// Fields are private so a [`ValidatedDocument`] can only be constructed by
-/// [`validate_parse_outcome`] (or [`ValidatedDocument::validate_strict`],
-/// [`run_and_validate_parser`], [`ValidatedDocument::run_and_validate_registry`], or
-/// [`ValidatedDocument::run_and_validate_pipeline`]), guaranteeing that its JSON was strictly parsed
-/// with [`parse_strict_bytes`] (rejecting duplicate keys, lone surrogates, BOM, non-finite numbers,
-/// and grammar errors) and canonicalized per RFC 8785 under [`Limits`].
+/// Fields are private so a [`ValidatedDocument`] can only be constructed by the strict validation
+/// entry points in this module (`validate_parse_outcome*`, `validate_pipeline_outcome`,
+/// `run_and_validate_*`), guaranteeing that its JSON was strictly parsed with
+/// [`parse_strict_bytes`] (rejecting duplicate keys, lone surrogates, BOM, non-finite numbers, and
+/// grammar errors) and canonicalized per RFC 8785 under the host's bounds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidatedDocument {
     kind: String,
@@ -134,9 +293,28 @@ pub struct ValidatedDocument {
     canonical_json: String,
     canonical_sha256: [u8; SHA256_LEN],
     provenance: Provenance,
+    stages: Vec<StageProvenance>,
 }
 
 impl ValidatedDocument {
+    fn from_validated(
+        kind: &str,
+        value: Value,
+        canonical_json: String,
+        provenance: Provenance,
+        stages: Vec<StageProvenance>,
+    ) -> Self {
+        let canonical_sha256 = classrupted_crypto::sha256(canonical_json.as_bytes());
+        ValidatedDocument {
+            kind: String::from(kind),
+            value,
+            canonical_json,
+            canonical_sha256,
+            provenance,
+            stages,
+        }
+    }
+
     /// Strictly validates a [`ParseOutcome`] under `limits` with optional float rejection and a
     /// caller-provided schema check over `(kind, value)` (CRP-IP-004).
     ///
@@ -155,35 +333,18 @@ impl ValidatedDocument {
     where
         F: FnOnce(&str, &Value) -> Result<(), ParseError>,
     {
-        if limits.max_envelope_bytes == 0 {
-            return Err(ParseValidationError::Codec(CodecError::InvalidOption));
-        }
+        let mut parse_options = ParseOptions::from_limits(limits);
+        parse_options.reject_floats = reject_floats;
         let doc = outcome.document();
-        let parse_opts = ParseOptions {
-            max_bytes: None,
-            max_depth: limits.max_depth,
-            max_raw_bytes: Some(limits.max_raw_bytes),
-            reject_floats,
-            bom: BomPolicy::Reject,
-        };
-        let value =
-            parse_strict_bytes(doc.json(), &parse_opts).map_err(ParseValidationError::Codec)?;
-        let canon_opts = CanonOptions {
-            max_bytes: Some(limits.max_envelope_bytes),
-            max_depth: limits.max_depth,
-            reject_floats,
-        };
-        let canonical_json =
-            canonicalize(&value, &canon_opts).map_err(ParseValidationError::Codec)?;
+        let (value, canonical_json) = strict_parse_and_canonicalize(doc, &parse_options)?;
         schema_check(doc.kind(), &value).map_err(ParseValidationError::Parser)?;
-        let canonical_sha256 = classrupted_crypto::sha256(canonical_json.as_bytes());
-        Ok(ValidatedDocument {
-            kind: String::from(doc.kind()),
+        Ok(Self::from_validated(
+            doc.kind(),
             value,
             canonical_json,
-            canonical_sha256,
-            provenance: outcome.provenance().clone(),
-        })
+            outcome.provenance().clone(),
+            Vec::new(),
+        ))
     }
 
     /// Dispatches `parser_id` through `registry` using [`classrupted_crypto::sha256`] and
@@ -199,21 +360,19 @@ impl ValidatedDocument {
         protocol_limits: &Limits,
         clock: &mut dyn ParseClock,
     ) -> Result<Self, ParseValidationError> {
-        let outcome = registry
-            .parse(
-                parser_id,
-                request,
-                parse_limits,
-                clock,
-                &classrupted_crypto::sha256,
-            )
-            .map_err(ParseValidationError::Parser)?;
-        validate_parse_outcome(&outcome, protocol_limits)
+        run_and_validate_registry_with(
+            registry,
+            parser_id,
+            request,
+            parse_limits,
+            &ValidationOptions::from_limits(protocol_limits),
+            clock,
+        )
     }
 
     /// Runs a multi-stage `stages` pipeline using [`classrupted_crypto::sha256`] and strictly
     /// validates the final output under `protocol_limits`, returning both the validated document
-    /// and the ordered per-stage provenance chain.
+    /// (with multi-stage provenance attached) and the ordered per-stage provenance chain.
     ///
     /// # Errors
     /// Returns [`ParseValidationError::Parser`] or [`ParseValidationError::Codec`].
@@ -224,17 +383,14 @@ impl ValidatedDocument {
         protocol_limits: &Limits,
         clock: &mut dyn ParseClock,
     ) -> Result<(Self, Vec<StageProvenance>), ParseValidationError> {
-        let outcome = run_pipeline(
+        let validated = run_and_validate_pipeline_with(
             stages,
             request,
             pipeline_limits,
+            &ValidationOptions::from_limits(protocol_limits),
             clock,
-            &classrupted_crypto::sha256,
-        )
-        .map_err(ParseValidationError::Parser)?;
-        let stage_provs = outcome.stages().to_vec();
-        let parse_outcome = outcome.into_parse_outcome();
-        let validated = validate_parse_outcome(&parse_outcome, protocol_limits)?;
+        )?;
+        let stage_provs = validated.stages.clone();
         Ok((validated, stage_provs))
     }
 
@@ -268,14 +424,26 @@ impl ValidatedDocument {
         &self.provenance
     }
 
-    /// Builds a deterministic envelope `ext` JSON object carrying `parserId`, `parserVersion`,
-    /// `inputSha256`, `configSha256`, `outputSha256`, and `inputLen`, bounded by `max_ext_bytes`.
+    /// Ordered per-stage provenance chain when this document was validated from a multi-stage
+    /// pipeline, or empty for single-parser documents.
+    pub fn stages(&self) -> &[StageProvenance] {
+        &self.stages
+    }
+
+    /// Builds a deterministic envelope `ext` [`Object`] ready for [`crate::envelope::EnvelopeDraft::ext`].
+    ///
+    /// Carries `parserId`, `parserVersion`, `inputSha256`, `configSha256`, `outputSha256`, and
+    /// `inputLen`, plus a `"stages"` array when this document was produced by a multi-stage
+    /// pipeline. Enforces canonical byte size `<= max_ext_bytes`.
     ///
     /// # Errors
     /// Returns [`ParseValidationError::Codec`] if canonical encoding exceeds `max_ext_bytes` (or
-    /// `max_ext_bytes == 0`), or [`ParseValidationError::Parser`] if `inputLen` cannot be
-    /// represented exactly as an IEEE-754 integer (`> 2^53 - 1`).
-    pub fn provenance_ext(&self, max_ext_bytes: usize) -> Result<Value, ParseValidationError> {
+    /// `max_ext_bytes == 0`), or [`ParseValidationError::Parser`] if any length/step count cannot
+    /// be represented exactly as an IEEE-754 integer (`> 2^53 - 1`).
+    pub fn provenance_ext_object(
+        &self,
+        max_ext_bytes: usize,
+    ) -> Result<Object, ParseValidationError> {
         let input_len = u64::try_from(self.provenance.input_len())
             .map_err(|_| ParseValidationError::Parser(ParseError::InputTooLarge))?;
         check_safe_input_len(input_len)?;
@@ -303,14 +471,37 @@ impl ValidatedDocument {
         );
         ext.insert(String::from("inputLen"), Value::Number(input_len as f64));
 
+        let max_depth = if self.stages.is_empty() {
+            1
+        } else {
+            let mut stage_vals = Vec::with_capacity(self.stages.len());
+            for stage in &self.stages {
+                stage_vals.push(stage_provenance_to_value(stage)?);
+            }
+            ext.insert(String::from("stages"), Value::Array(stage_vals));
+            3
+        };
+
         let value = Value::Object(ext);
         let canon_opts = CanonOptions {
             max_bytes: Some(max_ext_bytes),
-            max_depth: 1,
+            max_depth,
             reject_floats: true,
         };
         let _ = canonicalize(&value, &canon_opts).map_err(ParseValidationError::Codec)?;
-        Ok(value)
+        match value {
+            Value::Object(obj) => Ok(obj),
+            _ => Err(ParseValidationError::Parser(ParseError::Internal)),
+        }
+    }
+
+    /// Builds a deterministic envelope `ext` JSON object as a [`Value`], bounded by
+    /// `max_ext_bytes`.
+    ///
+    /// # Errors
+    /// Same as [`ValidatedDocument::provenance_ext_object`].
+    pub fn provenance_ext(&self, max_ext_bytes: usize) -> Result<Value, ParseValidationError> {
+        self.provenance_ext_object(max_ext_bytes).map(Value::Object)
     }
 
     /// Consumes the validated document and returns the strictly parsed [`Value`].
@@ -329,6 +520,29 @@ impl ValidatedDocument {
     }
 }
 
+/// Strictly validates a [`ParseOutcome`] using explicit [`ValidationOptions`] (CRP-IP-004).
+///
+/// # Errors
+/// Returns [`ParseValidationError::Codec`] if strict parsing or canonicalization fails, or
+/// [`ParseValidationError::Parser`] if `options.schema_check` rejects the parsed document.
+pub fn validate_parse_outcome_with(
+    outcome: &ParseOutcome,
+    options: &ValidationOptions<'_>,
+) -> Result<ValidatedDocument, ParseValidationError> {
+    let doc = outcome.document();
+    let (value, canonical_json) = strict_parse_and_canonicalize(doc, &options.parse_options)?;
+    if let Some(check) = options.schema_check {
+        check(doc.kind(), &value).map_err(ParseValidationError::Parser)?;
+    }
+    Ok(ValidatedDocument::from_validated(
+        doc.kind(),
+        value,
+        canonical_json,
+        outcome.provenance().clone(),
+        Vec::new(),
+    ))
+}
+
 /// Strictly validates a [`ParseOutcome`] under `limits` (CRP-IP-004).
 ///
 /// Re-parses `outcome.document().json()` with [`parse_strict_bytes`] (rejecting UTF-8 BOM,
@@ -343,7 +557,31 @@ pub fn validate_parse_outcome(
     outcome: &ParseOutcome,
     limits: &Limits,
 ) -> Result<ValidatedDocument, ParseValidationError> {
-    ValidatedDocument::validate_strict(outcome, limits, false, |_, _| Ok(()))
+    validate_parse_outcome_with(outcome, &ValidationOptions::from_limits(limits))
+}
+
+/// Strictly validates a [`PipelineOutcome`] using explicit [`ValidationOptions`], preserving the
+/// full ordered per-stage provenance chain on the returned [`ValidatedDocument`].
+///
+/// # Errors
+/// Returns [`ParseValidationError::Codec`] if strict parsing or canonicalization of the final
+/// stage output fails, or [`ParseValidationError::Parser`] if `options.schema_check` rejects it.
+pub fn validate_pipeline_outcome(
+    outcome: &PipelineOutcome,
+    options: &ValidationOptions<'_>,
+) -> Result<ValidatedDocument, ParseValidationError> {
+    let doc = outcome.document();
+    let (value, canonical_json) = strict_parse_and_canonicalize(doc, &options.parse_options)?;
+    if let Some(check) = options.schema_check {
+        check(doc.kind(), &value).map_err(ParseValidationError::Parser)?;
+    }
+    Ok(ValidatedDocument::from_validated(
+        doc.kind(),
+        value,
+        canonical_json,
+        outcome.provenance().clone(),
+        outcome.stages().to_vec(),
+    ))
 }
 
 /// Runs `parser` via [`run_parser`] (using [`classrupted_crypto::sha256`] for provenance) and
@@ -369,6 +607,110 @@ pub fn run_and_validate_parser<P: Parser + ?Sized>(
     )
     .map_err(ParseValidationError::Parser)?;
     validate_parse_outcome(&outcome, protocol_limits)
+}
+
+/// Dispatches `parser_id` through `registry` using [`classrupted_crypto::sha256`] and strictly
+/// validates its output using [`ValidationOptions`].
+///
+/// # Errors
+/// Returns [`ParseValidationError::Parser`] or [`ParseValidationError::Codec`].
+pub fn run_and_validate_registry_with<R: Registry + ?Sized>(
+    registry: &R,
+    parser_id: &str,
+    request: &ParseRequest<'_>,
+    parse_limits: &ParseLimits,
+    validation: &ValidationOptions<'_>,
+    clock: &mut dyn ParseClock,
+) -> Result<ValidatedDocument, ParseValidationError> {
+    let outcome = registry
+        .parse(
+            parser_id,
+            request,
+            parse_limits,
+            clock,
+            &classrupted_crypto::sha256,
+        )
+        .map_err(ParseValidationError::Parser)?;
+    validate_parse_outcome_with(&outcome, validation)
+}
+
+/// Runs `stages` via [`run_pipeline`] (using [`classrupted_crypto::sha256`]) and strictly
+/// validates the final stage output using [`ValidationOptions`].
+///
+/// Note: intermediate stage outputs are checked only by `check_json_bounds` before being fed to
+/// subsequent stages; use [`run_and_validate_pipeline_strict`] to strictly parse every
+/// intermediate stage output with [`parse_strict_bytes`] before any downstream stage executes.
+///
+/// # Errors
+/// Returns [`ParseValidationError::Parser`] or [`ParseValidationError::Codec`].
+pub fn run_and_validate_pipeline_with(
+    stages: &[&dyn ParseStage],
+    request: &ParseRequest<'_>,
+    pipeline_limits: &PipelineLimits,
+    validation: &ValidationOptions<'_>,
+    clock: &mut dyn ParseClock,
+) -> Result<ValidatedDocument, ParseValidationError> {
+    let outcome = run_pipeline(
+        stages,
+        request,
+        pipeline_limits,
+        clock,
+        &classrupted_crypto::sha256,
+    )
+    .map_err(ParseValidationError::Parser)?;
+    validate_pipeline_outcome(&outcome, validation)
+}
+
+/// Runs `stages` under cumulative budgets and strictly validates **every** stage output
+/// (intermediate and final) with [`parse_strict_bytes`] and [`canonicalize`] immediately after
+/// each stage completes and **before** the next stage executes (CRP-IP-004).
+///
+/// Closes the intermediate-stage trust gap inside `classrupted-sdk` without adding any codec
+/// dependency to `classrupted-parser-api` (preserving `CRP-IP-001`). `validation.schema_check`,
+/// when set, is applied to the final stage's validated document.
+///
+/// # Errors
+/// Returns [`ParseValidationError::Parser`] if any stage or limit check fails (or `schema_check`
+/// rejects the final output), or [`ParseValidationError::Codec`] if any intermediate or final
+/// stage emits malformed/non-canonicalizable JSON.
+pub fn run_and_validate_pipeline_strict(
+    stages: &[&dyn ParseStage],
+    request: &ParseRequest<'_>,
+    pipeline_limits: &PipelineLimits,
+    validation: &ValidationOptions<'_>,
+    clock: &mut dyn ParseClock,
+) -> Result<ValidatedDocument, ParseValidationError> {
+    let last_idx = stages.len().saturating_sub(1);
+    let mut final_validated: Option<(Value, String)> = None;
+
+    let outcome = run_pipeline_with_hook(
+        stages,
+        request,
+        pipeline_limits,
+        clock,
+        &classrupted_crypto::sha256,
+        |stage_idx, doc| -> Result<(), ParseValidationError> {
+            let (value, canonical_json) =
+                strict_parse_and_canonicalize(doc, &validation.parse_options)?;
+            if stage_idx == last_idx {
+                if let Some(check) = validation.schema_check {
+                    check(doc.kind(), &value).map_err(ParseValidationError::Parser)?;
+                }
+                final_validated = Some((value, canonical_json));
+            }
+            Ok(())
+        },
+    )?;
+
+    let (value, canonical_json) =
+        final_validated.ok_or(ParseValidationError::Parser(ParseError::Internal))?;
+    Ok(ValidatedDocument::from_validated(
+        outcome.document().kind(),
+        value,
+        canonical_json,
+        outcome.provenance().clone(),
+        outcome.stages().to_vec(),
+    ))
 }
 
 #[cfg(test)]

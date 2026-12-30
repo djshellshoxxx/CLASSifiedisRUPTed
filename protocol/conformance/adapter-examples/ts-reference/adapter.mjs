@@ -28,10 +28,11 @@ const ROOT = path.resolve(process.env.CLASSRUPTED_ROOT || path.resolve(here, '..
 const loadPkg = (rel) => import(pathToFileURL(path.join(ROOT, rel)).href);
 
 // Import repository TypeScript packages read-only.
-const [kernel, sec, fed, mutiny, blindmatch] = await Promise.all([
+const [kernel, sec, fed, dedup, mutiny, blindmatch] = await Promise.all([
   loadPkg('packages/kernel/src/index.ts'),
   loadPkg('packages/security/src/index.ts'),
   loadPkg('packages/federation/src/protocol/signatures/index.ts'),
+  loadPkg('packages/federation/src/relay_sync/dedup/index.ts'),
   loadPkg('packages/mutiny/src/cycle_matching/index.ts'),
   loadPkg('packages/blindmatch/src/local_matching/matcher/index.ts'),
 ]);
@@ -492,6 +493,93 @@ function opLocalMatch(inp) {
   throw new ProtocolReject(r.error.code);
 }
 
+// ---- Chain ordering (advisory `chain-order`, CRP-ENV-070/071) ----------------------------------
+
+function chainErrorExtra(error) {
+  const extra = {};
+  if (error.params?.reason !== undefined) extra.reason = error.params.reason;
+  if (error.params?.cap !== undefined) extra.cap = error.params.cap;
+  if (error.fields !== undefined) {
+    extra.fields = error.fields.map((f) => ({ path: f.path, code: f.code }));
+  }
+  return extra;
+}
+
+function chainForkSummary(list) {
+  return list.map((f) => {
+    const out = { reason: f.reason, seq: f.seq, cid: f.cid };
+    if (f.existingCid !== undefined) out.existingCid = f.existingCid;
+    if (f.expectedPrev !== undefined) out.expectedPrev = f.expectedPrev;
+    if (f.actualPrev !== undefined) out.actualPrev = f.actualPrev;
+    return out;
+  });
+}
+
+function opChainDecide(inp) {
+  const envelopeText = need(inp, 'envelope', isStr);
+  const viewIn = need(inp, 'view', isObj);
+  const source = need(inp, 'source', isStr);
+  const nowMs = need(inp, 'nowMs', isNum);
+
+  const verified = dedup.verifyChainEnvelope(envelopeText);
+  if (!verified.ok) {
+    throw new ProtocolReject(verified.error.code, chainErrorExtra(verified.error));
+  }
+  const { bufferedEntries = [], neighbours = [], ...restView } = viewIn;
+  const r = dedup.decide(
+    verified.value,
+    {
+      knownCids: [],
+      ...restView,
+      head: restView.head ?? null,
+      neighbours: Object.fromEntries(neighbours.map((n) => [n.seq, n])),
+      bufferedEntries,
+    },
+    { source, nowMs },
+  );
+  if (r.ok) return r.value;
+  throw new ProtocolReject(r.error.code, chainErrorExtra(r.error));
+}
+
+function opChainDrain(inp) {
+  const head = need(inp, 'head', isObj);
+  const bufferedEntries = need(inp, 'bufferedEntries', isArr);
+  const r = dedup.drain(bufferedEntries, head);
+  return {
+    accepted: r.accepted.map((x) => x.id),
+    skippedDuplicates: r.skippedDuplicates.map((x) => x.id),
+    forks: chainForkSummary(r.forks),
+    remaining: r.remaining.map((x) => x.id),
+    head: r.head,
+  };
+}
+
+function opChainExpired(inp) {
+  const bufferedEntries = need(inp, 'bufferedEntries', isArr);
+  const nowMs = need(inp, 'nowMs', isNum);
+  const { bufferedEntries: _b, nowMs: _n, ...options } = inp;
+  const r = dedup.expired(bufferedEntries, nowMs, options);
+  if (!r.ok) throw new ProtocolReject(r.error.code, chainErrorExtra(r.error));
+  return {
+    released: r.value.released.map((x) => ({ id: x.entry.id, chainGap: x.chainGap })),
+    remaining: r.value.remaining.map((x) => x.id),
+    fetch: r.value.fetch,
+    fetchByChain: r.value.fetchByChain,
+    nextObservedNowMs: r.value.nextObservedNowMs,
+  };
+}
+
+function opChainVerify(inp) {
+  const links = need(inp, 'links', isArr);
+  const r = dedup.verifyChain(links);
+  if (!r.ok) throw new ProtocolReject(r.error.code, chainErrorExtra(r.error));
+  return {
+    segments: r.value.segments,
+    gaps: r.value.gaps,
+    forks: chainForkSummary(r.value.forks),
+  };
+}
+
 // ---- Dispatch ----------------------------------------------------------------------------------
 
 const HANDLERS = {
@@ -520,6 +608,11 @@ const HANDLERS = {
   'created_at.parse': opCreatedAtParse,
   'envelope.verify': opEnvelopeVerify,
   'envelope.sign': opEnvelopeSign,
+  // Chain ordering (advisory)
+  'chain.decide': opChainDecide,
+  'chain.drain': opChainDrain,
+  'chain.expired': opChainExpired,
+  'chain.verify_chain': opChainVerify,
   // CC-5
   'request.content_digest': opRequestContentDigest,
   'request.verify_digest': opRequestVerifyDigest,

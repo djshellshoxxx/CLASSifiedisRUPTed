@@ -387,6 +387,15 @@ pub const SUITES: &[SuiteDef] = &[
         true,
         chain::chain_order
     ),
+    suite!(
+        "did-key-strict",
+        ["crypto/did-key-strict.json"],
+        ["CR-PROTO-0003"],
+        "CC-2",
+        false,
+        true,
+        crypto::did_key_strict
+    ),
 ];
 
 const CC1: &[&str] = &["codec-differential", "rfc8785"];

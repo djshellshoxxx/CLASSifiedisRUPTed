@@ -332,8 +332,8 @@ describe('production barter record recovery', () => {
         inApp.notificationRepo.type, inApp.seenRepo.type, inApp.dayRepo.type, inApp.diagRepo.type,
         preferences.preferenceRepo.type, preferences.counterRepo.type, privateIntentRepo.type].sort();
       expect(populatedTypes).toHaveLength(16);
-      // Offer and payment codecs are registered too; tests/browser/offers-payments.spec.ts covers their records.
-      const registeredTypes = [...populatedTypes, ...marketBackupCodecs.map(item => item.type)].sort();
+      // Offer, payment and block-list codecs are registered too; dedicated suites cover their records.
+      const registeredTypes = [...populatedTypes, 'pwa.blocked_owners', ...marketBackupCodecs.map(item => item.type)].sort();
       expect(productionBackupCodecs.map(item => item.type).sort()).toEqual(registeredTypes);
       expect((await original.backupCoverage()).recordTypes.map(row => row.type)).toEqual(populatedTypes);
       const coverage = await original.backupCoverage();

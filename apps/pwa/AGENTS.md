@@ -28,24 +28,18 @@ Compact entry point for `apps/pwa` and `apps/demo`. Read root [AGENTS.md](../../
 
 ## 3. Persistent Implementation Inventory
 
-- **Implemented & wired on `main`**:
-  - Encrypted browser vault (`create`/`unlock`/`lock`/idle+hidden auto-lock/encrypted backup+restore/30d backup-age warning/coverage check/signed JSONL data export).
+- **Implemented & wired on `main` (incl. P3 feature completion)**:
+  - Encrypted browser vault (`create`/`unlock`/`lock`/idle+hidden auto-lock/in-place `rotatePassphrase` UI/encrypted backup+restore/30d backup-age warning/coverage check/signed JSONL data export).
   - Listing creation (all 6 conditions: `new`, `like_new`, `good`, `fair`, `poor`, `for_parts`), draft & published local editing, **Publish changes**, pre-publish recall warning (`PRV-6`), unpublish/archive/restore/closure with signed withdrawals, paginated revision history, background expiry/archive sweep.
-  - Retained peer listing import & coarse search/ranking; coarse home location preferences with one-shot snapped GPS.
-  - Purchase offers (listing-currency default, buyer material-change reconfirmation diff UI), counter-offer negotiation, noncustodial deals, payment claims/acknowledge/dispute/mutual cancel, crypto payment requests & cancel.
+  - Retained peer listing import & coarse search/ranking; coarse home location preferences with one-shot snapped GPS; encrypted persistent block list (`pwa.blocked_owners` + `identity.block.added` propagation + backup/export codecs + peer search/barter/offer filtering).
+  - Purchase offers (listing-currency default, buyer material-change reconfirmation diff UI), counter-offer negotiation (`listingChangedSinceRound` guard), frozen offer/negotiation/deal recovery (`bazaar.offer.resolve_conflict`, `bazaar.negotiation.{discard_frozen,keep_frozen}` with `holdActive`), noncustodial deals, payment claims/acknowledge (including disputed non-crypto claims)/dispute/mutual cancel, signed completion export (`commerce.deal.export_completion`), crypto payment requests & cancel + honest no-chain-verifier warnings, bounded ordered multi-part exchange exports (`<= 500` statements, `<= 2 MiB`) + multi-link `#download-fallback`, and buffered-statement import warnings (`commerce.statement.diagnostics`).
   - Local barter wants, off-main-thread Web Worker cycle matching, signed proposals/consents/holds, recovery mode.
-  - Local notifications inbox (`cycles` preference + `notify`/`bazaar`/`commerce` delivery failure visibility).
-- **Actionable P3 application gaps tracked**:
-  - Persistent encrypted block list + `identity.block.added` emission + peer search & want-list filtering (`duet-51f052a228`, `duet-4d8d9d2bcf`).
-  - Frozen offers/negotiations/deals resolution controls + `listingChangedSinceRound` warning (`duet-6931830eea`).
-  - Payee confirm receipt on disputed non-crypto claims (`duet-1550de6fd9`) + completed deal evidence export (`commerce.deal.export_completion`).
-  - Bounded ordered multi-part offer exchange export (`<= 500` statements, `<= 2 MiB`) + multi-link download fallback (`duet-967c245ee4`) + buffered payment statement import warning (`duet-460a31a09a`).
-  - Offer/payment (`offers`) notification preference toggle (`duet-304f7f0aaf`) + vault passphrase rotation UI (`duet-63d1e09d4e`).
-  - Honest unverified-crypto deal warning (`duet-e13a87b66c`; automated chain verification blocked on `ChainLookupConsentPort` `F10.S01.M01` + CSP `connect-src`).
-- **Owner-gated / external-session boundaries (do not bypass)**:
-  - `ENABLE_LOCAL_BLINDMATCH_PREVIEW = false` (`apps/pwa/src/main.ts`).
-  - `OD-02` wire cutover (`alpha-hex-cid` -> `protocol-b64url-cid` + CSP `'wasm-unsafe-eval'`).
-  - `packages/commerce` signed dispute statement binding, sale-hold 30d/20-renewal cap, currency snapshot release key, relay membership policy.
+  - Local notifications inbox (`cycles` and `offers` preference toggles + `notify`/`bazaar`/`commerce` delivery failure visibility).
+- **Remaining genuine blockers (outside unilateral application scope)**:
+  - Automated crypto chain verification (`duet-e13a87b66c` full closure): blocked on `ChainLookupConsentPort` (`F10.S01.M01`) and CSP `connect-src` / external RPC consent design; PWA currently surfaces explicit unverified-crypto warnings on offer selection and open crypto deals.
+  - `ENABLE_LOCAL_BLINDMATCH_PREVIEW = false` (`apps/pwa/src/main.ts`) — owner launch gate (`F19`).
+  - `OD-02` wire cutover (`alpha-hex-cid` -> `protocol-b64url-cid` + CSP `'wasm-unsafe-eval'`) — owner decision & SDK session coordination.
+  - External-ownership items tracked in `.duetscan.json` / `DECISIONS.md`: `packages/commerce` signed dispute statement binding, sale-hold 30d/20-renewal cap, currency snapshot release key, `apps/relay` membership & sync (`relay` owner), `packages/moderation` signal events (PR `#266`).
 
 ## 4. Hard Application Invariants
 

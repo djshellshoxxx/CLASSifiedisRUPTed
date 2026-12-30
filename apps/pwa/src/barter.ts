@@ -23,6 +23,8 @@ export interface BarterMountOptions {
   readonly download: (name: string, content: unknown) => void;
   readonly refreshListings?: () => Promise<void>;
   readonly setMatchingPolicy: (policy: MatchingPolicy) => void;
+  readonly saveBlockedOwners?: (blockedOwners: readonly string[]) => Promise<void>;
+  readonly afterBlockedOwnersSaved?: () => Promise<void>;
   readonly onBlockedOwnersChange?: () => void;
 }
 const short = (value: string): string => value.length <= 24 ? value : `${value.slice(0, 12)}…${value.slice(-8)}`;
@@ -55,10 +57,12 @@ export function mountBarter(options: BarterMountOptions) {
   trustLabel.append(trust, document.createTextNode(` ${t('barter.trust')}`));
   root.append(trustLabel);
   const blockedLabel = node('label', t('barter.blocked'));
-  const blocked = node('textarea'); blocked.rows = 2; blockedLabel.append(blocked); root.append(blockedLabel);
+  const blocked = node('textarea'); blocked.rows = 2; blockedLabel.append(blocked);
+  const saveBlocked = node('button', t('barter.save_blocked')); saveBlocked.type = 'button'; saveBlocked.className = 'secondary';
+  root.append(blockedLabel, actionRow(saveBlocked));
   const readBlockedOwners = (): readonly string[] => {
     live();
-    const blockedOwners = blocked.value.split(/\s+/u).filter(Boolean);
+    const blockedOwners = [...new Set(blocked.value.split(/\s+/u).filter(Boolean))];
     if (blockedOwners.length > 2000) throw new UiError('barter.too_many_blocked');
     for (const principal of blockedOwners) {
       try { publicKeyFromDid(principal); } catch { throw new UiError('barter.invalid_blocked'); }
@@ -70,6 +74,26 @@ export function mountBarter(options: BarterMountOptions) {
     const current = { enabled: ordinary && trust.checked, blockedOwners: lastBlockedOwners };
     options.setMatchingPolicy(current);
     return current;
+  };
+  const persistBlockedOwners = (): void => {
+    if (destroyed) return;
+    cancelMatching(); suggestions.replaceChildren();
+    run(async () => {
+      const previous = lastBlockedOwners;
+      const current = policy();
+      try {
+        if (options.saveBlockedOwners) await options.saveBlockedOwners(current.blockedOwners);
+      } catch (error) {
+        lastBlockedOwners = previous;
+        options.setMatchingPolicy({ enabled: !recoveryOnly && trust.checked, blockedOwners: previous });
+        throw error;
+      }
+      if (destroyed) return;
+      blocked.value = current.blockedOwners.join('\n');
+      // Persistence already committed: keep the committed block policy even if a post-commit refresh fails.
+      await options.afterBlockedOwnersSaved?.();
+      if (!destroyed && options.saveBlockedOwners) options.message(t('barter.blocked_saved'));
+    });
   };
   const policyChanged = (): void => {
     if (destroyed) return;
@@ -84,7 +108,8 @@ export function mountBarter(options: BarterMountOptions) {
     }
   };
   blocked.addEventListener('input', invalidateBlockedOwners);
-  blocked.addEventListener('change', () => { invalidateBlockedOwners(); policyChanged(); });
+  blocked.addEventListener('change', () => { invalidateBlockedOwners(); persistBlockedOwners(); });
+  saveBlocked.addEventListener('click', () => { invalidateBlockedOwners(); persistBlockedOwners(); });
   const wantForm = node('form');
   const offered = node('select'); offered.required = true;
   const requested = node('select'); requested.required = true;
@@ -312,9 +337,10 @@ export function mountBarter(options: BarterMountOptions) {
       if (inputs.unsentListingIds.includes(row.id)) { unsent++; continue; }
       const choice = node('option', row.data.title); choice.value = row.data.publicationCid; offered.append(choice);
     }
+    const blockedSet = new Set(lastBlockedOwners);
     for (const row of inputs.retained) {
       const p = row.data.projection;
-      if (!p || row.data.conflicted || row.data.ownerId === session.principal || !p.barterOptIn || p.availability !== 'available' || Date.parse(p.expiresAt) <= Date.now()) continue;
+      if (!p || row.data.conflicted || row.data.ownerId === session.principal || blockedSet.has(row.data.ownerId) || !p.barterOptIn || p.availability !== 'available' || Date.parse(p.expiresAt) <= Date.now()) continue;
       const choice = node('option', `${p.title} — ${short(p.ownerId)}`); choice.value = row.data.cid; requested.append(choice);
     }
     summary.textContent = t(unsent ? 'barter.wants_retained_unsent' : 'barter.wants_retained', { wants: inputs.wants.length, ...(unsent ? { unsent } : {}) });
@@ -401,5 +427,15 @@ export function mountBarter(options: BarterMountOptions) {
     if (state.status === 'frozen') article.append(node('p', frozenExplanation(state.reason)));
     coordinations.append(article);
   }
-  return { refresh, readBlockedOwners, destroy() { destroyed = true; ordinaryReady = false; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); container.replaceChildren(); } };
+  return {
+    refresh,
+    readBlockedOwners,
+    setBlockedOwners(owners: readonly string[]) {
+      if (destroyed) return;
+      lastBlockedOwners = [...new Set(owners)];
+      blocked.value = lastBlockedOwners.join('\n');
+      options.setMatchingPolicy({ enabled: !recoveryOnly && trust.checked, blockedOwners: lastBlockedOwners });
+    },
+    destroy() { destroyed = true; ordinaryReady = false; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); container.replaceChildren(); },
+  };
 }

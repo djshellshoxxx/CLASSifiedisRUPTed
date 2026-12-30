@@ -2,7 +2,7 @@
 // verifier: claims stay unverified, and every statement for the other party is a signed file.
 import { defineCommand, defineQuery, ok, z, type CommandContext, type ReadScope, type RepoDef, type StoredRecord, type WriteScope } from '../../../packages/kernel/src/index.ts';
 import {
-  allRows, listingRepo, listingTerms, negotiationConsentSubject, negotiationConsentWording, negotiationDefinitions, negotiationRepo,
+  allRows, inventoryHoldRepo, listingRepo, listingTerms, negotiationConsentSubject, negotiationConsentWording, negotiationDefinitions, negotiationRepo,
   offerConsentSubject, offerConsentWording, offerDefinitions, offerRepo, createOfferContextTerms, consentPortFrom, roundRepo, termsDiffer,
   NEGOTIATION_CONSENT_KEY, OFFER_CONSENT_KEY, type ListingView, type PricingPorts,
 } from '../../../packages/bazaar/src/index.ts';
@@ -242,9 +242,13 @@ export async function createMarketRuntime(session: Pick<UnlockedVault, 'principa
             ...(sellerTermsChanged ? { sellerTermsChanged } : {}),
           };
         }),
-        negotiations: rowsOf(ctx.tx, negotiationRepo).map((row) => ({ ...numbered(row),
-          rounds: allRows((cursor) => ctx.tx.repo(roundRepo).query({ where: { negotiation: row.id }, limit: 500, ...(cursor ? { cursor } : {}) }))
-            .map((round) => round.data).sort((a, b) => a.roundNo - b.roundNo) })),
+        negotiations: rowsOf(ctx.tx, negotiationRepo).map((row) => {
+          const hold = row.data.holdId ? ctx.tx.repo(inventoryHoldRepo).get(row.data.holdId) : undefined;
+          const holdActive = !!hold && hold.data.state === 'active' && Date.parse(hold.data.expiresAt) > now;
+          return { ...numbered(row), holdActive,
+            rounds: allRows((cursor) => ctx.tx.repo(roundRepo).query({ where: { negotiation: row.id }, limit: 500, ...(cursor ? { cursor } : {}) }))
+              .map((round) => round.data).sort((a, b) => a.roundNo - b.roundNo) };
+        }),
         deals: rowsOf(ctx.tx, dealRepo).map(numbered),
         claims: rowsOf(ctx.tx, paymentClaimRepo).map(numbered),
         requests: rowsOf(ctx.tx, cryptoRequestRepo).map(numbered),

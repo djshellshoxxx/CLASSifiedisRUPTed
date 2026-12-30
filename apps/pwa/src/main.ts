@@ -93,8 +93,10 @@ function report(error: unknown, retry?: () => void): void {
   element('retry').hidden = !retryAction;
   output.focus();
 }
+let actionDownloadEpoch = 0;
 function action(fn: () => Promise<void>, options?: ActionOptions): Promise<void> {
   return queueAction(async () => {
+    actionDownloadEpoch++;
     const startedSession = unlocked;
     hideError();
     const activeEl = document.activeElement;
@@ -190,7 +192,8 @@ async function query(name: string, input: unknown): Promise<unknown> {
 function download(session: UnlockedVault, name: string, content: unknown): void {
   downloadBlob(session, name, new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
 }
-let fallbackDownloadUrl: string | undefined;
+const fallbackDownloads: { readonly name: string; readonly url: string }[] = [];
+let fallbackDownloadEpoch = -1;
 const pendingDownloadRevocations = new Map<string, ReturnType<typeof setTimeout>>();
 function scheduleDownloadRevoke(url: string): void {
   if (pendingDownloadRevocations.has(url)) return;
@@ -202,21 +205,29 @@ function scheduleDownloadRevoke(url: string): void {
 function clearDownloadFallback(): void {
   const bar = document.getElementById('download-fallback');
   if (bar) { bar.hidden = true; bar.replaceChildren(); }
-  if (fallbackDownloadUrl) { URL.revokeObjectURL(fallbackDownloadUrl); fallbackDownloadUrl = undefined; }
+  for (const entry of fallbackDownloads.splice(0)) URL.revokeObjectURL(entry.url);
+  fallbackDownloadEpoch = -1;
   for (const [url, timer] of pendingDownloadRevocations) { clearTimeout(timer); URL.revokeObjectURL(url); }
   pendingDownloadRevocations.clear();
 }
 function showDownloadFallback(name: string, url: string): void {
   const bar = document.getElementById('download-fallback');
   if (!bar) { scheduleDownloadRevoke(url); return; }
-  const previous = fallbackDownloadUrl;
-  fallbackDownloadUrl = url;
-  if (previous && previous !== url) scheduleDownloadRevoke(previous);
+  if (fallbackDownloadEpoch !== actionDownloadEpoch) {
+    for (const previous of fallbackDownloads.splice(0)) {
+      if (previous.url !== url) scheduleDownloadRevoke(previous.url);
+    }
+    fallbackDownloadEpoch = actionDownloadEpoch;
+  }
+  fallbackDownloads.push({ name, url });
   const hint = node('span', t('shell.download_fallback'));
-  const direct = node('a', t('shell.download_save', { name }));
-  direct.href = url;
-  direct.download = name;
-  direct.className = 'a11y-target download-link';
+  const links = fallbackDownloads.map((entry) => {
+    const direct = node('a', t('shell.download_save', { name: entry.name }));
+    direct.href = entry.url;
+    direct.download = entry.name;
+    direct.className = 'a11y-target download-link';
+    return direct;
+  });
   const dismiss = node('button', t('shell.dismiss'));
   dismiss.type = 'button';
   dismiss.className = 'secondary';
@@ -225,7 +236,7 @@ function showDownloadFallback(name: string, url: string): void {
     clearDownloadFallback();
     if (returnFocus) document.getElementById('vault-title')?.focus();
   });
-  bar.replaceChildren(hint, direct, dismiss);
+  bar.replaceChildren(hint, ...links, dismiss);
   bar.hidden = false;
 }
 function downloadBlob(session: UnlockedVault, name: string, content: Blob): void {
@@ -384,10 +395,11 @@ async function refresh(): Promise<void> {
   await barter?.refresh();
   await market?.refresh();
 }
+let readBlockedOwners: () => readonly string[] = () => [];
 function refreshPeers(): Promise<void> { return whileLoading(element('peers'), loadPeers); }
 async function loadPeers(): Promise<void> {
   blindMatch?.invalidateResults();
-  const result = await query('discovery.listing.search', appliedPeerSearch);
+  const result = await query('discovery.listing.search', { ...appliedPeerSearch, blockedOwners: [...readBlockedOwners()] });
   const data = z.object({ items: z.array(z.unknown()), staleOrExcluded: z.number() }).parse(result);
   const list = element('peers'); list.replaceChildren();
   for (const value of data.items) {
@@ -429,6 +441,7 @@ async function connect(session: UnlockedVault): Promise<void> {
     verifyProjection: input => verifyEnvelope(input),
   });
   const barterRuntime = createBarterRuntime(session);
+  readBlockedOwners = barterRuntime.blockedOwners;
   const notifyDefinitions = localNotificationDefinitions({ localPrincipal: () => session.principal, isBlocked: barterRuntime.isBlocked, isThreadMuted: () => false });
   const marketRuntime = await runForSession(session, () => unlocked, () => createMarketRuntime(session, barterRuntime.isBlocked));
   const appBus = await runForSession(session, () => unlocked, () => createAppBus({ principal: session.principal, storage: session.storage,
@@ -449,6 +462,16 @@ async function connect(session: UnlockedVault): Promise<void> {
   const barterView = mountBarter({ container: element('barter'), session, command: barterCommand, query, action: vaultAction, message: sessionMessage,
     download: (name, content) => download(session, name, content), refreshListings: refresh,
     setMatchingPolicy: barterRuntime.setMatchingPolicy,
+    async saveBlockedOwners(blockedOwners) {
+      await command('pwa.blocklist.set', { blockedOwners: [...blockedOwners] });
+    },
+    async afterBlockedOwnersSaved() {
+      if (!isCurrent()) return;
+      blindMatch?.invalidateResults();
+      await refreshPeers();
+      await barterView.refresh();
+      await market?.refresh();
+    },
     onBlockedOwnersChange() { if (isCurrent()) blindMatch?.invalidateResults(); },
   });
   barter = barterView;
@@ -456,7 +479,7 @@ async function connect(session: UnlockedVault): Promise<void> {
     const clock = createSystemClock();
     blindMatch = mountBlindMatch({ container: element('blindmatch'), session, clock, isCurrent,
       loadCandidates: createLocalCandidateLoader({ storage: session.storage, principal: session.principal, clock, isCurrent }),
-      blockedOwners: barterView.readBlockedOwners });
+      blockedOwners: barterRuntime.blockedOwners });
   }
   notificationOutbox = createOutboxDispatcher({ registry, storage: session.storage, clock: createSystemClock(), ids, origin: `vault:${session.principal}` });
   lastNotificationSweep = 0;
@@ -504,6 +527,9 @@ async function connect(session: UnlockedVault): Promise<void> {
     maintenanceQueued = true;
     void vaultAction(refresh, { retry: true }).finally(() => { maintenanceQueued = false; });
   }, 60_000);
+  // Restore persisted blocks before any startup command drains outbox notifications.
+  const savedBlocks = z.object({ blockedOwners: z.array(z.string()) }).parse(await query('pwa.blocklist.get', {}));
+  barterView.setBlockedOwners(savedBlocks.blockedOwners);
   await command('market.pwa.prepare', {});
   await showBackupAge();
   await runForSession(session, () => unlocked, syncNotifications);
@@ -512,6 +538,7 @@ async function connect(session: UnlockedVault): Promise<void> {
   sessionMessage(t('shell.vault_unlocked'));
 }
 function clearLocalViews() {
+  readBlockedOwners = () => [];
   removeStorageInvalidation?.(); removeStorageInvalidation = undefined;
   sessionProtection?.dispose(); sessionProtection = undefined;
   listingMaintenance?.dispose(); listingMaintenance = undefined;
@@ -526,6 +553,12 @@ function clearLocalViews() {
   pruneAuditLog = undefined; lastAuditPrune = 0;
   element('notification-delivery-status').textContent = '';
 }
+function clearRotatePassphraseForm(): void {
+  element<HTMLFormElement>('rotate-passphrase-form').reset();
+  for (const id of ['rotate-current-passphrase', 'rotate-next-passphrase', 'rotate-confirm-passphrase']) {
+    element<HTMLInputElement>(id).value = '';
+  }
+}
 function clearVaultViews(): void {
   // Invalidate queued actions and hide private DOM before waiting for persistence.
   unlocked = undefined; bus = undefined;
@@ -538,7 +571,7 @@ function clearVaultViews(): void {
   element('workspace').hidden = true; element('access').hidden = false;
   element('listings').replaceChildren(); element('peers').replaceChildren(); element('principal').textContent = '';
   hideError(); element('error').textContent = '';
-  element<HTMLInputElement>('backup-password').value = ''; element('backup-coverage').textContent = ''; element('backup-age').textContent = ''; element<HTMLFormElement>('listing-form').reset(); resetPeerSearch(); element<HTMLInputElement>('peer-file').value = '';
+  element<HTMLInputElement>('backup-password').value = ''; clearRotatePassphraseForm(); element<HTMLDetailsElement>('rotate-passphrase-panel').open = false; element('backup-coverage').textContent = ''; element('backup-age').textContent = ''; element<HTMLFormElement>('listing-form').reset(); resetPeerSearch(); element<HTMLInputElement>('peer-file').value = '';
 }
 async function finishStorageClose(close: () => Promise<void>): Promise<void> {
   const previous = closingSession;
@@ -566,6 +599,15 @@ element<HTMLSelectElement>('vault-idle-minutes').addEventListener('change', even
   const input = event.currentTarget as HTMLSelectElement;
   sessionProtection?.setIdleMinutes(Number(input.value));
 });
+const utf8 = new TextEncoder();
+/** Matches packages/identity: validate exact 12-1024 UTF-8 bytes explicitly without silent truncation. */
+function assertPassphraseBytes(passphrase: string): void {
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(passphrase)) {
+    throw new UiError('error.passphrase_length');
+  }
+  const bytes = utf8.encode(passphrase).byteLength;
+  if (bytes < 12 || bytes > 1024) throw new UiError('error.passphrase_length');
+}
 element<HTMLFormElement>('unlock-form').addEventListener('submit', event => {
   event.preventDefault(); const form = event.currentTarget as HTMLFormElement;
   const submitter = (event as SubmitEvent).submitter as HTMLButtonElement | null;
@@ -578,6 +620,7 @@ element<HTMLFormElement>('unlock-form').addEventListener('submit', event => {
     }
     let vault: Awaited<ReturnType<typeof openVault>> | undefined;
     try {
+      assertPassphraseBytes(passphrase);
       element('access-progress').textContent = t('shell.opening_vault');
       await waitForStorageClose();
       if (!globalThis.isSecureContext || !crypto.subtle) throw new UiError('error.insecure_context');
@@ -662,7 +705,11 @@ async function showBackupAge(): Promise<void> {
 element('backup').addEventListener('click', () => { void vaultAction(async () => {
   const password = element<HTMLInputElement>('backup-password');
   const session = current().vault;
-  try { download(session, 'classrup-encrypted-backup.json', await session.exportBackup(password.value)); message(t('shell.backup_downloaded')); }
+  try {
+    assertPassphraseBytes(password.value);
+    download(session, 'classrup-encrypted-backup.json', await session.exportBackup(password.value));
+    message(t('shell.backup_downloaded'));
+  }
   finally { password.value = ''; passphrases.hideAll(); }
   await runForSession(session, () => unlocked, () => recordBackup(session.storage, session.principal));
   await showBackupAge();
@@ -675,6 +722,29 @@ element('export-data').addEventListener('click', () => { void vaultAction(async 
   downloadBlob(session, `classrup-export-${new Date().toISOString().slice(0, 10)}.jsonl`, new Blob([text], { type: 'application/x-ndjson' }));
   message(t('shell.data_exported'));
 }, { retry: true }); });
+element<HTMLFormElement>('rotate-passphrase-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const currentPassphrase = element<HTMLInputElement>('rotate-current-passphrase').value;
+  const nextPassphrase = element<HTMLInputElement>('rotate-next-passphrase').value;
+  const confirmPassphrase = element<HTMLInputElement>('rotate-confirm-passphrase').value;
+  passphrases.hideAll();
+  void vaultAction(async () => {
+    const session = current().vault;
+    try {
+      if (nextPassphrase !== confirmPassphrase) throw new UiError('error.passphrase_mismatch');
+      assertPassphraseBytes(currentPassphrase);
+      assertPassphraseBytes(nextPassphrase);
+      const rotate = session.rotatePassphrase;
+      if (!rotate) throw new UiError('error.operation_failed');
+      await runForSession(session, () => unlocked, () => rotate.call(session, currentPassphrase, nextPassphrase));
+      element<HTMLDetailsElement>('rotate-passphrase-panel').open = false;
+      message(t('shell.passphrase_changed'));
+    } finally {
+      clearRotatePassphraseForm();
+      passphrases.hideAll();
+    }
+  });
+});
 element<HTMLFormElement>('restore-form').addEventListener('submit', event => {
   event.preventDefault(); const form = event.currentTarget as HTMLFormElement;
   const data = new FormData(form); const name = String(data.get('restore-name')); const passphrase = String(data.get('restore-password'));
@@ -688,6 +758,7 @@ element<HTMLFormElement>('restore-form').addEventListener('submit', event => {
     }
     let vault: Awaited<ReturnType<typeof openVault>> | undefined;
     try {
+      assertPassphraseBytes(passphrase);
       element('access-progress').textContent = t('shell.restoring');
       await waitForStorageClose();
       await loadDomain();

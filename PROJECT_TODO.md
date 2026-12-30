@@ -34,7 +34,7 @@ Current evidence: [project status](docs/status/PROJECT_STATUS.md), [generated fe
 - [x] Expose vault-local published editing, **Publish changes**, and material-change buyer offer reconfirmation UI (`bazaar.offer.reconfirm`, `PS-011-04.R03`) in the PWA.
 - [ ] Complete kind-specific terms, quantity/variant inventory and media workflows.
 - [ ] Complete purchase-offer, negotiation, payment-claim, settlement-evidence and receipt workflows; the existing signed-file composition is not proof of end-to-end settlement.
-- [ ] Qualify and enforce the marketplace exchange export/import bounds (500 statements, 2 MiB), preserving signed statement contents, withdrawal-before-replacement order, explicit delivery, retry and saved-offer recovery. Cover partial/out-of-order receipt, lock/reopen and all required browser engines; do not relax import limits or silently truncate files.
+- [ ] Complete multi-engine qualification and cross-session retry/recovery for bounded marketplace exchange delivery (the PWA exporter now enforces the 500-statement / 2 MiB limits via ordered multi-part bundles with multi-link download fallback and buffered-statement warnings; do not relax import limits or silently truncate files).
 - [ ] Finish barter matching profiles, execution, handover and recovery beyond signed coordination evidence.
 - [ ] Implement private messaging, consent capture/revocation and safe-meetup workflows.
 - [ ] Finish canonical federation streams, relay delivery, import preflight and recovery compatibility.

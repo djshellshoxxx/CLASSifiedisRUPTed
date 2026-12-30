@@ -4,7 +4,7 @@ import { listingRepo, publicationRepo, inventoryHoldRepo, ownReservationExists, 
 import { retainedListingRepo } from '../../../packages/discovery/src/index.ts';
 import { signEnvelope, strictCanonicalJson, verifyEnvelope } from '../../../packages/federation/src/index.ts';
 import { backupCodec, type UnlockedVault } from '../../../packages/vault/src/index.ts';
-import { coordinationRepo, wantRepo, mutinyDefinitions, validateCoordinationRecord, normalizeCoordinationRecord, validateWantRecord, parseWant, WANT_TYPE, CONSENT_TYPE, admitSignedGraph, type Proposal } from '../../../packages/mutiny/src/index.ts';
+import { coordinationRepo, wantRepo, mutinyDefinitions, validateCoordinationRecord, normalizeCoordinationRecord, parseWant, WANT_TYPE, CONSENT_TYPE, admitSignedGraph, type Proposal } from '../../../packages/mutiny/src/index.ts';
 
 function records<T, K extends string>(scope: ReadScope, repo: RepoDef<T, K>, maximum: number): StoredRecord<T>[] {
   const output: StoredRecord<T>[] = [];

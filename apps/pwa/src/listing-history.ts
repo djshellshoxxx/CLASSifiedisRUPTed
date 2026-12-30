@@ -3,6 +3,7 @@ import { listingRevisionSchema } from '../../../packages/bazaar/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
 import { whileLoading } from './loading.ts';
 import { formatWhen, label, t, tp } from './ui-text.ts';
+import { node } from './ui-dom.ts';
 
 interface HistoryPorts {
   query(name: string, input: unknown): Promise<unknown>;
@@ -10,9 +11,6 @@ interface HistoryPorts {
 }
 /** Owner-only local evidence. All imported/user text goes through textContent. */
 export function listingHistory(listingId: string, ports: HistoryPorts): HTMLDetailsElement {
-  const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] => {
-    const output = document.createElement(tag); if (text !== undefined) output.textContent = text; return output;
-  };
   const details = node('details');
   details.append(node('summary', t('history.summary')));
   details.append(node('p', t('history.note')));

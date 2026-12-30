@@ -254,9 +254,11 @@ describe('CTR-UX-001:UX-4 money shows a currency code or symbol plus its precisi
     expect(shown('en-CA', 'code')).toBe('CAD 125.00');
     expect(shown('fr-CA', 'code')).toBe('125,00 CAD');
     expect(shown('en-CA', 'symbol')).toBe('$125.00');
-    // The PWA card renders the exact declared value with the code, and falls back to the raw code for other currencies.
-    expect(main).toContain("formatMoney(value, spec, navigator.language, { display: 'code' })");
-    expect(main).toContain("t('money.minor_units', { amount: value.amount, currency: value.currency })");
+    // The PWA card renders the exact declared value with the code via the shared formatter, falling back to raw minor units.
+    const currencyHelper = read('apps/pwa/src/market-currency.ts');
+    expect(currencyHelper).toContain("formatMoney(value, spec, locale, { display: 'code' })");
+    expect(currencyHelper).toContain("t('money.minor_units', { amount: value.amount, currency: value.currency })");
+    expect(main).toContain('formatExactMoney(value)');
   });
 
   it('UX-4 approximate money is rendered as the contract example: amount, code, quote source and time', () => {

@@ -684,3 +684,372 @@ fn envelope_depth_bom_and_proto_security_invariants() {
         Some(Reason::DepthExceeded)
     );
 }
+
+/// Chain / tombstone / record-time regression invariants (CRP-ENV-070..073):
+/// - gap buffer enforces fresh-author cap (5) and reanchors on gaps > 100;
+/// - unseen tombstones enforce issuer (50) and tenant (1000) rate limits;
+/// - record-time enforces the exact 10-minute future skew boundary.
+#[test]
+fn chain_buffer_tombstone_and_record_time_invariants() {
+    use classrupted_codec::{Object, Value};
+    use classrupted_core::chain::{
+        check_record_time, decide, tombstone_effect, verify_chain_envelope, BufferedEntry,
+        ChainError, ChainHead, ChainKey, ChainLink, ChainView, DecideContext, Decision,
+        PendingTombstones, Receiver, RecordTimeError, TombstoneEffect, TombstoneError,
+        TombstoneStatement, MAX_FUTURE_SKEW_MS, MAX_PENDING_TOMBSTONES_PER_ISSUER,
+        MAX_PENDING_TOMBSTONES_PER_TENANT, TOMBSTONE_TYPE,
+    };
+    use classrupted_core::{sign_envelope, EnvelopeDraft, Profile, SignOptions, VerifyOptions};
+    use classrupted_crypto::ed25519::{Ed25519Signer, Ed25519Verifier};
+    use classrupted_crypto::{did_from_public_key, SecretSeed, Signer};
+
+    let signer = Ed25519Signer::from_seed(&SecretSeed::from_bytes([11; 32]));
+    let author = did_from_public_key(&signer.public_key());
+    let now_ms = 1_793_786_400_000_i64;
+    let key = ChainKey {
+        author: author.clone(),
+        signer_key: author.clone(),
+        stream: "pub".to_owned(),
+    };
+
+    let make_link = |seq: u64, prev: Option<&str>| {
+        let ext =
+            Object::from_members(vec![("stream".to_owned(), Value::String("pub".to_owned()))])
+                .expect("ext");
+        let mut draft = EnvelopeDraft::new(
+            "example/v1",
+            author.clone(),
+            "2026-11-04T10:00:00.000Z",
+            seq,
+            Value::Null,
+        )
+        .ext(ext);
+        if let Some(p) = prev {
+            draft = draft.prev(p);
+        }
+        let env = sign_envelope(
+            &draft,
+            &signer,
+            None,
+            &SignOptions::new().profile(Profile::Portable),
+        )
+        .expect("signs");
+        let (link, _verified) = verify_chain_envelope(
+            &env,
+            &VerifyOptions::new(now_ms).profile(Profile::Portable),
+            &Ed25519Verifier,
+        )
+        .expect("verifies");
+        link
+    };
+
+    // 1. Gap > 100 triggers Reanchor instead of buffering.
+    let v_big_gap = make_link(103, Some("sha256-prev"));
+    let view_gap = ChainView {
+        head: Some(ChainHead {
+            seq: 1,
+            cid: "sha256-head".to_owned(),
+        }),
+        ..ChainView::default()
+    };
+    let ctx = DecideContext {
+        source: "relay:a",
+        now_ms,
+    };
+    let decision = decide(&v_big_gap, &view_gap, &ctx).expect("decide succeeds");
+    assert!(matches!(decision, Decision::Reanchor { .. }));
+
+    // 2. Fresh author cap (5 buffered entries) fails closed with BufferFull.
+    let v_buf = make_link(10, Some("sha256-p9"));
+    let buffered: Vec<BufferedEntry> = (0..5)
+        .map(|i| BufferedEntry {
+            id: format!("b-{i}"),
+            link: ChainLink::assume_verified(
+                format!("sha256-b-{i}"),
+                key.clone(),
+                3 + i as u64,
+                Some(format!("sha256-p-{}", 2 + i)),
+            )
+            .expect("valid link"),
+            source: "relay:a".to_owned(),
+            is_fresh_author: true,
+            received_at_ms: now_ms - 1000 + i as i64,
+            buffered_until_ms: now_ms + 86_400_000,
+            held_on_fork: false,
+        })
+        .collect();
+    let view_full = ChainView {
+        head: Some(ChainHead {
+            seq: 1,
+            cid: "sha256-head".to_owned(),
+        }),
+        author_anchored_at_ms: Some(now_ms - 1_000),
+        author_accepted_count: 1,
+        buffered,
+        ..ChainView::default()
+    };
+    assert!(matches!(
+        decide(&v_buf, &view_full, &ctx),
+        Err(ChainError::BufferFull { .. })
+    ));
+
+    // 3. Unseen tombstone rate-limit boundaries (50/issuer, 1000/tenant) and exact 10m future skew.
+    let base_stmt = TombstoneStatement {
+        envelope_type: TOMBSTONE_TYPE,
+        author: &author,
+        signer_key: &author,
+        signer_authorized: true,
+        signer_is_relay: false,
+    };
+    assert_eq!(
+        tombstone_effect(
+            &base_stmt,
+            None,
+            Receiver::Vault,
+            PendingTombstones {
+                issuer: MAX_PENDING_TOMBSTONES_PER_ISSUER - 1,
+                tenant: MAX_PENDING_TOMBSTONES_PER_TENANT - 1,
+            }
+        ),
+        Ok(TombstoneEffect::PendingTarget)
+    );
+    assert_eq!(
+        tombstone_effect(
+            &base_stmt,
+            None,
+            Receiver::Vault,
+            PendingTombstones {
+                issuer: MAX_PENDING_TOMBSTONES_PER_ISSUER,
+                tenant: 0,
+            }
+        ),
+        Err(TombstoneError::PendingLimit)
+    );
+
+    assert_eq!(
+        check_record_time(now_ms + MAX_FUTURE_SKEW_MS, now_ms, None, false),
+        Ok(())
+    );
+    assert_eq!(
+        check_record_time(now_ms + MAX_FUTURE_SKEW_MS + 1, now_ms, None, false),
+        Err(RecordTimeError::InFuture)
+    );
+}
+
+/// Matching ranking & cycle wire regression invariants:
+/// - `audit_page` rejects invalid `page_size` with `InvalidAuditOption` and enforces `promo_limit = 0`;
+/// - document IDs count Unicode scalar values (`1..=200`), so 200 astral emoji pass and 201 fail;
+/// - cycle & ranking wire codecs fail closed on unknown fields and round-trip valid structures.
+#[test]
+fn matching_ranking_and_cycle_wire_invariants() {
+    use classrupted_codec::{parse_strict, ParseOptions};
+    use classrupted_matching::cycle::{
+        edge_from_value, edge_to_value, score_from_value, score_to_value, CycleScore, MatchEdge,
+    };
+    use classrupted_matching::ranking::{
+        audit_page, audit_page_value, rank_candidates, DistanceBucket, FairnessAuditOptions,
+        FairnessAuditViolationCode, RankCandidate, RankingError, RerankedItem, ScoreContext,
+        DEFAULT_RANKING_CONFIG,
+    };
+
+    // 1. 200 astral code points accepted (400 UTF-16 units), 201 rejected.
+    let now_ms = 1_795_651_200_000_i64;
+    let ctx = ScoreContext {
+        now: now_ms,
+        has_text: false,
+        has_distance: false,
+        promotion_enabled: false,
+    };
+    let id_200 = "\u{1F600}".repeat(200);
+    let id_201 = "\u{1F600}".repeat(201);
+    let make_cand = |id: String| RankCandidate {
+        document_id: id,
+        first_seen_at: "2026-11-25T00:00:00.000Z".to_owned(),
+        claimed_published_at: None,
+        bm25: None,
+        distance_bucket: Some(DistanceBucket::Lt5),
+        promoted: None,
+        promoted_until: None,
+    };
+    assert!(rank_candidates(&[make_cand(id_200)], &DEFAULT_RANKING_CONFIG, ctx).is_ok());
+    assert_eq!(
+        rank_candidates(&[make_cand(id_201)], &DEFAULT_RANKING_CONFIG, ctx),
+        Err(RankingError::InvalidDocumentId)
+    );
+
+    // 2. audit_page invalid page_size -> InvalidAuditOption; promo_limit = 0 rejects promoted item.
+    let promoted_item = RerankedItem {
+        document_id: "doc-1".to_owned(),
+        author_did: "did:key:z6Mka".to_owned(),
+        score: 0.9,
+        promoted: true,
+        new_author_slot: false,
+        only_seller: false,
+        explain: vec![],
+    };
+    let bad_ps = audit_page(
+        std::slice::from_ref(&promoted_item),
+        FairnessAuditOptions {
+            page_size: Some(0),
+            ..FairnessAuditOptions::default()
+        },
+    );
+    assert!(!bad_ps.ok);
+    assert!(bad_ps
+        .violations
+        .iter()
+        .any(|v| v.code == FairnessAuditViolationCode::InvalidAuditOption));
+
+    let zero_promo = audit_page(
+        &[promoted_item],
+        FairnessAuditOptions {
+            page_size: Some(4),
+            promoted_max_share: 0.2,
+            promotion_enabled: Some(true),
+            ..FairnessAuditOptions::default()
+        },
+    );
+    assert!(!zero_promo.ok);
+    assert!(zero_promo
+        .violations
+        .iter()
+        .any(|v| v.code == FairnessAuditViolationCode::PromotedShareExceeded));
+
+    // Non-array items fails closed through audit_page_value.
+    let bad_val = parse_strict("{}", &ParseOptions::default()).expect("parse");
+    let report_val = audit_page_value(&bad_val, None).expect("returns report");
+    assert_eq!(
+        report_val.as_object().and_then(|o| o.get("ok")),
+        Some(&classrupted_codec::Value::Bool(false))
+    );
+
+    // 3. Cycle wire codecs round-trip and reject unknown fields.
+    let edge = MatchEdge {
+        giver_id: "alice".to_owned(),
+        receiver_id: "bob".to_owned(),
+        inventory_item_id: "item-1".to_owned(),
+        listing_cid: "cid-1".to_owned(),
+        want_cid: "want-1".to_owned(),
+        receiver_offering_listing_cid: None,
+        value_minor: "1000".to_owned(),
+        currency: "CAD".to_owned(),
+        distance_bucket: 1,
+        want_created_at: 1_700_000_000_000,
+    };
+    let encoded_edge = edge_to_value(&edge).expect("encode edge");
+    assert_eq!(edge_from_value(&encoded_edge), Ok(edge));
+
+    let score = CycleScore {
+        participants: 2,
+        imbalance_permille: 0,
+        max_distance_bucket: 1,
+        oldest_want_age_days: 5,
+    };
+    assert_eq!(
+        score_from_value(&score_to_value(&score).expect("score")),
+        Ok(score)
+    );
+
+    let bad_score = parse_strict(
+        r#"{"participants":2,"imbalancePermille":0,"maxDistanceBucket":1,"oldestWantAgeDays":5,"extra":1}"#,
+        &ParseOptions::default(),
+    )
+    .expect("parse");
+    assert!(score_from_value(&bad_score).is_err());
+}
+
+/// Parser-API pipeline regression invariants (`CRP-IP-001` preserved):
+/// - cooperative `MemoryBudget` fails closed on exhaustion across stages;
+/// - `ParserStageAdapter` + `run_pipeline_with_hook` enforces host-side hook errors immediately.
+#[test]
+fn parser_api_memory_budget_and_pipeline_hook_invariants() {
+    use classrupted_parser_api::{
+        run_pipeline_with_hook, Capabilities, ParseContext, ParseError, ParseRequest, ParseStage,
+        Parser, ParserStageAdapter, PipelineLimits, StageInput, StageRole, UntrustedDocument,
+    };
+
+    struct AllocParser {
+        charge: usize,
+    }
+    impl Parser for AllocParser {
+        fn id(&self) -> &str {
+            "alloc.parser"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                media_types: &["application/json"],
+                max_input_bytes: Some(1024),
+            }
+        }
+        fn parse(
+            &self,
+            req: &ParseRequest<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ctx.charge_memory(self.charge)?;
+            Ok(UntrustedDocument::new("test.out/v1", req.bytes.to_vec()))
+        }
+    }
+
+    struct PassStage;
+    impl ParseStage for PassStage {
+        fn id(&self) -> &str {
+            "pass.stage"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn role(&self) -> StageRole {
+            StageRole::Classify
+        }
+        fn process(
+            &self,
+            input: &StageInput<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            ctx.charge_memory(64)?;
+            Ok(UntrustedDocument::new(
+                "test.final/v1",
+                input.bytes.to_vec(),
+            ))
+        }
+    }
+
+    let req = ParseRequest::new(br#"{"ok":true}"#).with_media_type("application/json");
+    let limits = PipelineLimits::PROTOCOL_DEFAULT.with_max_memory_bytes(100);
+    let mut clock = || 0_u64;
+
+    // Stage 0 charges 60 bytes + stage 1 charges 64 bytes -> 124 > 100 -> MemoryBudgetExceeded.
+    let s0 = ParserStageAdapter::extract(AllocParser { charge: 60 });
+    let s1 = PassStage;
+    let stages: [&dyn ParseStage; 2] = [&s0, &s1];
+    let err: Result<_, ParseError> = run_pipeline_with_hook(
+        &stages,
+        &req,
+        &limits,
+        &mut clock,
+        &|b: &[u8]| classrupted_crypto::sha256(b),
+        |_, _| Ok(()),
+    );
+    assert_eq!(err, Err(ParseError::MemoryBudgetExceeded));
+
+    // Within budget, host validation hook runs after each stage and can halt before stage 1.
+    let ok_limits = PipelineLimits::PROTOCOL_DEFAULT.with_max_memory_bytes(256);
+    let mut seen_stages = Vec::new();
+    let hook_err: Result<_, ParseError> = run_pipeline_with_hook(
+        &stages,
+        &req,
+        &ok_limits,
+        &mut clock,
+        &|b: &[u8]| classrupted_crypto::sha256(b),
+        |idx, _doc| {
+            seen_stages.push(idx);
+            Err(ParseError::InvalidOutput)
+        },
+    );
+    assert_eq!(hook_err, Err(ParseError::InvalidOutput));
+    assert_eq!(seen_stages, vec![0], "hook must halt before stage 1 runs");
+}

@@ -178,6 +178,7 @@ fn dispatch(r: &Request) -> R<Answer> {
         "ed25519.sign" => crypto::sign(i),
         "did.encode" => crypto::did_encode(i),
         "did.decode" => crypto::did_decode(i),
+        "did.decode_strict" => crypto::did_decode_strict(i),
         "json.parse_strict" => codec::parse_strict(i),
         "jcs.number" => codec::jcs_number(i),
         "base64url.encode" => codec::base64_encode(i, true),

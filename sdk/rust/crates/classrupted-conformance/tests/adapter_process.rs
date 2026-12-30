@@ -436,6 +436,30 @@ fn ts_reference_adapter_surfaces_genuine_portable_profile_divergences() {
     a.shutdown(Duration::from_secs(2));
 }
 
+#[test]
+fn ts_reference_adapter_conforms_for_chain_order() {
+    let root = repo_root();
+    if !node_ts_capable(&root) {
+        eprintln!("SKIPPED: node >= 22.18 or workspace node_modules not available");
+        return;
+    }
+    let mut a = ProcessAdapter::new(ts_adapter(&root), Duration::from_secs(60)).unwrap();
+    let sel = Selection {
+        suites: vec!["chain-order".into()],
+        profile: None,
+    };
+    let summary = run(&context(), &mut a, &sel, "adapter").unwrap();
+    assert!(summary.ok(), "{}", summary.to_text());
+    let r = &summary.reports[0];
+    assert_eq!((r.failed, r.unsupported), (0, 0), "{}", summary.to_text());
+    assert!(
+        r.total >= 47,
+        "unexpectedly few chain-order cases: {}",
+        r.total
+    );
+    a.shutdown(Duration::from_secs(2));
+}
+
 /// Cross-language regression test (DIV-06 / CRP-DID-002): verifies that the Rust in-process
 /// matcher (`BuiltinAdapter`), the TypeScript reference adapter, and the Python reference adapter
 /// produce identical results for valid decodable Ed25519 `did:key` values (including case-sensitive

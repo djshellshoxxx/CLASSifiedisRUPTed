@@ -102,6 +102,12 @@ function createHandler(sdk, adapterName) {
           return { id, ok: false, error: { code: 'FEDERATION_DID_UNSUPPORTED' } };
         }
 
+        case 'did.decode_strict': {
+          const res = sdk.didKeyDecodeStrict(input.did);
+          if (res.ok) return { id, ok: true, result: { pk_hex: res.value.publicKeyHex } };
+          return { id, ok: false, error: { code: 'FEDERATION_DID_UNSUPPORTED' } };
+        }
+
         case 'envelope.verify': {
           const opts = {
             nowMs: typeof input.now === 'number' ? input.now : 0,
@@ -134,6 +140,42 @@ function createHandler(sdk, adapterName) {
           };
         }
 
+        case 'envelope.sign': {
+          const opts = {
+            profile: profile === 'compat' ? 'compat' : 'portable',
+            ...(typeof input.signer_key === 'string' ? { signerKey: input.signer_key } : {}),
+          };
+          const rawDraft = input.draft;
+          const draft =
+            rawDraft && typeof rawDraft === 'object' && !Array.isArray(rawDraft)
+              ? (() => {
+                  const { v: _v, ...rest } = rawDraft;
+                  return rest;
+                })()
+              : rawDraft;
+          const res = sdk.signEnvelope(draft, fromHex(input.seed_hex), opts);
+          if (res.ok) {
+            return {
+              id,
+              ok: true,
+              result: {
+                canonical: res.value.canonical,
+                cid: res.value.cid,
+                sig: res.value.sig,
+              },
+            };
+          }
+          return {
+            id,
+            ok: false,
+            error: {
+              code: res.error.code,
+              fields: Array.isArray(res.error.fields) ? res.error.fields : [],
+              ...(res.error.reason ? { reason: res.error.reason } : {}),
+            },
+          };
+        }
+
         case 'request.content_digest': {
           const res = sdk.computeContentDigest(fromHex(input.body_hex));
           if (res.ok) return { id, ok: true, result: { header: res.value.header } };
@@ -143,6 +185,191 @@ function createHandler(sdk, adapterName) {
         case 'request.verify_digest': {
           const res = sdk.verifyContentDigest(input.header, fromHex(input.body_hex));
           if (res.ok) return { id, ok: true, result: { valid: res.value.valid } };
+          return { id, ok: false, error: { code: res.error.code } };
+        }
+
+        case 'request.signature_base': {
+          const res = sdk.buildSignatureBase({
+            method: input.method,
+            targetUri: input.target_uri,
+            headers: input.headers,
+            covered: input.covered,
+            paramsTail: input.params_tail,
+          });
+          if (res.ok) return { id, ok: true, result: { base: res.value.base } };
+          return {
+            id,
+            ok: false,
+            error: {
+              code: res.error.code,
+              ...(res.error.outcome ? { outcome: res.error.outcome } : {}),
+              ...(res.error.reason ? { reason: res.error.reason } : {}),
+            },
+          };
+        }
+
+        case 'request.sign': {
+          const rawNow = input.now_ms;
+          const nowMs =
+            typeof rawNow === 'number' && Number.isFinite(rawNow) ? Math.floor(rawNow) : null;
+          const optsIn =
+            input.options && typeof input.options === 'object' && !Array.isArray(input.options)
+              ? input.options
+              : {};
+          let expiresInSec;
+          let invalidOption = nowMs === null;
+          if ('expires_in_sec' in optsIn) {
+            const rawExp = optsIn.expires_in_sec;
+            if (
+              typeof rawExp === 'number' &&
+              Number.isFinite(rawExp) &&
+              Number.isInteger(rawExp) &&
+              rawExp >= 0 &&
+              rawExp <= Number.MAX_SAFE_INTEGER
+            ) {
+              expiresInSec = rawExp;
+            } else {
+              invalidOption = true;
+            }
+          }
+          if (invalidOption) {
+            return {
+              id,
+              ok: false,
+              error: { code: 'FEDERATION_REQUEST_SIGNATURE_INVALID' },
+            };
+          }
+          const reqObj = input.request;
+          const bodyBytes =
+            typeof reqObj.body_hex === 'string' ? Array.from(fromHex(reqObj.body_hex)) : [];
+          const res = sdk.signRequest(
+            {
+              method: reqObj.method,
+              targetUri: reqObj.target_uri,
+              headers: reqObj.headers ?? [],
+              body: bodyBytes,
+              keyid: input.keyid,
+              nonce: input.nonce,
+              nowMs,
+              ...(typeof optsIn.profile === 'string' ? { profile: optsIn.profile } : {}),
+              ...(expiresInSec !== undefined ? { expiresInSec } : {}),
+            },
+            fromHex(input.seed_hex),
+          );
+          if (res.ok) {
+            return {
+              id,
+              ok: true,
+              result: {
+                signature_input: res.value.signatureInput,
+                signature: res.value.signature,
+                content_digest: res.value.contentDigest,
+              },
+            };
+          }
+          return {
+            id,
+            ok: false,
+            error: {
+              code: res.error.code,
+              ...(res.error.outcome ? { outcome: res.error.outcome } : {}),
+              ...(res.error.reason ? { reason: res.error.reason } : {}),
+            },
+          };
+        }
+
+        case 'request.verify_sequence': {
+          const keys = {};
+          for (const [keyid, entry] of Object.entries(input.keys ?? {})) {
+            keys[keyid] = {
+              publicKeyHex: entry.public_key_hex,
+              kind: entry.kind,
+            };
+          }
+          const resolverThrows = Array.isArray(input.resolver_throws) ? input.resolver_throws : [];
+          const seenMap = new Map();
+          for (const p of input.preload_nonces ?? []) {
+            seenMap.set(`${p.keyid}\0${p.nonce}`, {
+              keyid: p.keyid,
+              nonce: p.nonce,
+              expiresAtMs: p.expires_at_ms,
+            });
+          }
+          const outSteps = [];
+          for (const st of input.steps ?? []) {
+            const reqObj = st.request;
+            const bodyBytes =
+              typeof reqObj.body_hex === 'string' ? Array.from(fromHex(reqObj.body_hex)) : [];
+            const res = sdk.verifyRequest({
+              method: reqObj.method,
+              targetUri: reqObj.target_uri,
+              headers: reqObj.headers ?? [],
+              body: bodyBytes,
+              nowMs: st.now_ms,
+              ...(typeof input.request_profile === 'string'
+                ? { profile: input.request_profile }
+                : {}),
+              keys,
+              resolverThrows,
+              seenNonces: Array.from(seenMap.values()),
+            });
+            if (res.ok) {
+              if (res.value.nonce !== undefined && res.value.expiresAtMs !== undefined) {
+                seenMap.set(`${res.value.keyid}\0${res.value.nonce}`, {
+                  keyid: res.value.keyid,
+                  nonce: res.value.nonce,
+                  expiresAtMs: res.value.expiresAtMs,
+                });
+              }
+              const stepRes = {
+                ok: true,
+                keyid: res.value.keyid,
+                kind: res.value.kind,
+              };
+              if (res.value.tag !== undefined) stepRes.tag = res.value.tag;
+              outSteps.push(stepRes);
+            } else {
+              const stepRes = {
+                ok: false,
+                code: res.error.code,
+                outcome: res.error.outcome ?? 'invalid',
+              };
+              if (res.error.reason != null) stepRes.reason = res.error.reason;
+              outSteps.push(stepRes);
+            }
+          }
+          return { id, ok: true, result: { steps: outSteps } };
+        }
+
+        case 'chain.decide': {
+          const { envelope, ...rest } = input;
+          const res = sdk.chainDecide(envelope, rest, {
+            profile: 'portable',
+            nowMs: typeof input.nowMs === 'number' ? input.nowMs : 0,
+          });
+          if (res.ok) return { id, ok: true, result: res.value };
+          const err = { code: res.error.code };
+          if (res.error.reason != null) err.reason = res.error.reason;
+          if (res.error.cap !== undefined) err.cap = res.error.cap;
+          if (Array.isArray(res.error.fields)) err.fields = res.error.fields;
+          return { id, ok: false, error: err };
+        }
+
+        case 'chain.drain': {
+          const res = sdk.chainDrain(input);
+          if (res.ok) return { id, ok: true, result: res.value };
+          return { id, ok: false, error: { code: res.error.code } };
+        }
+
+        case 'chain.expired': {
+          const res = sdk.chainExpired(input);
+          if (res.ok) return { id, ok: true, result: res.value };
+          return { id, ok: false, error: { code: res.error.code } };
+        }
+
+        case 'chain.verify_chain': {
+          const res = sdk.chainVerify(input);
+          if (res.ok) return { id, ok: true, result: res.value };
           return { id, ok: false, error: { code: res.error.code } };
         }
 
@@ -185,6 +412,18 @@ function createHandler(sdk, adapterName) {
           if (res.ok) {
             return { id, ok: true, result: res.value };
           }
+          return { id, ok: false, error: { code: res.error.code, message: res.error.message } };
+        }
+
+        case 'cycles.canonical_ring': {
+          const res = sdk.canonicalRing({ legs: input.legs });
+          if (res.ok) return { id, ok: true, result: { ring: res.value.ring } };
+          return { id, ok: false, error: { code: res.error.code, message: res.error.message } };
+        }
+
+        case 'cycles.cycle_key': {
+          const res = sdk.cycleKey({ legs: input.legs });
+          if (res.ok) return { id, ok: true, result: { key: res.value.key } };
           return { id, ok: false, error: { code: res.error.code, message: res.error.message } };
         }
 

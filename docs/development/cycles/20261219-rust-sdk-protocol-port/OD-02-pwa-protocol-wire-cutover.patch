@@ -8,7 +8,7 @@ index 35d68366..884105cf 100644
  <meta name="referrer" content="no-referrer">
 -<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 +<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
- <title>ClassRup — local exchange</title>
+ <title data-i18n="shell.page_title">ClassRup — local exchange</title>
  <link rel="stylesheet" href="./styles.css">
  <link rel="manifest" href="./manifest.webmanifest">
 diff --git a/apps/pwa/src/protocol.ts b/apps/pwa/src/protocol.ts
@@ -70,4 +70,4 @@ index 65f58281..152eb8a0 100644
 +export const APP_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'";
  const ROOT = fileURLToPath(new URL('../../', import.meta.url));
  
- async function directory(name) {
+ /** Code-split chunks are public only when the service worker names them. */

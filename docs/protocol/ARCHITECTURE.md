@@ -1,18 +1,19 @@
 # Architecture diagrams
 
-Every diagram says which parts are IMPLEMENTED and which are PROPOSED. Repo paths were checked on 2026-12-16. Where a step was not read in this pass, the diagram says UNVERIFIED.
+Every diagram says which parts are IMPLEMENTED and which are PROPOSED. Repo paths were reconciled on 2026-12-28. Where a step was not read in this pass, the diagram says UNVERIFIED.
 
-Sources read for these diagrams: `apps/pwa/src/barter.ts`, `apps/pwa/src/publication-backup.ts`, `packages/federation/src/envelope.ts` (read at branch HEAD; line numbers in the cited files may move), `packages/federation/src/protocol/signatures/envelope.ts` (by grep and the protocol-port README), `packages/protocol-port/README.md`, `tools/deps/deps.mjs`.
+Sources read for these diagrams: `apps/pwa/src/barter.ts`, `apps/pwa/src/publication-backup.ts`, `apps/pwa/src/protocol.ts`, `apps/pwa/src/protocol-port-wire.ts`, `apps/relay/src/server.ts`, `packages/federation/src/envelope.ts`, `packages/federation/src/protocol/signatures/envelope.ts`, `packages/protocol-port/README.md`, `tools/deps/deps.mjs`, `sdk/rust/Cargo.toml`, `protocol/specifications/IP-BOUNDARY.md`.
 
 ## (a) Layered architecture: IMPLEMENTED vs PROPOSED
 
-Solid nodes are IMPLEMENTED. Dashed nodes are PROPOSED or absent.
+Solid nodes are IMPLEMENTED. Dashed nodes are PROPOSED or gated on an owner decision (`OD-*`).
 
 ```mermaid
 flowchart TB
-  subgraph UI["UI (IMPLEMENTED)"]
-    PWA["apps/pwa: installable PWA"]
+  subgraph UI["UI & Server Apps (IMPLEMENTED)"]
+    PWA["apps/pwa: installable PWA (alpha-hex-cid default pending OD-02)"]
     DEMO["apps/demo"]
+    RELAY["apps/relay: Node SQLite federation inbox & ops"]
   end
   subgraph L4["L4 (IMPLEMENTED)"]
     VAULT["vault: browser vault runtime"]
@@ -20,14 +21,15 @@ flowchart TB
   subgraph L3["L3 services (IMPLEMENTED)"]
     L3P["bazaar, mutiny, services, auctions, rentals, blindmatch"]
   end
-  subgraph ADAPT["Integration adapters"]
-    PORT["protocol-port: ProtocolPort (IMPLEMENTED in the package; no app imports it yet)"]
-    LEGACY["legacy-ts adapter (IMPLEMENTED, temporary)"]
-    WASMAD["wasm-ts adapter (PROPOSED)"]
+  subgraph ADAPT["Integration adapters (IMPLEMENTED)"]
+    PORT["protocol-port: ProtocolPort seam (L3)"]
+    LEGACY["legacy-ts adapter (current app default)"]
+    WASMAD["createRustSdkPort adapter (WASM-backed)"]
   end
-  subgraph SDK["SDK"]
-    RSDK["Rust SDK: NOT AVAILABLE (no repo, no crate)"]:::prop
-    WASM["WASM build of SDK (PROPOSED)"]:::prop
+  subgraph SDK["Rust SDK & Offline Verifier (IMPLEMENTED, publish=false pending OD-01)"]
+    RSDK["sdk/rust: 11 workspace crates + fuzz"]
+    WASM["sdk/rust/wasm: classrupted-wasm (zero .free() JSON Result)"]
+    VERIFY["classrupted-audit + cr-verify (isolated)"]
   end
   subgraph L2["L2 (IMPLEMENTED)"]
     L2P["identity, commerce, discovery, comms, notify, moderation, federation"]
@@ -38,21 +40,21 @@ flowchart TB
   subgraph L0["L0 (IMPLEMENTED)"]
     KERNEL["kernel"]
   end
-  subgraph SPEC["Protocol spec (IMPLEMENTED as text)"]
-    SPECT["planning/contracts CTR-*.md + planning/adr"]
+  subgraph SPEC["Protocol spec & vectors (IMPLEMENTED)"]
+    SPECT["protocol/specifications CR-PROTO-0001..0008 + planning/contracts + planning/adr"]
   end
-  RELAY["relay app (named in ADR-0016; not in repo)"]:::prop
 
   PWA --> VAULT --> L3P --> L2P --> L1P --> KERNEL
-  PWA -. "PROPOSED: no app imports the port yet" .-> PORT
+  PWA -. "OD-02 cutover (protocol-port-wire.ts isolated)" .-> PORT
   PORT --> LEGACY --> L2P
-  PORT -. "future" .-> WASMAD -.-> WASM -.-> RSDK
-  RELAY -. "future" .-> L2P
+  PORT --> WASMAD --> WASM --> RSDK
+  RELAY --> L2P
   SPECT -. "specifies" .-> L2P
+  SPECT -. "specifies & vectors" .-> RSDK
   classDef prop stroke-dasharray:5 5,fill:#fff,color:#555
 ```
 
-Note: `protocol-port` is layer 3 in `tools/deps/deps.mjs` (line 14, at HEAD). It may import federation, security and kernel only, per its README. Mermaid was not rendered in this pass (no Mermaid CLI in the repo; UNVERIFIED that the `classDef` line renders). The dotted `PWA -.-> PORT` edge is PROPOSED: no file outside `packages/protocol-port` imports the port yet (IMPLEMENTED: grep; the only references are `tools/deps/deps.mjs` and the contracts tooling). The solid edges are IMPLEMENTED.
+Note: `protocol-port` is layer 3 in `tools/deps/deps.mjs` (line 14). It imports `federation`, `security`, and `kernel` only, enforced by `corepack pnpm deps:check` and `node tools/contracts/port-barrel.mjs`. `apps/pwa/src/protocol-port-wire.ts` integrates `ProtocolPort` behind an isolated wire selector while `apps/pwa/src/protocol.ts` remains on `alpha-hex-cid` (`alpha_backup/v1` preserved read-only) pending `OD-02`. Query the live TS+Rust dependency DAG via `node tools/inventory/locate.mjs --graph`.
 
 ## (b) Module dependency: the actual LAYERS
 
@@ -110,10 +112,10 @@ flowchart LR
 ```
 
 Notes:
-- The legacy path (A) is what `apps/pwa/src/barter.ts`, `publication-backup.ts`, `barter-runtime.ts`, `blindmatch-candidates.ts`, `main.ts` and `retained-backup.ts` call today (IMPLEMENTED: imports and `validatePublicationRecord(input, verifyEnvelope)` in publication-backup).
-- Path B is exported from the federation index (`signProtocolEnvelope`, `verifyProtocolEnvelope`, `cidOf`) but no PWA file calls it (IMPLEMENTED: grep).
-- Path C is WIP in HEAD with uncommitted edits (IMPLEMENTED) and only `legacy-ts` is registered.
-- Store keying: publication backups key records by the legacy hex CID (IR-002).
+- The legacy path (A) is what `apps/pwa/src/barter.ts`, `publication-backup.ts`, `barter-runtime.ts`, `blindmatch-candidates.ts`, `main.ts` and `retained-backup.ts` call today (`alpha-hex-cid` pending `OD-02`).
+- Path B is exported from the federation index (`signProtocolEnvelope`, `verifyProtocolEnvelope`, `cidOf`) and consumed through `@classrup/protocol-port`.
+- Path C (`@classrup/protocol-port`) is implemented on `main` with both `createLegacyTsPort` (app default) and `createRustSdkPort` (WASM-backed via `classrupted-wasm`), wired into `apps/pwa/src/protocol-port-wire.ts` behind an isolated wire selector pending `OD-02`.
+- Store keying: publication backups key records by the legacy hex CID (IR-002 / `OD-02`).
 
 ## (d) Trust boundaries
 
@@ -165,9 +167,8 @@ Recovery:
 - Frozen coordinations have explicit reasons, listed in `barter.ts` (`restore_requires_review`, `reservation_expired`, `local_reservation_lost`, `reservation_released`, `conflicting_promise`, `fork_detected`). No automatic resolution.
 - Error codes differ by path (IR-004): the legacy path returns free text. This is the reason a UI cannot yet tell a signature failure from a CID failure.
 
-## IP boundary note (owner decision required)
+## IP & verifier boundary notes
 
-- IMPLEMENTED: there is no `LICENSE` file in the repo root (`ls LICENSE*` returns nothing on 2026-12-16).
-- UNVERIFIED: recon found no proprietary-parser boundary doc. Worker D did not re-search for one.
-- No licence text, licence choice or IP claim is proposed here. The repo owner decides, and this folder records the decision when it is made.
-- Relevance to the protocol: a future SDK (Rust or WASM) that is licensed differently from the app needs that decision first (SDK_INTEGRATION.md open questions).
+- **Licence / publication (`OD-01`):** No `LICENSE` file exists in the repo root; all Rust crates remain `publish = false` pending owner sign-off (`docs/development/cycles/20261219-rust-sdk-protocol-port/OD-01-license-and-publish.patch` staged).
+- **Parser IP boundary (`CRP-IP-001`):** Specified in `protocol/specifications/IP-BOUNDARY.md` and enforced by `node protocol/tools/check-ip-boundary.mjs`. `classrupted-parser-api` depends solely on `classrupted-types` and contains traits/executor contracts only (zero parsing algorithms); no portable crate may depend on `classrupted-parser-api`.
+- **Offline verifier isolation:** Enforced by `node tools/boundary/check.mjs` (`tools/boundary/rules.json`). `classrupted-audit` and `classrupted-verify` (`cr-verify`) stay isolated from matching, parser-api, core, and sdk crates; TypeScript `packages/security/src/authz/authorization/evidence*.ts` never imports matching, marketplace, or `apps/`.

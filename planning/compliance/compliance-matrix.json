@@ -12,7 +12,7 @@
   "sdk": {
     "name": "classrup-rust-sdk",
     "version": "0.1.0",
-    "pin": "184fbed9",
+    "pin": "181dc0a9",
     "status": "in-repo-at-sdk/rust"
   },
   "entries": [
@@ -39,9 +39,9 @@
       "compliance_status": "compliant",
       "severity": "none",
       "evidence": "packages/federation/src/protocol/signatures/envelope.ts:601",
-      "current_behavior": "Protocol path only: packages/federation/src/protocol/signatures/envelope.ts (verifyProtocolEnvelope ~L601, FED_SIGNATURE_INVALID ~L38) holds the rule and signatures.test.ts passes (signature mutation rejected with FED_SIGNATURE_INVALID, RFC 8032 and RFC 8785 vectors, golden envelopes). No application consumes it: apps/pwa/src signs and verifies with the legacy envelope (packages/federation/src/envelope.ts via apps/pwa/src/barter.ts:2,124,132 and main.ts:21,185,288), which uses a hex CID, different signed bytes, a plain Error('Invalid signature') and no FED_SIGNATURE_INVALID (DIV-02, DIV-03, DIV-09). `compliant` here means the protocol implementation, not the app path.",
+      "current_behavior": "Protocol path only: packages/federation/src/protocol/signatures/envelope.ts (verifyProtocolEnvelope ~L601, FED_SIGNATURE_INVALID ~L38) holds the rule and signatures.test.ts passes (including CTR-FED-001:FED-2 tagged test, RFC 8032/8785 vectors, and golden envelopes). Both legacy-ts and createRustSdkPort (classrupted-wasm) pass ProtocolPort conformance. Live apps/pwa/src/protocol.ts stays on alpha-hex-cid pending OD-02 (DIV-02, DIV-03, DIV-09). `compliant` here means the protocol implementation, not the legacy app path.",
       "expected_behavior": "Ed25519 over JCS of envelope minus sig; author is did:key; invalid sig rejects FED_SIGNATURE_INVALID.",
-      "remediation": "none for the protocol path. The app path closes when the PWA calls ProtocolPort (T-02, T-03 in docs/protocol/TEMP_ADAPTERS.md). Federation owner: name FED-2 in a test title (IR-017).",
+      "remediation": "none for the protocol path. The app path closes when the PWA cuts over to ProtocolPort under OD-02 (T-02, T-03 in docs/protocol/TEMP_ADAPTERS.md).",
       "owner": "federation",
       "verification": "packages/federation/src/protocol/signatures/signatures.test.ts",
       "evidence_basis": "test-run"
@@ -50,46 +50,46 @@
       "requirement_id": "CTR-FED-001:FED-3",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
-      "sdk_interface": "none-yet",
+      "sdk_interface": "classrupted_core::chain",
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/relay_sync/inbox/maintenance.ts:21",
-      "current_behavior": "ingestRelayBatch places statements on chains through ../dedup: cid dedup, per-chain seq/prev ordering, gap buffer; runRelayInboxMaintenance releases gaps after 24h and returns the missing ranges for the caller to fetch. The Rust core and WASM carry the same ordering rules with shared vectors (protocol/test-vectors/federation/chain-order.json). No relay server, scheduler or persistent store in this branch calls it; only in-memory ports exist. Tests read, not run.",
+      "current_behavior": "ingestRelayBatch places statements on chains through ../dedup (cid dedup, per-chain seq/prev ordering, 24h gap buffer) and apps/relay/src/server.ts + store.ts (node:sqlite) persist and run maintenance (verified by apps/relay/src/relay.test.ts 17/17 pass and inbox.test.ts pass). Rust core and WASM implement the same ordering rules with shared vectors (protocol/test-vectors/federation/chain-order.json). Outbound peer fetch of missing ranges is not yet implemented.",
       "expected_behavior": "Dedup by cid; per-author seq ordering with prev hash chain; gaps buffered 24h then fetched or dropped.",
-      "remediation": "Add a relay server with POST /fed/v1/inbox, persistent stores and a maintenance scheduler that call the inbox; run inbox.test.ts. Nothing fetches the missing ranges.",
+      "remediation": "Implement outbound peer sync / missing-range fetch on apps/relay.",
       "owner": "federation",
-      "verification": "packages/federation/src/relay_sync/inbox/inbox.test.ts",
-      "evidence_basis": "static-read"
+      "verification": "apps/relay/src/relay.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-4",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
-      "sdk_interface": "none-yet",
+      "sdk_interface": "classrupted_core::chain::tombstone_effect",
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/relay_sync/inbox/items.ts:163",
-      "current_behavior": "The relay inbox binds only the author's classrup.federation.tombstone/v1, hides held copies at once, purges them (failed purges stay queued with a 24h deadline) and keeps tombstone stubs for max(180d, type maxAge). Local withdrawal still emits classrup.alpha.tombstone/v1, which the inbox does not handle. No relay server, scheduler or persistent store in this branch calls it; only in-memory ports exist. Tests read, not run.",
+      "current_behavior": "The relay inbox and apps/relay SQLite store bind author-signed classrup.federation.tombstone/v1, hide held copies at once, purge them (queued with a 24h deadline), and retain stubs for max(180d, type maxAge) (verified by apps/relay/src/relay.test.ts and inbox.test.ts). Local PWA withdrawal still emits classrup.alpha.tombstone/v1 pending OD-02, which the federation inbox does not handle.",
       "expected_behavior": "Tombstone signed by author or origin relay; receivers delete within 24h, keep 180 days.",
-      "remediation": "Add a relay server with POST /fed/v1/inbox, persistent stores and a maintenance scheduler that call the inbox; run inbox.test.ts. Cut the app over to the federation tombstone type or handle both.",
+      "remediation": "Cut the PWA over to classrup.federation.tombstone/v1 under OD-02 or bridge both tombstone types.",
       "owner": "federation",
-      "verification": "packages/federation/src/relay_sync/inbox/inbox.test.ts",
-      "evidence_basis": "static-read"
+      "verification": "apps/relay/src/relay.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-5",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
-      "sdk_interface": "none-yet",
+      "sdk_interface": "classrupted_core::request",
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/relay_sync/inbox/inbox.ts:51",
-      "current_behavior": "ingestRelayBatch verifies relay-profile request signatures against an explicit peer allowlist, applies per-peer quotas, the 100-envelope cap and blocklists before storage. No relay server, scheduler or persistent store in this branch calls it; only in-memory ports exist. Tests read, not run.",
+      "current_behavior": "apps/relay/src/server.ts exposes POST /fed/v1/inbox backed by ingestRelayBatch: verifies relay-profile RFC 9421 request signatures against an explicit peer allowlist, enforces per-peer quotas, 100-envelope cap, and blocklists before storage (verified by apps/relay/src/relay.test.ts 17/17 pass and inbox.test.ts pass). Outbound relay-to-relay sender and per-user submit routes are not yet implemented.",
       "expected_behavior": "Relay-to-relay POST /fed/v1/inbox, batches <=100, relay-key signed, explicit peer allowlist with quotas, blocklists before storage.",
-      "remediation": "Add a relay server with POST /fed/v1/inbox, persistent stores and a maintenance scheduler that call the inbox; run inbox.test.ts. The route itself does not exist.",
+      "remediation": "Implement outbound relay-to-relay batch sender and per-user submit route on apps/relay.",
       "owner": "federation",
-      "verification": "packages/federation/src/relay_sync/inbox/inbox.test.ts",
-      "evidence_basis": "static-read"
+      "verification": "apps/relay/src/relay.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-6",
@@ -114,9 +114,9 @@
       "compliance_status": "partially_compliant",
       "severity": "P2",
       "evidence": "packages/federation/src/protocol/signatures/envelope.ts:262",
-      "current_behavior": "Protocol path implements FED-7: cidOf computes sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))) and signature covers cid (verified by tests/compat/cid-hash-differential.test.ts 27/27 pass; ext.signerKey covered by signatures.test.ts T19). PR #215 (IR-014 / KD-56) added top-level own __proto__ reservation (reserved_member), verified by proto-member.test.ts (7/7 pass) and tests/compat/matrix-evidence-a3-s2.test.ts. Note: envelope-differential.json and Rust SDK still carry pre-PR-#215 __proto__ expectations (6 failures in adapter_process). Legacy federation/src/envelope.ts still emits hex CID (DIV-03).",
+      "current_behavior": "Protocol path implements FED-7: cidOf computes sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))) and signature covers cid (verified by tests/compat/cid-hash-differential.test.ts 27/27 pass; ext.signerKey covered by signatures.test.ts T19). PR #215 (IR-014 / KD-56) added top-level own __proto__ reservation (reserved_member), PR #226 aligned envelope-differential.json annotations (0 failures in adapter_process), and createRustSdkPort opts into rejectReservedProto: true while OD-34 remains owner-gated in classrupted-core. Legacy federation/src/envelope.ts still emits hex CID pending OD-02 (DIV-03).",
       "expected_behavior": "cid = sha256- + base64url(SHA-256(JCS(envelope minus sig and cid))); sig covers cid; ext.signerKey names device key.",
-      "remediation": "Verify by execution: write or run a test that exercises the statement and cites FED-7. Scout status was a grep guess.",
+      "remediation": "Close OD-02 (PWA cutover from alpha hex CID) and OD-34 (top-level __proto__ in classrupted-core).",
       "owner": "federation",
       "verification": "tests/compat/cid-hash-differential.test.ts",
       "evidence_basis": "test-run"
@@ -125,61 +125,61 @@
       "requirement_id": "CTR-FED-001:FED-8",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
-      "sdk_interface": "none-yet",
+      "sdk_interface": "classrupted_core::chain",
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/relay_sync/inbox/chain.ts:73",
-      "current_behavior": "Chains are keyed by (author, signerKey, ext.stream), anchored on first sight, released with chainGap after 24h and forked only on seq collision, in ../dedup and persisted by the relay inbox (inbox/chain.ts). Rust core and WASM implement the same rules. No relay server, scheduler or persistent store in this branch calls it; only in-memory ports exist. Tests read, not run.",
+      "current_behavior": "Chains are keyed by (author, signerKey, ext.stream), anchored on first sight, released with chainGap after 24h, and forked on seq collision in ../dedup and apps/relay SQLite store (verified by apps/relay/src/relay.test.ts 17/17 pass, inbox.test.ts, and chain-order.json vectors across Rust/WASM/TS). Outbound gap-range fetch and vault-side chain reconciliation remain open.",
       "expected_behavior": "Chains keyed by (author, signerKey, ext.stream), anchored on first sight; gaps released with chainGap after 24h; forks only on seq collision.",
-      "remediation": "Add a relay server with POST /fed/v1/inbox, persistent stores and a maintenance scheduler that call the inbox; run inbox.test.ts.",
+      "remediation": "Wire outbound gap fetch on apps/relay and vault-side chain reconciliation.",
       "owner": "federation",
-      "verification": "packages/federation/src/relay_sync/inbox/inbox.test.ts",
-      "evidence_basis": "static-read"
+      "verification": "apps/relay/src/relay.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-9",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
-      "sdk_interface": "none-yet",
+      "sdk_interface": "classrupted_core::chain::tombstone_effect",
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/relay_sync/inbox/items.ts:163",
-      "current_behavior": "Relay inbox: only the target's author tombstone binds; a peer relay_removal from the pinned relay key is stored as an advisory and changes no content; stubs are kept max(180d, maxAge) and pruned by maintenance. No relay server, scheduler or persistent store in this branch calls it; only in-memory ports exist. Tests read, not run.",
+      "current_behavior": "Relay inbox and apps/relay store bind only the target's author tombstone, record peer relay_removal from pinned relay keys as advisory only, and retain/prune stubs for max(180d, maxAge) (verified by apps/relay/src/relay.test.ts and inbox.test.ts). Rust core/WASM implement matching tombstone_effect rules. Vault-side purge and operator advisory UI are not yet wired.",
       "expected_behavior": "Only author-signed tombstones are binding; relay removal is a signed classrup.federation.relay_removal/v1 advisory; tombstone stubs kept max(180d, maxAge).",
-      "remediation": "Add a relay server with POST /fed/v1/inbox, persistent stores and a maintenance scheduler that call the inbox; run inbox.test.ts. No vault-side purge or operator view of advisories.",
+      "remediation": "Wire vault-side purge and operator view of relay_removal advisories.",
       "owner": "federation",
       "verification": "packages/federation/src/relay_sync/inbox/inbox.test.ts",
-      "evidence_basis": "static-read"
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-10",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
-      "sdk_interface": "none-yet",
+      "sdk_interface": "classrupted_core::request",
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/relay_sync/inbox/inbox.ts:113",
-      "current_behavior": "http-sig.ts implements the RFC 9421 device and relay profiles; the relay inbox now requires nonce = batchId, refuses batch replay and rejects non-public (participant) statement audiences. cr-conformance rfc9421-differential previously reported 28 strict uri_failclosed divergences (KD-14), not rechecked. No relay server, scheduler or persistent store in this branch calls it; only in-memory ports exist. Tests read, not run.",
+      "current_behavior": "http-sig.ts and classrupted-core::request implement RFC 9421 device and relay profiles; apps/relay POST /fed/v1/inbox enforces nonce = batchId, replay protection, and public-only audience (verified by apps/relay/src/relay.test.ts, inbox.test.ts, and sdk-relay-batch-interop.test.ts). 28 strict uri_failclosed divergences (KD-14 / KD-57) remain documented; outbound peer sync and sealed mailbox are not yet implemented.",
       "expected_behavior": "Relay-to-relay requests use RFC 9421 HTTP message signatures (ed25519; @method, @target-uri, content-digest, created, keyid, nonce=batchId); participant statements only via sealed mailbox.",
-      "remediation": "Add a relay server with POST /fed/v1/inbox, persistent stores and a maintenance scheduler that call the inbox; run inbox.test.ts. Resolve the KD-14 divergences. No sender signs real peer batches.",
+      "remediation": "Implement outbound relay-to-relay sync, sealed mailbox, and decide KD-14 / OD-31/OD-35.",
       "owner": "federation",
-      "verification": "packages/federation/src/relay_sync/inbox/inbox.test.ts",
-      "evidence_basis": "static-read"
+      "verification": "apps/relay/src/relay.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-FED-001:FED-11",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "federation",
-      "sdk_interface": "none-yet",
+      "sdk_interface": "classrupted_core::chain::check_record_time",
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/relay_sync/inbox/items.ts:73",
-      "current_behavior": "The relay inbox applies the per-type registry maxAge and stores display-only provenance {receivedFromRelay, via, receivedAtMs}. Legacy packages/federation/src/envelope.ts still accepts a fixed maxAgeMs option and is what the PWA uses. No relay server, scheduler or persistent store in this branch calls it; only in-memory ports exist. Tests read, not run.",
+      "current_behavior": "The relay inbox (now aligned on 10-minute future clock skew with V08 / CRP-ENV-073 / classrupted-core) and apps/relay SQLite store enforce per-type registry maxAge and store display-only provenance {receivedFromRelay, via, receivedAtMs} (verified by inbox.test.ts and apps/relay/src/relay.test.ts). Legacy packages/federation/src/envelope.ts still accepts a fixed maxAgeMs option for the PWA pending OD-02.",
       "expected_behavior": "Provenance is display-only, no canonical origin; per-type registry maxAge replaces fixed 180-day limit.",
-      "remediation": "Add a relay server with POST /fed/v1/inbox, persistent stores and a maintenance scheduler that call the inbox; run inbox.test.ts. Retire the legacy fixed age.",
+      "remediation": "Retire the legacy fixed age in packages/federation/src/envelope.ts under OD-02.",
       "owner": "federation",
       "verification": "packages/federation/src/relay_sync/inbox/inbox.test.ts",
-      "evidence_basis": "static-read"
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-MNY-001:MNY-1",
@@ -819,12 +819,12 @@
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/relay_sync/ingest_gate/gate.ts:115",
-      "current_behavior": "The relay inbox runs authorizeIngest (CAP-8 gate) before storing; quarantined statements store metadata only, and a signing key other than the author is refused when no key-owner lookup exists. Gate, dedup and inbox are exported from packages/federation/src/index.ts. No relay server, scheduler or persistent store in this branch calls it; only in-memory ports exist. Tests read, not run.",
+      "current_behavior": "The relay inbox and apps/relay/src/authz.ts run authorizeIngest (CAP-8 gate) before storing; quarantined statements store metadata only, key revocations persist across restarts, and a signing key other than the author is refused when no key-owner lookup exists (verified by apps/relay/src/relay.test.ts 17/17 pass and inbox.test.ts pass). Vault-side quarantine store and full role-resolver delegation wiring remain open.",
       "expected_behavior": "Two-layer auth: vault policy accepts incoming statements only if signed by role-authorized key (else quarantine); relay policy authorizes its own resources.",
-      "remediation": "No server calls the inbox; no production StatementAuthzDeps wiring (role resolver, key status); no vault-side quarantine store.",
+      "remediation": "Wire production StatementAuthzDeps role resolver and vault-side quarantine store.",
       "owner": "kernel",
-      "verification": "packages/federation/src/relay_sync/inbox/inbox.test.ts",
-      "evidence_basis": "static-read"
+      "verification": "apps/relay/src/relay.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-CAP-001:CAP-9",
@@ -1040,16 +1040,16 @@
       "requirement_id": "CTR-PRV-001:PRV-6",
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "prv",
-      "sdk_interface": "none-yet",
+      "sdk_interface": "classrupted_core::chain::tombstone_effect",
       "compliance_status": "partially_compliant",
       "severity": "P1",
       "evidence": "packages/federation/src/relay_sync/inbox/items.ts:163",
-      "current_behavior": "Relay: the inbox honours author-signed classrup.federation.tombstone/v1 (hide, purge, retain); tombstone/ingest.ts separately handles classrup.alpha.tombstone/v1; both are exported from packages/federation/src/index.ts. UI: the PWA shows a polite status warning from the catalog before Publish and Publish changes (apps/pwa/src/publish-warning.ts). No relay server, scheduler or persistent store in this branch calls it; only in-memory ports exist. Tests read, not run.",
+      "current_behavior": "Relay: apps/relay and the inbox honour author-signed classrup.federation.tombstone/v1 (hide, purge, retain) and tombstone/ingest.ts handles classrup.alpha.tombstone/v1 (now tightening ownerId via decodableDid()) (verified by apps/relay/src/relay.test.ts, inbox.test.ts, and tombstone.test.ts). UI: the PWA shows a polite status warning from the catalog before Publish and Publish changes (apps/pwa/src/publish-warning.ts).",
       "expected_behavior": "Relays honour signed tombstones; UI warns that fetched copies cannot be recalled before publishing.",
-      "remediation": "No relay server or persistent store. The inbox does not handle the alpha tombstone the app emits. The warning is inline text, not a confirm step; screen reader announcement not tested; de/fr/es text not native reviewed.",
+      "remediation": "Cut the PWA over to classrup.federation.tombstone/v1 under OD-02 (or bridge alpha tombstones in inbox); complete screen-reader and native de/fr/es review of the publish warning.",
       "owner": "privacy",
-      "verification": "packages/federation/src/relay_sync/inbox/inbox.test.ts",
-      "evidence_basis": "static-read"
+      "verification": "apps/relay/src/relay.test.ts",
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "CTR-PRV-001:PRV-7",
@@ -1716,15 +1716,15 @@
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "kernel",
       "sdk_interface": "ProtocolPort.canonicalJson",
-      "compliance_status": "partially_compliant",
-      "severity": "P2",
+      "compliance_status": "compliant",
+      "severity": "none",
       "evidence": "packages/kernel/src/hash/canonical.ts:36",
-      "current_behavior": "One JCS serializer: kernel canonicalJson; security jcs/canonicalizeBytes add domain checks and delegate to it, federation and comms wrap these. The only other sorted-key writer is the protocol-port test oracle stableStringify. The canonicalize npm library is used by tests only.",
+      "current_behavior": "One JCS serializer: kernel canonicalJson; security jcs/canonicalizeBytes add domain checks and delegate to it, federation and comms wrap these. Verified by packages/security/src/cryptography/jcs-delegation.test.ts (DIV-04 test passes against RFC 8785 reference library). The only other sorted-key writer is the protocol-port test oracle stableStringify.",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
-      "remediation": "Only missing: run the cited tests (not run on this branch), then mark compliant.",
+      "remediation": "none",
       "owner": "protocol-team",
       "verification": "packages/security/src/cryptography/jcs-delegation.test.ts",
-      "evidence_basis": "static-read"
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-05",
@@ -1734,12 +1734,12 @@
       "compliance_status": "partially_compliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/hash/canonical.ts:46",
-      "current_behavior": "mutiny cycleKey now uses kernel digestBytes. Two primitives remain by design (kernel async WebCrypto, security sync noble) plus inline subtle.digest in packages/vault/src/encrypted-storage.ts and packages/privacy/src/security_boundaries/metadata/image.ts.",
+      "current_behavior": "All inline subtle.digest copies in mutiny, vault, and privacy have been consolidated onto kernel digestBytes (packages/kernel/src/hash/canonical.ts:48 is the sole non-oracle subtle.digest in packages/). Two primitives remain by design (kernel async WebCrypto, security sync noble), verified equivalent by tests/compat/cid-hash-differential.test.ts (27/27 pass).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
-      "remediation": "Point vault and privacy at digestBytes; decide whether the sync and async pair is accepted.",
+      "remediation": "Decide whether the sync (noble) and async (WebCrypto) pair is accepted permanently.",
       "owner": "protocol-team",
       "verification": "tests/compat/cid-hash-differential.test.ts",
-      "evidence_basis": "static-read"
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-06",
@@ -1749,12 +1749,12 @@
       "compliance_status": "partially_compliant",
       "severity": "P2",
       "evidence": "packages/kernel/src/ids/did-key.ts:20",
-      "current_behavior": "One did:key codec in kernel, re-exported by security and used by comms statement schemas. governance didKeySchema and its goods/prohibited copies, and schemas in several other modules, still check the did:key prefix only. Small-order points are rejected only by strict verification.",
+      "current_behavior": "One did:key codec in kernel, re-exported by security and now enforced via isDecodableDid / decodableDid() across governance, comms, bazaar, commerce, security/authz (types.ts, commands.ts), and federation/relay_sync/tombstone/ingest.ts (verified by tests/compat/did-key-decode.test.ts 31/31 pass and tombstone/authorization tests). Four prefix-only schemas remain in packages/moderation/src/{antifraud/{risk,signals,limits},policy/spam}/index.ts. Small-order points are rejected by strict verification and opt-in public_key_from_did_strict (OD-29).",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
-      "remediation": "Gate the remaining prefix-only schemas with isDecodableDid.",
+      "remediation": "Gate the remaining 4 prefix-only moderation schemas with decodableDid() from @classrup/kernel.",
       "owner": "protocol-team",
       "verification": "tests/compat/did-key-decode.test.ts",
-      "evidence_basis": "static-read"
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-07",
@@ -1776,15 +1776,15 @@
       "protocol_version": "contracts-2026-11+ADR-0016",
       "application_component": "kernel",
       "sdk_interface": "ProtocolPort.base64url",
-      "compliance_status": "partially_compliant",
-      "severity": "P2",
+      "compliance_status": "compliant",
+      "severity": "none",
       "evidence": "packages/kernel/src/storage/base64url.ts:15",
-      "current_behavior": "One base64url codec: kernel, canonical unpadded only with optional maxBytes; security encodeBase64url/decodeBase64url delegate to it. No other btoa/atob base64url copy found in package or app sources.",
+      "current_behavior": "One base64url codec: kernel, canonical unpadded only with optional maxBytes; security encodeBase64url/decodeBase64url delegate to it. Verified by tests/compat/base64url-strictness.test.ts (30/30 pass, DIV-08 tagged). No other btoa/atob base64url copy found in package or app sources.",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
-      "remediation": "Only missing: run tests/compat/base64url-strictness.test.ts (not run on this branch), then mark compliant.",
+      "remediation": "none",
       "owner": "protocol-team",
       "verification": "tests/compat/base64url-strictness.test.ts",
-      "evidence_basis": "static-read"
+      "evidence_basis": "test-run"
     },
     {
       "requirement_id": "DIV-09",
@@ -1808,10 +1808,10 @@
       "sdk_interface": "ProtocolPort.uuidv7",
       "compliance_status": "partially_compliant",
       "severity": "P3",
-      "evidence": "packages/kernel/src/validation/schemas.ts:11",
-      "current_behavior": "Governance now uses kernel uuidv7String. Local copies of the refine(isUuidV7) schema remain in packages/platform/src/configuration/flags/schema.ts, packages/platform/src/operations/backups (schema.ts, drill.ts, guard.ts) and packages/auctions/src/auction_integrity/sniping/schema.ts; all call the one kernel isUuidV7.",
+      "evidence": "packages/kernel/src/validation/schemas.ts:15",
+      "current_behavior": "All packages (governance, platform flags/backups, auctions) now import kernel uuidv7String directly; packages/kernel/src/validation/schemas.ts:16 is the sole refine(isUuidV7) schema definition in packages/. Only a DIV-10-tagged verification test remains to mark compliant.",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
-      "remediation": "Replace the remaining copies with kernel uuidv7String; add a test titled DIV-10.",
+      "remediation": "Add a verification test titled DIV-10 asserting single uuidv7String definition.",
       "owner": "protocol-team",
       "verification": "none",
       "evidence_basis": "static-read"
@@ -1839,12 +1839,12 @@
       "compliance_status": "partially_compliant",
       "severity": "P3",
       "evidence": "apps/pwa/src/import-json.ts:7",
-      "current_behavior": "PWA signed-file imports now go through parseImportJson, which calls the strict parser and rejects duplicate keys. Lenient JSON.parse remains on other untrusted-text paths: packages/kernel/src/http/server.ts and packages/commerce/src/settlement/receipts/service.ts. Tests read, not run.",
+      "current_behavior": "PWA signed-file imports go through parseImportJson, which calls the strict parser and rejects duplicate keys (verified by tests/compat/matrix-evidence-ux.test.ts 26/26 pass). Lenient JSON.parse remains on other untrusted-text paths: packages/kernel/src/http/server.ts and packages/commerce/src/settlement/receipts/service.ts.",
       "expected_behavior": "One authoritative protocol primitive behind a ProtocolPort-style interface; other sites delegate to it.",
       "remediation": "Use parseStrictJson for HTTP bodies and receipt files.",
       "owner": "protocol-team",
       "verification": "tests/compat/matrix-evidence-ux.test.ts",
-      "evidence_basis": "static-read"
+      "evidence_basis": "test-run"
     }
   ]
 }

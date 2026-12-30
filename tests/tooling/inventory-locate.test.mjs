@@ -8,6 +8,7 @@ import {
   SUBSYSTEMS,
   changedImpact,
   checkDocLinks,
+  dependencyGraph,
   locate,
   repoSummary,
 } from '../../tools/inventory/locate.mjs';
@@ -38,7 +39,7 @@ test('all 22 subsystems resolve and every cited path in SUBSYSTEMS exists in the
   }
 });
 
-test('locate resolves features, modules, PS ids, packages, crates, and apps', () => {
+test('locate resolves features, modules, PS ids, packages, crates, apps, and explicit paths without alias hijacking', () => {
   const root = process.cwd();
 
   const byMod = locate({ root, query: 'F11.S01.M02' });
@@ -59,10 +60,24 @@ test('locate resolves features, modules, PS ids, packages, crates, and apps', ()
   assert.equal(byPkg.found, true);
   assert.equal(byPkg.packageLayers['protocol-port'], 3);
 
+  const byPkgPath = locate({ root, query: 'packages/protocol-port' });
+  assert.equal(byPkgPath.found, true);
+  assert.equal(byPkgPath.matchKind, 'package');
+  assert.equal(byPkgPath.packageLayers['protocol-port'], 3);
+  assert.ok(byPkgPath.relatedSubsystems.includes('wasm'));
+
   const byCrate = locate({ root, query: 'classrupted-audit' });
   assert.equal(byCrate.found, true);
   assert.equal(byCrate.subsystem.id, 'audit');
   assert.ok(byCrate.ownership.includes('verification (active)'));
+  assert.deepEqual(byCrate.crateDeps.deps, ['classrupted-codec', 'classrupted-crypto', 'classrupted-types']);
+
+  const byCratePath = locate({ root, query: 'sdk/rust/crates/classrupted-core' });
+  assert.equal(byCratePath.found, true);
+  assert.equal(byCratePath.matchKind, 'rust_crate');
+  assert.ok(byCratePath.relatedSubsystems.includes('federation'));
+  assert.ok(byCratePath.relatedSubsystems.includes('rust-sdk'));
+  assert.deepEqual(byCratePath.crateDeps.deps, ['classrupted-codec', 'classrupted-crypto', 'classrupted-types']);
 
   const byApp = locate({ root, query: 'apps/relay' });
   assert.equal(byApp.found, true);
@@ -72,7 +87,7 @@ test('locate resolves features, modules, PS ids, packages, crates, and apps', ()
   assert.equal(missing.found, false);
 });
 
-test('changedImpact maps files across TS, Rust, WASM, relay, and tooling to targeted commands', () => {
+test('changedImpact maps files across TS, Rust, WASM, workspace config, protocol, staged patches, relay, and tooling', () => {
   const root = process.cwd();
   const impact = changedImpact({
     root,
@@ -99,6 +114,25 @@ test('changedImpact maps files across TS, Rust, WASM, relay, and tooling to targ
   assert.ok(impact.commands.includes('node --test sdk/rust/wasm/tests/node-wasm.test.mjs'));
   assert.ok(impact.commands.includes('node tools/boundary/check.mjs'));
   assert.ok(impact.commands.includes('node protocol/tools/check-ip-boundary.mjs'));
+
+  const sdkMeta = changedImpact({
+    root,
+    files: [
+      'sdk/rust/Cargo.toml',
+      'sdk/rust/fuzz/Cargo.toml',
+      'protocol/test-vectors/manifest.json',
+      'docs/development/cycles/20261219-rust-sdk-protocol-port/OD-01-license-and-publish.patch',
+    ],
+  });
+  assert.equal(sdkMeta.rustWorkspace, true);
+  assert.equal(sdkMeta.rustFuzz, true);
+  assert.ok(sdkMeta.affectedSubsystems.includes('rust-sdk'));
+  assert.ok(sdkMeta.affectedSubsystems.includes('federation'));
+  assert.ok(sdkMeta.commands.includes('cargo test --locked --workspace --all-features (in sdk/rust)'));
+  assert.ok(sdkMeta.commands.includes('cargo test --locked --no-default-features --release --manifest-path sdk/rust/fuzz/Cargo.toml'));
+  assert.ok(sdkMeta.commands.includes('bash protocol/tools/check-vector-drift.sh --regen'));
+  assert.ok(sdkMeta.commands.includes('node --test tests/tooling/staged-patches.test.mjs'));
+  assert.ok(sdkMeta.commands.includes('corepack pnpm toolchain:check'));
 });
 
 test('changedImpact --changed detects committed and uncommitted changes against --base in git repo', (t) => {
@@ -137,10 +171,28 @@ test('repoSummary reports live registry, layers, rust crates, compliance, and ve
   assert.equal(JSON.parse(cli.stdout).subsystems, 22);
 });
 
+test('dependencyGraph reports live Rust crate DAG, TS packages, boundaries, and staged OD patches', () => {
+  const graph = dependencyGraph({ root: process.cwd() });
+  assert.equal(graph.typescript.packageCount, 21);
+  assert.equal(graph.rust.crateCount, 13);
+  const parserApi = graph.rust.crates.find((c) => c.name === 'classrupted-parser-api');
+  assert.ok(parserApi);
+  assert.deepEqual(parserApi.deps, ['classrupted-types']);
+  assert.equal(parserApi.publish, false);
+  const wasm = graph.rust.crates.find((c) => c.name === 'classrupted-wasm');
+  assert.ok(wasm);
+  assert.deepEqual(wasm.deps, ['classrupted-sdk']);
+  assert.equal(graph.stagedOwnerPatches.length, 6);
+
+  const cli = run('--graph', '--json');
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(JSON.parse(cli.stdout).rust.crateCount, 13);
+});
+
 test('checkDocLinks passes on repository docs and catches broken links, paths, ranges, escapes, and symlinks', (t) => {
   const real = checkDocLinks({ root: process.cwd() });
   assert.equal(real.ok, true, JSON.stringify(real.failures));
-  assert.equal(real.checked.length, 4);
+  assert.equal(real.checked.length, 14);
 
   const repo = testRepo(t);
   repo.commit({
@@ -174,6 +226,7 @@ test('checkDocLinks passes on repository docs and catches broken links, paths, r
 
 test('CLI exit codes: 0 found/clean, 1 missing/broken, 2 usage errors', () => {
   assert.equal(run('audit', '--json').status, 0);
+  assert.equal(run('--graph').status, 0);
   assert.equal(run('--check-links').status, 0);
   assert.equal(run('definitely-not-a-subsystem').status, 1);
 
@@ -181,6 +234,7 @@ test('CLI exit codes: 0 found/clean, 1 missing/broken, 2 usage errors', () => {
     [],
     ['--bogus'],
     ['--summary', '--changed'],
+    ['--summary', '--graph'],
     ['--subsystem'],
     ['--files', ','],
     ['--changed', '--base=-bad'],

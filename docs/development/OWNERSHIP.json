@@ -8,6 +8,7 @@
       "paths": [
         "packages/security/src/authz/authorization/audit*.ts",
         "packages/security/src/authz/authorization/evidence*.ts",
+        "packages/security/src/cryptography/**",
         "sdk/rust/crates/classrupted-audit/**",
         "sdk/rust/crates/classrupted-verify/**",
         "packages/security/scripts/gen-audit-evidence-vectors.mjs"
@@ -32,6 +33,7 @@
         "tests/tooling/sbom.test.mjs",
         "tests/tooling/boundary.test.mjs",
         "tests/tooling/readiness.test.mjs",
+        "tests/tooling/staged-patches.test.mjs",
         "tools/release/**",
         "sdk/rust/rust-toolchain.toml",
         "docs/development/OWNERSHIP.json",
@@ -63,8 +65,15 @@
       "status": "external",
       "contact": "Rust SDK maintainer",
       "paths": [
+        "sdk/rust/*.md",
         "sdk/rust/Cargo.toml",
         "sdk/rust/Cargo.lock",
+        "sdk/rust/clippy.toml",
+        "sdk/rust/deny.toml",
+        "sdk/rust/rustfmt.toml",
+        "sdk/rust/docs/**",
+        "sdk/rust/wasm/**",
+        "sdk/rust/fuzz/**",
         "sdk/rust/crates/classrupted-types/**",
         "sdk/rust/crates/classrupted-codec/**",
         "sdk/rust/crates/classrupted-crypto/**",
@@ -103,7 +112,14 @@
       "contact": "protocol specification owner",
       "paths": [
         "protocol/**",
+        "packages/protocol-port/**",
         "docs/protocol/**",
+        "docs/compliance/**",
+        "docs/development/cycles/20261219-rust-sdk-protocol-port/**",
+        "planning/contracts/**",
+        "planning/compliance/**",
+        "tools/contracts/**",
+        "tests/tooling/contracts-*.test.mjs",
         ".github/workflows/protocol-compliance.yml"
       ]
     },
@@ -113,7 +129,7 @@
       "contact": "relay maintainer",
       "paths": [
         "packages/federation/**",
-        {"glob": "apps/relay/**", "pending": true}
+        "apps/relay/**"
       ]
     }
   ]

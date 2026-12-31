@@ -1,7 +1,7 @@
 {
   "about": "Open issues found by the nightly Duet scan. Fix one, then delete its object from issues. Keep the file valid JSON.",
   "repo": "djshellshoxxx/classifiedisrupted",
-  "updated": "2026-12-30",
+  "updated": "2026-12-31",
   "scanned": {
     "main": "63ea4a49e6c1922dce2bc721929cdd9a36d863f4",
     "prs": {
@@ -10,7 +10,7 @@
       "269": "35160cd2c3d8272d07b206beb28a18e13f5000c4",
       "268": "1156b37072e313315957d781cab87adda71f6f2e"
     },
-    "notes": "Read only, no builds or tests. Covered up to 2026-12-28: apps/pwa, apps/relay, bazaar, commerce payments, disputes and receipts (issue, export, events), comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery and portable store, kernel storage and bus, moderation signal sweep, rate index, risk, limits consumers, spam evaluator and commands, governance goods commands, protocol-port adapters, sdk wasm JS wrapper, builders and relay client, cr-verify, tools and workflows, auctions sniping (verify.ts history and schema skimmed). PRs 260, 261, 263, 264, 265 read earlier. Added 2026-12-29: PR 266 and PR 267 source diffs read, no defect found; 266 fixes the signals consumer only, the rate consumer still expects subjectKeyHash. packages/privacy: export engine and registry, all module export sections, classification, redaction, retention helpers, image metadata parsers. packages/security: secrets loader and store, PWA audit bus wiring. Not covered or only skimmed: security audit chain verify, retention and anchors, roles, policy, evidence-verify, rewrap, scanner, redact, envelope signatures; privacy geohash; spam heuristics, rate engine math, limits tier maths, signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; governance jurisdictions, prohibited items, goods pack application; receipt ingest and verify, dispute open and mediator commands, currency and FX rates; blindmatch internals; kernel verified-blob, outbox dispatcher, sync sender. Owner-gated OD items not filed. Added 2026-12-30: main delta #267 and #270 (PWA block list, passphrase change, multi-part offer export, frozen offer and negotiation controls, notification categories) read, no new defect. PR 269: non-test TS, audit, verify CLI, parser-api and WASM source read, no defect found; matching ranking and cycle wire code and sdk validated_parse not read. PR 268 (158k lines) sampled only: relay server, config, outbound, session auth and store diffs; auctions bids proxy and close rules; parts of bazaar availability, mutiny recovery, mixed and currency, identity reputation, comms threads, discovery index_ops, federation hosted ingest; plus a script check of events, subscribers and duplicate names over all packages. PR 268 not read: all other module logic, including rentals, services, moderation, governance, platform, notify, security and privacy changes, commerce crypto and reconciliation, E2EE messaging, relay ops incident and recovery, relays module. Export size lead confirmed (withheld)."
+    "notes": "Read only, no builds or tests. Covered up to 2026-12-28: apps/pwa, apps/relay, bazaar, commerce payments, disputes, receipts (issue, export, events), comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery and portable store, kernel storage and bus, moderation signal sweep, rate index, risk, limits consumers, spam evaluator and commands, governance goods commands, protocol-port adapters, sdk wasm JS wrapper, builders, relay client, cr-verify, tools and workflows, auctions sniping (verify.ts and schema skimmed). PRs 260, 261, 263-265 read. 2026-12-29: PR 266, 267 read; packages/privacy export, classification, redaction, retention, image metadata; packages/security secrets loader and store, PWA audit bus wiring. 2026-12-30: main delta #267, #270 read. PR 269 non-test TS, audit, verify CLI, parser-api, WASM read; matching ranking, cycle wire code, sdk validated_parse not read. PR 268 (158k lines) sampled: relay server, config, outbound, session auth, store; auctions bids; parts of bazaar availability, mutiny recovery, mixed, currency, identity reputation, comms threads, discovery index_ops, federation hosted ingest; event and name check over all packages. 2026-12-31 (main and PR heads unchanged): main limits tier maths, rate engine maths, spam heuristics, currency registry, snapshot and FX rates, receipt ingest, verify, import and ports, dispute open, evidence, mediator, outcome, ingest and sweep, kernel outbox dispatcher, backoff, sync sender and storage; PR 268 commerce reconciliation, rentals calendar maths. Not covered or only skimmed, main: security audit chain verify, retention and anchors, roles, policy, evidence-verify, rewrap, scanner, redact, envelope signatures; privacy geohash; signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; governance jurisdictions, prohibited items, goods pack application; blindmatch internals; kernel verified-blob. PR 268 not read: rentals deposits, damage, handoff, return and availability commands, services, moderation, governance, platform, notify, security and privacy changes, commerce cash and crypto, E2EE messaging, relay ops incident and recovery, relays module. Owner-gated OD items not filed."
   },
   "issues": [
     {
@@ -610,6 +610,84 @@
       "title": "Two different commands are both named bazaar.inventory.release",
       "description": "The new availability module defines a command named bazaar.inventory.release. packages/bazaar/src/listings/index.ts line 261 already defines a command with that name, with a different input and capability, and it is part of bazaarDefinitions that the PWA registers. The two sets cannot share one bus: the kernel registry (packages/kernel/src/bus/define.ts line 147) throws 'duplicate command' as soon as both are registered, so the PWA cannot add the new module. The new module's tests do not show this because they load the new definitions alone.",
       "suggested_fix": "Migrate the old hold and release commands to the new module, or rename one of them, and add a check that all exported definitions have unique names."
+    },
+    {
+      "id": "duet-e40ec4551b",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-31",
+      "file": "packages/commerce/src/valuation/rates/index.ts",
+      "line": 685,
+      "title": "Stored relay-signed exchange rate no longer matches its signature",
+      "description": "commerce.fx_quote.request keeps the relay's sig but builds the stored quote with its own createdAt, the purpose from the local input and locally added assetDescriptors. If the relay's quote id is already stored, for example on a second request inside the 60 second cache, it also uses a new id. fxQuoteSigningBytes covers id, purpose, assetDescriptors and createdAt, so the signature no longer verifies over the stored record. When the quote is embedded in a statement, commerce.fx_quote.verify_embedded on the other side refuses it with COMMERCE_RATE_SIGNATURE_INVALID, and exportSection.importRows sets sourceSigned to false after a restore. The rates tests do not cover a request that returns relaySignedQuote. The module is not wired into an app yet.",
+      "suggested_fix": "Store the relay's signed fields unchanged (id, purpose, createdAt, descriptors, expiry) and keep local values in separate unsigned fields. Return the stored quote when the same relay quote is served from the cache, refuse one whose purpose differs, and add a test that requests a relay quote and then passes it to verify_embedded."
+    },
+    {
+      "id": "duet-71a48fd651",
+      "type": "incomplete_feature",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-31",
+      "file": "packages/commerce/src/valuation/rates/index.ts",
+      "line": 1077,
+      "title": "Revoked manual exchange rates still show as valid to the other party",
+      "description": "The spec (PS-075-03.R03) says peers invalidate a revoked quote at the next sync. commerce.fx_quote.verify_embedded is a query that never stores the received quote and never looks at received revocations; it only trusts the status written inside the embedded quote. A peer's revocation therefore finds no row and is put in bufferedRevocations, and that list is only read by sweepExpired, which drops entries after 24 hours. Nothing applies a buffered revocation when the quote arrives later, a second copy is answered 'duplicate' because its cid is already in seenRevocationCids, and all of this is lost on reload because it is kept in memory. The test for this flow (T05) hides the gap by writing the quote row into the second vault by hand.",
+      "suggested_fix": "Keep verified revocations in a repo keyed by quote id and issuer, and have verify_embedded, quote_label and convertPinned check it. Mark a revocation as seen only after the transaction that applied or stored it has committed."
+    },
+    {
+      "id": "duet-cdf610af0d",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-31",
+      "file": "packages/commerce/src/valuation/rates/index.ts",
+      "line": 1520,
+      "title": "Deleting a person leaves their DID in stored manual exchange rates",
+      "description": "issueManual stores source as 'manual:' plus the issuer's DID, and label as 'manual rate by <display name>: <reason>'. deletionPort.pseudonymize replaces issuerRef, issuerPseudonym and receivedFrom, but copies source and label unchanged. After a deletion the full DID, and the display name when a pseudonym port is set, are still in the record, in exports and in the source field returned by quote_label. The test for deletion (T19) covers the issuerRef and signature fields only.",
+      "suggested_fix": "When the issuer matches, also rewrite source to 'manual:' plus the pseudonym and rebuild label from the pseudonym. Add an assertion that the deleted DID appears nowhere in the stored record."
+    },
+    {
+      "id": "duet-a133cbacfb",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-31",
+      "file": "packages/commerce/src/valuation/rates/index.ts",
+      "line": 923,
+      "title": "Relay accepts crypto exchange rates up to 96 hours old",
+      "description": "Rule V03 allows 5 minutes of age for a crypto pair and 96 hours for a fiat pair. commerce.fx_quote.relay_issue decides this with baseDef and quoteDef, which are only set when the currency registry is seeded in that store. When the relay uses the relaySupportedCurrencies option instead, both are undefined, isCrypto is false, and a BTC or ETH rate up to 96 hours old is signed as current. A source with an unreadable asOf also passes, because the comparison with NaN is false; the vault-side command refuses that case.",
+      "suggested_fix": "Make relaySupportedCurrencies carry the kind of each currency, or treat a pair as crypto unless both sides are known fiat codes. Return VALIDATION_FAILED when asOf cannot be parsed."
+    },
+    {
+      "id": "duet-3a999c3e98",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2026-12-31",
+      "file": "packages/kernel/src/sync/sender.ts",
+      "line": 67,
+      "title": "Retrying an expired sync statement fails again at once",
+      "description": "The sync sender fails an unsent statement as EXPIRED seven days after createdAt, so that it is not sent without the user confirming again. The user retry in packages/kernel/src/storage/scope.ts moves the entry from failed back to prepared and clears attempts and lastError, but createdAt stays the same. On the next pass expireStale sees the old createdAt and fails the entry as EXPIRED again before any send. An expired statement can therefore never be delivered through retry, although the storage spec lists user retry back to prepared as the way out of failed. The tests only retry an entry that had failed for another reason and was still fresh.",
+      "suggested_fix": "Store a separate time for the last confirmation (or preparedAt), set it on enqueue and on user retry, and measure the seven days from it. Keep createdAt for the per-destination order, and add a test that expires, retries and then sends."
+    },
+    {
+      "id": "duet-26b8963ed9",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2026-12-31",
+      "file": "packages/commerce/src/settlement/reconciliation/index.ts",
+      "line": 774,
+      "title": "Checking one deal wipes the open problems and dismissals of all other deals",
+      "description": "commerce.reconciliation.run with scope deal saves a completed report that holds only that deal's mismatches. commerce.reconciliation.latest and dismiss always use the newest completed report whatever its scope, so after a single-deal run the problems of every other deal disappear from the latest report and can no longer be dismissed. The next full run also compares only with that newest report. It finds no earlier entry for the other deals, so firstSeenAt restarts, dismissed items come back as not dismissed, and commerce.reconciliation.mismatch_found is emitted again for old problems. Single-deal runs are the planned result of each settlement event, so this would happen often.",
+      "suggested_fix": "For a deal run, carry over the unresolved mismatches of other deals from the previous report, or keep dismissals and first-seen times in their own records keyed by mismatch key. Let latest and dismiss use the newest report with scope all, and add a test with two deals, one dismissed problem and a single-deal run in between."
     }
   ]
 }

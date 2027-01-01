@@ -1,7 +1,7 @@
 {
   "about": "Open issues found by the nightly Duet scan. Fix one, then delete its object from issues. Keep the file valid JSON.",
   "repo": "djshellshoxxx/classifiedisrupted",
-  "updated": "2026-12-31",
+  "updated": "2027-01-01",
   "scanned": {
     "main": "63ea4a49e6c1922dce2bc721929cdd9a36d863f4",
     "prs": {
@@ -10,7 +10,7 @@
       "269": "35160cd2c3d8272d07b206beb28a18e13f5000c4",
       "268": "1156b37072e313315957d781cab87adda71f6f2e"
     },
-    "notes": "Read only, no builds or tests. Covered up to 2026-12-28: apps/pwa, apps/relay, bazaar, commerce payments, disputes, receipts (issue, export, events), comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery and portable store, kernel storage and bus, moderation signal sweep, rate index, risk, limits consumers, spam evaluator and commands, governance goods commands, protocol-port adapters, sdk wasm JS wrapper, builders, relay client, cr-verify, tools and workflows, auctions sniping (verify.ts and schema skimmed). PRs 260, 261, 263-265 read. 2026-12-29: PR 266, 267 read; packages/privacy export, classification, redaction, retention, image metadata; packages/security secrets loader and store, PWA audit bus wiring. 2026-12-30: main delta #267, #270 read. PR 269 non-test TS, audit, verify CLI, parser-api, WASM read; matching ranking, cycle wire code, sdk validated_parse not read. PR 268 (158k lines) sampled: relay server, config, outbound, session auth, store; auctions bids; parts of bazaar availability, mutiny recovery, mixed, currency, identity reputation, comms threads, discovery index_ops, federation hosted ingest; event and name check over all packages. 2026-12-31 (main and PR heads unchanged): main limits tier maths, rate engine maths, spam heuristics, currency registry, snapshot and FX rates, receipt ingest, verify, import and ports, dispute open, evidence, mediator, outcome, ingest and sweep, kernel outbox dispatcher, backoff, sync sender and storage; PR 268 commerce reconciliation, rentals calendar maths. Not covered or only skimmed, main: security audit chain verify, retention and anchors, roles, policy, evidence-verify, rewrap, scanner, redact, envelope signatures; privacy geohash; signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; governance jurisdictions, prohibited items, goods pack application; blindmatch internals; kernel verified-blob. PR 268 not read: rentals deposits, damage, handoff, return and availability commands, services, moderation, governance, platform, notify, security and privacy changes, commerce cash and crypto, E2EE messaging, relay ops incident and recovery, relays module. Owner-gated OD items not filed."
+    "notes": "Read only, no builds or tests. Covered to 2026-12-31, main: apps/pwa, apps/relay, bazaar, commerce payments, rates, currency, disputes, receipts, comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery, portable store, kernel storage, bus, outbox and sync sender, moderation (signals, rate, risk, limits, spam), governance goods commands, privacy export, classification, redaction, retention, image metadata, security secrets loader and store, protocol-port adapters, sdk wasm wrapper, builders, relay client, cr-verify, tools and workflows; auctions sniping skimmed. PRs 260, 261, 263-267, 270 read. PR 269: non-test TS, audit, verify CLI, parser-api, WASM read; matching ranking, cycle wire code, validated_parse not read. PR 268 (158k lines) sampled: relay server, config, outbound, session auth, store, auctions bids, parts of availability, mutiny recovery, mixed, currency, reputation, comms threads, index_ops, hosted ingest, reconciliation, rentals calendar maths, event and name check.\n2027-01-01 (main and PR heads unchanged), main: security audit chain, retention, anchors, roles, policy, bus audit, authorization commands, evidence format, builder and verify, rewrap, redact, envelope signatures; governance goods packs and view, prohibited items (all), jurisdictions receive, merge and version purge; kernel verified-blob.\nSmall leads not filed: moving a goods category that has retired children to another depth cannot be released; the data key object gauge keeps the old count of a drained key version.\nNot covered or only skimmed, main: jurisdictions commands, validate and ports; security scanner, signature inventory and primitives; privacy geohash; signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; blindmatch internals. PR 268 not read: rentals deposits, damage, handoff, return and availability commands, services, moderation, governance, platform, notify, security (key management, incident, e2ee) and privacy changes, commerce cash and crypto, E2EE messaging, relay ops incident and recovery, relays module. Owner-gated OD items not filed."
   },
   "issues": [
     {
@@ -688,6 +688,71 @@
       "title": "Checking one deal wipes the open problems and dismissals of all other deals",
       "description": "commerce.reconciliation.run with scope deal saves a completed report that holds only that deal's mismatches. commerce.reconciliation.latest and dismiss always use the newest completed report whatever its scope, so after a single-deal run the problems of every other deal disappear from the latest report and can no longer be dismissed. The next full run also compares only with that newest report. It finds no earlier entry for the other deals, so firstSeenAt restarts, dismissed items come back as not dismissed, and commerce.reconciliation.mismatch_found is emitted again for old problems. Single-deal runs are the planned result of each settlement event, so this would happen often.",
       "suggested_fix": "For a deal run, carry over the unresolved mismatches of other deals from the previous report, or keep dismissals and first-seen times in their own records keyed by mismatch key. Let latest and dismiss use the newest report with scope all, and add a test with two deals, one dismissed problem and a single-deal run in between."
+    },
+    {
+      "id": "duet-9151bc13c4",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2027-01-01",
+      "file": "packages/governance/src/policy/goods/index.ts",
+      "line": 173,
+      "title": "Retiring a category that older retired categories point to blocks every later taxonomy release",
+      "description": "governance.category.set_status checks the category being retired and its merge target, but not whether other, already retired categories have mergedInto set to it. Example: A is retired into B and released, later B is retired into C; the command succeeds. validateTree in model.ts (line 195) then rejects the whole tree because A's target B is now retired, so governance.category.release_pack always returns GOVERNANCE_CATEGORY_TREE_INVALID. The publisher cannot repair it: retired is a terminal status, update, move and set_status all refuse retired categories, and validatePackAgainstMirror also refuses any change to a retired category. That publisher can never release another pack.",
+      "suggested_fix": "Either refuse in set_status when another category has mergedInto equal to this id, or let validateTree follow a loop-free chain of retired targets that ends at a non-retired category (resolveIn in view.ts already follows such chains). Add a test that retires A into B, releases, then retires B into C and releases."
+    },
+    {
+      "id": "duet-e55d2dee80",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2027-01-01",
+      "file": "packages/security/src/authz/authorization/audit.ts",
+      "line": 1085,
+      "title": "Filtered audit log list skips matching entries between pages",
+      "description": "When listEntries is called with capability, outcome, seqFrom, seqTo, from or to, it reads the store in pages of 200 rows and stops as soon as `limit` matches are found, which can be in the middle of a page. It then returns that page's own nextCursor, so matches in the unread rest of the page are never shown on the next call. If it was the last page, no cursor is returned at all and the list looks complete. Example: 200 stored rows that all match, limit 50: the caller gets 50 rows and no nextCursor. The only list test with a filter expects a single row, so it does not notice. The query is security.auditentry.list; its bundle is not mounted in an app yet.",
+      "suggested_fix": "Return a cursor for the last row that was examined, not the end of the storage page, or read the store with a page size equal to the number of matches still needed so that a page is never left half read. Add a test that pages through more than `limit` matches inside one 200-row page and compares the result with the full set."
+    },
+    {
+      "id": "duet-8fbde6f1c4",
+      "type": "missing_wiring",
+      "severity": "medium",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2027-01-01",
+      "file": "packages/security/src/authz/authorization/roles.ts",
+      "line": 1352,
+      "title": "Role expiry sweep is never run, so an expired role cannot be granted again",
+      "description": "RoleService.sweepExpired is the only code that changes an assignment from active or pending_approval to expired, and only tests call it; createSecurityAuthzBundle registers no command or sweep for it. hasDuplicateLiveRole (line 469) counts every row with status active, pending_approval or imported_inactive as live and ignores expiresAt and approvalDeadline. So after a moderator or operator term ends, or an admin proposal passes its 24 hour deadline, assignRole and proposeRole for the same person return CONFLICT_STATE duplicate_live_role until somebody revokes the dead row by hand. The security.role.revoked event with reason expired and the lastOperator flag are never sent either.",
+      "suggested_fix": "Add a system-only sweep command to the bundle that calls sweepExpired and emits its revokedEvents, for the host to run on a timer. Also make hasDuplicateLiveRole ignore rows whose expiresAt or approvalDeadline has passed."
+    },
+    {
+      "id": "duet-c190ea1aa9",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2027-01-01",
+      "file": "packages/security/src/authz/authorization/roles.ts",
+      "line": 1590,
+      "title": "Importing a role export fails when a person has held the same role twice",
+      "description": "exportAssignments returns every row, including revoked and expired ones. importAssignments ignores the exported status and stores each row as imported_inactive, and it rejects the whole import with CONFLICT_STATE when the same person, scope and role already has a live row. imported_inactive counts as live, so an export with one old expired moderator term and one current term for the same person always fails on the second row. Importing the same file twice fails too, because the duplicate check runs before the `if (existing) continue` line that was meant to skip known ids. The round-trip test T15 only covers people with a single assignment.",
+      "suggested_fix": "Skip exported rows whose status is revoked or expired and report how many were skipped, and move the existing-id check above the duplicate check. Add a test with a renewed role and one that imports the same file twice."
+    },
+    {
+      "id": "duet-2d453f2138",
+      "type": "bug",
+      "severity": "low",
+      "branch": "main",
+      "pr": null,
+      "date_found": "2027-01-01",
+      "file": "packages/security/src/authz/authorization/roles.ts",
+      "line": 1495,
+      "title": "Erasing a person leaves their DID in key status and approval records",
+      "description": "handleSubjectErased replaces subjectDid only in that person's own role assignments. Records in keyStatusRepo (security.key_status) keep subjectDid, and for role rows of other people the proposedBy, approvedBy and revokedBy fields keep the erased DID. The portable_doc_published subscriber in commands.ts even writes the DID into key status rows through handleKeyStatusEvent just before it calls handleSubjectErased for the same event. SECURITY_CLASSIFICATION_MAPS in types.ts classes those fields as ID data, so the erasure is incomplete.",
+      "suggested_fix": "In handleSubjectErased also replace the DID in proposedBy, approvedBy and revokedBy of other assignments, and replace it in the person's key status rows while keeping their revoked status so that those keys stay blocked. Add a test that searches all security records for the DID after an erased event."
     }
   ]
 }

@@ -1,17 +1,17 @@
 import { createUuidV7Generator, z, type StoredRecord } from '../../../packages/kernel/src/index.ts';
-import { formatMoney } from '../../../packages/i18n/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
-import { parseImportJson } from './import-json.ts';
+import { readJsonFile } from './import-json.ts';
 import { label as stored, t, formatWhen } from './ui-text.ts';
+import { actionRow, clearFileInput, node } from './ui-dom.ts';
 import { describeError, UiError } from './ui-error.ts';
 import { signEnvelope, verifyEnvelope, MAX_ENVELOPE_BYTES } from '../../../packages/federation/src/index.ts';
 import { publicKeyFromDid } from '../../../packages/identity/src/index.ts';
 import { type UnlockedVault } from '../../../packages/vault/src/index.ts';
-import { prepareProposal, parseWant, WANT_TYPE, PROPOSAL_TYPE, CONSENT_TYPE, RESERVATION_TYPE, RESERVATION_RELEASE_TYPE, WITHDRAWAL_TYPE, coordinationRepo, type CoordinationState } from '../../../packages/mutiny/src/index.ts';
+import { prepareProposal, parseWant, WANT_TYPE, PROPOSAL_TYPE, CONSENT_TYPE, RESERVATION_TYPE, RESERVATION_RELEASE_TYPE, WITHDRAWAL_TYPE, coordinationRepo } from '../../../packages/mutiny/src/index.ts';
 import type { BarterInputs, MatchingPolicy } from './barter-runtime.ts';
 import { createMatchingWorkerClient, MatchingWorkerError } from './matching-worker-client.ts';
 import type { MatchingInput, MatchingOutcome } from './matching-worker-protocol.ts';
-import { isoSpecOf } from './market-currency.ts';
+import { formatExactMoney } from './market-currency.ts';
 
 export interface BarterMountOptions {
   readonly container: HTMLElement;
@@ -21,14 +21,11 @@ export interface BarterMountOptions {
   readonly action: (fn: () => Promise<void>, options?: ActionOptions) => Promise<void>;
   readonly message: (text: string) => void;
   readonly download: (name: string, content: unknown) => void;
-  readonly refreshListings: () => Promise<void>;
+  readonly refreshListings?: () => Promise<void>;
   readonly setMatchingPolicy: (policy: MatchingPolicy) => void;
+  readonly saveBlockedOwners?: (blockedOwners: readonly string[]) => Promise<void>;
+  readonly afterBlockedOwnersSaved?: () => Promise<void>;
   readonly onBlockedOwnersChange?: () => void;
-}
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
-  const element = document.createElement(tag);
-  if (text !== undefined) element.textContent = text;
-  return element;
 }
 const short = (value: string): string => value.length <= 24 ? value : `${value.slice(0, 12)}…${value.slice(-8)}`;
 const ids = createUuidV7Generator();
@@ -40,11 +37,7 @@ const FROZEN_REASONS = {
 const frozenExplanation = (reason: string | null): string =>
   t(reason !== null && Object.hasOwn(FROZEN_REASONS, reason) ? FROZEN_REASONS[reason as keyof typeof FROZEN_REASONS] : 'barter.frozen');
 // CTR-UX-001 UX-4: amounts carry the currency code; unregistered currencies keep exact minor units.
-const money = (amount: string, currency: string): string => {
-  const spec = isoSpecOf(currency);
-  const formatted = spec ? formatMoney({ amount, currency }, spec, navigator.language, { display: 'code' }) : undefined;
-  return formatted?.ok ? formatted.value : t('money.minor_units', { amount, currency });
-};
+const money = (amount: string, currency: string): string => formatExactMoney({ amount, currency });
 
 /** Explicit, signed file exchange only. Suggestions never authorize inventory or consent. */
 export function mountBarter(options: BarterMountOptions) {
@@ -64,10 +57,12 @@ export function mountBarter(options: BarterMountOptions) {
   trustLabel.append(trust, document.createTextNode(` ${t('barter.trust')}`));
   root.append(trustLabel);
   const blockedLabel = node('label', t('barter.blocked'));
-  const blocked = node('textarea'); blocked.rows = 2; blockedLabel.append(blocked); root.append(blockedLabel);
+  const blocked = node('textarea'); blocked.rows = 2; blockedLabel.append(blocked);
+  const saveBlocked = node('button', t('barter.save_blocked')); saveBlocked.type = 'button'; saveBlocked.className = 'secondary';
+  root.append(blockedLabel, actionRow(saveBlocked));
   const readBlockedOwners = (): readonly string[] => {
     live();
-    const blockedOwners = blocked.value.split(/\s+/u).filter(Boolean);
+    const blockedOwners = [...new Set(blocked.value.split(/\s+/u).filter(Boolean))];
     if (blockedOwners.length > 2000) throw new UiError('barter.too_many_blocked');
     for (const principal of blockedOwners) {
       try { publicKeyFromDid(principal); } catch { throw new UiError('barter.invalid_blocked'); }
@@ -79,6 +74,26 @@ export function mountBarter(options: BarterMountOptions) {
     const current = { enabled: ordinary && trust.checked, blockedOwners: lastBlockedOwners };
     options.setMatchingPolicy(current);
     return current;
+  };
+  const persistBlockedOwners = (): void => {
+    if (destroyed) return;
+    cancelMatching(); suggestions.replaceChildren();
+    run(async () => {
+      const previous = lastBlockedOwners;
+      const current = policy();
+      try {
+        if (options.saveBlockedOwners) await options.saveBlockedOwners(current.blockedOwners);
+      } catch (error) {
+        lastBlockedOwners = previous;
+        options.setMatchingPolicy({ enabled: !recoveryOnly && trust.checked, blockedOwners: previous });
+        throw error;
+      }
+      if (destroyed) return;
+      blocked.value = current.blockedOwners.join('\n');
+      // Persistence already committed: keep the committed block policy even if a post-commit refresh fails.
+      await options.afterBlockedOwnersSaved?.();
+      if (!destroyed && options.saveBlockedOwners) options.message(t('barter.blocked_saved'));
+    });
   };
   const policyChanged = (): void => {
     if (destroyed) return;
@@ -93,7 +108,8 @@ export function mountBarter(options: BarterMountOptions) {
     }
   };
   blocked.addEventListener('input', invalidateBlockedOwners);
-  blocked.addEventListener('change', () => { invalidateBlockedOwners(); policyChanged(); });
+  blocked.addEventListener('change', () => { invalidateBlockedOwners(); persistBlockedOwners(); });
+  saveBlocked.addEventListener('click', () => { invalidateBlockedOwners(); persistBlockedOwners(); });
   const wantForm = node('form');
   const offered = node('select'); offered.required = true;
   const requested = node('select'); requested.required = true;
@@ -126,8 +142,7 @@ export function mountBarter(options: BarterMountOptions) {
   const ordinaryButton = button(t('barter.ordinary'), refreshOrdinary, { retry: true });
   ordinaryButton.hidden = true;
   wantForm.hidden = true; discoverButton.hidden = true;
-  const toolbar = node('div'); toolbar.className = 'actions';
-  toolbar.append(button(t('barter.refresh'), refresh, { retry: true }), button(t('barter.recovery'), refreshRecovery, { retry: true }), ordinaryButton, discoverButton);
+  const toolbar = actionRow(button(t('barter.refresh'), refresh, { retry: true }), button(t('barter.recovery'), refreshRecovery, { retry: true }), ordinaryButton, discoverButton);
   root.append(toolbar, suggestions, coordinations, holds);
   container.replaceChildren(root);
 
@@ -204,10 +219,9 @@ export function mountBarter(options: BarterMountOptions) {
     const selected = file.files?.[0];
     run(async () => {
       try {
-        if (!selected) throw new UiError('barter.choose_file');
-        if (selected.size > MAX_ENVELOPE_BYTES) throw new UiError('barter.file_limit');
-        await ingest(parseImportJson(await selected.text(), MAX_ENVELOPE_BYTES)); options.message(t('barter.statement_saved')); await refresh();
-      } finally { if (file.files?.[0] === selected) file.value = ''; }
+        await ingest(await readJsonFile(selected, MAX_ENVELOPE_BYTES, { missing: 'barter.choose_file', tooLarge: 'barter.file_limit' }));
+        options.message(t('barter.statement_saved')); await refresh();
+      } finally { clearFileInput(file, selected); }
     });
   });
 
@@ -323,9 +337,10 @@ export function mountBarter(options: BarterMountOptions) {
       if (inputs.unsentListingIds.includes(row.id)) { unsent++; continue; }
       const choice = node('option', row.data.title); choice.value = row.data.publicationCid; offered.append(choice);
     }
+    const blockedSet = new Set(lastBlockedOwners);
     for (const row of inputs.retained) {
       const p = row.data.projection;
-      if (!p || row.data.conflicted || row.data.ownerId === session.principal || !p.barterOptIn || p.availability !== 'available' || Date.parse(p.expiresAt) <= Date.now()) continue;
+      if (!p || row.data.conflicted || row.data.ownerId === session.principal || blockedSet.has(row.data.ownerId) || !p.barterOptIn || p.availability !== 'available' || Date.parse(p.expiresAt) <= Date.now()) continue;
       const choice = node('option', `${p.title} — ${short(p.ownerId)}`); choice.value = row.data.cid; requested.append(choice);
     }
     summary.textContent = t(unsent ? 'barter.wants_retained_unsent' : 'barter.wants_retained', { wants: inputs.wants.length, ...(unsent ? { unsent } : {}) });
@@ -371,7 +386,7 @@ export function mountBarter(options: BarterMountOptions) {
       consent: t(state.consentCids[leg.giverId] ? 'barter.signed' : 'barter.missing'), reservation: t(state.reservationCids[leg.giverId] ? 'barter.signed_claim' : 'barter.missing') })));
     article.append(legs);
     if (!recoveryOnly && state.status === 'proposed') article.append(node('p', t('barter.pending')));
-    const actions = node('div'); actions.className = 'actions';
+    const actions = actionRow();
     actions.append(button(t('barter.download_evidence'), async () => {
       const latest = (await coordinationRows()).find(r => r.id === row.id);
       if (!latest) throw new UiError('barter.proposal_gone');
@@ -412,5 +427,15 @@ export function mountBarter(options: BarterMountOptions) {
     if (state.status === 'frozen') article.append(node('p', frozenExplanation(state.reason)));
     coordinations.append(article);
   }
-  return { refresh, readBlockedOwners, destroy() { destroyed = true; ordinaryReady = false; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); container.replaceChildren(); } };
+  return {
+    refresh,
+    readBlockedOwners,
+    setBlockedOwners(owners: readonly string[]) {
+      if (destroyed) return;
+      lastBlockedOwners = [...new Set(owners)];
+      blocked.value = lastBlockedOwners.join('\n');
+      options.setMatchingPolicy({ enabled: !recoveryOnly && trust.checked, blockedOwners: lastBlockedOwners });
+    },
+    destroy() { destroyed = true; ordinaryReady = false; matching.dispose(); options.setMatchingPolicy({ enabled: false, blockedOwners: [] }); container.replaceChildren(); },
+  };
 }

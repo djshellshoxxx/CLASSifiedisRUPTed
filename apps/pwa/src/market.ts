@@ -5,22 +5,24 @@ import {
   deriveDealStream, storedStatementEnvelopeSchema, verifyStatementSignature,
   type CryptoPaymentRequest, type Deal, type PaymentClaim, type StoredStatementEnvelope,
 } from '../../../packages/commerce/src/index.ts';
-import { formatMoney } from '../../../packages/i18n/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
 import { confirmDestructive } from './confirm-dialog.ts';
-import { parseImportJson } from './import-json.ts';
+import { readJsonFile } from './import-json.ts';
 import { whileLoading } from './loading.ts';
 import type { MaintenanceDue } from './maintenance.ts';
-import { CURRENCY_CODES, isoSpecOf } from './market-currency.ts';
+import { CRYPTO_ASSETS, CURRENCY_CODES, formatExactMoney } from './market-currency.ts';
 import { consentWording } from './market-runtime.ts';
+import { actionRow, clearFileInput, node } from './ui-dom.ts';
 import { UiError } from './ui-error.ts';
-import { hasShellKey, t, type ShellKey } from './ui-text.ts';
+import { label as catalogLabel, t, type ShellKey } from './ui-text.ts';
 
 export const EXCHANGE_FORMAT = 'classrup.pwa.exchange/v1';
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_EXCHANGE_STATEMENTS = 500;
+export const MAX_EXCHANGE_BYTES = 2 * 1024 * 1024;
+const MAX_FILE_BYTES = MAX_EXCHANGE_BYTES;
 /** DIV-07: the shared grammar, positive and at most 30 digits. */
 const OFFER_AMOUNT = minorAmountPattern({ sign: 'positive', maxDigits: 30 });
-const exchangeSchema = z.strictObject({ format: z.literal(EXCHANGE_FORMAT), statements: z.array(z.unknown()).min(1).max(500) });
+const exchangeSchema = z.strictObject({ format: z.literal(EXCHANGE_FORMAT), statements: z.array(z.unknown()).min(1).max(MAX_EXCHANGE_STATEMENTS) });
 const REJECTIONS: Readonly<Record<string, ShellKey>> = {
   BAZAAR_OFFER_DUPLICATE: 'error.market_duplicate', BAZAAR_LISTING_NOT_OFFERABLE: 'error.market_not_offerable',
   BAZAAR_NEGOTIATION_NOT_CONVERGING: 'error.market_not_converging', COMMERCE_CRYPTO_ADDRESS_INVALID: 'error.market_address',
@@ -40,7 +42,7 @@ export interface ReconfirmContext {
 interface Overview {
   readonly listings: readonly { listingId: string; listingCid: string; title: string; currency: string }[];
   readonly offers: readonly (Row<Offer> & { readonly title: string; readonly reconfirm?: ReconfirmContext; readonly sellerTermsChanged?: boolean })[];
-  readonly negotiations: readonly (Row<Negotiation> & { rounds: readonly NegotiationRound[] })[];
+  readonly negotiations: readonly (Row<Negotiation> & { readonly rounds: readonly NegotiationRound[]; readonly holdActive?: boolean })[];
   readonly deals: readonly Row<Deal>[];
   readonly claims: readonly Row<PaymentClaim>[];
   readonly requests: readonly Row<CryptoPaymentRequest>[];
@@ -57,26 +59,12 @@ export interface MarketMountOptions {
   readonly download: (name: string, content: unknown) => void;
 }
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
-  const element = document.createElement(tag);
-  if (text !== undefined) element.textContent = text;
-  return element;
-}
 const short = (did: string) => `…${did.slice(-8)}`;
-const exactAmount = (value: { readonly amount: string; readonly currency: string }): string => {
-  const spec = isoSpecOf(value.currency);
-  const locale = typeof navigator === 'object' && navigator.language ? navigator.language : 'en';
-  const formatted = spec ? formatMoney(value, spec, locale, { display: 'code' }) : undefined;
-  return formatted?.ok ? formatted.value : t('money.minor_units', { amount: value.amount, currency: value.currency });
-};
 const money = (value: { readonly amount: string; readonly currency: string }): string =>
   // UX-4: these are the exact figures both people sign, never a quote or a conversion.
-  t('money.signed_exact', { amount: exactAmount(value) });
-const conditionLabel = (value: string | undefined): string => {
-  if (!value) return t('market.term_none');
-  const key = `shell.condition_${value}`;
-  return hasShellKey(key) ? t(key) : value;
-};
+  t('money.signed_exact', { amount: formatExactMoney(value) });
+const conditionLabel = (value: string | undefined): string =>
+  value ? catalogLabel('shell.condition', value) : t('market.term_none');
 /** Summarizes every material listing term difference between the offer snapshot and the updated listing. */
 export function describeListingTermChanges(before: ListingTerms, after: ListingTerms): string[] {
   const changes: string[] = [];
@@ -85,8 +73,8 @@ export function describeListingTermChanges(before: ListingTerms, after: ListingT
   }
   if ((before.value?.amount ?? '') !== (after.value?.amount ?? '') || (before.value?.currency ?? '') !== (after.value?.currency ?? '')) {
     changes.push(t('market.term_value', {
-      before: before.value ? exactAmount(before.value) : t('market.term_none'),
-      after: after.value ? exactAmount(after.value) : t('market.term_none'),
+      before: before.value ? formatExactMoney(before.value) : t('market.term_none'),
+      after: after.value ? formatExactMoney(after.value) : t('market.term_none'),
     }));
   }
   if (before.categoryId !== after.categoryId) {
@@ -132,10 +120,36 @@ export function exportStatementsForOffer(
   }
   return ordered;
 }
-const state = (prefix: 'state' | 'claim' | 'deal' | 'request', value: string): string => {
-  const key = `market.${prefix}_${value}`;
-  return hasShellKey(key) ? t(key) : value;
-};
+/**
+ * Splits an ordered statement list into sequential exchange bundles that each respect the importer's
+ * statement-count and UTF-8 byte bounds without truncating or mutating any signed envelope.
+ */
+export function chunkExchangeStatements(
+  statements: readonly StoredStatementEnvelope[],
+  maxStatements = MAX_EXCHANGE_STATEMENTS,
+  maxBytes = MAX_EXCHANGE_BYTES,
+): StoredStatementEnvelope[][] {
+  if (!statements.length) return [];
+  const encoder = new TextEncoder();
+  const payloadBytes = (batch: readonly StoredStatementEnvelope[]): number =>
+    encoder.encode(JSON.stringify({ format: EXCHANGE_FORMAT, statements: batch }, null, 2)).byteLength;
+  const chunks: StoredStatementEnvelope[][] = [];
+  let current: StoredStatementEnvelope[] = [];
+  for (const envelope of statements) {
+    if (payloadBytes([envelope]) > maxBytes) throw new UiError('error.market_export_too_large');
+    const candidate = [...current, envelope];
+    if (current.length > 0 && (candidate.length > maxStatements || payloadBytes(candidate) > maxBytes)) {
+      chunks.push(current);
+      current = [envelope];
+    } else {
+      current = candidate;
+    }
+  }
+  if (current.length) chunks.push(current);
+  return chunks;
+}
+const state = (prefix: 'state' | 'claim' | 'deal' | 'request', value: string): string =>
+  catalogLabel(`market.${prefix}`, value);
 
 /**
  * COM-4 and COM-8: chain states are named by whose verifier saw them. A claim the payee acknowledged (ackCid) with a
@@ -151,10 +165,7 @@ export function claimState(claim: PaymentClaim, me: string): string {
     : t(`market.claim_waiting_${whose}`);
 }
 
-const methodName = (method: string): string => {
-  const key = `market.method_${method}`;
-  return hasShellKey(key) ? t(key) : method;
-};
+const methodName = (method: string): string => catalogLabel('market.method', method);
 
 function route(envelope: StoredStatementEnvelope): { name: string; input: unknown } | undefined {
   if (/^classrup\.bazaar\.offer(_withdrawal|_decision)?\/v1$/.test(envelope.type)) return { name: 'bazaar.offer.receive', input: { envelope } };
@@ -192,9 +203,6 @@ export function mountMarket(options: MarketMountOptions) {
     if (!OFFER_AMOUNT.test(amount)) throw new UiError('error.market_amount');
     return { amount, currency };
   };
-  const actionRow = (...elements: HTMLElement[]): HTMLDivElement => {
-    const row = node('div'); row.className = 'actions'; row.append(...elements); return row;
-  };
   const copyAddress = async (value: string, source: HTMLElement): Promise<void> => {
     try {
       if (navigator.clipboard?.writeText) {
@@ -226,12 +234,21 @@ export function mountMarket(options: MarketMountOptions) {
   currency.control.required = true;
   for (const code of CURRENCY_CODES) { const option = node('option', code); option.value = code; currency.control.append(option); }
   currency.control.value = '';
+  const cryptoOfferWarning = node('p', t('market.crypto_no_verifier_offer'));
+  cryptoOfferWarning.className = 'note warning';
+  cryptoOfferWarning.setAttribute('role', 'status');
+  cryptoOfferWarning.hidden = true;
+  const updateCryptoWarning = (): void => {
+    cryptoOfferWarning.hidden = !Object.hasOwn(CRYPTO_ASSETS, currency.control.value);
+  };
   // Start with the selected listing's currency; a buyer can still explicitly choose a different one.
   listing.control.addEventListener('change', () => {
     currency.control.value = listing.control.selectedOptions[0]?.dataset['currency'] ?? '';
+    updateCryptoWarning();
   });
+  currency.control.addEventListener('change', updateCryptoWarning);
   const submit = node('button', t('market.make')); submit.type = 'submit';
-  form.append(listing.label, amount.label, currency.label, submit);
+  form.append(listing.label, amount.label, currency.label, cryptoOfferWarning, submit);
   const offers = node('div'); offers.className = 'cards';
   root.append(form, node('p', t('market.make_note')), offers);
   container.replaceChildren(root);
@@ -243,16 +260,26 @@ export function mountMarket(options: MarketMountOptions) {
     if (heading?.isConnected) heading.focus();
   };
 
-  /** Everything this vault has signed for one offer, so a single file always brings the other side up to date. */
-  async function exportFile(offerId: string, priorOfferId?: string): Promise<void> {
+  /** Everything this vault has signed for one offer, chunked into ordered importable files. */
+  async function exportFile(offerId: string, priorOfferId?: string): Promise<number> {
     const data = await load();
-    if (destroyed) return;
-    const statements = exportStatementsForOffer(data, offerId, priorOfferId);
-    if (statements.length) options.download(`classrup-offer-${offerId.slice(-12)}.json`, { format: EXCHANGE_FORMAT, statements });
+    if (destroyed) return 0;
+    const chunks = chunkExchangeStatements(exportStatementsForOffer(data, offerId, priorOfferId));
+    if (chunks.length === 1) {
+      options.download(`classrup-offer-${offerId.slice(-12)}.json`, { format: EXCHANGE_FORMAT, statements: chunks[0] });
+    } else {
+      for (let i = 0; i < chunks.length; i++) {
+        options.download(`classrup-offer-${offerId.slice(-12)}-part${i + 1}-of-${chunks.length}.json`, { format: EXCHANGE_FORMAT, statements: chunks[i] });
+      }
+    }
+    return chunks.length;
   }
-  /** Runs one change, shows it, and hands the user the file to send. */
+  const sendFileMessage = (parts: number): void => {
+    options.message(parts > 1 ? t('market.send_file_parts', { count: parts }) : t('market.send_file'));
+  };
+  /** Runs one change, shows it, and hands the user the file(s) to send. */
   const change = (offerId: string, fn: () => Promise<unknown>) => run(async () => {
-    await fn(); await refresh(); await exportFile(offerId); focusOffer(offerId); options.message(t('market.send_file'));
+    await fn(); await refresh(); const parts = await exportFile(offerId); focusOffer(offerId); sendFileMessage(parts);
   });
   const confirmed = (id: string, title: string, body: string, confirmLabel: string, fn: () => void, cancelLabel?: string, trigger?: HTMLElement | null) => {
     void confirmDestructive({ id, title, body, confirmLabel, ...(cancelLabel ? { cancelLabel } : {}), ...(trigger ? { trigger } : {}) })
@@ -267,6 +294,12 @@ export function mountMarket(options: MarketMountOptions) {
     card.append(line);
     return line;
   };
+  async function bufferedCount(): Promise<number | undefined> {
+    try {
+      const diag = await options.query('commerce.statement.diagnostics', {}) as { buffered?: unknown } | undefined;
+      return typeof diag?.buffered === 'number' ? diag.buffered : undefined;
+    } catch { return undefined; }
+  }
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -277,7 +310,7 @@ export function mountMarket(options: MarketMountOptions) {
       const input = amountInput(); input.value = value;
       const made = z.object({ offerId: uuidv7() }).parse(await command('bazaar.offer.make', {
         listingId: target.listingId, listingCid: target.listingCid, amount: amountOf(input, code) }));
-      form.reset(); await refresh(); await exportFile(made.offerId); focusOffer(made.offerId); options.message(t('market.send_file'));
+      form.reset(); updateCryptoWarning(); await refresh(); const parts = await exportFile(made.offerId); focusOffer(made.offerId); sendFileMessage(parts);
     });
   });
 
@@ -285,9 +318,7 @@ export function mountMarket(options: MarketMountOptions) {
     const selected = file.files?.[0];
     run(async () => {
       try {
-        if (!selected) throw new UiError('error.choose_file');
-        if (selected.size > MAX_FILE_BYTES) throw new UiError('error.import_too_large');
-        const parsed = exchangeSchema.safeParse(parseImportJson(await selected.text(), MAX_FILE_BYTES));
+        const parsed = exchangeSchema.safeParse(await readJsonFile(selected, MAX_FILE_BYTES));
         if (!parsed.success) throw new UiError('error.market_file');
         // Every signature is checked before anything is applied.
         const envelopes = parsed.data.statements.map((item) => {
@@ -296,14 +327,48 @@ export function mountMarket(options: MarketMountOptions) {
           return envelope.data;
         });
         const known = new Set((await load()).statements.map((item) => item.envelope.cid));
-        let applied = 0; let failed = 0; let failure: unknown;
+        const bufferedByDeal = new Map<string, Set<string>>();
+        const envelopeDealId = (envelope: StoredStatementEnvelope): string => {
+          const body = envelope.payload as Record<string, unknown> | null;
+          if (!body || typeof body !== 'object') return '';
+          if (envelope.type === 'classrup.commerce.deal/v1' && typeof body['id'] === 'string') return body['id'];
+          return typeof body['dealId'] === 'string' ? body['dealId'] : '';
+        };
+        let applied = 0; let buffered = 0; let failed = 0; let failure: unknown;
         for (const envelope of envelopes) {
           const target = envelope.author === me || destroyed ? undefined : route(envelope);
           if (!target) continue;
+          const dealId = target.name === 'commerce.statement.ingest' ? envelopeDealId(envelope) : '';
+          const checkDrain = bufferedByDeal.size > 0;
+          const beforeStep = checkDrain ? await bufferedCount() : undefined;
           try {
-            const result = await command(target.name, target.input) as { outcome?: string; quarantineReason?: string };
-            if (result.outcome === 'quarantined' || result.outcome === 'dropped' || (result.quarantineReason && result.quarantineReason !== 'duplicate')) failed++;
-            else applied++;
+            const result = await command(target.name, target.input) as { outcome?: string; quarantineReason?: string; accepted?: boolean };
+            if (result.outcome === 'buffered') {
+              buffered++;
+              let set = bufferedByDeal.get(dealId);
+              if (!set) { set = new Set(); bufferedByDeal.set(dealId, set); }
+              set.add(envelope.cid);
+            } else if (result.outcome === 'quarantined' || result.outcome === 'dropped' || (result.quarantineReason && result.quarantineReason !== 'duplicate')) {
+              failed++;
+            } else if (result.accepted === false) {
+              continue;
+            } else {
+              applied++;
+              if (checkDrain && beforeStep !== undefined) {
+                const afterStep = await bufferedCount();
+                const drained = afterStep !== undefined ? Math.max(0, beforeStep - afterStep) : 0;
+                if (drained > 0) {
+                  const pendingForDeal = bufferedByDeal.get(dealId);
+                  if (pendingForDeal) {
+                    if (drained >= pendingForDeal.size) bufferedByDeal.delete(dealId);
+                    else {
+                      let remaining = drained;
+                      for (const cid of pendingForDeal) { if (remaining-- <= 0) break; pendingForDeal.delete(cid); }
+                    }
+                  }
+                }
+              }
+            }
           } catch (error) {
             if (destroyed) throw error;
             failed++; failure ??= error;
@@ -311,15 +376,24 @@ export function mountMarket(options: MarketMountOptions) {
         }
         await refresh();
         const data = await load();
+        const afterBuffered = await bufferedCount();
+        let trackedBuffered = 0;
+        for (const set of bufferedByDeal.values()) trackedBuffered += set.size;
+        const stillBuffered = afterBuffered !== undefined ? Math.min(trackedBuffered, afterBuffered) : trackedBuffered;
         const replies = data.statements.filter((item) => !known.has(item.envelope.cid));
         for (const offer of data.offers) {
           const streams = streamsOfOffer(data, offer);
           if (replies.some((item) => streams.has(item.stream))) await exportFile(offer.id);
         }
-        if (!applied && failure) throw failure;
-        const summary = t(replies.length ? 'market.imported_reply' : 'market.imported');
-        options.message(failed ? `${summary} ${t('market.imported_partial', { count: failed })}` : summary);
-      } finally { if (file.files?.[0] === selected) file.value = ''; }
+        if (!applied && !buffered && failure) throw failure;
+        const parts: string[] = [];
+        if (applied > 0 || replies.length > 0 || stillBuffered === 0) {
+          parts.push(t(replies.length ? 'market.imported_reply' : 'market.imported'));
+        }
+        if (stillBuffered > 0) parts.push(t('market.imported_buffered', { count: stillBuffered }));
+        if (failed) parts.push(t('market.imported_partial', { count: failed }));
+        options.message(parts.join(' '));
+      } finally { clearFileInput(file, selected); }
     });
   });
 
@@ -331,16 +405,37 @@ export function mountMarket(options: MarketMountOptions) {
       { round: round.roundNo, amount: money(round.amount) })));
     card.append(rounds);
     if (current.status === 'accept_sent') card.append(node('p', t('market.waiting_confirm')));
+    if (current.status === 'frozen') {
+      const holdFork = current.frozenReason === 'hold_fork';
+      notice(card, t(holdFork ? 'market.negotiation_frozen_hold' : 'market.negotiation_frozen_rounds'), true);
+      const base = { negotiationId: chain.id, expectedRevision: chain.revision };
+      const actions = actionRow();
+      if (offer.data.localRole === 'seller' && holdFork && chain.holdActive) {
+        actions.append(button(t('market.keep_frozen'), (trigger) => confirmed(`market-keep-${chain.id}`, t('market.keep_frozen_title'),
+          t('market.keep_frozen_body'), t('market.keep_frozen'),
+          () => change(offer.id, () => command('bazaar.negotiation.keep_frozen', base)), undefined, trigger)));
+      }
+      actions.append(button(t('market.discard_frozen'), (trigger) => confirmed(`market-discard-${chain.id}`, t('market.discard_frozen_title'),
+        t('market.discard_frozen_body'), t('market.discard_frozen'),
+        () => change(offer.id, () => command('bazaar.negotiation.discard_frozen', base)), undefined, trigger), true));
+      card.append(actions);
+      return;
+    }
     if (current.status !== 'open') return;
+    if (current.listingChangedSinceRound) notice(card, t('market.negotiation_listing_changed'), true);
     if (current.awaiting !== me) notice(card, t('market.pending'));
-    const actions = node('div'); actions.className = 'actions';
+    const actions = actionRow();
     const base = { negotiationId: chain.id, expectedRevision: chain.revision };
     if (current.awaiting === me) {
       const latest = chain.rounds.find((round) => round.statementCid === current.lastRoundCid);
-      if (latest) actions.append(button(t('market.accept_round'), (trigger) => confirmed(`market-round-${chain.id}`, t('market.accept_round_title'),
-        t('market.confirm_amount', { wording: consentWording('negotiation'), amount: money(latest.amount) }), t('market.accept_round'),
-        () => change(offer.id, () => command('bazaar.negotiation.accept', { ...base, roundNo: current.lastRoundNo,
-          roundCid: current.lastRoundCid, listingRevision: current.listingRevision, readConfirmed: true })), undefined, trigger)));
+      if (latest) {
+        const acceptRound = button(t('market.accept_round'), (trigger) => confirmed(`market-round-${chain.id}`, t('market.accept_round_title'),
+          t('market.confirm_amount', { wording: consentWording('negotiation'), amount: money(latest.amount) }), t('market.accept_round'),
+          () => change(offer.id, () => command('bazaar.negotiation.accept', { ...base, roundNo: current.lastRoundNo,
+            roundCid: current.lastRoundCid, listingRevision: current.listingRevision, readConfirmed: true })), undefined, trigger));
+        if (current.listingChangedSinceRound) acceptRound.disabled = true;
+        actions.append(acceptRound);
+      }
       const counter = labelled(t('market.counter_amount'), amountInput());
       card.append(counter.label);
       actions.append(button(t('market.counter'), () => change(offer.id, () => command('bazaar.negotiation.counter',
@@ -358,7 +453,10 @@ export function mountMarket(options: MarketMountOptions) {
     const payer = obligation.payerId === me;
     const crypto = obligation.asset?.kind === 'crypto';
     const open = deal.data.status === 'open';
+    const frozen = Boolean(deal.data.frozen);
     card.append(node('p', t('market.deal_line', { amount: money(obligation.amount), state: state('deal', deal.data.status) })));
+    if (frozen) notice(card, t('market.deal_frozen'), true);
+    if (crypto && open) notice(card, t('market.crypto_no_verifier_deal'), true);
     const claims = data.claims.filter((claim) => claim.data.dealId === deal.id);
     const requests = data.requests.filter((request) => request.data.dealId === deal.id);
     for (const request of requests) {
@@ -366,7 +464,7 @@ export function mountMarket(options: MarketMountOptions) {
       const address = node('p', t('market.request_address', { address: request.data.address })); address.className = 'mono';
       card.append(address, node('p', t('market.unverified')));
       const requestActions = actionRow(button(t('market.copy_address'), () => { void copyAddress(request.data.address, address); }, true));
-      if (open && request.data.status === 'open' && request.data.payeeId === me && request.data.origin === 'local') {
+      if (open && !frozen && request.data.status === 'open' && request.data.payeeId === me && request.data.origin === 'local') {
         requestActions.append(button(t('market.cancel_request'), (trigger) => confirmed(`market-request-${request.id}`, t('market.cancel_request_title'),
           t('market.cancel_request_body'), t('market.cancel_request'),
           () => change(offer.id, () => command('commerce.crypto_request.cancel', { requestId: request.id, expectedRevision: request.revision })),
@@ -382,12 +480,17 @@ export function mountMarket(options: MarketMountOptions) {
       }
       if (claim.data.forkDetected) notice(card, t('market.conflict'), true);
       else if (claim.data.status === 'claimed' && claim.data.payerId === me && open) notice(card, t('market.pending'));
-      if (claim.data.payeeId === me && open && claim.data.method !== 'crypto' && claim.data.status === 'claimed') {
+      const canAcknowledge = claim.data.payeeId === me
+        && (deal.data.status === 'open' || deal.data.status === 'disputed')
+        && !frozen && !claim.data.forkDetected && !claim.data.sendHold
+        && claim.data.method !== 'crypto'
+        && (claim.data.status === 'claimed' || claim.data.status === 'disputed');
+      if (canAcknowledge) {
         card.append(actionRow(button(t('market.acknowledge'), (trigger) => confirmed(`market-ack-${claim.id}`, t('market.acknowledge_title'),
           t('market.acknowledge_body', { amount: money(claim.data.amount) }), t('market.acknowledge'),
           () => change(offer.id, () => command('commerce.payment.acknowledge', { claimId: claim.id, expectedRevision: claim.revision })), undefined, trigger))));
       }
-      if (claim.data.payeeId === me && open && claim.data.status === 'claimed' && !claim.data.forkDetected && !claim.data.sendHold) {
+      if (claim.data.payeeId === me && open && !frozen && claim.data.status === 'claimed' && !claim.data.forkDetected && !claim.data.sendHold) {
         const reason = labelled(t('market.dispute_reason'), node('select'));
         for (const value of ['not_received', 'amount_wrong', 'other'] as const) {
           const option = node('option', t(`market.dispute_${value}`)); option.value = value; reason.control.append(option);
@@ -399,7 +502,18 @@ export function mountMarket(options: MarketMountOptions) {
         })));
       }
     }
-    if (!open) return;
+    const canExportCompletion = deal.data.status === 'completed' && !!deal.data.completion
+      && deal.data.parties.every((party) => Boolean(deal.data.completionEnvelopes?.[party.did]));
+    if (canExportCompletion) {
+      card.append(actionRow(button(t('market.export_completion'), (trigger) => confirmed(`market-complete-${deal.id}`,
+        t('market.export_completion_title'), t('market.export_completion_body'), t('market.export_completion'),
+        () => run(async () => {
+          const proof = await options.query('commerce.deal.export_completion', { dealId: deal.id, previewConfirmed: true });
+          options.download(`classrup-completion-${deal.id.slice(-12)}.json`, proof);
+          options.message(t('market.completion_exported'));
+        }), undefined, trigger), true)));
+    }
+    if (!open || frozen) return;
     // A mutual cancellation needs both signatures, and no payment record may still be live.
     const asked = deal.data.cancelSigners.includes(me);
     if (asked) { notice(card, t('market.cancel_waiting')); notice(card, t('market.pending')); }
@@ -449,6 +563,7 @@ export function mountMarket(options: MarketMountOptions) {
     listing.control.value = data.listings.some((item) => item.listingCid === chosen) ? chosen : '';
     // Keep a deliberate alternative across refreshes of the same listing; clear it if the listing disappears.
     if (!listing.control.value) currency.control.value = '';
+    updateCryptoWarning();
     const cards: HTMLElement[] = [];
     for (const offer of data.offers) {
       const current = offer.data;
@@ -459,7 +574,7 @@ export function mountMarket(options: MarketMountOptions) {
         node('p', t(seller ? 'market.role_seller' : 'market.role_buyer', { other: short(seller ? current.buyerId : current.sellerId) })),
         node('p', t('market.offer_line', { amount: money(current.amount), state: state('state', current.decisionReason === 'countered' ? 'countered' : current.status) })));
       if (current.status === 'made') {
-        const actions = node('div'); actions.className = 'actions';
+        const actions = actionRow();
         const base = { offerId: offer.id, expectedRevision: offer.revision };
         if (seller) {
           const changedNotice = current.listingChangedSinceOffer || offer.sellerTermsChanged
@@ -505,9 +620,9 @@ export function mountMarket(options: MarketMountOptions) {
                       offerId: offer.id, expectedRevision: offer.revision, listingCid: reconfirm.listingCid, amount: nextAmount,
                     }));
                     await refresh();
-                    await exportFile(made.offerId, offer.id);
+                    const parts = await exportFile(made.offerId, offer.id);
                     focusOffer(made.offerId);
-                    options.message(t('market.reconfirmed'));
+                    options.message(parts > 1 ? t('market.send_file_parts', { count: parts }) : t('market.reconfirmed'));
                   }), undefined, trigger);
               }));
             }
@@ -519,11 +634,35 @@ export function mountMarket(options: MarketMountOptions) {
           actions.append(button(t('market.withdraw'), () => change(offer.id, () => command('bazaar.offer.withdraw', base)), true));
         }
         card.append(actions);
+      } else if (current.status === 'frozen') {
+        notice(card, t('market.offer_frozen'), true);
+        if (seller) {
+          const conflicting = data.offers.filter((other) => other.id !== offer.id && other.data.localRole === 'seller'
+            && other.data.listingId === current.listingId && other.data.status === 'frozen' && Boolean(other.data.dealId)).slice(0, 10);
+          if (conflicting.length) {
+            const dropOfferIds = conflicting.map((other) => other.id);
+            card.append(actionRow(button(t('market.resolve_offer_conflict'), (trigger) => confirmed(
+              `market-resolve-${offer.id}`, t('market.resolve_offer_conflict_title'),
+              t('market.resolve_offer_conflict_body', { count: dropOfferIds.length }),
+              t('market.resolve_offer_conflict'),
+              () => run(async () => {
+                await command('bazaar.offer.resolve_conflict', { keepOfferId: offer.id, dropOfferIds, expectedRevision: offer.revision });
+                await refresh();
+                for (const droppedId of dropOfferIds) await exportFile(droppedId);
+                await exportFile(offer.id);
+                focusOffer(offer.id);
+                options.message(t('market.conflict_resolved'));
+              }), undefined, trigger))));
+          }
+        }
       }
       for (const chain of data.negotiations.filter((item) => item.data.rootOfferId === offer.id)) negotiationBlock(card, offer, chain);
       for (const deal of data.deals.filter((item) => item.data.contextRef.id === offer.id)) dealBlock(card, data, offer, deal);
       if (exportStatementsForOffer(data, offer.id).length) {
-        card.append(actionRow(button(t('market.download'), () => run(() => exportFile(offer.id), { retry: true }), true)));
+        card.append(actionRow(button(t('market.download'), () => run(async () => {
+          const parts = await exportFile(offer.id);
+          if (parts > 1) options.message(t('market.send_file_parts', { count: parts }));
+        }, { retry: true }), true)));
       }
       cards.push(card);
     }

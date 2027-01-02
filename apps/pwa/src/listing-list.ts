@@ -1,7 +1,8 @@
 // The owner's listings, newest first. Public listing ids carry only the hour (ID-8), so bazaar.listing.list, which
 // orders by id, would shuffle everything made within one hour. This orders by the id's hour, then by creation time.
 import { appError, defineQuery, err, ok, z } from '../../../packages/kernel/src/index.ts';
-import { allRows, listingRepo } from '../../../packages/bazaar/src/index.ts';
+import { listingRepo } from '../../../packages/bazaar/src/index.ts';
+import { allTableRows } from './maintenance.ts';
 
 const PAGE = 50;
 /** The id's timestamp part comes first, so order survives a restore that rewrites creation times. */
@@ -13,7 +14,7 @@ export function listingListDefinitions() {
     handler(ctx, input) {
       if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
       const owner = ctx.actor.id;
-      const rows = allRows((cursor) => ctx.tx.repo(listingRepo).query({ where: { owner }, limit: 500, ...(cursor ? { cursor } : {}) }))
+      const rows = allTableRows(ctx.tx, listingRepo, { owner })
         .map((row) => ({ row, key: keyOf(row) }))
         .filter((item) => input.cursor === undefined || item.key < input.cursor)
         .sort((a, b) => a.key < b.key ? 1 : -1);

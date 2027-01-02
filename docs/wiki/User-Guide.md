@@ -34,7 +34,7 @@ While unlocked, select **Check backup coverage** to inspect record counts and at
 
 The PWA reads both reports from the same vault snapshot. If attachment counts are unavailable, it still shows valid saved-record counts. Zero attachment counts can occur when stored blobs have no holders. Holder labels alone cannot verify which record owns a blob. V1 backups exclude both attachment bytes and references. [Coverage contract](../development/BACKUP_SCOPE.md)
 
-Export the encrypted alpha backup before substantial updates and preserve the original vault passphrase. Restore validates the bundle and restores supported records into a new empty vault. The original signing identity still needs its original passphrase. The backup is not complete account/device recovery: media, kernel delivery history and delegated-device rotation/revocation are outside its current scope.
+Export the encrypted alpha backup before substantial updates and preserve the original vault passphrase. You can also rotate your local vault passphrase while unlocked under **Change vault passphrase**, which re-encrypts stored records in place; download a fresh encrypted backup afterward. Restore validates the bundle and restores supported records into a new empty vault. The original signing identity still needs the passphrase used when that backup was exported. The backup is not complete account/device recovery: media, kernel delivery history and delegated-device rotation/revocation are outside its current scope.
 
 ## Listings and file exchange
 
@@ -52,7 +52,7 @@ Owner history records public-field snapshots and publication-state changes begin
 
 When you import a newer signed listing, an outstanding offer may show a material-change notice in the offers view. Review the changed terms. If the listing is still eligible, you can enter the new offer amount and explicitly confirm reconfirmation. This withdraws the previous offer and creates a replacement offer bound to the newer listing revision. Share the resulting signed exchange file with the seller; a local confirmation or download does not prove delivery or acceptance.
 
-The current marketplace exchange importer accepts at most 500 signed statements and 2 MiB per file. The offer exporter does not yet enforce both bounds, including when it includes earlier withdrawal statements. An oversized file can therefore be refused by the recipient. If delivery fails, inspect the saved offer state before attempting any further action: the local change can already have committed. Do not edit signed files or repeat reconfirmation merely to obtain another download. The existing download action can retrieve saved evidence, but it does not guarantee that an oversized export will become importable. Ordered bounded delivery and recovery are unfinished.
+The marketplace exchange importer accepts at most 500 signed statements and 2 MiB per file. When an offer's cumulative signed history exceeds either bound, the exporter splits it into ordered part files (`-part1-of-N.json`, preserving withdrawal-before-replacement order) and keeps direct download links for every part in the download bar. Send and import every part in order; if a single signed statement itself exceeds 2 MiB, export is refused rather than truncated. If a payment file arrives before its offer or agreement file, its statements stay buffered in memory only until the vault locks, and the app warns you to import the earlier file first. If delivery fails, inspect the saved offer state before attempting any further action: the local change can already have committed. Do not edit signed files or repeat reconfirmation merely to obtain another download; use the existing download action to retrieve saved evidence. Automated delivery and cross-session retry remain unfinished.
 
 ## Local barter
 
@@ -60,13 +60,15 @@ Exchange the listing and want files needed for a cycle, then use **Local barter 
 
 A suggestion becomes a proposal only after explicit action. Each participant reviews the exact cycle, reserves their own item, signs consent and exchanges the relevant evidence files. Commitment requires the matching evidence and a fresh local feasibility check. Local inventory holds are not distributed locks and cannot guarantee physical exchange. The [barter walkthrough](../BARTER_ALPHA.md) documents each step and the recovery behavior.
 
+Blocked signing identities are saved encrypted inside your vault, hide retained listings from peer search and barter choices, and close open offers or negotiations with blocked peers.
+
 Matching runs in a cancellable background worker. Locking or cancelling rejects stale results. Signing keys and vault storage stay outside that worker.
 
 ## Location and notifications
 
 Coarse-area preferences are private vault records and are included in encrypted backups. A one-time device-position request can reduce a position to a coarse tile; copying that region into a listing or search is explicit. Precise-location sharing is not implemented.
 
-The in-app inbox records accepted signed barter updates with read controls, preferences and retry information. No push or email delivery provider is configured.
+The in-app inbox records accepted signed offer, payment and barter updates with read controls, per-category preferences (**Barter updates** and **Offers and payments**) and retry information. No push or email delivery provider is configured.
 
 ## Remaining product work
 

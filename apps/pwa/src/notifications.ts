@@ -3,6 +3,7 @@ import { z } from '../../../packages/kernel/src/index.ts';
 import type { ActionOptions } from './action-queue.ts';
 import { confirmDestructive, type ConfirmRequest } from './confirm-dialog.ts';
 import { t, tp, hasShellKey, formatWhen } from './ui-text.ts';
+import { actionRow, node } from './ui-dom.ts';
 import { UiError } from './ui-error.ts';
 
 interface InboxPorts {
@@ -20,12 +21,6 @@ const rowSchema = z.looseObject({ id: z.string(), revision: z.int().positive() }
 const pageSchema = z.object({ items: z.array(rowSchema), nextCursor: z.string().optional() });
 const matrixSchema = z.object({ cells: z.array(z.looseObject({ id: z.string(), revision: z.int().positive() })
   .transform(({ id, revision, ...data }) => ({ ...preferences.preferenceRepo.schema.parse(data), id, revision }))) });
-
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
-  const result = document.createElement(tag);
-  if (text !== undefined) result.textContent = text;
-  return result;
-}
 
 /** Local, text-only inbox. Nothing here requests browser permission or contacts a relay. */
 export function mountNotifications(ports: InboxPorts) {
@@ -48,7 +43,6 @@ export function mountNotifications(ports: InboxPorts) {
   const filterField = node('div'); filterField.append(filterLabel, filter);
   const list = node('div'); list.className = 'cards'; list.id = 'notification-list';
   const loading = node('p', t('shell.loading_records')); list.append(loading);
-  const actions = node('div'); actions.className = 'actions';
   function run(fn: () => Promise<void>, options?: ActionOptions): void {
     if (!active) return;
     void ports.action(async () => {
@@ -80,44 +74,59 @@ export function mountNotifications(ports: InboxPorts) {
     try { await refresh(); } catch (error) { history.pop(); cursor = priorCursor; throw error; }
   }, { retry: true });
   const reload = button(t('inbox.refresh'), async () => { resetPage(); await ports.synchronize(); }, { retry: true });
-  actions.append(markAll, previous, next, reload);
+  const actions = actionRow(markAll, previous, next, reload);
   const settings = node('form'); settings.setAttribute('aria-label', t('inbox.preferences_form'));
   const settingsTitle = node('h3', t('inbox.preferences'));
-  const cycleLabel = node('label', t('inbox.barter_updates')); cycleLabel.className = 'check';
-  const cycles = node('input'); cycles.type = 'checkbox'; cycles.id = 'notify-cycles'; cycleLabel.prepend(cycles);
-  let preferenceDraft = 0;
-  let preferenceDirty = false;
-  cycles.addEventListener('change', () => { preferenceDraft++; preferenceDirty = true; });
+  type EditableCategory = 'cycles' | 'offers';
+  interface CategoryControl {
+    readonly category: EditableCategory;
+    readonly checkbox: HTMLInputElement;
+    revision: number;
+    owner: string | undefined;
+    draft: number;
+    dirty: boolean;
+  }
+  function makeCategoryControl(category: EditableCategory, id: string, text: string): { label: HTMLLabelElement; control: CategoryControl } {
+    const label = node('label', text); label.className = 'check';
+    const checkbox = node('input'); checkbox.type = 'checkbox'; checkbox.id = id; label.prepend(checkbox);
+    const control: CategoryControl = { category, checkbox, revision: 1, owner: undefined, draft: 0, dirty: false };
+    checkbox.addEventListener('change', () => { control.draft++; control.dirty = true; });
+    return { label, control };
+  }
+  const cycleItem = makeCategoryControl('cycles', 'notify-cycles', t('inbox.barter_updates'));
+  const offerItem = makeCategoryControl('offers', 'notify-offers', t('inbox.offer_updates'));
+  const editable: readonly CategoryControl[] = [cycleItem.control, offerItem.control];
+  const anyDirty = () => editable.some(control => control.dirty);
   const securityLabel = node('label', t('inbox.security')); securityLabel.className = 'check';
   const security = node('input'); security.type = 'checkbox'; security.checked = true; security.disabled = true; securityLabel.prepend(security);
   const save = node('button', t('inbox.save')); save.type = 'submit';
   const reset = node('button', t('inbox.reset')); reset.type = 'button'; reset.className = 'secondary';
   reset.addEventListener('click', () => {
     if (!active) return;
-    const draft = preferenceDraft;
+    const snapshots = editable.map(control => ({ control, draft: control.draft, enabled: true }));
     void (ports.confirm ?? confirmDestructive)({ id: 'reset-notification-preferences', title: t('inbox.reset_title'),
       body: t('inbox.reset_body'), confirmLabel: t('inbox.reset_confirm'), trigger: reset }).then(confirmed => {
       if (!confirmed) return;
       run(async () => {
         const result = await ports.command('notify.preference.reset', { confirm: true });
         if (!active) return;
-        acceptPreferenceReceipt(result, draft, true);
+        acceptPreferenceReceipt(result, snapshots);
         resetPage(); await refresh(); preferenceMessage('reset');
       });
     });
   });
-  const settingsActions = node('div'); settingsActions.className = 'actions'; settingsActions.append(save, reset);
-  settings.append(settingsTitle, cycleLabel, securityLabel, settingsActions);
-  let cycleRevision = 1;
-  let cycleOwner: string | undefined;
+  settings.append(settingsTitle, cycleItem.label, offerItem.label, securityLabel, actionRow(save, reset));
   settings.addEventListener('submit', event => {
     event.preventDefault();
-    const enabled = cycles.checked;
-    const draft = preferenceDraft;
+    const dirty = editable.filter(control => control.dirty);
+    const chosen = dirty.length ? dirty : editable;
+    const snapshots = chosen.map(control => ({ control, draft: control.draft, enabled: control.checkbox.checked }));
     run(async () => {
-      const result = await ports.command('notify.preference.set', { cells: [{ category: 'cycles', inApp: enabled, expectedRevision: cycleRevision }] });
+      const result = await ports.command('notify.preference.set', {
+        cells: snapshots.map(({ control, enabled }) => ({ category: control.category, inApp: enabled, expectedRevision: control.revision })),
+      });
       if (!active) return;
-      acceptPreferenceReceipt(result, draft, enabled);
+      acceptPreferenceReceipt(result, snapshots);
       resetPage(); await refresh(); preferenceMessage('saved');
     });
   });
@@ -126,21 +135,30 @@ export function mountNotifications(ports: InboxPorts) {
     node('p', t('inbox.note')),
     filterField, list, actions, settings, node('p', t('inbox.expiry_note')));
   function resetPage() { cursor = undefined; history.length = 0; }
-  function readCycle(input: unknown) {
-    const cycle = matrixSchema.parse(input).cells.find(cell => cell.category === 'cycles');
-    if (!cycle) throw new UiError('inbox.read_failed');
-    return cycle;
+  function readCategory(cells: readonly z.output<typeof matrixSchema>['cells'][number][], category: EditableCategory) {
+    const cell = cells.find(item => item.category === category);
+    if (!cell) throw new UiError('inbox.read_failed');
+    return cell;
   }
-  function acceptPreferenceReceipt(input: unknown, draft: number, enabled: boolean) {
+  function acceptPreferenceReceipt(
+    input: unknown,
+    expected: readonly { readonly control: CategoryControl; readonly draft: number; readonly enabled: boolean }[],
+  ) {
     // The command committed even if the following list refresh fails.
-    const cycle = readCycle(input);
-    if (cycle.id !== 'cycles' || (cycleOwner !== undefined && cycle.userDid !== cycleOwner)
-      || cycle.revision < cycleRevision || cycle.inApp !== enabled) throw new UiError('inbox.mismatch');
-    cycleRevision = cycle.revision; cycleOwner = cycle.userDid;
-    if (draft === preferenceDraft) { preferenceDirty = false; cycles.checked = cycle.inApp; }
+    const cells = matrixSchema.parse(input).cells;
+    const validated = expected.map(({ control, draft, enabled }) => {
+      const cell = readCategory(cells, control.category);
+      if (cell.id !== control.category || (control.owner !== undefined && cell.userDid !== control.owner)
+        || cell.revision < control.revision || cell.inApp !== enabled) throw new UiError('inbox.mismatch');
+      return { control, draft, cell };
+    });
+    for (const { control, draft, cell } of validated) {
+      control.revision = cell.revision; control.owner = cell.userDid;
+      if (draft === control.draft) { control.dirty = false; control.checkbox.checked = cell.inApp; }
+    }
   }
   function preferenceMessage(action: 'saved' | 'reset') {
-    if (active) ports.message(t(action === 'saved' ? (preferenceDirty ? 'inbox.saved_newer' : 'inbox.saved') : (preferenceDirty ? 'inbox.reset_newer' : 'inbox.reset_done')));
+    if (active) ports.message(t(action === 'saved' ? (anyDirty() ? 'inbox.saved_newer' : 'inbox.saved') : (anyDirty() ? 'inbox.reset_newer' : 'inbox.reset_done')));
   }
   async function refresh() {
     try { await load(); } finally { loading.remove(); }
@@ -155,11 +173,14 @@ export function mountNotifications(ports: InboxPorts) {
     if (!active || request !== generation) return;
     const page = pageSchema.parse(pageInput);
     const unread = z.object({ total: z.int().nonnegative() }).parse(unreadInput);
-    const cycle = readCycle(matrixInput);
-    cycleRevision = cycle.revision; cycleOwner = cycle.userDid;
-    // Every domain command may refresh the inbox. Keep unsubmitted input until
-    // its own save/reset succeeds without a newer change to the checkbox.
-    if (!preferenceDirty) cycles.checked = cycle.inApp;
+    const cells = matrixSchema.parse(matrixInput).cells;
+    const found = editable.map(control => ({ control, cell: readCategory(cells, control.category) }));
+    for (const { control, cell } of found) {
+      control.revision = cell.revision; control.owner = cell.userDid;
+      // Every domain command may refresh the inbox. Keep unsubmitted input until
+      // its own save/reset succeeds without a newer change to the checkbox.
+      if (!control.dirty) control.checkbox.checked = cell.inApp;
+    }
     observedAt = new Date().toISOString();
     count.textContent = tp('inbox.count', unread.total);
     nextCursor = page.nextCursor;

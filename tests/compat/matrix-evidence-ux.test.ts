@@ -254,9 +254,11 @@ describe('CTR-UX-001:UX-4 money shows a currency code or symbol plus its precisi
     expect(shown('en-CA', 'code')).toBe('CAD 125.00');
     expect(shown('fr-CA', 'code')).toBe('125,00 CAD');
     expect(shown('en-CA', 'symbol')).toBe('$125.00');
-    // The PWA card renders the exact declared value with the code, and falls back to the raw code for other currencies.
-    expect(main).toContain("formatMoney(value, spec, navigator.language, { display: 'code' })");
-    expect(main).toContain("t('money.minor_units', { amount: value.amount, currency: value.currency })");
+    // The PWA card renders the exact declared value with the code via the shared formatter, falling back to raw minor units.
+    const currencyHelper = read('apps/pwa/src/market-currency.ts');
+    expect(currencyHelper).toContain("formatMoney(value, spec, locale, { display: 'code' })");
+    expect(currencyHelper).toContain("t('money.minor_units', { amount: value.amount, currency: value.currency })");
+    expect(main).toContain('formatExactMoney(value)');
   });
 
   it('UX-4 approximate money is rendered as the contract example: amount, code, quote source and time', () => {
@@ -298,14 +300,21 @@ describe('CTR-UX-001:UX-5 no accounts or logins; unlock relies on the 3.3.8 assi
   it('UX-5 pasting into passphrase fields is never blocked by markup or script', () => {
     const shell = [html, ...shellSources.map(read)].join('\n');
     absent(shell, /\bonpaste\b|['"]paste['"]|\boncopy\b|\boncut\b|clipboardData/i);
-    for (const name of ['passphrase', 'restore-password', 'backup-password']) expect(attr(named(name), 'autocomplete'), name).not.toBe('off');
+    for (const name of ['passphrase', 'restore-password', 'backup-password', 'rotate-current-passphrase', 'rotate-next-passphrase', 'rotate-confirm-passphrase']) {
+      const input = named(name);
+      expect(attr(input, 'autocomplete'), name).not.toBe('off');
+      expect(attr(input, 'maxlength'), name).toBeUndefined();
+      expect(attr(input, 'minlength'), name).toBeUndefined();
+    }
     expect(named('restore-file')).toMatch(/type="file"/);
     expect(attr(named('restore-file'), 'accept')).toBe('application/json,.json');
   });
 
   it('CTR-UX-001:UX-5 every passphrase field has a show/hide toggle that keeps autocomplete', () => {
     const toggles = tagsOf('button').filter(tag => attr(tag, 'data-reveal'));
-    expect(toggles.map(tag => attr(tag, 'data-reveal')).sort()).toEqual(['backup-password', 'restore-passphrase', 'unlock-passphrase']);
+    expect(toggles.map(tag => attr(tag, 'data-reveal')).sort()).toEqual([
+      'backup-password', 'restore-passphrase', 'rotate-confirm-passphrase', 'rotate-current-passphrase', 'rotate-next-passphrase', 'unlock-passphrase',
+    ]);
     for (const tag of toggles) {
       expect(attr(tag, 'type'), tag).toBe('button');
       expect(attr(tag, 'aria-controls'), tag).toBe(attr(tag, 'data-reveal'));

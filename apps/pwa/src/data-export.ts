@@ -12,6 +12,7 @@ import '../../../packages/mutiny/src/index.ts';
 import '../../../packages/notify/src/index.ts';
 import { encodeBase64url } from '../../../packages/security/src/index.ts';
 import type { UnlockedVault } from '../../../packages/vault/src/index.ts';
+import { blockedOwnersRepo } from './barter-runtime.ts';
 import { outboundRepo, statementChainRepo } from './market-statements.ts';
 import { UiError } from './ui-error.ts';
 
@@ -19,6 +20,7 @@ import { UiError } from './ui-error.ts';
 const appSection = dataExport.recordSection({ name: 'pwa.statements', moduleId: 'F15.S01.M01', records: [
   { repo: outboundRepo, schema: 'classrup.pwa.outbound_statement/v1', class: 'P2', opaque: ['envelope'] },
   { repo: statementChainRepo, schema: 'classrup.pwa.statement_chain/v1', class: 'P2' },
+  { repo: blockedOwnersRepo, schema: 'classrup.pwa.blocked_owners/v1', class: 'P3' },
 ], excluded: { 'pwa.audit_pepper': 'secret audit pseudonym key' } });
 
 export async function buildUserExport(session: Pick<UnlockedVault, 'principal' | 'identity' | 'storage'>): Promise<string> {

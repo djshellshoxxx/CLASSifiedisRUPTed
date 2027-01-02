@@ -1,10 +1,24 @@
-import { canonicalJson, defineQuery, defineCommand, appError, err, z, type ReadScope, type RepoDef, type StoredRecord, type CommandContext } from '../../../packages/kernel/src/index.ts';
-import { ok } from '../../../packages/kernel/src/index.ts';
+import { canonicalJson, decodableDid, defineCommand, defineEvent, defineQuery, defineRepo, appError, err, ok, timestamp, z, type ReadScope, type RepoDef, type StoredRecord, type CommandContext } from '../../../packages/kernel/src/index.ts';
 import { listingRepo, publicationRepo, inventoryHoldRepo, ownReservationExists, releaseSubjectReservations, unsentPublicFields } from '../../../packages/bazaar/src/index.ts';
 import { retainedListingRepo } from '../../../packages/discovery/src/index.ts';
 import { signEnvelope, strictCanonicalJson, verifyEnvelope } from '../../../packages/federation/src/index.ts';
 import { backupCodec, type UnlockedVault } from '../../../packages/vault/src/index.ts';
-import { coordinationRepo, wantRepo, mutinyDefinitions, validateCoordinationRecord, normalizeCoordinationRecord, validateWantRecord, parseWant, WANT_TYPE, CONSENT_TYPE, admitSignedGraph, type Proposal } from '../../../packages/mutiny/src/index.ts';
+import { coordinationRepo, wantRepo, mutinyDefinitions, validateCoordinationRecord, normalizeCoordinationRecord, parseWant, WANT_TYPE, CONSENT_TYPE, admitSignedGraph, type Proposal } from '../../../packages/mutiny/src/index.ts';
+
+export const blockedOwnersRepo = defineRepo({
+  type: 'pwa.blocked_owners',
+  schema: z.strictObject({
+    ownerId: decodableDid(),
+    blockedOwners: z.array(decodableDid()).max(2000),
+    updatedAt: timestamp(),
+  }),
+  indexes: {},
+});
+
+const blockAddedEvent = defineEvent('identity.block.added', 1, 'P3', z.strictObject({
+  blockerDid: decodableDid(),
+  blockedDid: decodableDid(),
+}));
 
 function records<T, K extends string>(scope: ReadScope, repo: RepoDef<T, K>, maximum: number): StoredRecord<T>[] {
   const output: StoredRecord<T>[] = [];
@@ -147,6 +161,38 @@ export function createBarterRuntime(session: Pick<UnlockedVault, 'principal' | '
       return ok({ envelope, coordination: saved.value });
     },
   });
+  const setBlockList = defineCommand({ name: 'pwa.blocklist.set', module: 'F07.S02.M02', capability: 'mutiny.coordination.ingest', idempotent: true,
+    input: z.strictObject({ blockedOwners: z.array(decodableDid()).max(2000) }),
+    handler(ctx, input) {
+      if (ctx.actor.kind !== 'user' || ctx.actor.id !== principal) return err(appError('FORBIDDEN'));
+      const next = [...new Set(input.blockedOwners)];
+      const existing = ctx.tx.repo(blockedOwnersRepo).get(principal);
+      const previous = new Set(existing?.data.blockedOwners ?? []);
+      const added = next.filter(did => !previous.has(did));
+      const saved = ctx.tx.repo(blockedOwnersRepo).put(
+        principal,
+        { ownerId: principal, blockedOwners: next, updatedAt: new Date(ctx.clock.now()).toISOString() },
+        { expectedRevision: existing?.revision ?? 0 },
+      );
+      if (!saved.ok) return saved;
+      policy = { ...policy, blockedOwners: next };
+      for (const blockedDid of added) {
+        ctx.emit(blockAddedEvent, {
+          aggregate: { type: 'identity', id: principal },
+          revision: saved.value.revision,
+          payload: { blockerDid: principal, blockedDid },
+        });
+      }
+      return ok({ blockedOwners: next, added });
+    },
+  });
+  const getBlockList = defineQuery({ name: 'pwa.blocklist.get', module: 'F07.S02.M02', capability: 'mutiny.coordination.read', input: z.strictObject({}),
+    handler(ctx) {
+      if (ctx.actor.kind !== 'user' || ctx.actor.id !== principal) return err(appError('FORBIDDEN'));
+      const row = ctx.tx.repo(blockedOwnersRepo).get(principal);
+      return ok({ blockedOwners: row ? [...row.data.blockedOwners] : [] });
+    },
+  });
   const inputs = defineQuery({ name: 'mutiny.alpha.inputs', module: 'F02.S02.M04', capability: 'mutiny.coordination.read', input: z.strictObject({}), handler(ctx) { return ok(barterInputs(ctx.tx)); } });
   const recovery = defineQuery({ name: 'mutiny.alpha.recovery_holds', module: 'F02.S02.M04', capability: 'mutiny.coordination.read', input: z.strictObject({}),
     handler(ctx) {
@@ -154,14 +200,26 @@ export function createBarterRuntime(session: Pick<UnlockedVault, 'principal' | '
       return recoveryHolds(ctx.tx, principal, ctx.clock.now());
     },
   });
-  return { definitions: [...domains.all, inputs, recovery, consent], isBlocked: (did: string) => policy.blockedOwners.includes(did), setMatchingPolicy(next: MatchingPolicy) {
-    if (typeof next.enabled !== 'boolean' || next.blockedOwners.length > 2000) throw new Error('Invalid matching policy');
-    policy = { enabled: next.enabled, blockedOwners: [...next.blockedOwners] };
-  } };
+  return {
+    definitions: [...domains.all, inputs, recovery, consent, setBlockList, getBlockList],
+    isBlocked: (did: string) => policy.blockedOwners.includes(did),
+    blockedOwners: (): readonly string[] => [...policy.blockedOwners],
+    setMatchingPolicy(next: MatchingPolicy) {
+      if (typeof next.enabled !== 'boolean' || next.blockedOwners.length > 2000) throw new Error('Invalid matching policy');
+      policy = { enabled: next.enabled, blockedOwners: [...new Set(next.blockedOwners)] };
+    },
+  };
 }
 
 /** Backup validation is mandatory, even for locally encrypted signed archives. */
 export const barterCodecs = [
+  { ...backupCodec(blockedOwnersRepo), recordId(input: unknown) {
+    return blockedOwnersRepo.schema.parse(input).ownerId;
+  }, async restoreData(input: unknown, principal: string) {
+    const data = blockedOwnersRepo.schema.parse(input);
+    if (data.ownerId !== principal) throw new Error('Backup block list belongs to another local principal');
+    return { ...data, blockedOwners: [...new Set(data.blockedOwners)] };
+  } },
   { ...backupCodec(wantRepo), recordId(input: unknown) {
     return wantRepo.schema.parse(input).envelope.cid;
   }, async restoreData(input: unknown, principal: string) {

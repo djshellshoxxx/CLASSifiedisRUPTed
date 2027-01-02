@@ -1,6 +1,7 @@
 import { publicLocationCell, snap, type LocationView, type PublicLocationLevel } from '../../../packages/discovery/src/index.ts';
 import { uuidv7, z } from '../../../packages/kernel/src/index.ts';
 import { t } from './ui-text.ts';
+import { actionRow, GEOHASH_4_OR_5_RE, GEOHASH_5, GEOHASH_5_RE, node } from './ui-dom.ts';
 import { UiError } from './ui-error.ts';
 
 type PositionResult = { readonly ok: true; readonly cell5: string } | { readonly ok: false; readonly reason: 'unavailable' | 'cancelled' };
@@ -39,13 +40,9 @@ interface LocationPorts {
   readonly geolocation?: PositionProvider;
 }
 const viewSchema = z.strictObject({ settingId: z.string().optional(), publicLevel: z.enum(['L0', 'L1', 'L2']),
-  publicCell: z.string().regex(/^[0123456789bcdefghjkmnpqrstuvwxyz]{4,5}$/).optional(),
-  homeCell5: z.string().regex(/^[0123456789bcdefghjkmnpqrstuvwxyz]{5}$/).optional(), revision: z.int().positive().optional() });
+  publicCell: z.string().regex(GEOHASH_4_OR_5_RE).optional(),
+  homeCell5: z.string().regex(GEOHASH_5_RE).optional(), revision: z.int().positive().optional() });
 const receiptSchema = viewSchema.omit({ homeCell5: true }).extend({ settingId: uuidv7(), revision: z.int().positive() });
-
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
-  const result = document.createElement(tag); if (text !== undefined) result.textContent = text; return result;
-}
 
 /** Offline cell entry with optional, explicitly requested one-shot GPS. Saving never publishes a location. */
 export function mountLocationPreferences(ports: LocationPorts) {
@@ -62,7 +59,7 @@ export function mountLocationPreferences(ports: LocationPorts) {
   const form = node('form'); form.setAttribute('aria-label', t('location.form'));
   const cellLabel = node('label', t('location.cell'));
   const cell = node('input'); cell.id = 'location-home-cell'; cellLabel.htmlFor = cell.id;
-  cell.type = 'text'; cell.maxLength = 5; cell.pattern = '[0123456789bcdefghjkmnpqrstuvwxyz]{5}'; cell.autocomplete = 'off'; cell.spellcheck = false;
+  cell.type = 'text'; cell.maxLength = 5; cell.pattern = GEOHASH_5; cell.autocomplete = 'off'; cell.spellcheck = false;
   const help = node('p', t('location.help'));
   help.id = 'location-help'; cell.setAttribute('aria-describedby', help.id);
   const levelLabel = node('label', t('location.level'));
@@ -77,7 +74,7 @@ export function mountLocationPreferences(ports: LocationPorts) {
     const button = node('button', text); button.id = id; button.type = 'button'; button.addEventListener('click', () => run(fn)); return button;
   }
   function previewInput() {
-    const valid = /^[0123456789bcdefghjkmnpqrstuvwxyz]{5}$/.test(cell.value);
+    const valid = GEOHASH_5_RE.test(cell.value);
     preview.textContent = level.value === 'L0' ? t('location.preview_hidden') : !valid ? t('location.preview_choose')
       : t('location.preview', { cell: cell.value.slice(0, level.value === 'L1' ? 4 : 5) });
   }
@@ -126,8 +123,7 @@ export function mountLocationPreferences(ports: LocationPorts) {
     useSearch.hidden = dirty || saved.homeCell5 === undefined || !ports.applyToSearch;
   }
   updateCopyButtons();
-  const actions = node('div'); actions.className = 'actions'; actions.append(gps, submit, clear, useListing, useSearch);
-  form.append(cellLabel, cell, help, levelLabel, level, preview, actions);
+  form.append(cellLabel, cell, help, levelLabel, level, preview, actionRow(gps, submit, clear, useListing, useSearch));
   form.addEventListener('submit', event => {
     event.preventDefault();
     const home = cell.value;

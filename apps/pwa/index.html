@@ -8,6 +8,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <title data-i18n="shell.page_title">ClassRup — local exchange</title>
 <link rel="stylesheet" href="./styles.css">
+<link rel="icon" type="image/svg+xml" href="./icon.svg">
 <link rel="manifest" href="./manifest.webmanifest">
 <script type="module" src="./app.js">
 </script>
@@ -22,11 +23,9 @@
 <main id="main">
 <h1><span data-i18n="shell.hero_line1">Your neighbourhood.</span><br><span data-i18n="shell.hero_line2">Your own vault.</span></h1>
 <p class="intro" data-i18n="shell.intro">Create listings and exchange signed files directly. Your identity stays in this browser. No account service or relay is required.</p>
-<p id="status" role="status" aria-live="polite">
-</p>
+<p id="status" role="status" aria-live="polite"></p>
 <p id="shell-loading" class="note" role="status" aria-live="polite" data-i18n="shell.loading">Loading your local app…</p>
-<p id="error" role="alert" tabindex="-1" hidden>
-</p>
+<p id="error" role="alert" tabindex="-1" hidden></p>
 <button id="retry" type="button" class="secondary" data-i18n="shell.retry" hidden>Retry</button>
 <noscript><p id="requires-javascript" role="alert">JavaScript is required to create, unlock or restore a vault. Vault access stays disabled until scripts initialize; no passphrase is submitted without JavaScript.</p></noscript>
 <section id="access" aria-labelledby="access-title" inert hidden>
@@ -34,7 +33,7 @@
 <form id="unlock-form">
 <label><span data-i18n="shell.vault_name">Vault name</span><input name="vault" value="personal" required maxlength="64" pattern="[A-Za-z0-9_\-]+" autocomplete="off">
 </label>
-<label><span data-i18n="shell.passphrase">Passphrase</span><input id="unlock-passphrase" name="passphrase" type="password" required minlength="12" maxlength="256" autocomplete="current-password" autocapitalize="none" spellcheck="false">
+<label><span data-i18n="shell.passphrase">Passphrase</span><input id="unlock-passphrase" name="passphrase" type="password" required autocomplete="current-password" autocapitalize="none" spellcheck="false">
 </label>
 <button type="button" class="secondary reveal" data-reveal="unlock-passphrase" aria-controls="unlock-passphrase">Show passphrase</button>
 <div class="actions">
@@ -45,9 +44,9 @@
 <details>
 <summary data-i18n="shell.restore_summary">Restore an encrypted backup into a new vault</summary>
 <form id="restore-form">
-<label><span data-i18n="shell.new_vault_name">New vault name</span><input name="restore-name" required pattern="[A-Za-z0-9_\-]+" maxlength="64">
+<label><span data-i18n="shell.new_vault_name">New vault name</span><input name="restore-name" required pattern="[A-Za-z0-9_\-]+" maxlength="64" autocomplete="off">
 </label>
-<label><span data-i18n="shell.original_passphrase">Original vault passphrase</span><input id="restore-passphrase" name="restore-password" type="password" required minlength="12" autocomplete="current-password" autocapitalize="none" spellcheck="false">
+<label><span data-i18n="shell.original_passphrase">Original vault passphrase</span><input id="restore-passphrase" name="restore-password" type="password" required autocomplete="current-password" autocapitalize="none" spellcheck="false">
 </label>
 <button type="button" class="secondary reveal" data-reveal="restore-passphrase" aria-controls="restore-passphrase">Show passphrase</button>
 <label><span data-i18n="shell.backup_file">Encrypted backup file</span><input id="restore-file" type="file" accept="application/json,.json" required>
@@ -62,7 +61,7 @@
 <section>
 <div class="section-heading">
 <h2 id="vault-title" tabindex="-1" data-i18n="shell.your_vault">Your vault</h2>
-<button id="lock" class="secondary" data-i18n="shell.lock_vault">Lock vault</button>
+<button id="lock" type="button" class="secondary" data-i18n="shell.lock_vault">Lock vault</button>
 </div>
 <p id="principal" class="mono">
 </p>
@@ -161,14 +160,30 @@
 <p class="note" data-i18n="shell.backup_note">This backup includes your signing identity and supported saved records. Attachments, pending deliveries, temporary coordination locks and retry history are excluded. After restoring, check peer availability and coordination again.</p>
 <button id="inspect-backup" type="button" class="secondary" data-i18n="shell.check_coverage">Check backup coverage</button>
 <p id="backup-coverage" role="status" aria-live="polite"></p>
-<label><span data-i18n="shell.original_passphrase">Original vault passphrase</span><input id="backup-password" type="password" minlength="12" autocomplete="new-password" autocapitalize="none" spellcheck="false">
+<label><span data-i18n="shell.original_passphrase">Original vault passphrase</span><input id="backup-password" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false">
 </label>
 <button type="button" class="secondary reveal" data-reveal="backup-password" aria-controls="backup-password">Show passphrase</button>
-<button id="backup" data-i18n="shell.download_backup">Download encrypted backup</button>
+<button id="backup" type="button" data-i18n="shell.download_backup">Download encrypted backup</button>
 <p id="backup-age" class="note" aria-live="polite"></p>
 <p class="note" data-i18n="shell.restore_note">Restore is allowed only into an empty vault. Imports fail without partially replacing existing data.</p>
 <button id="export-data" type="button" class="secondary" data-i18n="shell.export_data">Export all my data</button>
 <p class="note" data-i18n="shell.export_note">The export is a signed, readable file of your records. It is not encrypted and cannot restore a vault, so keep it somewhere safe.</p>
+<details id="rotate-passphrase-panel">
+<summary data-i18n="shell.change_passphrase_summary">Change vault passphrase</summary>
+<form id="rotate-passphrase-form">
+<label><span data-i18n="shell.current_passphrase">Current vault passphrase</span><input id="rotate-current-passphrase" name="current-passphrase" type="password" required autocomplete="current-password" autocapitalize="none" spellcheck="false">
+</label>
+<button type="button" class="secondary reveal" data-reveal="rotate-current-passphrase" aria-controls="rotate-current-passphrase">Show passphrase</button>
+<label><span data-i18n="shell.new_passphrase">New vault passphrase</span><input id="rotate-next-passphrase" name="next-passphrase" type="password" required autocomplete="new-password" autocapitalize="none" spellcheck="false">
+</label>
+<button type="button" class="secondary reveal" data-reveal="rotate-next-passphrase" aria-controls="rotate-next-passphrase">Show passphrase</button>
+<label><span data-i18n="shell.confirm_new_passphrase">Confirm new vault passphrase</span><input id="rotate-confirm-passphrase" name="confirm-passphrase" type="password" required autocomplete="new-password" autocapitalize="none" spellcheck="false">
+</label>
+<button type="button" class="secondary reveal" data-reveal="rotate-confirm-passphrase" aria-controls="rotate-confirm-passphrase">Show passphrase</button>
+<p class="note" data-i18n="shell.change_passphrase_note">Changing the passphrase re-encrypts all records in this local vault. Download a new encrypted backup afterward.</p>
+<button type="submit" data-i18n="shell.change_passphrase_submit">Update vault passphrase</button>
+</form>
+</details>
 </section>
 <section id="market" aria-label="Offers and payments" data-i18n-label="shell.market_section"></section>
 <section id="barter" aria-label="Barter coordination" data-i18n-label="shell.barter_section">

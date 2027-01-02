@@ -392,7 +392,9 @@ describe('independent durable signed Mutiny verification', () => {
     await bob.ingest(f.opening);
     await inbox.dispatcher.drain();
     expect((await inbox.rows())[0]!.data.count).toBe(1);
-    const forged = { ...f.opening, sig: f.opening.sig.slice(0, -3) + 'AAA' };
+    const suffix = f.opening.sig.endsWith('AAA') ? 'BAA' : 'AAA';
+    const forged = { ...f.opening, sig: f.opening.sig.slice(0, -3) + suffix };
+    expect(forged.sig).not.toBe(f.opening.sig);
     expect((await bob.command('mutiny.coordination.ingest', { envelope: forged, expectedRevision: (await bob.record(f.proposal.snapshot.subjectId))!.revision })).ok).toBe(false);
     await inbox.dispatcher.drain();
     expect((await inbox.rows())[0]!.data.count).toBe(1);

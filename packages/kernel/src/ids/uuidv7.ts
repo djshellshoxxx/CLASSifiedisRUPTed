@@ -44,7 +44,8 @@ export function checkIdSkew<T extends string>(id: Id<T>, nowMs: number, maxSkewM
   return ok(id);
 }
 
-function hex(bytes: Uint8Array): string {
+/** Formats 16 bytes as the 8-4-4-4-12 lower-case hex UUID string (shared by UUIDv7 and UUIDv8). */
+export function formatUuid(bytes: Uint8Array): string {
   let out = '';
   for (const b of bytes) out += b.toString(16).padStart(2, '0');
   return `${out.slice(0, 8)}-${out.slice(8, 12)}-${out.slice(12, 16)}-${out.slice(16, 20)}-${out.slice(20)}`;
@@ -67,7 +68,7 @@ export function encodeUuidV7(ms: number, counter: number, tail: Uint8Array): str
   b[10] = (lo30 >>> 8) & 0xff;
   b[11] = lo30 & 0xff;
   b.set(tail.subarray(0, 4), 12);
-  return hex(b);
+  return formatUuid(b);
 }
 
 function randomCounterSeed(fill: RandomFill): number {

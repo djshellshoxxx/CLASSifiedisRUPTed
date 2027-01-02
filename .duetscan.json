@@ -1,16 +1,18 @@
 {
   "about": "Open issues found by the nightly Duet scan. Fix one, then delete its object from issues. Keep the file valid JSON.",
   "repo": "djshellshoxxx/classifiedisrupted",
-  "updated": "2027-01-01",
+  "updated": "2027-01-02",
   "scanned": {
     "main": "63ea4a49e6c1922dce2bc721929cdd9a36d863f4",
     "prs": {
       "261": "62e87d2acbb4205b1858eb808057cc9b256d4995",
       "266": "e48e8b388aeb9fead8758a455a0c4b93500f2ad2",
       "269": "35160cd2c3d8272d07b206beb28a18e13f5000c4",
-      "268": "1156b37072e313315957d781cab87adda71f6f2e"
+      "268": "1156b37072e313315957d781cab87adda71f6f2e",
+      "271": "27ed6e26a0c451d624fcb1443c051bd891e778da",
+      "272": "943e65f7e3d9bd40d44a2859984f8246dc9bb7c2"
     },
-    "notes": "Read only, no builds or tests. Covered to 2026-12-31, main: apps/pwa, apps/relay, bazaar, commerce payments, rates, currency, disputes, receipts, comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity keys, recovery, portable store, kernel storage, bus, outbox and sync sender, moderation (signals, rate, risk, limits, spam), governance goods commands, privacy export, classification, redaction, retention, image metadata, security secrets loader and store, protocol-port adapters, sdk wasm wrapper, builders, relay client, cr-verify, tools and workflows; auctions sniping skimmed. PRs 260, 261, 263-267, 270 read. PR 269: non-test TS, audit, verify CLI, parser-api, WASM read; matching ranking, cycle wire code, validated_parse not read. PR 268 (158k lines) sampled: relay server, config, outbound, session auth, store, auctions bids, parts of availability, mutiny recovery, mixed, currency, reputation, comms threads, index_ops, hosted ingest, reconciliation, rentals calendar maths, event and name check.\n2027-01-01 (main and PR heads unchanged), main: security audit chain, retention, anchors, roles, policy, bus audit, authorization commands, evidence format, builder and verify, rewrap, redact, envelope signatures; governance goods packs and view, prohibited items (all), jurisdictions receive, merge and version purge; kernel verified-blob.\nSmall leads not filed: moving a goods category that has retired children to another depth cannot be released; the data key object gauge keeps the old count of a drained key version.\nNot covered or only skimmed, main: jurisdictions commands, validate and ports; security scanner, signature inventory and primitives; privacy geohash; signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance and oracles; protocol vectors; blindmatch internals. PR 268 not read: rentals deposits, damage, handoff, return and availability commands, services, moderation, governance, platform, notify, security (key management, incident, e2ee) and privacy changes, commerce cash and crypto, E2EE messaging, relay ops incident and recovery, relays module. Owner-gated OD items not filed."
+    "notes": "Read only, no builds or tests. Covered to 2026-12-31, main: apps/pwa, apps/relay, bazaar, commerce payments, rates, currency, disputes, receipts, comms consent, mutiny trade proposals, discovery search, notify, vault, federation inbox, identity, recovery, kernel storage, bus, outbox, sync sender, moderation, governance goods commands, privacy export, classification, redaction, retention, image metadata, security secrets, protocol-port adapters, sdk wasm wrapper, relay client, cr-verify, tools, workflows; auctions sniping skimmed. PRs 260, 261, 263-267, 270 read. PR 269: non-test TS, audit, verify CLI, parser-api, WASM read; matching ranking, cycle wire code, validated_parse not read. PR 268 sampled: relay server, config, outbound, session auth, store, auctions bids, parts of availability, mutiny recovery, mixed, currency, reputation, comms threads, index_ops, hosted ingest, reconciliation, rentals calendar maths, event and name check.\n2027-01-01, main: security audit chain, retention, anchors, roles, policy, bus audit, authorization commands, evidence, rewrap, redact, envelope signatures; governance goods packs, prohibited items, jurisdictions receive, merge, purge; kernel verified-blob.\n2027-01-02: PR 271 joins read (merges clean, no manual conflict edits; overlap of 268 and 269, signal consumers, duplicate command and event names). PR 272 read. PR 268: rentals deposits; damage and return main flows, clocks, subscribers.\nSmall leads not filed: goods category with retired children cannot move depth; data key object gauge keeps the old count of a drained key version; rentals privacy deletion and block handlers touch only the first 500 records.\nNot covered or only skimmed, main: jurisdictions commands, validate, ports; security scanner, signature inventory, primitives; privacy geohash; signal recording internals; Rust core, codec, crypto, matching, parser-api, audit, bench; protocol-port conformance, oracles; protocol vectors; blindmatch. PR 268 not read: rentals availability commands, handoff commands, damage and return receive and renegotiate; services, moderation, governance, platform, notify, security and privacy changes, commerce cash and crypto, E2EE messaging, relay ops incident and recovery internals, relays module. Owner-gated OD items not filed."
   },
   "issues": [
     {
@@ -753,6 +755,110 @@
       "title": "Erasing a person leaves their DID in key status and approval records",
       "description": "handleSubjectErased replaces subjectDid only in that person's own role assignments. Records in keyStatusRepo (security.key_status) keep subjectDid, and for role rows of other people the proposedBy, approvedBy and revokedBy fields keep the erased DID. The portable_doc_published subscriber in commands.ts even writes the DID into key status rows through handleKeyStatusEvent just before it calls handleSubjectErased for the same event. SECURITY_CLASSIFICATION_MAPS in types.ts classes those fields as ID data, so the erasure is incomplete.",
       "suggested_fix": "In handleSubjectErased also replace the DID in proposedBy, approvedBy and revokedBy of other assignments, and replace it in the person's key status rows while keeping their revoked status so that those keys stay blocked. Add a test that searches all security records for the DID after an erased event."
+    },
+    {
+      "id": "duet-6a474b4c5d",
+      "type": "incomplete_feature",
+      "severity": "high",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2027-01-02",
+      "file": "packages/rentals/src/rental_lifecycle/return/index.ts",
+      "line": 404,
+      "title": "Overdue rentals and rentals closed by a deadline are never saved or announced",
+      "description": "evaluateReturnClocks only works out the 'overdue' and deadline-based 'closed' states in memory. The get queries return that value without saving it, and rentals.rental.overdue is emitted only in ensureReturnRecord, for a brand new record, while on_handoff_attested has already created the record as 'due'. So deposits never set overdueSince and a 'not_returned' forfeit is always refused, and the damage module reads the stored state 'due' and refuses a 'not_returned' claim unless the return was contested. The closes after 30 days of owner silence, after 30 days frozen and 7 days after a one-sided completion never emit rentals.rental.closed. In the same way evaluateDamageClocks never saves a lapsed claim or emits rentals.damage.resolved, so the claim stays in openDamageClaimIds and blocks completion. The spec (mod_return/workflow_state_machine.md) asks for a sweep at app start, on every command and every 60 seconds.",
+      "suggested_fix": "Add a rentals sweep command that pages through live returns, damage claims and deposits, saves the evaluated state and emits rental.overdue, rental.closed, damage.resolved and deposit.released once per transition. Call it from the vault's start-up and timer."
+    },
+    {
+      "id": "duet-04be4494e5",
+      "type": "bug",
+      "severity": "high",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2027-01-02",
+      "file": "packages/rentals/src/rental_catalog/deposits/index.ts",
+      "line": 1587,
+      "title": "After a deposit proposal expires, its replacement cannot be agreed",
+      "description": "A proposal expires after 72 hours only in memory (evaluateDepositClocks); the stored state stays 'proposed'. rentals.deposit.propose checks the evaluated state and lets the owner send new terms, but it does not save the old record as expired. In the renter's vault rentals.deposit.receive calls findLiveDepositForReservation, which looks at the stored state, so it finds the old proposal, freezes it as if the owner had signed two live terms, and returns without storing the new terms. In the owner's vault every later lookup by reservation (return attested, overdue, damage claimed, cancelled, get_for_reservation) picks the old record first, because queries sort by id.",
+      "suggested_fix": "Apply evaluateDepositClocks inside findLiveDepositForReservation and get_for_reservation, and save the old record as 'expired' when propose or receive replaces it. Judge the expiry on the receiving side against the new terms' signed time."
+    },
+    {
+      "id": "duet-1f367af9af",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2027-01-02",
+      "file": "packages/rentals/src/rental_catalog/deposits/index.ts",
+      "line": 461,
+      "title": "An agreed deposit that is never paid stays open and blocks completing the rental",
+      "description": "The spec moves an agreed deposit to 'expired' with outcome not_funded when the funding deal expires or the rental start passes without payment. evaluateDepositClocks has no rule for the 'agreed' state, on_payment_expired only changes the proof label and on_deal_cancelled does nothing. If the rental goes ahead anyway, checkDepositClosureStatus in the return module sees a live deposit that is neither terminal nor decision overdue, so depositSettled stays false and rentals.return.sign_completion keeps failing with closure_checks_incomplete. It also blocks a new deposit proposal with RENTALS_DEPOSIT_DUPLICATE, unless the owner thinks of withdrawing the old one.",
+      "suggested_fix": "Expire an 'agreed' deposit without an acknowledged payment when its rental start has passed or its funding deal has expired or been cancelled. Save outcome not_funded and emit rentals.deposit.released."
+    },
+    {
+      "id": "duet-a2a4d77386",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2027-01-02",
+      "file": "packages/rentals/src/rental_catalog/deposits/index.ts",
+      "line": 466,
+      "title": "A renter who contests a claim is later treated as not having answered",
+      "description": "When the renter answers a forfeit claim with 'disputed', respond_forfeit stores the response but leaves the state at 'forfeit_claimed', waiting for a separate rentals.deposit.dispute call. evaluateDepositClocks does not look at forfeit.response, so 72 hours after respondBy it moves the deposit to 'escalation_due' with the text 'Unanswered forfeit claim' and makes the owner the only one who may open the dispute. The renter then gets FORBIDDEN, while the owner's vault waits in 'escalated_pending' for the renter's case, so nobody can open it. The damage module does the same: a 'contest' answer leaves the claim in 'claimed', and evaluateDamageClocks replaces the renter's draft case with 'Renter did not respond'. The specs limit this timeout to claims with no response held.",
+      "suggested_fix": "Skip the no-answer timeout in both clock functions when a disputed or contest response is stored, and keep the renter as designated opener. Add a test with a contested claim and a late dispute call for both modules."
+    },
+    {
+      "id": "duet-239efd4701",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2027-01-02",
+      "file": "packages/rentals/src/rental_catalog/deposits/index.ts",
+      "line": 2365,
+      "title": "Renter is asked to pay for damage again after the whole deposit was kept through a dispute",
+      "description": "When a deposit dispute ends with both parties accepting a refund of 0, on_dispute_resolved marks the deposit 'forfeited' and emits rentals.deposit.released with outcome retained_full, but leaves out damageClaimId. The damage module's on_deposit_released counts the retained amount only when damageClaimId matches the claim; otherwise it uses 0. So an accepted damage claim of 80 that was already covered by the kept deposit gets a new payment deal for the full 80. The other two places that emit this event do pass forfeit.damageClaimId.",
+      "suggested_fix": "Add damageClaimId from row.data.forfeit to this event, as respond_forfeit and on_payment_acknowledged do. Test a damage forfeit that is disputed and settled with a refund of 0."
+    },
+    {
+      "id": "duet-87123a11c4",
+      "type": "bug",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2027-01-02",
+      "file": "packages/rentals/src/rental_catalog/deposits/index.ts",
+      "line": 2378,
+      "title": "Dispute result that changes the refund cannot be paid once a release deal exists",
+      "description": "If the owner attested a full release and the renter then opened a dispute, both can accept a smaller refund. on_dispute_resolved sets the new releaseAmount and goes back to 'release_pending', but keeps the old releaseDealId and releaseAttestationCid. rentals.deposit.attest_release refuses 'release_pending' while releaseDealId is set, so the owner cannot open a deal for the new amount. The old deal still asks for the old amount, and because the real acknowledged event carries no amount, confirming it marks the deposit as released with the new amount. The spec says this mismatch should freeze the deposit for renegotiation.",
+      "suggested_fix": "In on_dispute_resolved, compare the mapped amount with the existing release deal. When they differ, either freeze with frozenFrom 'release_pending' as the spec says, or cancel the old deal and clear the two release fields so the owner can attest again."
+    },
+    {
+      "id": "duet-6fbf800a72",
+      "type": "bug",
+      "severity": "low",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2027-01-02",
+      "file": "packages/rentals/src/rental_catalog/deposits/index.ts",
+      "line": 1026,
+      "title": "Full deposit release can be recorded as partial after a failed dispute",
+      "description": "An accepted partial forfeit stores retainedAmount (for example 30 of 100). If the renter then disputes and the case ends as no_fault_close, enforcement_referral or lapsed, the deposit returns to 'funded' but retainedAmount and releaseAmount are kept. attest_release then demands the full 100, yet uses current.retainedAmount ?? computed, so it stores release 100 and retained 30. After payment on_payment_acknowledged reports released_partial, with amounts that add up to more than the deposit.",
+      "suggested_fix": "Clear releaseAmount and retainedAmount whenever a deposit goes back to 'funded', and always compute retainedAmount in attest_release as the deposit amount minus the released amount when the state is not already 'release_pending'."
+    },
+    {
+      "id": "duet-6e249326d3",
+      "type": "missing_wiring",
+      "severity": "medium",
+      "branch": "feat/wave4-spec-implementation",
+      "pr": 268,
+      "date_found": "2027-01-02",
+      "file": "apps/relay/src/ops/recovery/index.ts",
+      "line": 146,
+      "title": "Relay recovery, incident and relay-identity commands are never registered",
+      "description": "createRecoveryBundle, createIncidentRecordsBundle (ops/incident/index.ts:321) and createRelayServiceBundle (relays/index.ts:192) build commands and queries for the relay, but only tests call them. The registry in apps/relay/src/signals.ts does not include them, and neither server.ts nor admin.ts uses them, so an operator cannot reach any of these functions. Simply adding the recovery bundle would stop the relay from starting: it defines platform.deadletter.replay, a name that deadLetterDefinitions in the kernel already registers in signals.ts, and the registry throws on duplicate command names.",
+      "suggested_fix": "Keep one definition of platform.deadletter.replay, then register the three bundles in the relay's composition root with their storage and authorization options. Add a start-up test that builds the full registry and checks that the commands are present."
     }
   ]
 }

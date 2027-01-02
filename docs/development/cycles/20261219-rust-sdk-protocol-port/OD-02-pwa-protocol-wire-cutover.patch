@@ -1,5 +1,5 @@
 diff --git a/apps/pwa/index.html b/apps/pwa/index.html
-index 35d68366..884105cf 100644
+index cea755b3..7a68c366 100644
 --- a/apps/pwa/index.html
 +++ b/apps/pwa/index.html
 @@ -5,7 +5,7 @@
@@ -10,7 +10,7 @@ index 35d68366..884105cf 100644
 +<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
  <title data-i18n="shell.page_title">ClassRup — local exchange</title>
  <link rel="stylesheet" href="./styles.css">
- <link rel="manifest" href="./manifest.webmanifest">
+ <link rel="icon" type="image/svg+xml" href="./icon.svg">
 diff --git a/apps/pwa/src/protocol.ts b/apps/pwa/src/protocol.ts
 index c1f2541c..130cbffe 100644
 --- a/apps/pwa/src/protocol.ts

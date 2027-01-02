@@ -425,7 +425,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     const modRegistry = createCapabilityRegistry([
       ...DEFAULT_CAPABILITY_ENTRIES,
       {
-        name: 'moderation.action.apply',
+        name: 'security.testfixture.authorize',
         module: 'F16.S01.M01',
         surface: 'relay',
         minRole: 'moderator',
@@ -468,7 +468,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     // MOD_1 allowed on moderation capability BEFORE 10s expiry:
     const allowBefore = await relayAuthzMod.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'MdExp' }),
-      'moderation.action.apply',
+      'security.testfixture.authorize',
       undefined,
       { tenantId: 'relay', operation: 'op', kind: 'command', origin: 'remote', now: h.clock.now() },
     );
@@ -478,7 +478,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     h.clock.advance(61_000);
     const expiredDecision = await relayAuthzMod.authorize(
       Object.assign({ kind: 'user' as const, id: MOD_1.did, roles: [] }, { keyId: 'MdExp' }),
-      'moderation.action.apply',
+      'security.testfixture.authorize',
       undefined,
       { tenantId: 'relay', operation: 'op', kind: 'command', origin: 'remote', now: h.clock.now() },
     );
@@ -491,7 +491,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
     });
     const dMd1 = await relayAuthzMod.authorize(
       Object.assign({ kind: 'user' as const, id: mod2.did, roles: [] }, { keyId: 'Md1' }),
-      'moderation.action.apply',
+      'security.testfixture.authorize',
       undefined,
       { tenantId: 'relay', operation: 'op', kind: 'command', origin: 'remote', now: h.clock.now() },
     );
@@ -500,7 +500,7 @@ describe('F16.S01.M01 (PS-126) authorization & tamper-evident audit log', () => 
 
     const dMd2 = await relayAuthzMod.authorize(
       Object.assign({ kind: 'user' as const, id: mod2.did, roles: [] }, { keyId: 'Md2' }),
-      'moderation.action.apply',
+      'security.testfixture.authorize',
       undefined,
       { tenantId: 'relay', operation: 'op', kind: 'command', origin: 'remote', now: h.clock.now() },
     );

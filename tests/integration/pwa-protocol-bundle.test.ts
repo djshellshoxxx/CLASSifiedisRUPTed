@@ -17,11 +17,24 @@ async function bundle(entry: { entryPoints: string[] } | { stdin: { contents: st
 }
 const PORT_MARKERS = ['legacy-ts', 'PORT_SIGNATURE_INVALID', 'tamper/small-order', 'verify-nonstrict-engine', 'Envelope verification unavailable'];
 
+// Match this error code as a complete word: privacy IMPORT/EXPORT errors share its suffix.
+function hasPortMarker(text: string, marker: string): boolean {
+  return marker === 'PORT_SIGNATURE_INVALID' ? /\bPORT_SIGNATURE_INVALID\b/.test(text) : text.includes(marker);
+}
+
 describe('live PWA bundle carries no ProtocolPort code', () => {
+  it('distinguishes the port signature error from privacy import/export error names', () => {
+    const unrelated = '{PRIVACY_EXPORT_SIGNATURE_INVALID:1,PRIVACY_IMPORT_SIGNATURE_INVALID:1}';
+    expect(hasPortMarker(unrelated, 'PORT_SIGNATURE_INVALID')).toBe(false);
+    expect(hasPortMarker('{PORT_SIGNATURE_INVALID:1}', 'PORT_SIGNATURE_INVALID')).toBe(true);
+    expect(hasPortMarker('"PORT_SIGNATURE_INVALID"', 'PORT_SIGNATURE_INVALID')).toBe(true);
+    expect(hasPortMarker(unrelated + ',"PORT_SIGNATURE_INVALID"', 'PORT_SIGNATURE_INVALID')).toBe(true);
+  });
+
   it('the production entry point (main.ts) pulls in no protocol-port module and none of its strings', async () => {
     const app = await bundle({ entryPoints: [src('main.ts')] });
     expect(app.inputs.filter((i) => /protocol-port|protocol-verify/.test(i))).toEqual([]);
-    for (const marker of PORT_MARKERS) expect(app.text, marker).not.toContain(marker);
+    for (const marker of PORT_MARKERS) expect(hasPortMarker(app.text, marker), marker).toBe(false);
     expect(app.inputs.some((i) => /apps\/pwa\/src\/protocol\.ts$/.test(i))).toBe(true); // the guard sees the live binding
   });
 
@@ -35,6 +48,7 @@ describe('live PWA bundle carries no ProtocolPort code', () => {
   it('non-vacuous: the same markers DO appear when the port wire is bundled, so the guard can see them', async () => {
     const wire = await bundle({ entryPoints: [src('protocol-port-wire.ts')] });
     expect(wire.text).toContain('legacy-ts');
+    expect(hasPortMarker(wire.text, 'PORT_SIGNATURE_INVALID')).toBe(true);
     expect(wire.inputs.some((i) => /protocol-port\/src\/adapters\/legacy-ts/.test(i))).toBe(true);
   });
 });

@@ -84,26 +84,6 @@
       "symbol": "hexToBase64url"
     },
     {
-      "file": "packages/protocol-port/src/adapters/legacy-ts.ts",
-      "kind": "base64url-codec",
-      "symbol": "sha256Base64url"
-    },
-    {
-      "file": "packages/protocol-port/src/adapters/legacy-ts.ts",
-      "kind": "canonical-json",
-      "symbol": "canonicalize"
-    },
-    {
-      "file": "packages/protocol-port/src/adapters/legacy-ts.ts",
-      "kind": "did-key-codec",
-      "symbol": "didKeyDecode"
-    },
-    {
-      "file": "packages/protocol-port/src/adapters/legacy-ts.ts",
-      "kind": "did-key-codec",
-      "symbol": "didKeyEncode"
-    },
-    {
       "file": "packages/security/src/cryptography/primitives.ts",
       "kind": "base64url-codec",
       "symbol": "decodeBase64url"

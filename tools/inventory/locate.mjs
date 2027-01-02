@@ -11,6 +11,7 @@
 //   node tools/inventory/locate.mjs --changed [--base <ref>] [--json] [--root <dir>]
 //   node tools/inventory/locate.mjs --files <p1,p2,...> [--json] [--root <dir>]
 //   node tools/inventory/locate.mjs --summary [--json] [--root <dir>]
+//   node tools/inventory/locate.mjs --graph [--json] [--root <dir>]
 //   node tools/inventory/locate.mjs --check-links [--files <m1,m2,...>] [--json] [--root <dir>]
 //
 // Exit 0 success/found/clean, 1 not found or broken links, 2 usage or git error.
@@ -27,12 +28,24 @@ const MODULES_YAML_PATH = 'planning/modules.yaml';
 const DEPS_PATH = 'tools/deps/deps.mjs';
 const MATRIX_PATH = 'planning/compliance/compliance-matrix.json';
 const VECTOR_MANIFEST_PATH = 'protocol/test-vectors/manifest.json';
+const BOUNDARY_RULES_PATH = 'tools/boundary/rules.json';
+const STAGED_PATCHES_DIR = 'docs/development/cycles/20261219-rust-sdk-protocol-port';
 
 const DEFAULT_LINK_DOCS = [
   'AGENTS.md',
   'docs/NAVIGATION.md',
   'README.md',
   'docs/development/ENGINEERING_TOOLS.md',
+  'sdk/rust/AGENTS.md',
+  'protocol/AGENTS.md',
+  'packages/protocol-port/AGENTS.md',
+  'docs/protocol/ENGINEERING_STATE.md',
+  'sdk/rust/docs/ARCHITECTURE.md',
+  'sdk/rust/docs/COMPATIBILITY.md',
+  'docs/protocol/README.md',
+  'docs/protocol/COORDINATION.md',
+  'docs/protocol/SDK_INTEGRATION.md',
+  'protocol/HANDOFF.md',
 ];
 
 /**
@@ -237,7 +250,23 @@ export const SUBSYSTEMS = [
     packages: ['federation', 'protocol-port'],
     apps: ['pwa', 'relay'],
     rustCrates: ['classrupted-types', 'classrupted-codec', 'classrupted-crypto', 'classrupted-core', 'classrupted-sdk', 'classrupted-conformance'],
-    specs: ['protocol/specifications/CR-PROTO-0002-canonical-serialization.md', 'protocol/specifications/CR-PROTO-0003-signed-envelope.md', 'protocol/specifications/CR-PROTO-0008-request-signatures.md', '11_Federation/SPEC.md', 'docs/protocol/README.md', 'docs/protocol/COORDINATION.md'],
+    specs: [
+      'docs/protocol/ENGINEERING_STATE.md',
+      'protocol/AGENTS.md',
+      'packages/protocol-port/AGENTS.md',
+      'packages/protocol-port/README.md',
+      'protocol/specifications/CR-PROTO-0002-canonical-serialization.md',
+      'protocol/specifications/CR-PROTO-0003-signed-envelope.md',
+      'protocol/specifications/CR-PROTO-0006-versioning-and-compatibility.md',
+      'protocol/specifications/CR-PROTO-0007-security-and-privacy.md',
+      'protocol/specifications/CR-PROTO-0008-request-signatures.md',
+      'protocol/schemas/error-codes.json',
+      '11_Federation/SPEC.md',
+      'docs/protocol/README.md',
+      'docs/protocol/COORDINATION.md',
+      'docs/protocol/INTERFACE_REQUESTS.md',
+      'docs/protocol/TEMP_ADAPTERS.md',
+    ],
     contracts: ['CTR-FED-001', 'CTR-PRV-001', 'CTR-SCH-001'],
     adrs: ['ADR-0004', 'ADR-0016'],
     tsPaths: ['packages/federation/src/index.ts', 'packages/federation/src/envelope.ts', 'packages/federation/src/protocol', 'packages/federation/src/relay_sync', 'packages/protocol-port/src/index.ts'],
@@ -288,7 +317,15 @@ export const SUBSYSTEMS = [
     packages: ['security'],
     apps: [],
     rustCrates: ['classrupted-audit', 'classrupted-verify'],
-    specs: ['docs/protocol/AUDIT_EVIDENCE.md', '16_Security/01_authz/mod_authorization', 'sdk/rust/crates/classrupted-audit/README.md', 'sdk/rust/crates/classrupted-verify/README.md'],
+    specs: [
+      'docs/protocol/AUDIT_EVIDENCE.md',
+      'tools/boundary/rules.json',
+      '16_Security/01_authz/mod_authorization',
+      'sdk/rust/crates/classrupted-audit/README.md',
+      'sdk/rust/crates/classrupted-verify/README.md',
+      'sdk/rust/docs/AUDIT_REPORT.md',
+      'sdk/rust/docs/SECURITY.md',
+    ],
     contracts: ['CTR-CAP-001', 'CTR-OBS-001'],
     adrs: [],
     tsPaths: ['packages/security/src/authz/authorization', 'packages/security/scripts/gen-audit-evidence-vectors.mjs'],
@@ -322,7 +359,7 @@ export const SUBSYSTEMS = [
     packages: [],
     apps: [],
     rustCrates: ['classrupted-parser-api', 'classrupted-types', 'classrupted-sdk'],
-    specs: ['protocol/specifications/IP-BOUNDARY.md', 'protocol/specifications/OWNER-DECISIONS.md'],
+    specs: ['protocol/AGENTS.md', 'sdk/rust/AGENTS.md', 'protocol/specifications/IP-BOUNDARY.md', 'protocol/specifications/OWNER-DECISIONS.md'],
     contracts: [],
     adrs: [],
     tsPaths: [],
@@ -339,11 +376,30 @@ export const SUBSYSTEMS = [
     packages: ['protocol-port'],
     apps: [],
     rustCrates: ['classrupted-types', 'classrupted-codec', 'classrupted-crypto', 'classrupted-core', 'classrupted-matching', 'classrupted-parser-api', 'classrupted-sdk', 'classrupted-audit', 'classrupted-verify', 'classrupted-conformance', 'classrupted-bench'],
-    specs: ['protocol/specifications/CR-PROTO-0001-overview.md', 'protocol/HANDOFF.md', 'sdk/rust/README.md', 'docs/development/TOOLCHAINS.md'],
+    specs: [
+      'docs/protocol/ENGINEERING_STATE.md',
+      'sdk/rust/AGENTS.md',
+      'protocol/AGENTS.md',
+      'protocol/specifications/CR-PROTO-0001-overview.md',
+      'protocol/HANDOFF.md',
+      'protocol/conformance/README.md',
+      'protocol/conformance/ADAPTER-PROTOCOL.md',
+      'protocol/schemas/third-party-inventory.json',
+      'sdk/rust/README.md',
+      'sdk/rust/docs/ARCHITECTURE.md',
+      'sdk/rust/docs/AUDIT_REPORT.md',
+      'sdk/rust/docs/BENCHMARKS.md',
+      'sdk/rust/docs/COMPATIBILITY.md',
+      'sdk/rust/docs/FUZZING.md',
+      'sdk/rust/docs/MIGRATION.md',
+      'sdk/rust/docs/SECURITY.md',
+      'docs/development/TOOLCHAINS.md',
+      'docs/development/cycles/20261219-rust-sdk-protocol-port/README.md',
+    ],
     contracts: ['CTR-FED-001'],
     adrs: [],
     tsPaths: ['packages/protocol-port/src/adapters/rust-sdk.ts', 'tools/toolchain/check.mjs'],
-    tests: ['sdk/rust/crates', 'sdk/rust/fuzz/tests', 'protocol/conformance'],
+    tests: ['sdk/rust/crates', 'sdk/rust/fuzz/tests', 'protocol/conformance', 'tests/tooling/staged-patches.test.mjs'],
     commands: ['node protocol/tools/check-ip-boundary.mjs', 'corepack pnpm toolchain:check', 'cargo test --locked --workspace --all-features', 'cargo clippy --locked --workspace --all-targets --all-features -- -D warnings'],
     ownerDecisions: ['OD-01', 'OD-06', 'OD-29', 'OD-30', 'OD-31', 'OD-33', 'OD-34'],
   },
@@ -356,7 +412,14 @@ export const SUBSYSTEMS = [
     packages: ['protocol-port'],
     apps: ['pwa'],
     rustCrates: ['classrupted-wasm'],
-    specs: ['docs/protocol/SDK_INTEGRATION.md', 'sdk/rust/wasm/README.md', 'sdk/rust/README.md'],
+    specs: [
+      'packages/protocol-port/AGENTS.md',
+      'packages/protocol-port/README.md',
+      'docs/protocol/SDK_INTEGRATION.md',
+      'sdk/rust/wasm/README.md',
+      'sdk/rust/README.md',
+      'docs/development/cycles/20261219-rust-sdk-protocol-port/README.md',
+    ],
     contracts: ['CTR-FED-001'],
     adrs: ['ADR-0016'],
     tsPaths: ['sdk/rust/wasm/js/index.mjs', 'sdk/rust/wasm/js/index.d.mts', 'sdk/rust/wasm/js/builders.mjs', 'sdk/rust/wasm/js/relay.mjs', 'packages/protocol-port/src/adapters/rust-sdk.ts'],
@@ -499,6 +562,137 @@ function loadRustCrates(root = DEFAULT_ROOT) {
   return { crates, hasWasm, hasFuzz };
 }
 
+function parseCargoInternalDeps(tomlText) {
+  const deps = new Set();
+  const devDeps = new Set();
+  const buildDeps = new Set();
+  let section = '';
+  let publish = null;
+  for (const rawLine of tomlText.split('\n')) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const secMatch = /^\[+([^\]]+)\]+$/.exec(line);
+    if (secMatch) {
+      section = secMatch[1].trim();
+      continue;
+    }
+    if (section === 'package' && /^publish(?:\.workspace)?\s*=/.test(line)) {
+      if (/publish\.workspace\s*=\s*true/.test(line)) publish = 'workspace';
+      else if (/publish\s*=\s*false/.test(line)) publish = false;
+      else if (/publish\s*=\s*true/.test(line)) publish = true;
+    }
+    const depMatch = /^(classrupted-[a-z0-9-]+)(?:\.workspace)?\s*=/.exec(line);
+    if (!depMatch) continue;
+    const name = depMatch[1];
+    if (section === 'dependencies' || section.endsWith('.dependencies')) deps.add(name);
+    else if (section === 'dev-dependencies' || section.endsWith('.dev-dependencies')) devDeps.add(name);
+    else if (section === 'build-dependencies' || section.endsWith('.build-dependencies')) buildDeps.add(name);
+  }
+  return {
+    publish,
+    deps: [...deps].sort(compare),
+    devDeps: [...devDeps].sort(compare),
+    buildDeps: [...buildDeps].sort(compare),
+  };
+}
+
+function loadRustCrateGraph(root = DEFAULT_ROOT) {
+  const { crates, hasWasm, hasFuzz } = loadRustCrates(root);
+  const wsToml = join(root, 'sdk/rust/Cargo.toml');
+  const workspacePublish = existsSync(wsToml)
+    ? !/publish\s*=\s*false/.test(readFileSync(wsToml, 'utf8'))
+    : null;
+  const entries = [];
+  for (const name of crates) {
+    const rel = `sdk/rust/crates/${name}`;
+    const tomlPath = join(root, rel, 'Cargo.toml');
+    const parsed = existsSync(tomlPath) ? parseCargoInternalDeps(readFileSync(tomlPath, 'utf8')) : { publish: null, deps: [], devDeps: [], buildDeps: [] };
+    entries.push({
+      name,
+      path: rel,
+      kind: 'workspace',
+      publish: parsed.publish === 'workspace' ? workspacePublish : parsed.publish,
+      deps: parsed.deps,
+      devDeps: parsed.devDeps,
+      buildDeps: parsed.buildDeps,
+    });
+  }
+  if (hasWasm) {
+    const tomlPath = join(root, 'sdk/rust/wasm/Cargo.toml');
+    const parsed = parseCargoInternalDeps(readFileSync(tomlPath, 'utf8'));
+    entries.push({
+      name: 'classrupted-wasm',
+      path: 'sdk/rust/wasm',
+      kind: 'standalone',
+      publish: parsed.publish,
+      deps: parsed.deps,
+      devDeps: parsed.devDeps,
+      buildDeps: parsed.buildDeps,
+    });
+  }
+  if (hasFuzz) {
+    const tomlPath = join(root, 'sdk/rust/fuzz/Cargo.toml');
+    const parsed = parseCargoInternalDeps(readFileSync(tomlPath, 'utf8'));
+    entries.push({
+      name: 'classrupted-fuzz',
+      path: 'sdk/rust/fuzz',
+      kind: 'standalone',
+      publish: parsed.publish,
+      deps: parsed.deps,
+      devDeps: parsed.devDeps,
+      buildDeps: parsed.buildDeps,
+    });
+  }
+  return entries;
+}
+
+function loadTsPackageDeps(root = DEFAULT_ROOT, layers = loadLayers(root)) {
+  const out = [];
+  for (const pkg of Object.keys(layers).sort(compare)) {
+    const pkgJson = readJsonIfExists(join(root, `packages/${pkg}/package.json`));
+    const depNames = Object.keys(pkgJson?.dependencies ?? {})
+      .filter((d) => d.startsWith('@classrup/'))
+      .map((d) => d.slice('@classrup/'.length))
+      .sort(compare);
+    out.push({ name: pkg, layer: layers[pkg], deps: depNames });
+  }
+  return out.sort((a, b) => a.layer - b.layer || compare(a.name, b.name));
+}
+
+/** Builds a compact, live dependency and boundary graph across TS packages and Rust crates. */
+export function dependencyGraph({ root = DEFAULT_ROOT } = {}) {
+  const layers = loadLayers(root);
+  const tsPackages = loadTsPackageDeps(root, layers);
+  const rustCrates = loadRustCrateGraph(root);
+  const boundaryRules = readJsonIfExists(join(root, BOUNDARY_RULES_PATH));
+  const patchesDir = join(root, STAGED_PATCHES_DIR);
+  const stagedPatches = existsSync(patchesDir)
+    ? readdirSync(patchesDir).filter((f) => f.endsWith('.patch')).sort(compare).map((f) => `${STAGED_PATCHES_DIR}/${f}`)
+    : [];
+
+  return {
+    typescript: {
+      packageCount: tsPackages.length,
+      packages: tsPackages,
+    },
+    rust: {
+      crateCount: rustCrates.length,
+      crates: rustCrates,
+    },
+    boundaries: {
+      parserApi: {
+        rule: 'CRP-IP-001',
+        crate: 'classrupted-parser-api',
+        allowedDeps: ['classrupted-types'],
+        forbiddenConsumers: ['classrupted-types', 'classrupted-codec', 'classrupted-crypto', 'classrupted-core', 'classrupted-matching'],
+      },
+      verifier: boundaryRules?.rust ?? null,
+      tsEvidence: boundaryRules?.typescript ?? null,
+    },
+    stagedOwnerPatches: stagedPatches,
+  };
+}
+
 function loadOwnershipSafe(root = DEFAULT_ROOT) {
   const file = join(root, OWNERSHIP_FILE);
   if (!existsSync(file)) return [];
@@ -522,11 +716,48 @@ function formatAdrPath(root, a) {
 function matchQuery(query, { registry, catalog, layers }) {
   const q = String(query ?? '').trim();
   if (!q) throw new UsageError('expected a subsystem, feature, module, package, crate, or app query');
-  const ql = q.toLowerCase();
+  const ql = q.toLowerCase().replace(/\/+$/, '');
+
+  // 0. Explicit path-prefixed queries bypass alias ambiguity (packages/<pkg>, sdk/rust/..., apps/<app>)
+  if (ql.startsWith('packages/')) {
+    const pkgName = ql.slice('packages/'.length).split('/')[0];
+    if (Object.hasOwn(layers, pkgName)) {
+      const subs = SUBSYSTEMS.filter((s) => s.packages.includes(pkgName));
+      return { kind: 'package', pkg: pkgName, subsystem: subs[0] ?? null, relatedSubsystems: subs.map((s) => s.id) };
+    }
+  }
+  if (ql.startsWith('sdk/rust/')) {
+    const crateName = ql === 'sdk/rust/wasm'
+      ? 'classrupted-wasm'
+      : ql.replace(/^sdk\/rust\/crates\//, '').replace(/^sdk\/rust\//, '').split('/')[0];
+    const subs = SUBSYSTEMS.filter((s) => s.rustCrates.some((c) => c.toLowerCase() === crateName));
+    if (subs.length) {
+      const primary = subs.find((s) => s.id !== 'rust-sdk') ?? subs[0];
+      return { kind: 'rust_crate', crate: crateName, subsystem: primary, relatedSubsystems: subs.map((s) => s.id) };
+    }
+  }
+  if (ql.startsWith('apps/')) {
+    const appName = ql.slice('apps/'.length).split('/')[0];
+    const subs = SUBSYSTEMS.filter((s) => s.apps.some((a) => a.toLowerCase() === appName));
+    if (subs.length) {
+      const primary = SUBSYSTEMS.find((s) => s.aliases.some((a) => a.toLowerCase() === ql)) ?? subs[0];
+      return { kind: 'app', app: appName, subsystem: primary, relatedSubsystems: subs.map((s) => s.id) };
+    }
+  }
 
   // 1. Exact or alias subsystem match
   const subExact = SUBSYSTEMS.find((s) => s.id === ql || s.name.toLowerCase() === ql || s.aliases.some((a) => a.toLowerCase() === ql));
-  if (subExact) return { kind: 'subsystem', subsystem: subExact };
+  if (subExact) {
+    const crateSubs = SUBSYSTEMS.filter((s) => s.rustCrates.some((c) => c.toLowerCase() === ql));
+    const pkgSubs = Object.hasOwn(layers, ql) ? SUBSYSTEMS.filter((s) => s.packages.includes(ql)) : [];
+    const related = [...new Set([...crateSubs.map((s) => s.id), ...pkgSubs.map((s) => s.id)])];
+    return {
+      kind: 'subsystem',
+      subsystem: subExact,
+      crate: crateSubs.length ? ql : null,
+      relatedSubsystems: related.length > 1 ? related : [],
+    };
+  }
 
   // 2. Module ID (Fxx.Syy.Mzz) or PS-nnn
   const modHit = catalog.find((m) => m.id.toLowerCase() === ql || (m.ps && m.ps.toLowerCase() === ql));
@@ -535,25 +766,26 @@ function matchQuery(query, { registry, catalog, layers }) {
   // 3. Feature ID (Fxx) or slug
   const featHit = registry.features.find((f) => f.id.toLowerCase() === ql || f.slug.toLowerCase() === ql || f.title.toLowerCase() === ql);
   if (featHit) {
-    const subForFeat = SUBSYSTEMS.find((s) => s.features.includes(featHit.id) && s.packages.includes(featHit.slug));
-    return { kind: 'feature', feature: featHit, subsystem: subForFeat ?? null };
+    const subs = SUBSYSTEMS.filter((s) => s.features.includes(featHit.id));
+    const subForFeat = subs.find((s) => s.packages.includes(featHit.slug)) ?? subs[0] ?? null;
+    return { kind: 'feature', feature: featHit, subsystem: subForFeat, relatedSubsystems: subs.map((s) => s.id) };
   }
 
-  // 4. Package name (packages/<pkg> or <pkg>)
-  const pkgName = ql.replace(/^packages\//, '');
-  if (Object.hasOwn(layers, pkgName)) {
-    const subs = SUBSYSTEMS.filter((s) => s.packages.includes(pkgName));
-    return { kind: 'package', pkg: pkgName, subsystem: subs[0] ?? null, relatedSubsystems: subs.map((s) => s.id) };
+  // 4. Package name (<pkg>)
+  if (Object.hasOwn(layers, ql)) {
+    const subs = SUBSYSTEMS.filter((s) => s.packages.includes(ql));
+    return { kind: 'package', pkg: ql, subsystem: subs[0] ?? null, relatedSubsystems: subs.map((s) => s.id) };
   }
 
   // 5. Rust crate or app
-  const crateName = ql.replace(/^sdk\/rust\/crates\//, '').replace(/^sdk\/rust\//, '');
-  const subCrate = SUBSYSTEMS.find((s) => s.rustCrates.some((c) => c.toLowerCase() === crateName));
-  if (subCrate) return { kind: 'rust_crate', crate: crateName, subsystem: subCrate };
+  const crateSubs = SUBSYSTEMS.filter((s) => s.rustCrates.some((c) => c.toLowerCase() === ql));
+  if (crateSubs.length) {
+    const primary = crateSubs.find((s) => s.id !== 'rust-sdk') ?? crateSubs[0];
+    return { kind: 'rust_crate', crate: ql, subsystem: primary, relatedSubsystems: crateSubs.map((s) => s.id) };
+  }
 
-  const appName = ql.replace(/^apps\//, '');
-  const subApp = SUBSYSTEMS.find((s) => s.apps.some((a) => a.toLowerCase() === appName));
-  if (subApp) return { kind: 'app', app: appName, subsystem: subApp };
+  const appSubs = SUBSYSTEMS.filter((s) => s.apps.some((a) => a.toLowerCase() === ql));
+  if (appSubs.length) return { kind: 'app', app: ql, subsystem: appSubs[0], relatedSubsystems: appSubs.map((s) => s.id) };
 
   // 6. Substring fallback across subsystems and modules
   const subPartial = SUBSYSTEMS.find((s) => s.id.includes(ql) || s.name.toLowerCase().includes(ql) || s.aliases.some((a) => a.toLowerCase().includes(ql)));
@@ -629,12 +861,24 @@ export function locate({ root = DEFAULT_ROOT, query, mode = 'auto' } = {}) {
     ...(hit.kind === 'package' ? [`packages/${hit.pkg}/src/index.ts`, `packages/${hit.pkg}/src`] : []),
     ...modules.map((m) => m.codePath).filter(Boolean),
   ]);
-  const rustCrates = (sub?.rustCrates ?? (hit.kind === 'rust_crate' ? [hit.crate] : [])).map((c) => {
+  const rawCrates = hit.kind === 'rust_crate'
+    ? [...new Set([hit.crate, ...(sub?.rustCrates ?? [])])]
+    : (sub?.rustCrates ?? []);
+  const rustCrates = rawCrates.map((c) => {
     if (c === 'classrupted-wasm') return existsSync(join(root, 'sdk/rust/wasm')) ? 'sdk/rust/wasm' : c;
     return existsSync(join(root, `sdk/rust/crates/${c}`)) ? `sdk/rust/crates/${c}` : c;
   });
 
-  const pkgNames = sub?.packages ?? (hit.kind === 'package' ? [hit.pkg] : []);
+  let crateDeps = null;
+  const targetCrate = hit.crate ?? null;
+  if (targetCrate) {
+    const graphEntry = loadRustCrateGraph(root).find((c) => c.name === targetCrate);
+    if (graphEntry) crateDeps = { deps: graphEntry.deps, devDeps: graphEntry.devDeps, buildDeps: graphEntry.buildDeps, publish: graphEntry.publish };
+  }
+
+  const pkgNames = hit.kind === 'package'
+    ? [...new Set([hit.pkg, ...(sub?.packages ?? [])])]
+    : (sub?.packages ?? []);
   const packageLayers = Object.fromEntries(pkgNames.filter((p) => Object.hasOwn(layers, p)).map((p) => [p, layers[p]]));
   const samplePaths = [...tsPaths, ...rustCrates, ...(sub?.apps ?? []).map((a) => `apps/${a}/src`)];
   const ownershipMatches = new Set();
@@ -646,11 +890,14 @@ export function locate({ root = DEFAULT_ROOT, query, mode = 'auto' } = {}) {
     }
   }
 
+  const relatedSubsystems = (hit.relatedSubsystems ?? []).filter((id) => !sub || id !== sub.id);
+
   return {
     found: true,
     query,
     matchKind: hit.kind,
     subsystem: sub ? { id: sub.id, name: sub.name } : null,
+    relatedSubsystems,
     feature: hit.feature ?? (sub?.features?.length ? registry.features.filter((f) => sub.features.includes(f.id)) : null),
     packageLayers,
     ownership: [...ownershipMatches].sort(compare),
@@ -659,6 +906,7 @@ export function locate({ root = DEFAULT_ROOT, query, mode = 'auto' } = {}) {
     adrs,
     tsPaths,
     rustCrates,
+    crateDeps,
     tests: resolveExisting(root, sub?.tests ?? []),
     commands: sub?.commands ?? (hit.kind === 'package' ? [`corepack pnpm exec vitest run packages/${hit.pkg}`] : []),
     ownerDecisions: sub?.ownerDecisions ?? [],
@@ -701,6 +949,7 @@ export function changedImpact({ root = DEFAULT_ROOT, files = null, base = null }
   const rustCrates = new Set();
   let rustWasm = false;
   let rustFuzz = false;
+  let rustWorkspace = false;
   let touchesSpecs = false;
   let touchesContractsOrDocs = false;
   let touchesTooling = false;
@@ -708,6 +957,9 @@ export function changedImpact({ root = DEFAULT_ROOT, files = null, base = null }
   let touchesBrowserTests = false;
   let touchesVerifier = false;
   let touchesProtocol = false;
+  let touchesVectors = false;
+  let touchesStagedPatches = false;
+  let touchesWorkflows = false;
   let touchesMoney = false;
 
   for (const f of changed) {
@@ -727,10 +979,20 @@ export function changedImpact({ root = DEFAULT_ROOT, files = null, base = null }
       rustWasm = true;
     } else if (f.startsWith('sdk/rust/fuzz/')) {
       rustFuzz = true;
+    } else if (f.startsWith('sdk/rust/')) {
+      rustWorkspace = true;
+      if (f === 'sdk/rust/Cargo.toml' || f === 'sdk/rust/Cargo.lock' || f === 'sdk/rust/rust-toolchain.toml' || f === 'sdk/rust/deny.toml') {
+        touchesVerifier = true;
+      }
     } else if (/^(0[1-9]|1[0-9])_/.test(f) || f === 'planning/modules.yaml') {
       touchesSpecs = true;
     } else if (f.startsWith('planning/contracts/') || f.startsWith('planning/compliance/') || f.startsWith('docs/protocol/') || f.startsWith('docs/compliance/') || f.startsWith('tools/contracts/')) {
       touchesContractsOrDocs = true;
+    } else if (f.startsWith(`${STAGED_PATCHES_DIR}/`)) {
+      touchesStagedPatches = true;
+    } else if (f.startsWith('.github/workflows/')) {
+      touchesWorkflows = true;
+      touchesTooling = true;
     } else if (f.startsWith('tools/cli/') || f.startsWith('tests/cli/')) {
       touchesCli = true;
       touchesTooling = true;
@@ -741,6 +1003,7 @@ export function changedImpact({ root = DEFAULT_ROOT, files = null, base = null }
       touchesBrowserTests = true;
     } else if (f.startsWith('protocol/')) {
       touchesProtocol = true;
+      if (f.startsWith('protocol/test-vectors/') || f.startsWith('protocol/tools/')) touchesVectors = true;
     }
   }
 
@@ -754,6 +1017,9 @@ export function changedImpact({ root = DEFAULT_ROOT, files = null, base = null }
     s.packages.some((p) => packages.has(p))
     || s.apps.some((a) => apps.has(a))
     || s.rustCrates.some((c) => rustCrates.has(c) || (rustWasm && c === 'classrupted-wasm'))
+    || (s.id === 'rust-sdk' && (rustWorkspace || rustFuzz || touchesProtocol || touchesStagedPatches))
+    || (s.id === 'federation' && (touchesProtocol || touchesStagedPatches))
+    || (s.id === 'parser-api' && changed.some((f) => f.includes('IP-BOUNDARY') || f.includes('check-ip-boundary')))
   ).map((s) => s.id);
 
   const touches = (patterns) => changed.some((f) => patterns.some((re) => re.test(f)));
@@ -772,18 +1038,23 @@ export function changedImpact({ root = DEFAULT_ROOT, files = null, base = null }
     if (apps.has('relay')) commands.push('corepack pnpm exec vitest run apps/relay --maxWorkers=1');
     if (apps.has('pwa') || touchesBrowserTests) commands.push('corepack pnpm build', 'node tools/contracts/app-boundary.mjs');
     if (touchesSpecs || packages.has('platform')) commands.push('corepack pnpm spec:check', 'corepack pnpm registry:check');
-    if (touchesContractsOrDocs || packages.has('protocol-port') || packages.has('federation') || apps.has('pwa')) commands.push('corepack pnpm contracts:check');
+    if (touchesContractsOrDocs || touchesVectors || packages.has('protocol-port') || packages.has('federation') || apps.has('pwa')) commands.push('corepack pnpm contracts:check');
     if (touchesTooling) commands.push('corepack pnpm run test:tooling');
+    if (touchesStagedPatches) commands.push('node --test tests/tooling/staged-patches.test.mjs');
     if (touchesCli) commands.push('corepack pnpm run test:cli');
     if (touchesMoney) commands.push('python3 -I packages/commerce/test/check_money_vectors.py', 'node packages/commerce/test/check_money_bundle.mjs');
-    if (rustCrates.size) {
+    if (rustWorkspace) {
+      commands.push('cargo test --locked --workspace --all-features (in sdk/rust)');
+    } else if (rustCrates.size) {
       const flags = [...rustCrates].sort(compare).map((c) => `-p ${c}`).join(' ');
       commands.push(`cargo test --locked ${flags} (in sdk/rust)`);
     }
     if (rustWasm) commands.push('node --test sdk/rust/wasm/tests/node-wasm.test.mjs');
-    if (rustFuzz) commands.push('cargo test --locked --manifest-path sdk/rust/fuzz/Cargo.toml');
-    if (rustCrates.size || rustWasm || touchesProtocol) commands.push('node protocol/tools/check-ip-boundary.mjs');
-    if (touchesVerifier) commands.push('node tools/boundary/check.mjs', 'corepack pnpm toolchain:check');
+    if (rustFuzz) commands.push('cargo test --locked --no-default-features --release --manifest-path sdk/rust/fuzz/Cargo.toml');
+    if (rustCrates.size || rustWasm || rustWorkspace || touchesProtocol) commands.push('node protocol/tools/check-ip-boundary.mjs');
+    if (touchesVectors) commands.push('bash protocol/tools/check-vector-drift.sh --regen');
+    if (touchesVerifier || touchesWorkflows) commands.push('corepack pnpm toolchain:check');
+    if (touchesVerifier) commands.push('node tools/boundary/check.mjs');
     commands.push('corepack pnpm run secrets:scan -- --all');
   }
 
@@ -794,6 +1065,7 @@ export function changedImpact({ root = DEFAULT_ROOT, files = null, base = null }
     affectedRustCrates: [...rustCrates].sort(compare),
     rustWasm,
     rustFuzz,
+    rustWorkspace,
     affectedSubsystems,
     ownershipAreas,
     ciPlan,
@@ -942,6 +1214,7 @@ function renderLocate(res) {
   const out = [];
   const head = res.subsystem ? `${res.subsystem.name} (${res.subsystem.id})` : res.query;
   out.push(`${head} [${res.matchKind}]`);
+  if (res.relatedSubsystems?.length) out.push(`  related subsystems: ${res.relatedSubsystems.join(', ')}`);
   if (Object.keys(res.packageLayers).length) {
     out.push(`  layers: ${Object.entries(res.packageLayers).map(([k, v]) => `${k}=L${v}`).join(', ')}`);
   }
@@ -951,6 +1224,10 @@ function renderLocate(res) {
   if (res.adrs.length) out.push(`  adrs: ${res.adrs.join(', ')}`);
   if (res.tsPaths.length) out.push(`  ts: ${res.tsPaths.join(', ')}`);
   if (res.rustCrates.length) out.push(`  rust: ${res.rustCrates.join(', ')}`);
+  if (res.crateDeps) {
+    const depStr = res.crateDeps.deps.length ? res.crateDeps.deps.join(', ') : '(none)';
+    out.push(`  crate deps: ${depStr}${res.crateDeps.devDeps.length ? ` (dev: ${res.crateDeps.devDeps.join(', ')})` : ''}`);
+  }
   if (res.tests.length) out.push(`  tests: ${res.tests.join(', ')}`);
   if (res.ownerDecisions.length) out.push(`  owner decisions: ${res.ownerDecisions.join(', ')}`);
   if (res.commands.length) out.push(`  verify: ${res.commands.join(' && ')}`);
@@ -965,6 +1242,7 @@ function renderChanged(res) {
   if (res.affectedPackages.length) out.push(`  packages: ${res.affectedPackages.map((p) => `${p.name}(L${p.layer ?? '?'})`).join(', ')}`);
   if (res.affectedApps.length) out.push(`  apps: ${res.affectedApps.join(', ')}`);
   if (res.affectedRustCrates.length) out.push(`  rust crates: ${res.affectedRustCrates.join(', ')}`);
+  if (res.rustWorkspace) out.push('  rust workspace: sdk/rust (workspace config/docs)');
   if (res.rustWasm) out.push('  rust wasm: sdk/rust/wasm');
   if (res.rustFuzz) out.push('  rust fuzz: sdk/rust/fuzz');
   if (res.affectedSubsystems.length) out.push(`  subsystems: ${res.affectedSubsystems.join(', ')}`);
@@ -992,23 +1270,55 @@ function renderSummary(s) {
   return out;
 }
 
+function renderGraph(g) {
+  const out = [
+    `ClassRupted dependency & boundary graph`,
+    `  Rust crates (${g.rust.crateCount}):`,
+  ];
+  for (const c of g.rust.crates) {
+    const deps = c.deps.length ? c.deps.join(', ') : '(none)';
+    const dev = c.devDeps.length ? ` [dev: ${c.devDeps.join(', ')}]` : '';
+    const pub = c.publish === false ? ' [publish=false]' : '';
+    out.push(`    ${c.name} (${c.kind})${pub} -> ${deps}${dev}`);
+  }
+  out.push(`  TypeScript packages (${g.typescript.packageCount}):`);
+  for (const p of g.typescript.packages) {
+    out.push(`    L${p.layer} ${p.name} -> ${p.deps.length ? p.deps.join(', ') : '(none)'}`);
+  }
+  out.push(`  Hard boundaries:`);
+  out.push(`    CRP-IP-001: ${g.boundaries.parserApi.crate} -> [${g.boundaries.parserApi.allowedDeps.join(', ')}] only; forbidden in [${g.boundaries.parserApi.forbiddenConsumers.join(', ')}]`);
+  if (g.boundaries.verifier) {
+    out.push(`    Verifier isolation: forbidden [${g.boundaries.verifier.forbidden.join(', ')}]`);
+  }
+  if (g.stagedOwnerPatches.length) {
+    out.push(`  Staged owner-decision patches (${g.stagedOwnerPatches.length}): ${g.stagedOwnerPatches.map((p) => p.split('/').pop()).join(', ')}`);
+  }
+  return out;
+}
+
 function main(argv) {
   const rest = [...argv];
   let positional;
   if (rest[0] && !rest[0].startsWith('--')) positional = rest.shift();
   const { root, flags, values } = parseArgs(rest, {
-    flags: ['json', 'changed', 'summary', 'check-links'],
+    flags: ['json', 'changed', 'summary', 'graph', 'check-links'],
     values: ['subsystem', 'feature', 'files', 'base'],
     fallback: process.cwd(),
   });
   const json = flags.has('json');
-  const modes = [flags.has('summary'), flags.has('changed'), flags.has('check-links'), values.has('files') && !flags.has('check-links'), values.has('subsystem'), values.has('feature'), Boolean(positional)].filter(Boolean);
-  if (modes.length > 1) throw new UsageError('specify only one query mode (--summary, --changed, --files, --check-links, --subsystem, --feature, or <query>)');
-  if (modes.length === 0) throw new UsageError('expected <query>, --subsystem, --feature, --changed, --files, --summary, or --check-links');
+  const modes = [flags.has('summary'), flags.has('graph'), flags.has('changed'), flags.has('check-links'), values.has('files') && !flags.has('check-links'), values.has('subsystem'), values.has('feature'), Boolean(positional)].filter(Boolean);
+  if (modes.length > 1) throw new UsageError('specify only one query mode (--summary, --graph, --changed, --files, --check-links, --subsystem, --feature, or <query>)');
+  if (modes.length === 0) throw new UsageError('expected <query>, --subsystem, --feature, --changed, --files, --summary, --graph, or --check-links');
 
   if (flags.has('summary')) {
     const res = repoSummary({ root });
     console.log(json ? JSON.stringify(res, null, 2) : renderSummary(res).join('\n'));
+    return 0;
+  }
+
+  if (flags.has('graph')) {
+    const res = dependencyGraph({ root });
+    console.log(json ? JSON.stringify(res, null, 2) : renderGraph(res).join('\n'));
     return 0;
   }
 

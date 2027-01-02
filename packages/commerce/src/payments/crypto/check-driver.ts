@@ -1,24 +1,16 @@
 // Runs chain checks for the payee's requests. Every lookup happens here, outside any storage
 // transaction, and only while chain_lookup consent is granted for the endpoint (PS-068-02 V15).
 import { appError, err, ok, type AppError, type Result } from '@classrup/kernel';
-import { cryptoVerifierErrors, type ChainVerifierPort } from './chain-verifier.ts';
+import {
+  cryptoVerifierErrors,
+  type ChainLookupConsentPort,
+  type ChainVerifierPort,
+  type ConfiguredChainVerifier,
+} from './chain-verifier.ts';
 import { checkChainPayment } from './check-payment.ts';
 import type { ApplyOutcome, CryptoRequestModule, DueChainCheck, HeldTxid } from './payment-request.ts';
-import type { VerifierTrust } from './request-schema.ts';
 
-/** privacy.consent.check for purpose chain_lookup (F10.S01.M01), scoped to one endpoint. */
-export interface ChainLookupConsentPort {
-  check(input: { readonly purpose: 'chain_lookup'; readonly endpoint: string }):
-    | { readonly granted: boolean }
-    | Promise<{ readonly granted: boolean }>;
-}
-
-export interface ConfiguredChainVerifier {
-  readonly verifier: ChainVerifierPort;
-  /** The user-chosen endpoint consent is asked for. */
-  readonly endpoint: string;
-  readonly trust: VerifierTrust;
-}
+export type { ChainLookupConsentPort, ConfiguredChainVerifier };
 
 export interface CryptoCheckDriverOptions {
   readonly requests: CryptoRequestModule;

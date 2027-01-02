@@ -2113,3 +2113,178 @@ fn alternative_parser_and_stage_implementations_are_cleanly_replaceable() {
     assert_eq!(pipe_out.stages()[1].stage_id(), "community.alt-extract");
     assert_eq!(pipe_out.document().kind(), "community.alt-extracted/v1");
 }
+
+#[test]
+fn memory_budget_wires_into_context_and_run_parser_with_memory_budget() {
+    use classrupted_parser_api::{run_parser_with_memory_budget, MemoryBudget};
+
+    let budget = MemoryBudget::new(64);
+    let mut clock = StoppedClock;
+    let mut ctx = ParseContext::with_memory_budget(&LIMITS, &mut clock, budget);
+    assert_eq!(ctx.max_memory_bytes(), 64);
+    assert_eq!(ctx.memory_budget(), budget);
+    assert!(ctx.charge_memory(64).is_ok());
+    assert_eq!(ctx.charge_memory(1), Err(ParseError::MemoryBudgetExceeded));
+
+    // Parser charging 32 bytes succeeds under budget 64 and fails under budget 16.
+    let mem_parser = Scripted::new(|req: &ParseRequest<'_>, ctx: &mut ParseContext<'_>| {
+        ctx.charge(1)?;
+        ctx.charge_memory(req.bytes.len() * 8)?;
+        ok_doc()
+    });
+    let req = ParseRequest::new(b"abcd").with_media_type("application/x-scripted");
+
+    let ok_out = run_parser_with_memory_budget(
+        &mem_parser,
+        &req,
+        &LIMITS,
+        MemoryBudget::new(32),
+        &mut StoppedClock,
+        &toy_digest,
+    )
+    .unwrap();
+    assert_eq!(ok_out.provenance().parser_id(), "scripted");
+
+    let err = run_parser_with_memory_budget(
+        &mem_parser,
+        &req,
+        &LIMITS,
+        MemoryBudget::new(31),
+        &mut StoppedClock,
+        &toy_digest,
+    )
+    .unwrap_err();
+    assert_eq!(err, ParseError::MemoryBudgetExceeded);
+
+    // Default budget matches run_parser exactly.
+    let direct = run_parser(&mem_parser, &req, &LIMITS, &mut StoppedClock, &toy_digest).unwrap();
+    let with_default = run_parser_with_memory_budget(
+        &mem_parser,
+        &req,
+        &LIMITS,
+        MemoryBudget::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &toy_digest,
+    )
+    .unwrap();
+    assert_eq!(direct, with_default);
+}
+
+#[test]
+fn parser_stage_adapter_enforces_capabilities_and_delegates_in_pipeline() {
+    use classrupted_parser_api::{
+        run_pipeline, run_pipeline_with_hook, ParseStage, ParserStageAdapter, PipelineLimits,
+        StageInput, StageRole, SyntheticNormalizeStage,
+    };
+
+    let mut bounded = Scripted::new(|req: &ParseRequest<'_>, ctx: &mut ParseContext<'_>| {
+        ctx.charge(req.bytes.len() as u64)?;
+        Ok(UntrustedDocument::new(
+            "scripted/v1",
+            format!("{{\"len\":{}}}", req.bytes.len()).into_bytes(),
+        ))
+    });
+    bounded.own_limit = Some(5);
+
+    let adapted = ParserStageAdapter::new(bounded, StageRole::Extract);
+    assert_eq!(adapted.id(), "scripted");
+    assert_eq!(adapted.version(), "1");
+    assert_eq!(adapted.role(), StageRole::Extract);
+
+    // Stage 0 rejects unsupported media type via parser capabilities.
+    let bad_media = ParseRequest::new(b"hi").with_media_type("text/plain");
+    assert_eq!(
+        run_pipeline(
+            &[&adapted],
+            &bad_media,
+            &PipelineLimits::PROTOCOL_DEFAULT,
+            &mut StoppedClock,
+            &toy_digest,
+        )
+        .unwrap_err(),
+        ParseError::UnsupportedMediaType
+    );
+
+    // Stage 0 enforces parser's own max_input_bytes.
+    let too_big = ParseRequest::new(b"123456").with_media_type("application/x-scripted");
+    assert_eq!(
+        run_pipeline(
+            &[&adapted],
+            &too_big,
+            &PipelineLimits::PROTOCOL_DEFAULT,
+            &mut StoppedClock,
+            &toy_digest,
+        )
+        .unwrap_err(),
+        ParseError::InputTooLarge
+    );
+
+    // Stage 0 succeeds with normalized media type + params and chains into a second stage.
+    let ok_req =
+        ParseRequest::new(b"hello").with_media_type("Application/X-Scripted; charset=utf-8");
+    let synth_stage = ParserStageAdapter::extract(SyntheticParser::new());
+    let pipe = run_pipeline(
+        &[&adapted, &synth_stage],
+        &ok_req,
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &toy_digest,
+    )
+    .unwrap();
+    assert_eq!(pipe.stages().len(), 2);
+    assert_eq!(pipe.stages()[0].stage_id(), "scripted");
+    assert_eq!(pipe.stages()[0].output_kind(), "scripted/v1");
+    assert_eq!(pipe.stages()[1].stage_id(), "synthetic");
+    assert_eq!(
+        pipe.stages()[1].input_sha256(),
+        pipe.stages()[0].output_sha256()
+    );
+    assert_eq!(pipe.document().kind(), "synthetic/v1");
+
+    // run_pipeline_with_hook fires on every stage and aborts before later stages run.
+    struct CountingStage<'a>(&'a Cell<usize>);
+    impl ParseStage for CountingStage<'_> {
+        fn id(&self) -> &str {
+            "test.counter"
+        }
+        fn version(&self) -> &str {
+            "1.0.0"
+        }
+        fn role(&self) -> StageRole {
+            StageRole::Custom
+        }
+        fn process(
+            &self,
+            _input: &StageInput<'_>,
+            ctx: &mut ParseContext<'_>,
+        ) -> Result<UntrustedDocument, ParseError> {
+            self.0.set(self.0.get() + 1);
+            ctx.charge(1)?;
+            Ok(UntrustedDocument::new("test.counted/v1", b"{}".to_vec()))
+        }
+    }
+
+    let ran = Cell::new(0usize);
+    let counter = CountingStage(&ran);
+    let hook_err = run_pipeline_with_hook(
+        &[&SyntheticNormalizeStage::new(), &counter],
+        &ParseRequest::new(b"abc"),
+        &PipelineLimits::PROTOCOL_DEFAULT,
+        &mut StoppedClock,
+        &toy_digest,
+        |stage_idx, _doc| {
+            if stage_idx == 0 {
+                Err(ParseError::InvalidOutput)
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(hook_err, ParseError::InvalidOutput);
+    assert_eq!(
+        ran.get(),
+        0,
+        "stage 1 must not execute after hook rejects stage 0"
+    );
+}

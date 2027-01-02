@@ -17,7 +17,7 @@ import {
   type Tx,
   type WriteScope,
 } from '@classrup/kernel';
-import { jcs, sha256Base64url, sign, verify, type KeyStatusInput } from '@classrup/security';
+import { jcs, parseStrictJson, sha256Base64url, sign, verify, type KeyStatusInput } from '@classrup/security';
 import type { Deal, PaymentClaim, StatementHandlerPort } from '../../payments/noncustodial/index.ts';
 import type { ReceiptDeviceLinkVerifierPort, ReceiptOptions, ReceiptRelayReceiptVerifierPort } from './ports.ts';
 import {
@@ -707,7 +707,10 @@ export function receiptsDefinitions(opts: ReceiptOptions, sharedState?: ReceiptR
         }
         let parsedJson: unknown;
         try {
-          parsedJson = JSON.parse(input.file);
+          parsedJson = parseStrictJson(input.file, {
+            maxBytes: MAX_RECEIPT_FILE_VERIFY_BYTES,
+            maxRawBytes: MAX_RECEIPT_FILE_VERIFY_BYTES,
+          });
         } catch {
           return err(appError('VALIDATION_FAILED', { fields: [{ path: 'file', code: 'INVALID_JSON' }] }));
         }

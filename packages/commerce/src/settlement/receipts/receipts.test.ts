@@ -1063,6 +1063,37 @@ describe('F09.S02.M01 Receipts', () => {
     expect(after.purged).toBe(1);
   });
 
+  it('DIV-12 commerce.receipt.verify rejects duplicate keys and lone surrogates via parseStrictJson', async () => {
+    const env = setup({ actor: 'payee' });
+    const issued = unwrap(await env.cmd<{ receiptId: string }>('commerce.receipt.issue', {
+      claimId: CLAIM_ID,
+      statementType: 'payee_asserts_received',
+      text: 'strict-json-check',
+    }));
+    const exported = unwrap(await env.qry<{ file: string }>('commerce.receipt.export', { receiptId: issued.receiptId }));
+
+    // Sanity: canonical exported file verifies cleanly
+    const good = unwrap(await env.qry<{ accepted: boolean }>('commerce.receipt.verify', { file: exported.file }));
+    expect(good.accepted).toBe(true);
+
+    // Duplicate key injection (lenient JSON.parse would silently keep last key)
+    const dupKeyFile = exported.file.replace('{', '{"format":"forged",');
+    const dupRes = await env.qry('commerce.receipt.verify', { file: dupKeyFile });
+    expect(dupRes.ok).toBe(false);
+    if (!dupRes.ok) {
+      expect(dupRes.error.code).toBe('VALIDATION_FAILED');
+      expect(dupRes.error.fields).toEqual([{ path: 'file', code: 'INVALID_JSON' }]);
+    }
+
+    // Lone surrogate rejection
+    const surrogateRes = await env.qry('commerce.receipt.verify', { file: '{"bad":"\\ud800"}' });
+    expect(surrogateRes.ok).toBe(false);
+    if (!surrogateRes.ok) {
+      expect(surrogateRes.error.code).toBe('VALIDATION_FAILED');
+      expect(surrogateRes.error.fields).toEqual([{ path: 'file', code: 'INVALID_JSON' }]);
+    }
+  });
+
   it('uses no browser-only or Node-only globals in runtime source files', () => {
     for (const file of ['schema.ts', 'ports.ts', 'service.ts', 'index.ts']) {
       const src = readFileSync(join(HERE, file), 'utf8');

@@ -268,6 +268,22 @@ fn inspection_reports_claims() {
     assert_eq!(inspect(b"").unwrap_err().code, F::EvidenceEmpty);
     assert_eq!(inspect(b"{}\n").unwrap_err().code, F::LineShapeInvalid);
     assert_eq!(inspect(b"[]\n").unwrap_err().code, F::LineShapeInvalid);
+
+    let limits = |max_line_bytes, max_lines| classrupted_audit::EvidenceLimits {
+        max_line_bytes,
+        max_lines,
+    };
+    let bytes = e.bytes();
+    assert!(classrupted_audit::inspect_with_limits(&bytes, limits(65_536, 13)).is_ok());
+    let err = classrupted_audit::inspect_with_limits(&bytes, limits(65_536, 12)).unwrap_err();
+    assert_eq!((err.code, err.line), (F::LineLimitExceeded, Some(13)));
+    let err = classrupted_audit::inspect_with_limits(&bytes, limits(100, 13)).unwrap_err();
+    assert_eq!((err.code, err.line), (F::LineTooLong, Some(1)));
+    let bare = json!(log).to_string();
+    assert!(classrupted_audit::inspect_with_limits(bare.as_bytes(), limits(65_536, 10)).is_ok());
+    let err =
+        classrupted_audit::inspect_with_limits(bare.as_bytes(), limits(65_536, 9)).unwrap_err();
+    assert_eq!((err.code, err.line), (F::LineLimitExceeded, Some(10)));
 }
 
 #[test]

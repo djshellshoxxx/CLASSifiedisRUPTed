@@ -393,6 +393,80 @@ export interface RecordVersionInput {
   seq: number;
 }
 
+export interface BuildSignatureBaseInput {
+  method: string;
+  targetUri: string;
+  headers?: Array<[string, string]>;
+  covered: string[];
+  paramsTail: string;
+}
+
+export interface SignatureBaseResult {
+  base: string;
+}
+
+export interface VerifyRequestKeyEntry {
+  publicKeyHex: string;
+  kind: 'device' | 'peer_relay';
+}
+
+export interface SeenNonceEntry {
+  keyid: string;
+  nonce: string;
+  expiresAtMs: number;
+}
+
+export interface VerifyRequestInput {
+  method: string;
+  targetUri: string;
+  headers?: Array<[string, string]>;
+  body?: number[];
+  bodyUtf8?: string;
+  bodyBase64url?: string;
+  nowMs: number;
+  profile?: 'device' | 'relay';
+  keys: Record<string, VerifyRequestKeyEntry>;
+  resolverThrows?: string[];
+  seenNonces?: SeenNonceEntry[];
+}
+
+export interface VerifiedRequestResult {
+  keyid: string;
+  kind: 'device' | 'peer_relay';
+  tag?: string;
+  nonce?: string;
+  expiresAtMs?: number;
+}
+
+export interface CycleLegsInput {
+  legs: MatchEdgeInput[];
+}
+
+export interface CanonicalRingResult {
+  ring: MatchEdgeInput[];
+}
+
+export interface CycleKeyResult {
+  key: string;
+}
+
+export interface RankRelevanceInput {
+  candidates: Record<string, unknown>[];
+  config?: Record<string, unknown> | null;
+  context: Record<string, unknown>;
+}
+
+export interface RerankFairnessInput {
+  candidates: Record<string, unknown>[];
+  pageParams: Record<string, unknown>;
+  options: Record<string, unknown>;
+}
+
+export interface AuditFairnessPageInput {
+  items: unknown;
+  options?: Record<string, unknown> | null;
+}
+
 export interface RawWasmBindings {
   sdk_info(): string;
   canonicalize_json(raw_utf8: Uint8Array): string;
@@ -423,6 +497,14 @@ export interface RawWasmBindings {
   tombstone_effect(input_json: string): string;
   check_record_time(input_json: string): string;
   record_supersedes(input_json: string): string;
+  build_signature_base(input_json: string): string;
+  verify_request(input_json: string): string;
+  canonical_ring(input_json: string): string;
+  cycle_key(input_json: string): string;
+  rank_relevance(input_json: string): string;
+  rerank_fairness(input_json: string): string;
+  rerank_fairness_windowed(input_json: string): string;
+  audit_fairness_page(input_json: string): string;
 }
 
 export interface ClassRuptedWasmSdk {
@@ -493,6 +575,14 @@ export interface ClassRuptedWasmSdk {
     newer: RecordVersionInput;
     older: RecordVersionInput;
   }): SdkResult<{ supersedes: boolean }>;
+  buildSignatureBase(input: BuildSignatureBaseInput | string): SdkResult<SignatureBaseResult>;
+  verifyRequest(input: VerifyRequestInput | string): SdkResult<VerifiedRequestResult>;
+  canonicalRing(input: CycleLegsInput | string): SdkResult<CanonicalRingResult>;
+  cycleKey(input: CycleLegsInput | string): SdkResult<CycleKeyResult>;
+  rankRelevance(input: RankRelevanceInput | string): SdkResult<Record<string, unknown>[]>;
+  rerankFairness(input: RerankFairnessInput | string): SdkResult<Record<string, unknown>>;
+  rerankFairnessWindowed(input: RerankFairnessInput | string): SdkResult<Record<string, unknown>>;
+  auditFairnessPage(input: AuditFairnessPageInput | string): SdkResult<Record<string, unknown>>;
 }
 
 export function createClassRuptedWasm(raw: RawWasmBindings): Readonly<ClassRuptedWasmSdk>;

@@ -174,6 +174,24 @@ describe('relay inbox per-envelope pipeline', () => {
     ]);
   });
 
+  it('CTR-FED-001:FED-11 allows createdAt up to 10 minutes in the future and refuses beyond 10 minutes (mod_records V08 / CRP-ENV-073)', async () => {
+    const { deps, clock } = setup();
+    const r1 = listing(alice, 1, null, NOW);
+    const r2 = listing(alice, 2, r1.cid, NOW);
+    const r3 = listing(alice, 3, r2.cid, NOW);
+
+    clock.ms = NOW - 9 * 60_000;
+    expect(await send(deps, [r1], 'b-skew-9m')).toMatchObject([{ status: 'accepted' }]);
+
+    clock.ms = NOW - 10 * 60_000;
+    expect(await send(deps, [r2], 'b-skew-10m')).toMatchObject([{ status: 'accepted' }]);
+
+    clock.ms = NOW - (10 * 60_000 + 1);
+    expect(await send(deps, [r3], 'b-skew-over')).toMatchObject([
+      { status: 'rejected', code: 'FEDERATION_RECORD_TIME_INVALID' },
+    ]);
+  });
+
   it('CTR-FED-001:FED-3 CTR-FED-001:FED-8 buffers a gap, drains it when filled and releases it after 24h', async () => {
     const { deps, store, clock } = setup();
     const r1 = listing(alice, 1, null);

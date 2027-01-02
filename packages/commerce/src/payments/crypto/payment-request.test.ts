@@ -408,3 +408,217 @@ describe('F09.S01.M03 crypto method rule', () => {
     expect((await v.readClaim(sent.claimId)).claimCid).toBeDefined();
   });
 });
+
+describe('F09.S01.M03 verifier configure, observation refresh, get_for_claim and diagnostics', () => {
+  async function liveVault(opts: { readonly withVerifier?: boolean; readonly consent?: boolean } = {}) {
+    const k = createTestKernel();
+    const payee = testDid('z6MkPayeeLive');
+    const actor: Actor = { kind: 'user', id: payee, roles: ['member'] };
+    const payload: CurrencySnapshotPayload = {
+      schema: 'classrup.commerce.currency_snapshot/v1', version: '2026-11-01', sourceUrl: 'https://example.test/c.json',
+      assets: [{ name: 'Bitcoin', ...BTC }],
+    };
+    const key = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+    const signer = didFromPublicKey(new Uint8Array(await crypto.subtle.exportKey('raw', key.publicKey)));
+    const sig = encodeBase64url(new Uint8Array(await crypto.subtle.sign('Ed25519', key.privateKey, currencySnapshotSigningBytes(payload))));
+    const currencies = currencyDefinitions({
+      localPrincipal: () => payee, vaultId: k.tenantId, configuredChains: ['bitcoin-mainnet'], allowedCurrencies: ['BTC'],
+      cryptoEnabled: () => true, snapshot: unwrap(await verifyCurrencySnapshot({ payload, signerDid: signer, signature: sig }, signer)),
+    });
+    let seq = 0;
+    const statementPublisher: StatementPublisherPort = {
+      publish: (_tx, req) => {
+        const cid = `sha256-${++seq}`;
+        const envelope = { v: 1 as const, type: req.type, author: payee, createdAt: k.clock.iso(), seq, prev: null, payload: req.body, cid, sig: 'sig' };
+        return ok({ cid, seq, prev: null, ciphertextBytes: 100, envelope });
+      },
+    };
+    const chain = { tip: 100, mined: 101 as number | undefined, blockHash: 'b'.repeat(64), paid: 125_000, consent: opts.consent ?? true, probed: 0 };
+    const reply = (body: unknown) => ({ status: 200, body: typeof body === 'string' ? body : JSON.stringify(body) });
+    const verifier = createEsploraChainVerifier({
+      url: 'https://esplora.test',
+      transport: async (req) => {
+        const path = req.url.slice('https://esplora.test'.length);
+        if (path === '/block-height/0') return reply(GENESIS);
+        if (path === '/blocks/tip/hash') return reply(TIP);
+        if (path === `/block/${TIP}`) return reply({ id: TIP, height: chain.tip });
+        if (path === `/block-height/${chain.mined}`) return reply(chain.blockHash);
+        if (path === `/tx/${TXID}`) {
+          const status = chain.mined === undefined ? { confirmed: false } : { confirmed: true, block_height: chain.mined, block_hash: chain.blockHash };
+          return reply({ txid: TXID, vout: [{ scriptpubkey_address: ADDR, value: chain.paid }], status });
+        }
+        return { status: 404, body: 'not found' };
+      },
+    });
+    const claims = noncustodialDefinitions({
+      localPrincipal: () => payee, vaultId: k.tenantId, statementPublisher,
+      contextTerms: { resolveContext: () => ok({ openerDid: payee, ownerDid: payee }), verify: () => ok(undefined) },
+    });
+    const requests = cryptoRequestDefinitions({
+      localPrincipal: () => payee,
+      vaultId: k.tenantId,
+      statementPublisher,
+      claims,
+      clock: k.clock,
+      consent: { check: () => ({ granted: chain.consent }) },
+      ...(opts.withVerifier !== false ? { verifierFor: () => ({ verifier, endpoint: 'https://esplora.test', trust: 'user-endpoint' }) } : {}),
+      testEndpoint: async () => {
+        chain.probed++;
+        return ok({ ok: true });
+      },
+    });
+    k.registry.add(
+      ...currencies.all, ...claims.all, ...requests.all,
+      defineCommand({ name: 'test.currency.seed', module: 'F09.S03.M01', capability: 'test.currency.seed', idempotent: false, input: z.strictObject({}), handler: (ctx) => currencies.seed(ctx) }),
+      defineCommand({
+        name: 'test.deal.seed', module: 'F09.S01.M01', capability: 'test.deal.seed', idempotent: false,
+        input: z.strictObject({ deal: z.record(z.string(), z.unknown()) }),
+        handler: (ctx, input) => ctx.tx.repo(dealRepo).put(String(input.deal['id']), input.deal as unknown as Deal, { expectedRevision: 0 }),
+      }),
+      defineCommand({
+        name: 'test.claim.seed', module: 'F09.S01.M01', capability: 'test.claim.seed', idempotent: false,
+        input: z.strictObject({ claim: z.record(z.string(), z.unknown()) }),
+        handler: (ctx, input) => {
+          const c = input.claim as unknown as PaymentClaim;
+          const saved = ctx.tx.repo(paymentClaimRepo).put(c.id, c, { expectedRevision: 0 });
+          if (!saved.ok) return saved;
+          ctx.emit(paymentClaimedEvent, {
+            aggregate: { type: 'commerce.payment_claim', id: c.id }, revision: 1,
+            payload: {
+              claimId: c.id, dealId: c.dealId, contextRef: c.contextRef, obligationId: c.obligationId, method: 'crypto',
+              amount: c.amount, payerId: PAYER, payeeId: payee, parties: [{ did: PAYER, role: 'payer' }, { did: payee, role: 'payee' }],
+              ...(c.methodRef ? { methodRef: c.methodRef } : {}),
+            },
+          });
+          return ok(undefined);
+        },
+      }),
+    );
+    const cmd = (name: string, input: unknown) => k.cmd(name, input, { actor });
+    const ask = (name: string, input: unknown) => k.ask(name, input, { actor });
+    val(await cmd('test.currency.seed', {}));
+    const dealId = k.ids.next();
+    val(await cmd('test.deal.seed', {
+      deal: {
+        id: dealId, vaultId: k.tenantId, contextRef: { type: 'offer', id: k.ids.next() }, contextCid: 'sha256-ctx',
+        parties: [{ did: PAYER, role: 'payer' }, { did: payee, role: 'payee' }], recipients: [{ did: PAYER, mailboxId: 'mb' }],
+        openerRole: 'seller', status: 'open', openCaseIds: [], disputeFlag: false, expiresAt: '2026-12-04T10:00:00.000Z',
+        obligations: [{ obligationId: 'o1', payerId: PAYER, payeeId: payee, amount: { amount: '125000', currency: 'BTC' }, asset: BTC, purpose: 'goods', allowedMethods: ['crypto'] }],
+        dealCid: 'sha256-deal', peerSync: {}, cancelSigners: [], lastActivityAt: k.clock.iso(), revision: 1, createdAt: k.clock.iso(), updatedAt: k.clock.iso(),
+      },
+    }));
+    requests.noteTip('bitcoin-mainnet', 100);
+    const req = val<{ requestId: string; requestCid: string }>(await cmd('commerce.crypto_request.create', {
+      dealId, obligationId: 'o1', chainId: 'bitcoin-mainnet', asset: 'BTC', address: ADDR, amount: { amount: '125000', currency: 'BTC' },
+    }));
+    const claimId = k.ids.next();
+    val(await cmd('test.claim.seed', {
+      claim: {
+        id: claimId, vaultId: k.tenantId, dealId, obligationId: 'o1', contextRef: { type: 'offer', id: k.ids.next() }, method: 'crypto',
+        amount: { amount: '125000', currency: 'BTC' }, asset: BTC, methodRef: { requestId: req.requestId, requestCid: req.requestCid },
+        payerId: PAYER, payeeId: payee, claimedAt: k.clock.iso(), receivedAt: k.clock.iso(), txRef: TXID, status: 'claimed',
+        verification: { source: 'self' }, lastProgressAt: k.clock.iso(), seq: 0, forkDetected: false, peerSync: 'peer_accepted', revision: 1,
+      },
+    }));
+    await k.drainOutbox();
+    return { k, cmd, ask, chain, claimId, req };
+  }
+
+  it('commerce.crypto_verifier.configure enforces HTTPS, chain enablement, quorum, secrets and chain_lookup consent', async () => {
+    const v = await liveVault({ consent: false });
+    expect(await v.cmd('commerce.crypto_verifier.configure', {
+      chainId: 'solana-mainnet',
+      endpoints: [{ kind: 'esplora', url: 'https://esplora.test' }],
+    })).toMatchObject({ ok: false, error: { code: 'COMMERCE_CRYPTO_CHAIN_DISABLED' } });
+
+    expect(await v.cmd('commerce.crypto_verifier.configure', {
+      chainId: 'bitcoin-mainnet',
+      endpoints: [{ kind: 'esplora', url: 'http://insecure.test' }],
+    })).toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+
+    expect(await v.cmd('commerce.crypto_verifier.configure', {
+      chainId: 'bitcoin-mainnet',
+      endpoints: [{ kind: 'esplora', url: 'https://esplora.test' }],
+      quorum: 2,
+    })).toMatchObject({ ok: false, error: { code: 'VALIDATION_FAILED' } });
+
+    // Without consent: never probes endpoint and reports consent: 'missing', ok: false
+    const noConsent = val<{ ok: boolean; consent: string }>(await v.cmd('commerce.crypto_verifier.configure', {
+      chainId: 'bitcoin-mainnet',
+      endpoints: [{ kind: 'esplora', url: 'https://esplora.test' }],
+    }));
+    expect(noConsent).toMatchObject({ ok: false, consent: 'missing' });
+    expect(v.chain.probed).toBe(0);
+
+    // With consent: probes endpoint and reports consent: 'granted', ok: true
+    v.chain.consent = true;
+    const withConsent = val<{ ok: boolean; consent: string }>(await v.cmd('commerce.crypto_verifier.configure', {
+      chainId: 'bitcoin-mainnet',
+      endpoints: [{ kind: 'esplora', url: 'https://esplora.test' }],
+    }));
+    expect(withConsent).toMatchObject({ ok: true, consent: 'granted' });
+    expect(v.chain.probed).toBe(1);
+  });
+
+  it('commerce.crypto_observation.refresh, get_for_claim, deep-reorg watch, rate limits and diagnostics', async () => {
+    // No verifier -> COMMERCE_CRYPTO_NO_VERIFIER
+    const noV = await liveVault({ withVerifier: false });
+    expect(await noV.cmd('commerce.crypto_observation.refresh', { claimId: noV.claimId }))
+      .toMatchObject({ ok: false, error: { code: 'COMMERCE_CRYPTO_NO_VERIFIER' } });
+
+    const v = await liveVault({ withVerifier: true, consent: false });
+    // Missing consent -> PRECONDITION_FAILED
+    expect(await v.cmd('commerce.crypto_observation.refresh', { claimId: v.claimId }))
+      .toMatchObject({ ok: false, error: { code: 'PRECONDITION_FAILED' } });
+    // No observation yet -> NOT_FOUND
+    expect(await v.ask('commerce.crypto_observation.get_for_claim', { claimId: v.claimId }))
+      .toMatchObject({ ok: false, error: { code: 'NOT_FOUND' } });
+
+    // Grant consent and advance to 2 confirmations
+    v.chain.consent = true;
+    v.chain.tip = 102;
+    const r1 = val<{ status: string; confirmations: number; label: string }>(
+      await v.cmd('commerce.crypto_observation.refresh', { claimId: v.claimId }),
+    );
+    expect(r1).toMatchObject({ status: 'confirmed', confirmations: 2, label: 'confirmed 2 of 6 per your verifier' });
+
+    const got1 = val<{ observation: ChainObservation; label: string }>(
+      await v.ask('commerce.crypto_observation.get_for_claim', { claimId: v.claimId }),
+    );
+    expect(got1.observation.status).toBe('confirmed');
+    expect(got1.label).toBe('confirmed 2 of 6 per your verifier');
+
+    // Finalize at 6 confirmations (tip 106, block 101)
+    v.chain.tip = 106;
+    const r2 = val<{ status: string; confirmations: number }>(
+      await v.cmd('commerce.crypto_observation.refresh', { claimId: v.claimId }),
+    );
+    expect(r2).toMatchObject({ status: 'final', confirmations: 6 });
+
+    // Deep-reorg watch within 100 blocks: block replaced -> keeps status final and raises deepReorgAlert
+    v.chain.tip = 140;
+    v.chain.blockHash = 'f'.repeat(64);
+    const r3 = val<{ status: string; label: string }>(
+      await v.cmd('commerce.crypto_observation.refresh', { claimId: v.claimId }),
+    );
+    expect(r3).toMatchObject({ status: 'final', label: 'deep-reorg alert' });
+
+    const gotFinal = val<{ observation: ChainObservation; label: string; deepReorgAlert?: string }>(
+      await v.ask('commerce.crypto_observation.get_for_claim', { claimId: v.claimId }),
+    );
+    expect(gotFinal.observation.status).toBe('final');
+    expect(gotFinal.deepReorgAlert).toBeDefined();
+
+    // 4th manual refresh within the same minute -> RATE_LIMITED (V10)
+    expect(await v.cmd('commerce.crypto_observation.refresh', { claimId: v.claimId }))
+      .toMatchObject({ ok: false, error: { code: 'RATE_LIMITED' } });
+
+    const diag = val<{ polls: number; disagreements: number; reorgs: number; deepReorgAlerts: number; mismatches: number; budgetUsed: number; budgetPaused: number }>(
+      await v.ask('commerce.crypto_observation.diagnostics', {}),
+    );
+    expect(diag.polls).toBe(3);
+    expect(diag.deepReorgAlerts).toBe(1);
+    expect(diag.budgetUsed).toBe(3);
+    expect(diag.budgetPaused).toBe(0);
+  });
+});

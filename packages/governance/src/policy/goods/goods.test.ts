@@ -521,4 +521,60 @@ describe('governance.category behaviour from the spec edge cases', () => {
     expect(allowed(seed[1]!.id)).toBe(false);
     expect(allowed(seed[2]!.id)).toBe(true);
   });
+
+  it('TEST-PS-144-09.T07 relay_upload applies operator taxonomy as hosting taxonomy, rejects non-operators, serves byte-identical relay_latest and enforces 10/day limit', async () => {
+    const k = createTestKernel();
+    const defs = goodsDefinitions({
+      localPublisherId: () => undefined,
+      relayOperatorId: () => PK1,
+      relayId: () => 'relay:berlin.example',
+      signPack: async () => { throw new Error('unused'); },
+      verifyPack: verify,
+      proposalApproved: () => false,
+    });
+    k.registry.add(...defs.all);
+    expect(defs.all).toHaveLength(12);
+
+    const empty = await k.ask('governance.category.relay_latest', {}, { actor: { kind: 'anonymous' } });
+    expect(empty.ok ? 'OK' : empty.error.code).toBe('NOT_FOUND');
+
+    const foreignPack = await packFrom(PK2, 1, [cat(1)]);
+    const denied = await k.cmd('governance.category.relay_upload', { envelope: foreignPack }, { actor: { kind: 'user', id: PK2, roles: ['member'] } });
+    expect(denied.ok ? 'OK' : denied.error.code).toBe('FORBIDDEN');
+
+    const opPack = await packFrom(PK1, 1, [cat(1), cat(2, { parentId: cid(1), depth: 2 })]);
+    const up = await k.cmd('governance.category.relay_upload', { envelope: opPack }, { actor: { kind: 'user', id: PK1, roles: ['operator'] } });
+    expect(up.ok).toBe(true);
+    if (up.ok) {
+      expect(up.value.value).toMatchObject({ packVersion: 1, packCid: opPack.cid, relayReceipt: { relayId: 'relay:berlin.example', cid: opPack.cid } });
+    }
+    const relayEvents = k.events.filter((e) => e.type === 'governance.category.changed');
+    expect(relayEvents).toHaveLength(2);
+    expect(relayEvents.every((e) => (e.payload as { scope?: string }).scope === 'relay')).toBe(true);
+
+    // Idempotent replay produces no duplicate events.
+    const replay = await k.cmd('governance.category.relay_upload', { envelope: opPack }, { actor: { kind: 'user', id: PK1, roles: ['operator'] } });
+    expect(replay.ok).toBe(true);
+    expect(k.events.filter((e) => e.type === 'governance.category.changed')).toHaveLength(2);
+
+    // Anonymous relay_latest serves byte-identical envelope and honours sinceVersion.
+    const latest = await k.ask('governance.category.relay_latest', {}, { actor: { kind: 'anonymous' } });
+    expect(latest.ok).toBe(true);
+    if (latest.ok) {
+      expect(latest.value.value).toMatchObject({ notModified: false, packVersion: 1, packCid: opPack.cid });
+      expect((latest.value.value as { envelope: unknown }).envelope).toEqual(opPack);
+    }
+    const notMod = await k.ask('governance.category.relay_latest', { sinceVersion: 1 }, { actor: { kind: 'anonymous' } });
+    expect(notMod.ok && notMod.value.value).toEqual({ notModified: true, packVersion: 1 });
+
+    // Rate limit: 10 packs per day per operator key (11th rejected).
+    for (let v = 2; v <= 10; v++) {
+      const p = await packFrom(PK1, v, [cat(1, { names: names(`V${v}`) }), cat(2, { parentId: cid(1), depth: 2 })]);
+      const r = await k.cmd('governance.category.relay_upload', { envelope: p }, { actor: { kind: 'user', id: PK1, roles: ['operator'] } });
+      expect(r.ok).toBe(true);
+    }
+    const eleventh = await packFrom(PK1, 11, [cat(1, { names: names('V11') }), cat(2, { parentId: cid(1), depth: 2 })]);
+    const limited = await k.cmd('governance.category.relay_upload', { envelope: eleventh }, { actor: { kind: 'user', id: PK1, roles: ['operator'] } });
+    expect(limited.ok ? 'OK' : limited.error.code).toBe('RATE_LIMITED');
+  });
 });

@@ -30,7 +30,7 @@ pub const EXPLAIN_ONLY_SELLER: &str = "discovery.explain.only_seller";
 pub const EXPLAIN_DEFAULT_RANKING: &str = "discovery.explain.default_ranking";
 /// Maximum query depth covered by [`rerank_windowed`] across windows 0, 200, and 400.
 pub const MAX_QUERY_DEPTH: usize = 500;
-const MAX_ID_UNITS: usize = 200;
+const MAX_ID_CODE_POINTS: usize = 200;
 
 /// Code-level fairness constants matching TypeScript `FAIRNESS_CONSTANTS`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,6 +90,15 @@ impl MatchField {
             MatchField::Body => "body",
         }
     }
+
+    /// Parses a wire string into a [`MatchField`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "title" => Some(MatchField::Title),
+            "body" => Some(MatchField::Body),
+            _ => None,
+        }
+    }
 }
 
 /// Score component metadata accepted by [`rerank`] and [`rerank_windowed`].
@@ -114,9 +123,9 @@ pub struct FairnessComponents {
 /// Public-field candidate input to [`rerank`] and [`rerank_windowed`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct FairnessCandidate {
-    /// Document identifier (`1..=200` UTF-16 code units).
+    /// Document identifier (`1..=200` Unicode scalar values, matching `boundedString({ min: 1, max: 200 })`).
     pub document_id: String,
-    /// Author DID (`1..=200` UTF-16 code units).
+    /// Author DID (`1..=200` Unicode scalar values, matching `boundedString({ min: 1, max: 200 })`).
     pub author_did: String,
     /// Non-negative finite score.
     pub score: f64,
@@ -261,9 +270,11 @@ impl core::error::Error for FairnessError {}
 pub enum FairnessAuditViolationCode {
     /// Malformed item (empty id/author or non-finite/negative score).
     InvalidItem,
-    /// Invalid audit configuration (`max_page_size == 0`, or `promoted_max_share` non-finite or outside `0.0..=1.0`).
+    /// Invalid audit configuration (`max_page_size == 0`, `promoted_max_share` non-finite or
+    /// outside `0.0..=1.0`, out-of-range integer option, or explicit `page_size` outside
+    /// `min_page_size..=max_page_size`).
     InvalidAuditOption,
-    /// Page length exceeded `max_page_size` (or invalid explicit `page_size`).
+    /// Page length exceeded the effective page size limit.
     PageSizeExceeded,
     /// Duplicate `document_id` appeared on the page.
     DuplicateDocument,
@@ -281,6 +292,47 @@ pub enum FairnessAuditViolationCode {
     OnlySellerUnlabelled,
     /// Promoted item was falsely marked `new_author_slot`.
     PromotedInNewAuthorSlot,
+}
+
+impl FairnessAuditViolationCode {
+    /// Wire string representation matching TypeScript `FairnessAuditViolationCode`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FairnessAuditViolationCode::InvalidItem => "INVALID_ITEM",
+            FairnessAuditViolationCode::InvalidAuditOption => "INVALID_AUDIT_OPTION",
+            FairnessAuditViolationCode::PageSizeExceeded => "PAGE_SIZE_EXCEEDED",
+            FairnessAuditViolationCode::DuplicateDocument => "DUPLICATE_DOCUMENT",
+            FairnessAuditViolationCode::MaxPerAuthor => "MAX_PER_AUTHOR",
+            FairnessAuditViolationCode::PromotionNotAllowed => "PROMOTION_NOT_ALLOWED",
+            FairnessAuditViolationCode::PromotedShareExceeded => "PROMOTED_SHARE_EXCEEDED",
+            FairnessAuditViolationCode::PromotedUnlabelled => "PROMOTED_UNLABELLED",
+            FairnessAuditViolationCode::NewAuthorSlotUnlabelled => "NEW_AUTHOR_SLOT_UNLABELLED",
+            FairnessAuditViolationCode::OnlySellerUnlabelled => "ONLY_SELLER_UNLABELLED",
+            FairnessAuditViolationCode::PromotedInNewAuthorSlot => "PROMOTED_IN_NEW_AUTHOR_SLOT",
+        }
+    }
+
+    /// Parses a wire string into a [`FairnessAuditViolationCode`].
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "INVALID_ITEM" => Some(FairnessAuditViolationCode::InvalidItem),
+            "INVALID_AUDIT_OPTION" => Some(FairnessAuditViolationCode::InvalidAuditOption),
+            "PAGE_SIZE_EXCEEDED" => Some(FairnessAuditViolationCode::PageSizeExceeded),
+            "DUPLICATE_DOCUMENT" => Some(FairnessAuditViolationCode::DuplicateDocument),
+            "MAX_PER_AUTHOR" => Some(FairnessAuditViolationCode::MaxPerAuthor),
+            "PROMOTION_NOT_ALLOWED" => Some(FairnessAuditViolationCode::PromotionNotAllowed),
+            "PROMOTED_SHARE_EXCEEDED" => Some(FairnessAuditViolationCode::PromotedShareExceeded),
+            "PROMOTED_UNLABELLED" => Some(FairnessAuditViolationCode::PromotedUnlabelled),
+            "NEW_AUTHOR_SLOT_UNLABELLED" => {
+                Some(FairnessAuditViolationCode::NewAuthorSlotUnlabelled)
+            }
+            "ONLY_SELLER_UNLABELLED" => Some(FairnessAuditViolationCode::OnlySellerUnlabelled),
+            "PROMOTED_IN_NEW_AUTHOR_SLOT" => {
+                Some(FairnessAuditViolationCode::PromotedInNewAuthorSlot)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// One violation emitted by [`audit_page`].
@@ -383,14 +435,8 @@ pub fn new_author_slot_positions(page_size: usize) -> Vec<usize> {
 }
 
 fn is_valid_id(s: &str) -> bool {
-    let mut units = 0usize;
-    for ch in s.chars() {
-        units += ch.len_utf16();
-        if units > MAX_ID_UNITS {
-            return false;
-        }
-    }
-    units >= 1
+    let count = s.chars().take(MAX_ID_CODE_POINTS + 1).count();
+    (1..=MAX_ID_CODE_POINTS).contains(&count)
 }
 
 fn is_nonneg_finite(x: f64) -> bool {
@@ -819,19 +865,8 @@ fn has_explain_key(item: &RerankedItem, key: &str) -> bool {
 /// Never mutates or reorders `items`; reports every rule violation with item/author attribution.
 pub fn audit_page(items: &[RerankedItem], options: FairnessAuditOptions) -> FairnessAuditReport {
     let mut violations = Vec::new();
-    let valid_max_page_size = options.max_page_size > 0;
-    if !valid_max_page_size {
-        violations.push(FairnessAuditViolation {
-            code: FairnessAuditViolationCode::InvalidAuditOption,
-            document_id: None,
-            author_did: None,
-            count: Some(0),
-            limit: Some(FairnessConstants::V1.min_page_size),
-        });
-    }
-    let valid_promoted_share =
-        options.promoted_max_share.is_finite() && (0.0..=1.0).contains(&options.promoted_max_share);
-    if !valid_promoted_share {
+    let is_safe_usize = |v: usize| u64::try_from(v).is_ok_and(|n| n <= MAX_SAFE_INTEGER as u64);
+    let push_invalid_option = |violations: &mut Vec<FairnessAuditViolation>| {
         violations.push(FairnessAuditViolation {
             code: FairnessAuditViolationCode::InvalidAuditOption,
             document_id: None,
@@ -839,20 +874,60 @@ pub fn audit_page(items: &[RerankedItem], options: FairnessAuditOptions) -> Fair
             count: None,
             limit: None,
         });
+    };
+
+    let valid_max_page_size = options.max_page_size >= 1 && is_safe_usize(options.max_page_size);
+    if !valid_max_page_size {
+        push_invalid_option(&mut violations);
     }
+    let max_page_size = if valid_max_page_size {
+        options.max_page_size
+    } else {
+        0
+    };
+
+    let valid_max_per_author = is_safe_usize(options.max_per_author_per_page);
+    if !valid_max_per_author {
+        push_invalid_option(&mut violations);
+    }
+    let max_per_author_per_page = if valid_max_per_author {
+        options.max_per_author_per_page
+    } else {
+        0
+    };
+
+    let valid_promoted_share =
+        options.promoted_max_share.is_finite() && (0.0..=1.0).contains(&options.promoted_max_share);
+    if !valid_promoted_share {
+        push_invalid_option(&mut violations);
+    }
+    let promoted_max_share = if valid_promoted_share {
+        options.promoted_max_share
+    } else {
+        0.0
+    };
+
+    let promotion_disabled = options.promotion_enabled == Some(false);
+
+    let has_explicit_page_size = options.page_size.is_some();
     let valid_page_size = match options.page_size {
         None => true,
-        Some(ps) => ps >= FairnessConstants::V1.min_page_size && ps <= options.max_page_size,
-    };
-    let effective_max_size = if !valid_max_page_size {
-        0
-    } else {
-        match options.page_size {
-            Some(ps) if valid_page_size => options.max_page_size.min(ps),
-            _ => options.max_page_size,
+        Some(ps) => {
+            valid_max_page_size
+                && is_safe_usize(ps)
+                && ps >= FairnessConstants::V1.min_page_size
+                && ps <= max_page_size
         }
     };
-    if !valid_page_size || items.len() > effective_max_size {
+    if has_explicit_page_size && !valid_page_size {
+        push_invalid_option(&mut violations);
+    }
+
+    let effective_max_size = match options.page_size {
+        Some(ps) if valid_page_size => max_page_size.min(ps),
+        _ => max_page_size,
+    };
+    if items.len() > effective_max_size {
         violations.push(FairnessAuditViolation {
             code: FairnessAuditViolationCode::PageSizeExceeded,
             document_id: None,
@@ -864,6 +939,7 @@ pub fn audit_page(items: &[RerankedItem], options: FairnessAuditOptions) -> Fair
 
     let mut seen_docs: BTreeSet<&str> = BTreeSet::new();
     let mut author_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut author_order: Vec<&str> = Vec::new();
     let mut author_only_seller_all: BTreeMap<&str, bool> = BTreeMap::new();
     let mut promoted_count = 0usize;
     let mut new_author_slots = 0usize;
@@ -891,7 +967,11 @@ pub fn audit_page(items: &[RerankedItem], options: FairnessAuditOptions) -> Fair
                 limit: None,
             });
         }
-        *author_counts.entry(item.author_did.as_str()).or_insert(0) += 1;
+        let author_entry = author_counts.entry(item.author_did.as_str());
+        if let alloc::collections::btree_map::Entry::Vacant(_) = &author_entry {
+            author_order.push(item.author_did.as_str());
+        }
+        *author_entry.or_insert(0) += 1;
         let only_all = author_only_seller_all
             .entry(item.author_did.as_str())
             .or_insert(true);
@@ -899,7 +979,7 @@ pub fn audit_page(items: &[RerankedItem], options: FairnessAuditOptions) -> Fair
 
         if item.promoted {
             promoted_count += 1;
-            if options.promotion_enabled == Some(false) {
+            if promotion_disabled {
                 violations.push(FairnessAuditViolation {
                     code: FairnessAuditViolationCode::PromotionNotAllowed,
                     document_id: Some(item.document_id.clone()),
@@ -953,7 +1033,8 @@ pub fn audit_page(items: &[RerankedItem], options: FairnessAuditOptions) -> Fair
     let unique_authors = author_counts.len();
     let single_seller_page = unique_authors == 1;
     let mut max_per_author = 0usize;
-    for (author_did, count) in author_counts {
+    for author_did in author_order {
+        let count = author_counts.get(author_did).copied().unwrap_or(0);
         if count > max_per_author {
             max_per_author = count;
         }
@@ -962,13 +1043,13 @@ pub fn audit_page(items: &[RerankedItem], options: FairnessAuditOptions) -> Fair
                 .get(author_did)
                 .copied()
                 .unwrap_or(false);
-        if count > options.max_per_author_per_page && !allowed_only_seller {
+        if count > max_per_author_per_page && !allowed_only_seller {
             violations.push(FairnessAuditViolation {
                 code: FairnessAuditViolationCode::MaxPerAuthor,
                 document_id: None,
                 author_did: Some(String::from(author_did)),
                 count: Some(count),
-                limit: Some(options.max_per_author_per_page),
+                limit: Some(max_per_author_per_page),
             });
         }
     }
@@ -977,10 +1058,10 @@ pub fn audit_page(items: &[RerankedItem], options: FairnessAuditOptions) -> Fair
         Some(ps) if valid_page_size => ps,
         _ => items.len(),
     };
-    let promo_limit = if valid_max_page_size && valid_promoted_share {
-        promoted_cap(promo_base, options.promoted_max_share)
-    } else {
+    let promo_limit = if has_explicit_page_size && !valid_page_size {
         0
+    } else {
+        promoted_cap(promo_base, promoted_max_share)
     };
     if promoted_count > promo_limit {
         violations.push(FairnessAuditViolation {

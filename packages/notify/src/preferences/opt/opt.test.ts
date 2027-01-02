@@ -537,4 +537,73 @@ describe('relay channel identifiers', () => {
     expect(await c.stored()).toEqual([]);
     expect(CHANNEL_PURGE_MAX_INTERVAL_MS).toBe(86_400_000);
   });
+
+  it('F13.S02.M03 expire_sweep, list_changes, and apply_relay_change purge expired identifiers (PRV-10 24h) and sync relay receipts to vault', async () => {
+    const c = await consented();
+    await c.share(email);
+    await c.send((await c.statements())[0]);
+    expect((await c.stored())[0]?.sealed).toBeDefined();
+
+    // Non-system actor cannot run internal expire_sweep
+    const sys: Actor = { kind: 'system', id: 'relay:sweep', roles: [] };
+    expect(code(await c.e.relay.cmd('notify.channel.expire_sweep', {}, { actor: c.e.actor }))).toBe('FORBIDDEN');
+
+    // Before expiry: nothing expired, identifier stays usable
+    const early = val<{ expired: number; receipts: number; identifiersPurged: number }>(
+      await c.e.relay.cmd('notify.channel.expire_sweep', {}, { actor: sys }),
+    );
+    expect(early).toEqual({ expired: 0, receipts: 0, identifiersPurged: 0 });
+
+    // Advance past 365-day TTL: expire_sweep marks consent expired, drops identifier, and emits signed receipt
+    c.e.relay.clock.advance(366 * 86_400_000);
+    const swept = val<{ expired: number; receipts: number; identifiersPurged: number }>(
+      await c.e.relay.cmd('notify.channel.expire_sweep', {}, { actor: sys }),
+    );
+    expect(swept).toMatchObject({ expired: 1, receipts: 1 });
+    expect(await c.stored()).toEqual([]);
+
+    // list_changes returns the relay-signed receipt only to the owning user
+    expect(code(await c.e.relay.ask('notify.channel.list_changes', { sinceSeq: 0 }, { actor: ANONYMOUS }))).toBe('UNAUTHENTICATED');
+    const changes = val<{ items: SignedEnvelope[]; nextSeq: number }>(
+      await c.e.relay.ask('notify.channel.list_changes', { sinceSeq: 0 }, { actor: c.e.actor }),
+    );
+    expect(changes.items).toHaveLength(1);
+    expect(changes.nextSeq).toBe(1);
+    expect(val<{ items: SignedEnvelope[]; nextSeq: number }>(
+      await c.e.relay.ask('notify.channel.list_changes', { sinceSeq: 1 }, { actor: c.e.actor }),
+    )).toEqual({ items: [], nextSeq: 1 });
+
+    // Forged receipt signed by another identity (relay B / user key) is refused with NOTIFY_CHANNEL_RECEIPT_INVALID
+    const mallory = await makeIdent();
+    const forgedReceipt = await mallory.sign('classrup.notify.channel_withdrawal_receipt/v1', (changes.items[0] as unknown as { payload: unknown }).payload, 1, null, c.e.vault.clock.iso());
+    expect(code(await c.e.vault.cmd('notify.channel.apply_relay_change', { relayId: R, receipt: forgedReceipt }, { actor: c.e.actor }))).toBe('NOTIFY_CHANNEL_RECEIPT_INVALID');
+
+    // Genuine receipt applies cleanly in the vault, sets status expired, emits opted_out, and is idempotent on replay
+    const applied = val<{ consentId: string; status: string; via: string; applied: boolean }>(
+      await c.e.vault.cmd('notify.channel.apply_relay_change', { relayId: R, receipt: changes.items[0] }, { actor: c.e.actor }),
+    );
+    expect(applied).toEqual({ consentId: c.consentId, status: 'expired', via: 'expired', applied: true });
+    const reapplied = val<{ applied: boolean; status: string }>(
+      await c.e.vault.cmd('notify.channel.apply_relay_change', { relayId: R, receipt: changes.items[0] }, { actor: c.e.actor }),
+    );
+    expect(reapplied).toMatchObject({ applied: false, status: 'expired' });
+    expect((await mineOf(c.e)).find(i => i.id === c.consentId)?.status).toBe('expired');
+  });
+
+  it('CTR-PRV-001:PRV-10 expire_sweep purges stale cleared identifier tombstones after 24 hours', async () => {
+    const c = await consented();
+    await c.share(email);
+    await c.send((await c.statements())[0]);
+    c.e.vault.clock.advance(1_000); c.e.relay.clock.advance(1_000);
+    await c.share(null);
+    await c.send((await c.statements())[1]);
+    expect((await c.stored())).toHaveLength(1);
+    const sys: Actor = { kind: 'system', id: 'relay:sweep', roles: [] };
+    // Still within 24h replay window: tombstone kept
+    expect(val<{ identifiersPurged: number }>(await c.e.relay.cmd('notify.channel.expire_sweep', {}, { actor: sys })).identifiersPurged).toBe(0);
+    // Past 24h (CHANNEL_WITHDRAWAL_PURGE_HOURS): tombstone purged cleanly
+    c.e.relay.clock.advance(CHANNEL_PURGE_MAX_INTERVAL_MS);
+    expect(val<{ identifiersPurged: number }>(await c.e.relay.cmd('notify.channel.expire_sweep', {}, { actor: sys })).identifiersPurged).toBe(1);
+    expect(await c.stored()).toEqual([]);
+  });
 });

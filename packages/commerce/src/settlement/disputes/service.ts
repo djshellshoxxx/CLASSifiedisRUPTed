@@ -65,6 +65,7 @@ import {
   disputeEvidenceAddedEvent,
   disputeEvidenceKindSchema,
   disputeMediatorDirectoryEntrySchema,
+  disputeMediatorDirectoryListingSchema,
   disputeOpenedEvent,
   disputeOutcomeProposedEvent,
   disputeOutcomeTypeSchema,
@@ -81,6 +82,7 @@ import {
   type DisputeCase,
   type DisputeDisposition,
   type DisputeEvidenceItem,
+  type DisputeMediatorDirectoryListing,
   type DisputeOutcome,
   type DisputeResolution,
   type DisputeResponseRecord,
@@ -1334,6 +1336,48 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
     },
   });
 
+  const listMediatorsQuery = defineQuery({
+    name: 'commerce.dispute.list_mediators',
+    module: DISPUTES_MODULE,
+    // Spec cap: commerce.dispute.mediator_list; uses registered read capability until domain-capabilities.ts adds it.
+    capability: 'commerce.dispute.read',
+    input: z.strictObject({ relayId: z.string().min(1).max(128) }),
+    output: z.strictObject({ items: z.array(disputeMediatorDirectoryListingSchema).max(200) }),
+    surface: 'vault',
+    auth: 'public',
+    async handler(ctx, input) {
+      if (!opts.mediatorDirectory?.listEntries) {
+        return err(appError('DEPENDENCY_UNAVAILABLE', { params: { reason: 'mediator_directory_unavailable' } }));
+      }
+      let raw: readonly DisputeMediatorDirectoryListing[];
+      try {
+        raw = await opts.mediatorDirectory.listEntries(input.relayId);
+      } catch {
+        return err(appError('DEPENDENCY_UNAVAILABLE', { params: { reason: 'mediator_directory_unavailable' } }));
+      }
+      const nowMs = ctx.clock.now();
+      const items: DisputeMediatorDirectoryListing[] = [];
+      for (const candidate of raw) {
+        if (items.length >= 200) break;
+        const parsed = disputeMediatorDirectoryListingSchema.safeParse(candidate);
+        if (!parsed.success) continue;
+        const entry = parsed.data;
+        if (entry.relayId !== input.relayId) continue;
+        if (parseIso(entry.validUntil) <= nowMs) continue;
+        const verified = opts.mediatorDirectory.verifyEntry({
+          mediatorDid: entry.mediatorDid,
+          relayId: entry.relayId,
+          policyUrl: entry.policyUrl,
+          validUntil: entry.validUntil,
+          relaySig: entry.relaySig,
+        });
+        if (!verified) continue;
+        items.push(entry);
+      }
+      return ok({ items });
+    },
+  });
+
   const onPaymentDisputed = defineSubscriber({
     name: 'commerce.dispute_payment_disputed',
     module: DISPUTES_MODULE,
@@ -1385,6 +1429,7 @@ export function disputesDefinitions(opts: DisputeOptions, sharedState?: DisputeR
     sweepCommand,
     getQuery,
     listMineQuery,
+    listMediatorsQuery,
     onPaymentDisputed,
     onServicesDisputeOpened,
     onDeletionCompleted,

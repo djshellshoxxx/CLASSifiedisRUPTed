@@ -54,6 +54,7 @@ const FLOORS: &[(&str, usize)] = &[
     ("blindmatch-local-matcher", 603),
     ("envelope-reasons", 56),
     ("chain-order", 47),
+    ("did-key-strict", 118),
 ];
 
 fn assert_suite_conforms(id: &str) {
@@ -99,6 +100,7 @@ conformance_tests! {
     blindmatch_local_matcher => "blindmatch-local-matcher",
     envelope_reasons_advisory => "envelope-reasons",
     chain_order_advisory => "chain-order",
+    did_key_strict_advisory => "did-key-strict",
 }
 
 #[test]

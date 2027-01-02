@@ -826,6 +826,313 @@ fn audit_page_fails_closed_on_invalid_options_and_small_page_sizes() {
 }
 
 #[test]
+fn p0_bug1_audit_page_invalid_page_size_and_options_match_ts_exactly() {
+    use classrupted_matching::ranking::FairnessAuditViolation;
+
+    let mk = |id: &str, author: &str, promoted: bool| RerankedItem {
+        document_id: id.to_owned(),
+        author_did: author.to_owned(),
+        score: 0.9,
+        promoted,
+        new_author_slot: false,
+        only_seller: false,
+        explain: if promoted {
+            vec![classrupted_matching::ranking::ExplainKey {
+                key: EXPLAIN_PROMOTED,
+                params: vec![],
+            }]
+        } else {
+            vec![]
+        },
+    };
+    let v_opt = || FairnessAuditViolation {
+        code: FairnessAuditViolationCode::InvalidAuditOption,
+        document_id: None,
+        author_did: None,
+        count: None,
+        limit: None,
+    };
+    let v_page = |count: usize, limit: usize| FairnessAuditViolation {
+        code: FairnessAuditViolationCode::PageSizeExceeded,
+        document_id: None,
+        author_did: None,
+        count: Some(count),
+        limit: Some(limit),
+    };
+    let v_promo = |count: usize, limit: usize| FairnessAuditViolation {
+        code: FairnessAuditViolationCode::PromotedShareExceeded,
+        document_id: None,
+        author_did: None,
+        count: Some(count),
+        limit: Some(limit),
+    };
+
+    let mut one_promo = vec![mk("p1", "a1", true)];
+    for i in 0..9 {
+        one_promo.push(mk(&format!("o{i}"), &format!("o{i}"), false));
+    }
+
+    // 1. Empty page with invalid page_size emits InvalidAuditOption ONLY (never PageSizeExceeded).
+    for bad_ps in [0usize, 51] {
+        let rep = audit_page(
+            &[],
+            FairnessAuditOptions {
+                page_size: Some(bad_ps),
+                ..Default::default()
+            },
+        );
+        assert!(!rep.ok, "bad_ps={bad_ps}");
+        assert_eq!(rep.violations, vec![v_opt()], "bad_ps={bad_ps}");
+    }
+
+    // 2. Empty page with max_page_size=0 and page_size=Some(10): two InvalidAuditOption, no PageSizeExceeded.
+    let rep = audit_page(
+        &[],
+        FairnessAuditOptions {
+            max_page_size: 0,
+            page_size: Some(10),
+            ..Default::default()
+        },
+    );
+    assert!(!rep.ok);
+    assert_eq!(rep.violations, vec![v_opt(), v_opt()]);
+
+    // 3. 10 items with invalid page_size (0 or 51 or > max_page_size=10):
+    //    InvalidAuditOption + PromotedShareExceeded(1, limit=0), NO PageSizeExceeded.
+    for opts in [
+        FairnessAuditOptions {
+            promotion_enabled: Some(true),
+            page_size: Some(0),
+            ..Default::default()
+        },
+        FairnessAuditOptions {
+            promotion_enabled: Some(true),
+            page_size: Some(51),
+            ..Default::default()
+        },
+        FairnessAuditOptions {
+            promotion_enabled: Some(true),
+            max_page_size: 10,
+            page_size: Some(11),
+            ..Default::default()
+        },
+    ] {
+        let rep = audit_page(&one_promo, opts);
+        assert!(!rep.ok, "opts={opts:?}");
+        assert_eq!(
+            rep.violations,
+            vec![v_opt(), v_promo(1, 0)],
+            "opts={opts:?}"
+        );
+    }
+
+    // 4. 10 items with max_page_size=5, page_size=Some(6):
+    //    InvalidAuditOption + PageSizeExceeded(10, limit=5) + PromotedShareExceeded(1, limit=0).
+    let rep = audit_page(
+        &one_promo,
+        FairnessAuditOptions {
+            promotion_enabled: Some(true),
+            max_page_size: 5,
+            page_size: Some(6),
+            ..Default::default()
+        },
+    );
+    assert!(!rep.ok);
+    assert_eq!(rep.violations, vec![v_opt(), v_page(10, 5), v_promo(1, 0)]);
+
+    // 5. 10 items with max_page_size=0, page_size=None:
+    //    InvalidAuditOption + PageSizeExceeded(10, limit=0), NO PromotedShareExceeded (promo_limit = floor(10*0.2) = 2).
+    let rep = audit_page(
+        &one_promo,
+        FairnessAuditOptions {
+            promotion_enabled: Some(true),
+            max_page_size: 0,
+            page_size: None,
+            ..Default::default()
+        },
+    );
+    assert!(!rep.ok);
+    assert_eq!(rep.violations, vec![v_opt(), v_page(10, 0)]);
+
+    // 6. 10 items with max_page_size=0, page_size=Some(10):
+    //    InvalidAuditOption x2 + PageSizeExceeded(10, limit=0) + PromotedShareExceeded(1, limit=0).
+    let rep = audit_page(
+        &one_promo,
+        FairnessAuditOptions {
+            promotion_enabled: Some(true),
+            max_page_size: 0,
+            page_size: Some(10),
+            ..Default::default()
+        },
+    );
+    assert!(!rep.ok);
+    assert_eq!(
+        rep.violations,
+        vec![v_opt(), v_opt(), v_page(10, 0), v_promo(1, 0)]
+    );
+
+    // 7. max_per_author_per_page = 0: empty page passes, non-empty fails with MaxPerAuthor(limit=0).
+    assert!(
+        audit_page(
+            &[],
+            FairnessAuditOptions {
+                max_per_author_per_page: 0,
+                ..Default::default()
+            }
+        )
+        .ok
+    );
+    let rep = audit_page(
+        &one_promo,
+        FairnessAuditOptions {
+            max_per_author_per_page: 0,
+            ..Default::default()
+        },
+    );
+    assert!(!rep.ok);
+    assert_eq!(rep.violations.len(), 10);
+    assert_eq!(
+        rep.violations[0].code,
+        FairnessAuditViolationCode::MaxPerAuthor
+    );
+    assert_eq!(rep.violations[0].author_did.as_deref(), Some("a1"));
+    assert_eq!(rep.violations[0].limit, Some(0));
+
+    // 8. promotion_enabled = None allows properly labelled promoted item (within share), Some(false) forbids it.
+    assert!(audit_page(&one_promo, FairnessAuditOptions::default()).ok);
+    let rep_disabled = audit_page(
+        &one_promo,
+        FairnessAuditOptions {
+            promotion_enabled: Some(false),
+            ..Default::default()
+        },
+    );
+    assert!(!rep_disabled.ok);
+    assert_eq!(
+        rep_disabled.violations,
+        vec![FairnessAuditViolation {
+            code: FairnessAuditViolationCode::PromotionNotAllowed,
+            document_id: Some("p1".to_owned()),
+            author_did: None,
+            count: None,
+            limit: None,
+        }]
+    );
+}
+
+#[test]
+fn p0_bug2_id_length_counts_unicode_scalar_values_not_utf16_units() {
+    let ctx = ScoreContext {
+        now: NOW,
+        has_text: true,
+        has_distance: true,
+        promotion_enabled: false,
+    };
+    let fair_opts = RerankOptions {
+        now: NOW,
+        promotion_enabled: false,
+    };
+    let mk_fair = |doc_id: String, author_did: String| FairnessCandidate {
+        document_id: doc_id,
+        author_did,
+        score: 0.9,
+        promoted: false,
+        author_first_seen_at: iso(NOW - 100 * DAY_MS),
+        first_seen_at: iso(NOW - DAY_MS),
+        components: FairnessComponents {
+            text: Some(0.5),
+            recency: 0.7,
+            distance: Some(0.5),
+            match_field: None,
+            distance_bucket: None,
+            age_days: None,
+            default_ranking: None,
+        },
+    };
+
+    // 150 astral chars = 150 code points (300 UTF-16 code units) -> ACCEPTED.
+    let astral_150: String = "\u{1F600}".repeat(150);
+    assert!(explain_components(
+        &rel_cand(
+            &astral_150,
+            NOW - DAY_MS,
+            Some(-3.0),
+            Some(DistanceBucket::Lt5)
+        ),
+        &DEFAULT_RANKING_CONFIG,
+        ctx
+    )
+    .is_ok());
+    assert!(rerank(
+        &[mk_fair(astral_150.clone(), astral_150.clone())],
+        PageParams::default(),
+        fair_opts
+    )
+    .is_ok());
+    assert!(rerank_windowed(
+        &[mk_fair(astral_150.clone(), astral_150)],
+        &WindowedPageParams::default(),
+        fair_opts
+    )
+    .is_ok());
+
+    // 200 astral chars = 200 code points (400 UTF-16 code units) -> ACCEPTED.
+    let astral_200: String = "\u{1F600}".repeat(200);
+    assert!(explain_components(
+        &rel_cand(
+            &astral_200,
+            NOW - DAY_MS,
+            Some(-3.0),
+            Some(DistanceBucket::Lt5)
+        ),
+        &DEFAULT_RANKING_CONFIG,
+        ctx
+    )
+    .is_ok());
+    assert!(rerank(
+        &[mk_fair(astral_200.clone(), astral_200)],
+        PageParams::default(),
+        fair_opts
+    )
+    .is_ok());
+
+    // 201 astral chars = 201 code points -> REJECTED.
+    let astral_201: String = "\u{1F600}".repeat(201);
+    assert_eq!(
+        explain_components(
+            &rel_cand(
+                &astral_201,
+                NOW - DAY_MS,
+                Some(-3.0),
+                Some(DistanceBucket::Lt5)
+            ),
+            &DEFAULT_RANKING_CONFIG,
+            ctx
+        )
+        .unwrap_err(),
+        RankingError::InvalidDocumentId
+    );
+    assert_eq!(
+        rerank(
+            &[mk_fair(astral_201.clone(), "did:key:z6MkOk".to_owned())],
+            PageParams::default(),
+            fair_opts
+        )
+        .unwrap_err(),
+        FairnessError::ValidationFailed
+    );
+    assert_eq!(
+        rerank(
+            &[mk_fair("doc-ok".to_owned(), astral_201)],
+            PageParams::default(),
+            fair_opts
+        )
+        .unwrap_err(),
+        FairnessError::ValidationFailed
+    );
+}
+
+#[test]
 fn signed_zero_scores_tie_break_identically_to_js() {
     let ctx = ScoreContext {
         now: NOW,
@@ -1222,4 +1529,701 @@ proptest! {
         }
         prop_assert_eq!(seen.len(), n.min(500));
     }
+}
+
+#[test]
+fn ranking_params_schema_and_distance_bucket_between_cells_match_ts() {
+    use classrupted_matching::ranking::{
+        distance_bucket_between_cells, distance_non_increasing, is_valid_reason_note,
+        is_valid_region_cell, validate_ranking_params, validate_scoring_config, weights_sum_to_one,
+        DistanceWeights, RankingParams, RankingWeights, DEFAULT_RANKING_PARAMS,
+    };
+
+    assert!(weights_sum_to_one(&DEFAULT_RANKING_PARAMS));
+    assert!(distance_non_increasing(&DEFAULT_RANKING_PARAMS));
+    assert!(validate_ranking_params(&DEFAULT_RANKING_PARAMS).is_ok());
+    assert!(validate_scoring_config(&DEFAULT_RANKING_CONFIG).is_ok());
+
+    let bad_cases: Vec<RankingParams> = vec![
+        // weights do not sum to 1
+        RankingParams {
+            weights: RankingWeights {
+                text: 0.7,
+                recency: 0.25,
+                distance: 0.15,
+            },
+            ..DEFAULT_RANKING_PARAMS
+        },
+        // weight out of [0.05, 0.9]
+        RankingParams {
+            weights: RankingWeights {
+                text: 0.95,
+                recency: 0.03,
+                distance: 0.02,
+            },
+            ..DEFAULT_RANKING_PARAMS
+        },
+        // promotionBoost > 0.25
+        RankingParams {
+            promotion_boost: 0.3,
+            ..DEFAULT_RANKING_PARAMS
+        },
+        // half-life 0 or > 90
+        RankingParams {
+            recency_half_life_days: 0,
+            ..DEFAULT_RANKING_PARAMS
+        },
+        RankingParams {
+            recency_half_life_days: 91,
+            ..DEFAULT_RANKING_PARAMS
+        },
+        // non-monotonic distanceWeights
+        RankingParams {
+            distance_weights: DistanceWeights {
+                lt5: 1.0,
+                km5_10: 0.5,
+                km10_25: 0.65,
+                km25_50: 0.4,
+                gt50: 0.2,
+            },
+            ..DEFAULT_RANKING_PARAMS
+        },
+        // bm25 titleWeight > 10
+        RankingParams {
+            bm25: classrupted_matching::ranking::Bm25Params {
+                title_weight: 11.0,
+                body_weight: 1.0,
+                k: 3.0,
+            },
+            ..DEFAULT_RANKING_PARAMS
+        },
+    ];
+    for (idx, p) in bad_cases.iter().enumerate() {
+        assert_eq!(
+            validate_ranking_params(p).unwrap_err(),
+            RankingError::InvalidConfig,
+            "bad_case #{idx}"
+        );
+    }
+
+    // reasonNote boundedString({ max: 280 }) counts code points
+    assert!(is_valid_reason_note(""));
+    assert!(is_valid_reason_note(&"\u{1F600}".repeat(280)));
+    assert!(!is_valid_reason_note(&"\u{1F600}".repeat(281)));
+
+    // distance_bucket_between_cells with RegionPort closure
+    assert!(is_valid_region_cell("c2b2"));
+    assert!(!is_valid_region_cell(""));
+    assert!(!is_valid_region_cell("abcdef"));
+    assert!(!is_valid_region_cell("a123")); // 'a', 'i', 'l', 'o' excluded in geohash base32
+    assert!(!is_valid_region_cell("NOT A CELL"));
+
+    let region = |a: &str, b: &str| if a == b { 0.0 } else { 12.0 };
+    assert_eq!(
+        distance_bucket_between_cells(&region, "c2b2", "c2b2").unwrap(),
+        DistanceBucket::Lt5
+    );
+    assert_eq!(
+        distance_bucket_between_cells(&region, "c2b2", "c2b3").unwrap(),
+        DistanceBucket::Km10To25
+    );
+    assert_eq!(
+        distance_bucket_between_cells(&region, "c2b2", "NOT A CELL").unwrap_err(),
+        RankingError::InvalidRegionCell
+    );
+    let bad_region = |_: &str, _: &str| f64::NAN;
+    assert_eq!(
+        distance_bucket_between_cells(&bad_region, "c2b2", "c2b3").unwrap_err(),
+        RankingError::InvalidDistance
+    );
+}
+
+#[cfg(feature = "nfc")]
+#[test]
+fn score_text_relevance_approximate_rank_and_dedup_match_ts_golden_vectors() {
+    use classrupted_matching::ranking::{
+        deduplicate_ranked_candidates, deduplicate_ranked_candidates_by,
+        rank_with_approximate_match, score_text_relevance, ApproximateRankCandidate,
+        AvgFieldLengths, TextBm25Config, TextDocument, TextFieldName, TextMatchKind,
+    };
+
+    let bm25_cfg = TextBm25Config::from_bm25(DEFAULT_RANKING_CONFIG.params.bm25);
+    let ctx = ScoreContext {
+        now: NOW,
+        has_text: true,
+        has_distance: true,
+        promotion_enabled: false,
+    };
+
+    // NFC vs NFD parity
+    let nfc_title = "Caf\u{00E9} v\u{00E9}lo touring";
+    let nfd_title = "Cafe\u{0301} ve\u{0301}lo touring";
+    let r_nfc = score_text_relevance(
+        "cafe\u{0301} ve\u{0301}lo",
+        &TextDocument {
+            title: nfc_title,
+            tags: None,
+            description: Some("Great commuter"),
+        },
+        &bm25_cfg,
+    );
+    let r_nfd = score_text_relevance(
+        "caf\u{00E9} v\u{00E9}lo",
+        &TextDocument {
+            title: nfd_title,
+            tags: None,
+            description: Some("Great commuter"),
+        },
+        &bm25_cfg,
+    );
+    assert_eq!(r_nfc, r_nfd);
+    assert_eq!(r_nfc.bm25, -11.956522);
+    assert_eq!(r_nfc.match_field, Some(TextFieldName::Title));
+    assert_eq!(r_nfc.coverage, 1.0);
+    assert_eq!(r_nfc.matched_terms, vec!["caf\u{00E9}", "v\u{00E9}lo"]);
+
+    // Title > tags > description
+    let title_hit = score_text_relevance(
+        "camera",
+        &TextDocument {
+            title: "Vintage camera",
+            tags: None,
+            description: Some("Nice item"),
+        },
+        &bm25_cfg,
+    );
+    let tag_hit = score_text_relevance(
+        "camera",
+        &TextDocument {
+            title: "Vintage gear",
+            tags: Some(&["camera"]),
+            description: Some("Nice item"),
+        },
+        &bm25_cfg,
+    );
+    let body_hit = score_text_relevance(
+        "camera",
+        &TextDocument {
+            title: "Vintage gear",
+            tags: None,
+            description: Some("Includes a working camera lens"),
+        },
+        &bm25_cfg,
+    );
+    assert_eq!(title_hit.bm25, -6.626506);
+    assert_eq!(title_hit.match_field, Some(TextFieldName::Title));
+    assert_eq!(tag_hit.bm25, -4.647887);
+    assert_eq!(tag_hit.match_field, Some(TextFieldName::Tags));
+    assert_eq!(body_hit.bm25, -1.486486);
+    assert_eq!(body_hit.match_field, Some(TextFieldName::Description));
+
+    // Exact > prefix > approximate
+    let exact = score_text_relevance(
+        "bicycle",
+        &TextDocument {
+            title: "Mountain bicycle",
+            tags: None,
+            description: None,
+        },
+        &bm25_cfg,
+    );
+    let prefix = score_text_relevance(
+        "bicyc",
+        &TextDocument {
+            title: "Mountain bicycle",
+            tags: None,
+            description: None,
+        },
+        &bm25_cfg,
+    );
+    let approx = score_text_relevance(
+        "bicyle",
+        &TextDocument {
+            title: "Mountain bicycle",
+            tags: None,
+            description: Some("21 speed"),
+        },
+        &bm25_cfg,
+    );
+    assert_eq!(exact.bm25, -6.626506);
+    assert_eq!(prefix.bm25, -5.851064);
+    assert_eq!(approx.bm25, -4.459459);
+    assert_eq!(approx.approximate_matches.len(), 1);
+    assert_eq!(
+        approx.approximate_matches[0].kind,
+        TextMatchKind::Approximate
+    );
+    assert_eq!(approx.approximate_matches[0].edit_distance, 1);
+
+    // Stop noise & false-positive suppression
+    let noise = score_text_relevance(
+        "the and a of",
+        &TextDocument {
+            title: "The art of the deal",
+            tags: None,
+            description: None,
+        },
+        &bm25_cfg,
+    );
+    assert_eq!(noise.bm25, 0.0);
+    assert_eq!(noise.suppressed_noise_tokens, vec!["the", "and", "a", "of"]);
+    assert_eq!(
+        score_text_relevance(
+            "bake",
+            &TextDocument {
+                title: "Mountain bike",
+                tags: None,
+                description: None,
+            },
+            &bm25_cfg,
+        )
+        .bm25,
+        0.0
+    );
+    assert_eq!(
+        score_text_relevance(
+            "car",
+            &TextDocument {
+                title: "Ancient cartographer map",
+                tags: None,
+                description: None,
+            },
+            &bm25_cfg,
+        )
+        .bm25,
+        0.0
+    );
+
+    // Astral Unicode code-point guards (Deseret U+10428..U+1042D)
+    let one_cp = "\u{10428}";
+    let sup1 = score_text_relevance(
+        one_cp,
+        &TextDocument {
+            title: one_cp,
+            tags: None,
+            description: None,
+        },
+        &bm25_cfg,
+    );
+    assert_eq!(sup1.bm25, 0.0);
+    assert_eq!(sup1.suppressed_noise_tokens, vec![one_cp]);
+
+    let three_a = "\u{10428}\u{10429}\u{1042A}";
+    let three_b = "\u{10428}\u{10429}\u{1042B}";
+    assert_eq!(
+        score_text_relevance(
+            three_a,
+            &TextDocument {
+                title: three_b,
+                tags: None,
+                description: None,
+            },
+            &bm25_cfg,
+        )
+        .bm25,
+        0.0
+    );
+
+    let five_a = "\u{10428}\u{10429}\u{1042A}\u{1042B}\u{1042C}";
+    let five_b = "\u{10428}\u{10429}\u{1042A}\u{1042B}\u{1042D}";
+    let astral5 = score_text_relevance(
+        five_a,
+        &TextDocument {
+            title: five_b,
+            tags: None,
+            description: None,
+        },
+        &bm25_cfg,
+    );
+    assert_eq!(astral5.bm25, -5.322581);
+    assert_eq!(astral5.approximate_matches.len(), 1);
+
+    // Multi-field + custom config
+    let multi = score_text_relevance(
+        "electric guitar",
+        &TextDocument {
+            title: "Electric Guitar Fender",
+            tags: Some(&["music", "guitar"]),
+            description: Some("Great electric guitar amp"),
+        },
+        &bm25_cfg,
+    );
+    assert_eq!(multi.bm25, -19.128613);
+    assert_eq!(multi.exact_matches.len(), 5);
+
+    let custom = score_text_relevance(
+        "vintage camera",
+        &TextDocument {
+            title: "Vintage sofa",
+            tags: None,
+            description: None,
+        },
+        &TextBm25Config {
+            title_weight: 5.0,
+            body_weight: 1.0,
+            k: 3.0,
+            tag_weight: Some(4.0),
+            k1: Some(1.5),
+            b: Some(0.5),
+            avg_field_lengths: Some(AvgFieldLengths {
+                title: Some(3.0),
+                tags: Some(2.0),
+                description: Some(10.0),
+            }),
+            min_term_coverage: Some(0.5),
+        },
+    );
+    assert_eq!(custom.bm25, -4.166667);
+    assert_eq!(custom.coverage, 0.5);
+
+    // Invalid bm25 configs fail closed to bm25 == 0
+    for bad in [
+        TextBm25Config {
+            min_term_coverage: Some(f64::NAN),
+            ..bm25_cfg
+        },
+        TextBm25Config {
+            k1: Some(-1.0),
+            ..bm25_cfg
+        },
+        TextBm25Config {
+            b: Some(1.1),
+            ..bm25_cfg
+        },
+        TextBm25Config {
+            avg_field_lengths: Some(AvgFieldLengths {
+                title: Some(0.0),
+                tags: None,
+                description: None,
+            }),
+            ..bm25_cfg
+        },
+    ] {
+        assert_eq!(
+            score_text_relevance(
+                "bicycle",
+                &TextDocument {
+                    title: "Mountain bicycle",
+                    tags: None,
+                    description: None,
+                },
+                &bad,
+            )
+            .bm25,
+            0.0
+        );
+    }
+
+    // rank_with_approximate_match + deduplicate_ranked_candidates NFC parity
+    let cands = vec![
+        ApproximateRankCandidate {
+            document_id: "doc-a".into(),
+            first_seen_at: iso(NOW - 2 * DAY_MS),
+            claimed_published_at: None,
+            distance_bucket: Some(DistanceBucket::Lt5),
+            promoted: None,
+            promoted_until: None,
+            title: "Mountain bicycle".into(),
+            tags: Some(vec!["bike".into()]),
+            description: None,
+            dedup_key: Some("cafe\u{0301}".into()), // NFD
+        },
+        ApproximateRankCandidate {
+            document_id: "doc-b".into(),
+            first_seen_at: iso(NOW - DAY_MS),
+            claimed_published_at: None,
+            distance_bucket: Some(DistanceBucket::Km5To10),
+            promoted: None,
+            promoted_until: None,
+            title: "Used bicyle frame".into(),
+            tags: None,
+            description: Some("Steel".into()),
+            dedup_key: Some("caf\u{00E9}".into()), // NFC
+        },
+        ApproximateRankCandidate {
+            document_id: "doc-c".into(),
+            first_seen_at: iso(NOW - DAY_MS),
+            claimed_published_at: None,
+            distance_bucket: Some(DistanceBucket::Lt5),
+            promoted: None,
+            promoted_until: None,
+            title: "Kitchen toaster".into(),
+            tags: None,
+            description: Some("Two slice".into()),
+            dedup_key: None,
+        },
+        ApproximateRankCandidate {
+            document_id: "doc-d".into(),
+            first_seen_at: iso(NOW - 3 * DAY_MS),
+            claimed_published_at: None,
+            distance_bucket: Some(DistanceBucket::Km10To25),
+            promoted: None,
+            promoted_until: None,
+            title: "Touring bicycle".into(),
+            tags: Some(vec!["bicycle".into()]),
+            description: None,
+            dedup_key: None,
+        },
+    ];
+    let ranked =
+        rank_with_approximate_match("bicycle", &cands, &DEFAULT_RANKING_CONFIG, ctx).unwrap();
+    let ranked_summary: Vec<(&str, f64, f64)> = ranked
+        .iter()
+        .map(|x| (x.document_id.as_str(), x.score, x.text_match.bm25))
+        .collect();
+    assert_eq!(
+        ranked_summary,
+        vec![
+            ("doc-a", 0.789447, -6.626506),
+            ("doc-d", 0.786893, -11.274393),
+            ("doc-b", 0.702158, -3.837209),
+        ]
+    );
+
+    let deduped = deduplicate_ranked_candidates(&ranked);
+    let dedup_summary: Vec<(&str, f64, f64)> = deduped
+        .iter()
+        .map(|x| (x.document_id.as_str(), x.score, x.text_match.bm25))
+        .collect();
+    assert_eq!(
+        dedup_summary,
+        vec![
+            ("doc-a", 0.789447, -6.626506),
+            ("doc-d", 0.786893, -11.274393),
+        ]
+    );
+
+    // Reversed order produces identical output
+    let mut rev_cands = cands.clone();
+    rev_cands.reverse();
+    let rev_ranked =
+        rank_with_approximate_match("bicycle", &rev_cands, &DEFAULT_RANKING_CONFIG, ctx).unwrap();
+    assert_eq!(deduplicate_ranked_candidates(&rev_ranked), deduped);
+
+    // Custom key extractor collapses all into one winner
+    let single = deduplicate_ranked_candidates_by(&ranked, |_| "same-group");
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].document_id, "doc-a");
+
+    // Validation runs before bm25==0 skip
+    let missing_dist = ApproximateRankCandidate {
+        document_id: "doc-no-dist".into(),
+        first_seen_at: iso(NOW - DAY_MS),
+        claimed_published_at: None,
+        distance_bucket: None,
+        promoted: None,
+        promoted_until: None,
+        title: "Kitchen toaster".into(),
+        tags: None,
+        description: None,
+        dedup_key: None,
+    };
+    assert_eq!(
+        rank_with_approximate_match("the of", &[missing_dist], &DEFAULT_RANKING_CONFIG, ctx)
+            .unwrap_err(),
+        RankingError::MissingDistanceBucket
+    );
+
+    // has_text == false bypasses text filtering and keeps all valid candidates
+    let browse = rank_with_approximate_match(
+        "bicycle",
+        &cands,
+        &DEFAULT_RANKING_CONFIG,
+        ScoreContext {
+            has_text: false,
+            ..ctx
+        },
+    )
+    .unwrap();
+    assert_eq!(browse.len(), 4);
+    assert!(browse
+        .iter()
+        .all(|c| c.components.text.is_none() && c.text_match.bm25 == 0.0));
+}
+
+#[test]
+fn ranking_wire_codecs_and_json_entry_helpers_roundtrip_and_match_ts() {
+    use classrupted_codec::{parse_strict, Object, ParseOptions, Value};
+    use classrupted_matching::ranking::{
+        audit_page_value, fairness_audit_options_from_value, fairness_audit_options_to_value,
+        fairness_audit_report_from_value, fairness_audit_report_to_canonical_json,
+        fairness_audit_report_to_value, fairness_candidate_from_value, fairness_candidate_to_value,
+        page_params_from_value, page_params_to_value, rank_candidate_from_value,
+        rank_candidate_to_value, rank_candidates_value, rerank_options_from_value,
+        rerank_options_to_value, rerank_result_from_value, rerank_result_to_canonical_json,
+        rerank_result_to_value, rerank_value, rerank_windowed_value, score_context_from_value,
+        score_context_to_value, score_explanation_from_value, score_explanation_to_value,
+        scored_candidate_from_value, scored_candidate_to_value, scoring_config_from_value,
+        scoring_config_to_value, windowed_page_params_from_value, windowed_page_params_to_value,
+        windowed_rerank_result_from_value, windowed_rerank_result_to_canonical_json,
+        windowed_rerank_result_to_value,
+    };
+
+    // 1. Relevance wire codecs + rank_candidates_value
+    let ctx = ScoreContext {
+        now: NOW,
+        has_text: true,
+        has_distance: true,
+        promotion_enabled: true,
+    };
+    let c1 = RankCandidate {
+        promoted: Some(true),
+        promoted_until: Some(iso(NOW + DAY_MS)),
+        ..rel_cand(
+            "doc-1",
+            NOW - 14 * DAY_MS,
+            Some(-3.0),
+            Some(DistanceBucket::Km5To10),
+        )
+    };
+    let c2 = rel_cand(
+        "doc-2",
+        NOW - 28 * DAY_MS,
+        Some(-9.0),
+        Some(DistanceBucket::Gt50),
+    );
+
+    let c1_val = rank_candidate_to_value(&c1).unwrap();
+    assert_eq!(rank_candidate_from_value(&c1_val).unwrap(), c1);
+    let cfg_val = scoring_config_to_value(&DEFAULT_RANKING_CONFIG).unwrap();
+    assert_eq!(
+        scoring_config_from_value(&cfg_val).unwrap(),
+        DEFAULT_RANKING_CONFIG
+    );
+    let ctx_val = score_context_to_value(&ctx).unwrap();
+    assert_eq!(score_context_from_value(&ctx_val).unwrap(), ctx);
+
+    let expl = explain_components(&c1, &DEFAULT_RANKING_CONFIG, ctx).unwrap();
+    let expl_val = score_explanation_to_value(&expl).unwrap();
+    assert_eq!(score_explanation_from_value(&expl_val).unwrap(), expl);
+
+    let ranked = rank_candidates(&[c1.clone(), c2.clone()], &DEFAULT_RANKING_CONFIG, ctx).unwrap();
+    let sc0_val = scored_candidate_to_value(&ranked[0]).unwrap();
+    assert_eq!(scored_candidate_from_value(&sc0_val).unwrap(), ranked[0]);
+
+    let cands_arr = Value::Array(vec![
+        rank_candidate_to_value(&c1).unwrap(),
+        rank_candidate_to_value(&c2).unwrap(),
+    ]);
+    let ranked_val = rank_candidates_value(&cands_arr, Some(&cfg_val), &ctx_val).unwrap();
+    let ranked_default_val = rank_candidates_value(&cands_arr, None, &ctx_val).unwrap();
+    assert_eq!(ranked_val, ranked_default_val);
+    let decoded_ranked: Vec<_> = ranked_val
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| scored_candidate_from_value(v).unwrap())
+        .collect();
+    assert_eq!(decoded_ranked, ranked);
+
+    // Reject unknown field on RankCandidate
+    let mut bad_rc = c1_val.as_object().unwrap().clone();
+    bad_rc.insert("userId".into(), Value::String("u1".into()));
+    assert!(rank_candidate_from_value(&Value::Object(bad_rc)).is_err());
+
+    // 2. Fairness wire codecs + rerank_value + rerank_windowed_value
+    let corpus = build_ts_parity_fairness_corpus();
+    let small: Vec<FairnessCandidate> = corpus.into_iter().take(25).collect();
+    let fc0_val = fairness_candidate_to_value(&small[0]).unwrap();
+    assert_eq!(fairness_candidate_from_value(&fc0_val).unwrap(), small[0]);
+
+    let pp = PageParams {
+        page_size: Some(10),
+        window_position: Some(0),
+    };
+    let pp_val = page_params_to_value(&pp).unwrap();
+    assert_eq!(page_params_from_value(&pp_val).unwrap(), pp);
+
+    let ropts = RerankOptions {
+        now: NOW,
+        promotion_enabled: true,
+    };
+    let ropts_val = rerank_options_to_value(&ropts).unwrap();
+    assert_eq!(rerank_options_from_value(&ropts_val).unwrap(), ropts);
+
+    let rr = rerank(&small, pp, ropts).unwrap();
+    let rr_val = rerank_result_to_value(&rr).unwrap();
+    assert_eq!(rerank_result_from_value(&rr_val).unwrap(), rr);
+    let rr_json = rerank_result_to_canonical_json(&rr).unwrap();
+    let rr_reparsed = parse_strict(&rr_json, &ParseOptions::default()).unwrap();
+    assert_eq!(rerank_result_from_value(&rr_reparsed).unwrap(), rr);
+
+    let fc_arr = Value::Array(
+        small
+            .iter()
+            .map(|c| fairness_candidate_to_value(c).unwrap())
+            .collect(),
+    );
+    assert_eq!(rerank_value(&fc_arr, &pp_val, &ropts_val).unwrap(), rr_val);
+
+    let wpp = WindowedPageParams {
+        page_size: Some(10),
+        carry: None,
+    };
+    let wpp_val = windowed_page_params_to_value(&wpp).unwrap();
+    assert_eq!(windowed_page_params_from_value(&wpp_val).unwrap(), wpp);
+    let wrr = rerank_windowed(&small, &wpp, ropts).unwrap();
+    let wrr_val = windowed_rerank_result_to_value(&wrr).unwrap();
+    assert_eq!(windowed_rerank_result_from_value(&wrr_val).unwrap(), wrr);
+    let wrr_json = windowed_rerank_result_to_canonical_json(&wrr).unwrap();
+    let wrr_reparsed = parse_strict(&wrr_json, &ParseOptions::default()).unwrap();
+    assert_eq!(
+        windowed_rerank_result_from_value(&wrr_reparsed).unwrap(),
+        wrr
+    );
+    assert_eq!(
+        rerank_windowed_value(&fc_arr, &wpp_val, &ropts_val).unwrap(),
+        wrr_val
+    );
+
+    // 3. Audit wire codecs + audit_page_value (including malformed JS-style untrusted inputs)
+    let aopts = FairnessAuditOptions {
+        promotion_enabled: Some(true),
+        page_size: Some(10),
+        ..Default::default()
+    };
+    let aopts_val = fairness_audit_options_to_value(&aopts).unwrap();
+    assert_eq!(
+        fairness_audit_options_from_value(&aopts_val).unwrap(),
+        aopts
+    );
+
+    let rep = audit_page(&rr.items, aopts);
+    let rep_val = fairness_audit_report_to_value(&rep).unwrap();
+    assert_eq!(fairness_audit_report_from_value(&rep_val).unwrap(), rep);
+    let rep_json = fairness_audit_report_to_canonical_json(&rep).unwrap();
+    let rep_reparsed = parse_strict(&rep_json, &ParseOptions::default()).unwrap();
+    assert_eq!(
+        fairness_audit_report_from_value(&rep_reparsed).unwrap(),
+        rep
+    );
+
+    let items_val = rr_val.as_object().unwrap().get("items").unwrap();
+    assert_eq!(
+        audit_page_value(items_val, Some(&aopts_val)).unwrap(),
+        rep_val
+    );
+
+    // Malformed audit options & non-array items fail closed just like TS auditPage
+    let mut bad_opts = Object::new();
+    bad_opts.insert("pageSize".into(), Value::Number(0.0));
+    bad_opts.insert("promotionEnabled".into(), Value::String("false".into()));
+    let bad_rep_val =
+        audit_page_value(&Value::Array(vec![]), Some(&Value::Object(bad_opts))).unwrap();
+    let bad_rep = fairness_audit_report_from_value(&bad_rep_val).unwrap();
+    assert!(!bad_rep.ok);
+    assert_eq!(bad_rep.violations.len(), 2);
+    assert!(bad_rep
+        .violations
+        .iter()
+        .all(|v| v.code == FairnessAuditViolationCode::InvalidAuditOption));
+
+    let non_array_val = audit_page_value(&Value::Null, None).unwrap();
+    let non_array_rep = fairness_audit_report_from_value(&non_array_val).unwrap();
+    assert!(!non_array_rep.ok);
+    assert_eq!(non_array_rep.violations.len(), 1);
+    assert_eq!(
+        non_array_rep.violations[0].code,
+        FairnessAuditViolationCode::InvalidItem
+    );
 }

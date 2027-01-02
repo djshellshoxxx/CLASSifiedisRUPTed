@@ -8,11 +8,17 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { sha512 } from '@noble/hashes/sha2.js';
 import {
+  ED25519_ORDER,
   canonicalizeBytes,
+  decodeBase64,
+  decodeBase64url,
   didFromPublicKey,
   ed25519GetPublicKey,
   ed25519Sign,
+  encodeBase64,
   encodeBase64url,
   jcs,
 } from '../src/cryptography/index.ts';
@@ -25,12 +31,14 @@ import {
 
 const OUT = new URL('../../../sdk/rust/crates/classrupted-audit/tests/vectors/audit-evidence-v1.json', import.meta.url);
 const ZERO = '0'.repeat(64);
+const encoder = new TextEncoder();
 
 const sha256 = (data, encoding) => createHash('sha256').update(data).digest(encoding);
 
 function party(fill) {
   const privateKey = new Uint8Array(32).fill(fill);
-  return { did: didFromPublicKey(ed25519GetPublicKey(privateKey)), privateKey };
+  const publicKey = ed25519GetPublicKey(privateKey);
+  return { did: didFromPublicKey(publicKey), privateKey, publicKey };
 }
 const A = party(0x11); // relay key
 const B = party(0x22); // relay key after rotation
@@ -40,6 +48,76 @@ const Y = party(0x55); // another exporter
 
 const sign = (payload, signer) => ({ ...payload, signature: encodeBase64url(ed25519Sign(canonicalizeBytes(payload), signer.privateKey)) });
 const without = (value, ...keys) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
+
+// Strict Ed25519 negative-vector constructors (malleable S >= L, small-order A, mixed-order/torsion A).
+function malleableSignature(sigB64) {
+  const sig = decodeBase64url(sigB64, 64);
+  let s = 0n;
+  for (let i = 31; i >= 0; i -= 1) s = (s << 8n) | BigInt(sig[32 + i]);
+  let sPlusL = s + ED25519_ORDER;
+  const out = new Uint8Array(sig);
+  for (let i = 0; i < 32; i += 1) {
+    out[32 + i] = Number(sPlusL & 0xffn);
+    sPlusL >>= 8n;
+  }
+  return encodeBase64url(out);
+}
+
+const IDENTITY_PUB = new Uint8Array(32);
+IDENTITY_PUB[0] = 1;
+const SMALL_ORDER = { did: didFromPublicKey(IDENTITY_PUB), publicKey: IDENTITY_PUB };
+// (R = B, S = 1) satisfies [1]B == B + [k]O for any message, failing strictly on small-order A.
+const SMALL_ORDER_SIG = (() => {
+  const sig = new Uint8Array(64);
+  sig.set(ed25519.Point.BASE.toBytes(), 0);
+  sig[32] = 1;
+  return encodeBase64url(sig);
+})();
+
+// Order-2 torsion point (0, p - 1) added to a prime-order public key yields a non-small-order mixed-order point.
+const ORDER_2_BYTES = new Uint8Array(32).fill(0xff);
+ORDER_2_BYTES[0] = 0xec;
+ORDER_2_BYTES[31] = 0x7f;
+const ORDER_2_POINT = ed25519.Point.fromBytes(ORDER_2_BYTES, false);
+
+function torsionParty(base) {
+  const mixedPoint = ed25519.Point.fromBytes(base.publicKey, false).add(ORDER_2_POINT);
+  const publicKey = mixedPoint.toBytes();
+  return { did: didFromPublicKey(publicKey), privateKey: base.privateKey, publicKey, mixedPoint };
+}
+const TORSION_A = torsionParty(A);
+const TORSION_X = torsionParty(X);
+
+/** Constructs an exact cofactorless equation-satisfying signature [S]B == R + [k]A_mixed (even k) that fails only torsion-free checks. */
+function signTorsion(payload, signer) {
+  const msg = canonicalizeBytes(payload);
+  const h = sha512(signer.privateKey);
+  h[0] &= 248;
+  h[31] &= 127;
+  h[31] |= 64;
+  let aScalar = 0n;
+  for (let i = 31; i >= 0; i -= 1) aScalar = (aScalar << 8n) | BigInt(h[i]);
+  for (let rScalar = 1n; ; rScalar += 1n) {
+    const rBytes = ed25519.Point.BASE.multiply(rScalar).toBytes();
+    const buf = new Uint8Array(64 + msg.length);
+    buf.set(rBytes, 0);
+    buf.set(signer.publicKey, 32);
+    buf.set(msg, 64);
+    const kh = sha512(buf);
+    let k = 0n;
+    for (let i = 63; i >= 0; i -= 1) k = (k << 8n) | BigInt(kh[i]);
+    k %= ED25519_ORDER;
+    if ((k & 1n) !== 0n) continue;
+    let s = (rScalar + k * aScalar) % ED25519_ORDER;
+    const sig = new Uint8Array(64);
+    sig.set(rBytes, 0);
+    for (let i = 0; i < 32; i += 1) {
+      sig[32 + i] = Number(s & 0xffn);
+      s >>= 8n;
+    }
+    return { ...payload, signature: encodeBase64url(sig) };
+  }
+}
 
 // --- Records and checkpoints ---
 
@@ -165,6 +243,10 @@ const ROTATED_AT = '2026-03-10T00:00:00.000Z';
 const rotation = [{ did: A.did, retiredAt: '2026-03-10T00:00:00Z' }, { did: B.did, activeFrom: ROTATED_AT }];
 const revokedThenB = [{ did: A.did, revoked: true }, { did: B.did }];
 
+const c13Malleable = { ...c13, signature: malleableSignature(c13.signature) };
+const c13SmallOrder = { ...without(c13, 'signature'), signerDid: SMALL_ORDER.did, signature: SMALL_ORDER_SIG };
+const c13Torsion = signTorsion({ ...without(c13, 'signature'), signerDid: TORSION_A.did }, TORSION_A);
+
 const policies = {
   pinned: policy(),
   open: policy({ signers: [], exporters: [] }),
@@ -190,6 +272,13 @@ const policies = {
   'held-tampered': policy({ held: [{ ...c13, id: 'anc_vector_changed' }] }),
   'held-stranger': policy({ held: [anchor(1, 3, {}, STRANGER)] }),
   'held-stranger-above-head': policy({ held: [anchor(7, 8, {}, STRANGER)] }),
+  'held-malleable': policy({ held: [c13Malleable] }),
+  'small-order-exporter': policy({ exporters: [SMALL_ORDER.did] }),
+  'small-order-signer': policy({ signers: [{ did: SMALL_ORDER.did }] }),
+  'held-small-order': policy({ signers: [{ did: A.did }, { did: SMALL_ORDER.did }], held: [c13SmallOrder] }),
+  'torsion-exporter': policy({ exporters: [TORSION_X.did] }),
+  'torsion-signer': policy({ signers: [{ did: TORSION_A.did }] }),
+  'held-torsion': policy({ signers: [{ did: A.did }, { did: TORSION_A.did }], held: [c13Torsion] }),
 };
 
 // --- Expected reports ---
@@ -492,14 +581,78 @@ addLegacy('legacy-record-missing', 'pinned', jsonLines([main[0], main[2]]), null
 addLegacy('legacy-tail-truncated', 'pinned', array(range(1, 5)), stored, atSeq('tail_truncated_before_anchor', 6));
 addLegacy('legacy-checkpoints-out-of-order', 'pinned', array(range(1, 6)), array([c46, c13]), atSeq('anchor_prefix_missing', 6));
 
+// Custom limits, invalid raw UTF-8 bytes, JSON nesting depth, and strict Ed25519 negative vectors.
+const addLimited = (name, policyName, spec, limits, expect) =>
+  cases.push({ name, kind: 'container', evidence: container(spec), limits, policy: policyName, expect });
+const addBytes = (name, policyName, bytes, expect, limits) =>
+  cases.push({ name, kind: 'container', evidenceBase64: encodeBase64(bytes), ...(limits ? { limits } : {}), policy: policyName, expect });
+const concatBytes = (...parts) => {
+  const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+};
+const editManifest = (transform) => (text) => {
+  const lf = text.indexOf('\n');
+  const manifest = JSON.parse(text.slice(0, lf));
+  return `${line(transform(manifest))}${text.slice(lf)}`;
+};
+
+addLimited('line-limit-exceeded', 'pinned', { records: range(1, 2), checkpoints: [] }, { maxLines: 2 }, atLine('line_limit_exceeded', 3));
+addLimited('line-too-long-custom-limit', 'pinned', small, { maxLineBytes: 128 }, atLine('line_too_long', 1));
+addLimited('line-too-long-custom-limit-body-line', 'pinned', { ...small, editLines: () => ['x'.repeat(701)] }, { maxLineBytes: 700 }, atLine('line_too_long', 2));
+addLimited('line-too-long-precedes-line-limit', 'pinned', { ...small, editLines: () => ['x'.repeat(701)] }, { maxLines: 1, maxLineBytes: 700 }, atLine('line_too_long', 2));
+
+const validManifestHeader = `${container(small).split('\n')[0]}\n`;
+addBytes(
+  'json-invalid-utf8-bytes',
+  'pinned',
+  concatBytes(encoder.encode(validManifestHeader), new Uint8Array([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0xfe, 0x22, 0x7d, 0x0a])),
+  atLine('line_json_invalid', 2),
+);
+addBytes('json-invalid-utf8-first-line', 'pinned', new Uint8Array([0xff, 0xfe, 0x0a]), atLine('line_json_invalid', 1));
+add('json-nesting-depth-exceeded', 'pinned', { ...small, editLines: () => [`${'['.repeat(33)}${']'.repeat(33)}`] }, atLine('line_json_invalid', 2));
+add('json-nesting-depth-at-limit', 'pinned', { ...small, editLines: () => [`${'['.repeat(32)}${']'.repeat(32)}`] }, atLine('line_shape_invalid', 2));
+
+add(
+  'exporter-signature-malleable-s-ge-l',
+  'pinned',
+  { editText: editManifest((m) => ({ ...m, signature: malleableSignature(m.signature) })) },
+  atLine('manifest_signature_invalid', 1),
+);
+add('anchor-signature-malleable-s-ge-l', 'pinned', { checkpoints: [c13Malleable, c46] }, atSeq('anchor_signature_invalid', 3));
+add('held-signature-malleable-s-ge-l', 'held-malleable', {}, atSeq('held_checkpoint_invalid', 3));
+
+add(
+  'exporter-small-order-did-key',
+  'small-order-exporter',
+  { editText: editManifest((m) => ({ ...without(m, 'signature'), exporterDid: SMALL_ORDER.did, signature: SMALL_ORDER_SIG })) },
+  atLine('manifest_signature_invalid', 1),
+);
+add('anchor-small-order-did-key', 'small-order-signer', { checkpoints: [c13SmallOrder] }, atSeq('anchor_signature_invalid', 3));
+add('held-small-order-did-key', 'held-small-order', {}, atSeq('held_checkpoint_invalid', 3));
+
+add(
+  'exporter-torsion-did-key',
+  'torsion-exporter',
+  { editText: editManifest((m) => signTorsion({ ...without(m, 'signature'), exporterDid: TORSION_X.did }, TORSION_X)) },
+  atLine('manifest_signature_invalid', 1),
+);
+add('anchor-torsion-did-key', 'torsion-signer', { checkpoints: [c13Torsion] }, atSeq('anchor_signature_invalid', 3));
+add('held-torsion-did-key', 'held-torsion', {}, atSeq('held_checkpoint_invalid', 3));
+
 // --- Check and write ---
 
 const decoder = new TextDecoder();
 
 function reportOf(testCase) {
   const trust = policies[testCase.policy];
+  const evidence = testCase.evidenceBase64 !== undefined ? decodeBase64(testCase.evidenceBase64) : testCase.evidence;
   const res = testCase.kind === 'container'
-    ? verifyAuditEvidence(testCase.evidence, trust)
+    ? verifyAuditEvidence(evidence, trust, testCase.limits ?? {})
     : verifyLegacyAuditLog({ entries: testCase.entries, checkpoints: testCase.checkpoints }, trust);
   if (!res.ok) throw new Error(`${testCase.name}: usage error ${JSON.stringify(res.error)}`);
   return decoder.decode(canonicalAuditReport(res.value));
@@ -534,7 +687,7 @@ function generate() {
     const expected = jcs(testCase.expect);
     if (actual !== expected) throw new Error(`${testCase.name}: the verifier disagrees\n  expected ${expected}\n  actual   ${actual}`);
     const { spec, ...published } = testCase;
-    const honest = spec && !testCase.expect.failure && !spec.editLines && !spec.editText && !testCase.name.startsWith('forged-');
+    const honest = spec && !testCase.expect.failure && !spec.editLines && !spec.editText && !testCase.limits && !testCase.evidenceBase64 && !testCase.name.startsWith('forged-');
     if (honest) checkProducer(testCase);
     out.push(published);
   }

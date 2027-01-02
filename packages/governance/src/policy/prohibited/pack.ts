@@ -4,7 +4,7 @@ import { collectAll } from '../goods/index.ts';
 import {
   DAY_MS, EMERGENCY_MAX_MS, KEEP_PACKS, MAX_APPLIES_PER_DAY, MAX_EMERGENCY_ACTIVE, MAX_PACK_BYTES, MAX_PENDING_PACKS, MAX_RULES, MAX_TRUSTED_PUBLISHERS, PENDING_TTL_MS, RULE_PACK_TYPE, VAULT_STATE_ID,
   dataToEntry, entryComparable, expired, normalizeKeywords, packRepo, publisherStateId, ruleChanged, ruleError, ruleMachine, rulePayloadSchema, ruleRepo, stateRepo, trustRepo, utf8Length,
-  type RuleData, type RuleEntry, type RulePayload, type RuleState,
+  type RuleData, type RuleEntry, type RulePayload, type RuleRelayReceipt, type RuleState,
 } from './model.ts';
 
 export interface VerifiedRuleStatement {
@@ -17,10 +17,16 @@ export interface VerifiedRuleStatement {
 export interface ProhibitedOptions {
   /** did:key of the publisher key this vault holds, or undefined when the vault is not a publisher. */
   readonly localPublisherId: () => string | undefined;
+  /** did:key of the relay operator key when running on a relay (CAP-9). */
+  readonly relayOperatorId?: () => string | undefined;
+  /** Canonical relay identifier used in relay receipts. */
+  readonly relayId?: () => string;
   /** Signs a statement with the publisher key (Ed25519 over JCS); never implemented in this module. */
   readonly signPack: (type: string, payload: unknown, version: number, previousCid: string | null) => Promise<SignedEnvelope>;
   /** Verifies signature and envelope integrity; throws when invalid. */
   readonly verifyPack: (envelope: unknown) => Promise<VerifiedRuleStatement>;
+  /** Optional relay receipt signer for relay_upload. */
+  readonly signRelayReceipt?: (cid: string, receivedAt: string) => Promise<RuleRelayReceipt>;
   /** Port to F18.S02.M01: is `proposalId` an approved decision that covers activating these rule keys? */
   readonly proposalApproved: (proposalId: string, ruleKeys: readonly string[]) => boolean | Promise<boolean>;
 }
@@ -152,7 +158,14 @@ export async function applyRulePlan(
   ctx: CommandContext,
   options: ProhibitedOptions,
   plan: RulePlan,
-  meta: { readonly envelope: ApplyRulePackInput['envelope']; readonly cid: string; readonly provenance: ApplyRulePackInput['provenance']; readonly trustNow: boolean; readonly enforceProposals: boolean },
+  meta: {
+    readonly envelope: ApplyRulePackInput['envelope'];
+    readonly cid: string;
+    readonly provenance: ApplyRulePackInput['provenance'];
+    readonly trustNow: boolean;
+    readonly enforceProposals: boolean;
+    readonly scope?: 'vault' | 'relay';
+  },
 ): Promise<Result<ApplyRulePackOutput, AppError>> {
   const { payload } = plan;
   const now = nowIso(ctx);
@@ -180,8 +193,13 @@ export async function applyRulePlan(
   const repo = ctx.tx.repo(ruleRepo);
   const changed: string[] = [];
   const provenance = { ...(meta.provenance.originRelay ? { originRelay: meta.provenance.originRelay } : {}), receivedAt: meta.provenance.receivedAt, verifiedAt: now, packCid: meta.cid };
+  const eventScope = meta.scope ?? 'vault';
   const emit = (ruleKey: string, version: number, change: 'activated' | 'retired' | 'emergency_expired', action: RuleData['action'], revision: number, id: string): void => {
-    ctx.emit(ruleChanged, { aggregate: { type: 'prohibited_rule', id }, revision, payload: { ruleKey, version, change, action, rulesetVersion: payload.version, publisherId: payload.publisherId } });
+    ctx.emit(ruleChanged, {
+      aggregate: { type: 'prohibited_rule', id },
+      revision,
+      payload: { ruleId: id, ruleKey, version, change, action, rulesetVersion: payload.version, publisherId: payload.publisherId, packCid: meta.cid, scope: eventScope },
+    });
   };
   for (const { rec, change } of plan.retirements) {
     const next = ruleMachine.next('active', 'retire');

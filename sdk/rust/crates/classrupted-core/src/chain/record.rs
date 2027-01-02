@@ -1,6 +1,6 @@
 //! Record rules: tombstones (CRP-ENV-072, FED-9), the `createdAt` window and supersession
-//! (CRP-ENV-073). The TypeScript reference does not implement these; they follow the
-//! specification (mod_records V08, V12, V17).
+//! (CRP-ENV-073), following the specification (mod_records V08, V12, V17) and aligned with the
+//! TypeScript relay inbox (`packages/federation/src/relay_sync/inbox/items.ts`).
 
 use super::ChainKey;
 

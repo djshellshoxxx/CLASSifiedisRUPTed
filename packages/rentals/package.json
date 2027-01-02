@@ -6,6 +6,14 @@
   "engines": {
     "node": ">=22.18.0"
   },
-  "dependencies": {},
-  "description": "Specification-only package; no runtime entry point implemented yet."
+  "dependencies": {
+    "@classrup/kernel": "workspace:*",
+    "@classrup/security": "workspace:*",
+    "@classrup/privacy": "workspace:*",
+    "@classrup/commerce": "workspace:*"
+  },
+  "description": "Rentals (F05): availability, noncustodial deposits (ADR-0012), handoff, return, and damage claims.",
+  "exports": {
+    ".": "./src/index.ts"
+  }
 }

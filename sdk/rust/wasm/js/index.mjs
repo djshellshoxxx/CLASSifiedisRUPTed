@@ -358,6 +358,14 @@ export function createClassRuptedWasm(raw) {
     tombstoneEffect: (input) => callWithInput(raw.tombstone_effect, input),
     checkRecordTime: (input) => callWithInput(raw.check_record_time, input),
     recordSupersedes: (input) => callWithInput(raw.record_supersedes, input),
+    buildSignatureBase: (input) => callWithInput(raw.build_signature_base, input),
+    verifyRequest: (input) => callWithInput(raw.verify_request, input),
+    canonicalRing: (input) => callWithInput(raw.canonical_ring, input),
+    cycleKey: (input) => callWithInput(raw.cycle_key, input),
+    rankRelevance: (input) => callWithInput(raw.rank_relevance, input),
+    rerankFairness: (input) => callWithInput(raw.rerank_fairness, input),
+    rerankFairnessWindowed: (input) => callWithInput(raw.rerank_fairness_windowed, input),
+    auditFairnessPage: (input) => callWithInput(raw.audit_fairness_page, input),
   });
 }
 

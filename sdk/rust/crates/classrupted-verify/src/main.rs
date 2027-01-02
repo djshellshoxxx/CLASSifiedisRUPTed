@@ -9,7 +9,8 @@ mod render;
 
 use args::{shown, Args, Flag};
 use classrupted_audit::{
-    hash_entry, inspect, verify_evidence, verify_legacy, Report, TrustPolicy, Verdict,
+    hash_entry, inspect_with_limits, verify_legacy, EvidenceLimits, EvidenceVerifier, Report,
+    TrustPolicy, Verdict,
 };
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -20,10 +21,10 @@ const USAGE: &str = "\
 cr-verify: verify audit evidence offline.
 
 USAGE
-  cr-verify evidence FILE|- [--trust FILE] [--held FILE ...] [--json]
-  cr-verify log --entries FILE [--checkpoints FILE] [--trust FILE] [--held FILE ...] [--json]
-  cr-verify inspect FILE|-       what a file claims; verifies nothing
-  cr-verify hash-entry FILE|-    recompute the hash of one audit entry (a JSON object)
+  cr-verify evidence FILE|- [--trust FILE] [--held FILE ...] [--json] [--max-bytes N] [--max-lines N]
+  cr-verify log --entries FILE|- [--checkpoints FILE] [--trust FILE] [--held FILE ...] [--json] [--max-bytes N]
+  cr-verify inspect FILE|- [--json] [--max-bytes N] [--max-lines N]
+  cr-verify hash-entry FILE|- [--json] [--max-bytes N]
   cr-verify --version | --help
 
 OPTIONS
@@ -31,10 +32,11 @@ OPTIONS
                       nothing is trusted and the result is never `verified`
   --held FILE         a checkpoint you obtained earlier through another channel, or a JSON array
                       of them; added to the policy (repeatable)
-  --entries FILE      audit entries as JSON Lines or one JSON array
+  --entries FILE|-    audit entries as JSON Lines or one JSON array (`-` reads standard input)
   --checkpoints FILE  a JSON array of checkpoints, by rising seqTo
-  --json              print the canonical JSON report
+  --json              print deterministic canonical JSON output
   --max-bytes N       refuse any input larger than N bytes (default 1073741824)
+  --max-lines N       cap evidence container lines at N (1..=2000000, default 2000000)
 
 EXIT STATUS
   0  verified (inspect: the file could be read; hash-entry: the stated hash is right)
@@ -44,6 +46,7 @@ EXIT STATUS
 ";
 
 const DEFAULT_MAX_BYTES: u64 = 1 << 30;
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 const FAILED: u8 = 1;
 const USAGE_ERROR: u8 = 2;
@@ -105,11 +108,40 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<Outcome, String> {
 }
 
 fn evidence(args: impl Iterator<Item = OsString>) -> Result<Outcome, String> {
-    let args = Args::parse(args, &[Flag::Trust, Flag::Held, Flag::Json, Flag::MaxBytes])?;
+    let args = Args::parse(
+        args,
+        &[
+            Flag::Trust,
+            Flag::Held,
+            Flag::Json,
+            Flag::MaxBytes,
+            Flag::MaxLines,
+        ],
+    )?;
     let file = args.file()?;
+    reject_multiple_stdin(
+        std::iter::once(file)
+            .chain(args.trust.as_deref())
+            .chain(args.held.iter().map(OsString::as_os_str)),
+    )?;
     let policy = trust_policy(&args)?;
-    let evidence = read_operand(file, args.max_bytes)?;
-    reported(&verify_evidence(&evidence, &policy), args.json)
+    let limits = EvidenceLimits {
+        max_lines: args.max_lines,
+        ..EvidenceLimits::FORMAT_DEFAULT
+    };
+    let report = if file == "-" {
+        stream_evidence(
+            std::io::stdin().lock(),
+            file,
+            args.max_bytes,
+            limits,
+            &policy,
+        )?
+    } else {
+        let reader = File::open(file).map_err(|e| format!("cannot read `{}`: {e}", shown(file)))?;
+        stream_evidence(reader, file, args.max_bytes, limits, &policy)?
+    };
+    reported(&report, args.json)
 }
 
 fn log(args: impl Iterator<Item = OsString>) -> Result<Outcome, String> {
@@ -125,9 +157,15 @@ fn log(args: impl Iterator<Item = OsString>) -> Result<Outcome, String> {
         ],
     )?;
     args.no_file()?;
-    let entries = args.entries.as_deref().ok_or("log needs --entries FILE")?;
+    let entries_path = args.entries.as_deref().ok_or("log needs --entries FILE")?;
+    reject_multiple_stdin(
+        std::iter::once(entries_path)
+            .chain(args.checkpoints.as_deref())
+            .chain(args.trust.as_deref())
+            .chain(args.held.iter().map(OsString::as_os_str)),
+    )?;
     let policy = trust_policy(&args)?;
-    let entries = read_file(entries, args.max_bytes)?;
+    let entries = read_operand(entries_path, args.max_bytes)?;
     let checkpoints = args
         .checkpoints
         .as_deref()
@@ -139,20 +177,43 @@ fn log(args: impl Iterator<Item = OsString>) -> Result<Outcome, String> {
 }
 
 fn inspect_file(args: impl Iterator<Item = OsString>) -> Result<Outcome, String> {
-    let args = Args::parse(args, &[Flag::MaxBytes])?;
+    let args = Args::parse(args, &[Flag::Json, Flag::MaxBytes, Flag::MaxLines])?;
     let input = read_operand(args.file()?, args.max_bytes)?;
-    Ok(match inspect(&input) {
-        Ok(inspection) => Outcome::new(render::inspection(&inspection), ExitCode::SUCCESS),
-        Err(failure) => Outcome::new(render::unreadable(&failure), FAILED),
-    })
+    let limits = EvidenceLimits {
+        max_lines: args.max_lines,
+        ..EvidenceLimits::FORMAT_DEFAULT
+    };
+    match inspect_with_limits(&input, limits) {
+        Ok(inspection) => {
+            let text = if args.json {
+                render::inspection_json(&inspection)?
+            } else {
+                render::inspection(&inspection)
+            };
+            Ok(Outcome::new(text, ExitCode::SUCCESS))
+        }
+        Err(failure) => {
+            let text = if args.json {
+                render::unreadable_json(&failure)?
+            } else {
+                render::unreadable(&failure)
+            };
+            Ok(Outcome::new(text, FAILED))
+        }
+    }
 }
 
 fn hash_one_entry(args: impl Iterator<Item = OsString>) -> Result<Outcome, String> {
-    let args = Args::parse(args, &[Flag::MaxBytes])?;
+    let args = Args::parse(args, &[Flag::Json, Flag::MaxBytes])?;
     let input = read_operand(args.file()?, args.max_bytes)?;
     let hash = hash_entry(&input).map_err(|e| format!("cannot hash the input: {e}"))?;
     let code = if hash.matches() { 0 } else { FAILED };
-    Ok(Outcome::new(render::entry_hash(&hash), code))
+    let text = if args.json {
+        render::entry_hash_json(&hash)?
+    } else {
+        render::entry_hash(&hash)
+    };
+    Ok(Outcome::new(text, code))
 }
 
 fn reported(report: &Report, json: bool) -> Result<Outcome, String> {
@@ -173,6 +234,13 @@ fn reported(report: &Report, json: bool) -> Result<Outcome, String> {
     Ok(Outcome::new(text, code))
 }
 
+fn reject_multiple_stdin<'a>(paths: impl IntoIterator<Item = &'a OsStr>) -> Result<(), String> {
+    if paths.into_iter().filter(|p| *p == "-").count() > 1 {
+        return Err("standard input (`-`) cannot be used more than once".into());
+    }
+    Ok(())
+}
+
 fn trust_policy(args: &Args) -> Result<TrustPolicy, String> {
     let mut policy = match &args.trust {
         None => TrustPolicy::empty(),
@@ -185,6 +253,49 @@ fn trust_policy(args: &Args) -> Result<TrustPolicy, String> {
             .map_err(|e| format!("`{}`: {e}", shown(path)))?;
     }
     Ok(policy)
+}
+
+/// Streams evidence chunks into [`EvidenceVerifier::with_limits`], enforcing `max_bytes` and
+/// failing fast on the first invalid line without reading or buffering the remainder.
+fn stream_evidence(
+    mut input: impl Read,
+    name: &OsStr,
+    max_bytes: u64,
+    limits: EvidenceLimits,
+    policy: &TrustPolicy,
+) -> Result<Report, String> {
+    let mut verifier = EvidenceVerifier::with_limits(limits);
+    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut total: u64 = 0;
+    loop {
+        let remaining = max_bytes.saturating_sub(total);
+        let to_read =
+            usize::try_from(remaining.saturating_add(1)).map_or(buf.len(), |n| n.min(buf.len()));
+        let Some(slice) = buf.get_mut(..to_read) else {
+            break;
+        };
+        let n = match input.read(slice) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("cannot read `{}`: {e}", shown(name))),
+        };
+        let read_u64 = u64::try_from(n).unwrap_or(u64::MAX);
+        total = total.saturating_add(read_u64);
+        if total > max_bytes {
+            return Err(format!(
+                "`{}` is larger than {max_bytes} bytes (see --max-bytes)",
+                shown(name)
+            ));
+        }
+        let Some(chunk) = slice.get(..n) else {
+            break;
+        };
+        if verifier.push(chunk).is_err() {
+            break;
+        }
+    }
+    Ok(verifier.finish(policy))
 }
 
 /// `-` is standard input.

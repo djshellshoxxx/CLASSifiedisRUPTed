@@ -37,7 +37,6 @@ const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$|\.py$/;
 // here is a reviewed decision, never a way to make a failing row pass. Owners of the tests are asked to tag a title
 // (see docs/protocol/INTERFACE_REQUESTS.md).
 export const LEGACY_UNTITLED = new Map([
-  ['CTR-FED-001:FED-2', 'packages/federation signatures.test.ts has no FED-2 in any title (titles carry TEST-PS-085-09.Tnn ids); proof is by cited symbols. Owner asked to tag a title (IR-017).'],
   ['CTR-FLG-001:FLG-2', 'packages/platform flags.test.ts names FLG-2 only in comments, not in a title. Owner asked to tag a title (IR-017).'],
 ]);
 // Contract bullet: `- **ID-n**` or `- **ID-n (ALIAS-m)**` (an ADR amendment naming an earlier rule).

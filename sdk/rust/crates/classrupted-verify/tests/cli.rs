@@ -322,7 +322,7 @@ fn usage_errors_and_their_escaping() {
     assert_usage(&cr(&["evidence"]), "FILE");
     assert_usage(&cr(&["evidence", &file, &file]), "one FILE");
     assert_usage(&cr(&["evidence", &file, "--entries", &file]), "--entries");
-    assert_usage(&cr(&["inspect", &file, "--json"]), "--json");
+    assert_usage(&cr(&["inspect", &file, "--trust", &file]), "--trust");
     assert_usage(&cr(&["evidence", &file, "--trust"]), "needs a value");
     assert_usage(&cr(&["evidence", &file, "--json", "--json"]), "twice");
     let twice = ["evidence", &file, "--trust", &file, "--trust", &file];
@@ -380,6 +380,7 @@ fn help_and_version() {
         "hash-entry",
         "--held",
         "--max-bytes",
+        "--max-lines",
         "EXIT",
     ] {
         assert!(r.out.contains(word), "{word}");
@@ -561,4 +562,244 @@ fn redacted_purged_and_rotated_key_evidence_files() {
     assert_eq!(r.code, Some(1));
     let v: J = serde_json::from_str(&r.out).unwrap();
     assert_eq!(v["failure"]["code"], "anchor_signer_revoked");
+}
+
+#[test]
+fn evidence_streaming_and_max_lines() {
+    let d = Dir::new();
+    let (_, e) = standard();
+    let bytes = e.bytes();
+    let file = d.file("e", &bytes);
+    let trust_file = d.file("t", trust());
+
+    // Exact line count (1 manifest + 2 checkpoints + 10 records = 13) passes.
+    let r = cr(&[
+        "evidence",
+        &file,
+        "--trust",
+        &trust_file,
+        "--max-lines",
+        "13",
+        "--json",
+    ]);
+    assert_eq!(r.code, Some(0), "{}", r.err);
+
+    // One below exact line count fails with line_limit_exceeded at line 13.
+    let r = cr(&[
+        "evidence",
+        &file,
+        "--trust",
+        &trust_file,
+        "--max-lines",
+        "12",
+        "--json",
+    ]);
+    assert_eq!(r.code, Some(1), "{}", r.err);
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(
+        v["failure"],
+        json!({ "code": "line_limit_exceeded", "line": 13, "seq": null })
+    );
+
+    for bad in ["0", "-1", "2000001", "1k", ""] {
+        assert_usage(&cr(&["evidence", &file, "--max-lines", bad]), "--max-lines");
+    }
+
+    // Multi-chunk (> 64 KiB) valid file verifies via streaming.
+    let big_log = log(300);
+    let big_cp = checkpoint(&big_log, 1, 300, RELAY);
+    let big_evidence = Evidence::new(disclosed(&big_log), &[big_cp], Some(EXPORTER)).bytes();
+    assert!(big_evidence.len() > 64 * 1024);
+    let big_file = d.file("big", &big_evidence);
+    let r = cr(&["evidence", &big_file, "--trust", &trust_file, "--json"]);
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let r = cr_stdin(
+        &["evidence", "-", "--trust", &trust_file, "--json"],
+        &big_evidence,
+    );
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    assert_usage(
+        &cr(&[
+            "evidence",
+            &big_file,
+            "--trust",
+            &trust_file,
+            "--max-bytes",
+            "65536",
+        ]),
+        "larger than",
+    );
+
+    // Streaming fail-fast: invalid line 1 followed by 2 MiB of garbage fails on line 1 without
+    // reading the rest of the stream.
+    let mut bad_stream = b"not-json\n".to_vec();
+    bad_stream.resize(2 * 1024 * 1024, b'x');
+    let bad_file = d.file("bad_stream", &bad_stream);
+    let r = cr(&["evidence", &bad_file, "--json"]);
+    assert_eq!(r.code, Some(1), "{}", r.err);
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(
+        v["failure"],
+        json!({ "code": "line_json_invalid", "line": 1, "seq": null })
+    );
+}
+
+#[test]
+fn inspect_json_and_max_lines() {
+    let d = Dir::new();
+    let (log, e) = standard();
+    let file = d.file("e", e.bytes());
+
+    let r = cr(&["inspect", &file, "--json"]);
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let expected = json!({
+        "verified": false,
+        "evidenceFormat": "audit_evidence/v1",
+        "disclosed": 10,
+        "redacted": 0,
+        "checkpoints": 2,
+        "range": { "seqFrom": 1, "seqTo": 10 },
+        "exporter": did(EXPORTER),
+        "checkpointSigners": [did(RELAY)],
+        "failure": null,
+    });
+    assert_eq!(r.out, jcs(&expected) + "\n");
+
+    let r = cr_stdin(
+        &["inspect", "-", "--json"],
+        json!(log).to_string().as_bytes(),
+    );
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let expected_legacy = json!({
+        "verified": false,
+        "evidenceFormat": "legacy_entries",
+        "disclosed": 10,
+        "redacted": 0,
+        "checkpoints": 0,
+        "range": { "seqFrom": 1, "seqTo": 10 },
+        "exporter": null,
+        "checkpointSigners": [],
+        "failure": null,
+    });
+    assert_eq!(r.out, jcs(&expected_legacy) + "\n");
+
+    let r = cr_stdin(&["inspect", "-", "--json"], b"{}\n");
+    assert_eq!(r.code, Some(1), "{}", r.err);
+    let expected_failed = json!({
+        "verified": false,
+        "evidenceFormat": null,
+        "disclosed": 0,
+        "redacted": 0,
+        "checkpoints": 0,
+        "range": null,
+        "exporter": null,
+        "checkpointSigners": [],
+        "failure": { "code": "line_shape_invalid", "line": 1, "seq": null },
+    });
+    assert_eq!(r.out, jcs(&expected_failed) + "\n");
+
+    let r = cr(&["inspect", &file, "--max-lines", "12", "--json"]);
+    assert_eq!(r.code, Some(1), "{}", r.err);
+    let v: J = serde_json::from_str(&r.out).unwrap();
+    assert_eq!(
+        v["failure"],
+        json!({ "code": "line_limit_exceeded", "line": 13, "seq": null })
+    );
+}
+
+#[test]
+fn hash_entry_json() {
+    let mut e = entry(1, &"0".repeat(64));
+    let expected_hash = entry_hash(&e);
+    let r = cr_stdin(&["hash-entry", "-", "--json"], e.to_string().as_bytes());
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    assert_eq!(
+        r.out,
+        jcs(&json!({
+            "seq": 1,
+            "computed": expected_hash,
+            "stated": expected_hash,
+            "matches": true,
+        })) + "\n"
+    );
+
+    let stated = text(&e, "entryHash");
+    e["outcome"] = json!("deny");
+    let recomputed = entry_hash(&e);
+    let r = cr_stdin(&["hash-entry", "-", "--json"], e.to_string().as_bytes());
+    assert_eq!(r.code, Some(1), "{}", r.err);
+    assert_eq!(
+        r.out,
+        jcs(&json!({
+            "seq": 1,
+            "computed": recomputed,
+            "stated": stated,
+            "matches": false,
+        })) + "\n"
+    );
+
+    assert_usage(
+        &cr_stdin(&["hash-entry", "-", "--json"], b"{}"),
+        "not an audit entry",
+    );
+}
+
+#[test]
+fn log_stdin_and_single_stdin_enforcement() {
+    let d = Dir::new();
+    let (log, _) = standard();
+    let entries_json = json!(log).to_string();
+    let cps_file = d.file("c", json!([checkpoint(&log, 1, 10, RELAY)]).to_string());
+    let trust_file = d.file("t", trust());
+    let entries_file = d.file("l", &entries_json);
+
+    let from_file = cr(&[
+        "log",
+        "--entries",
+        &entries_file,
+        "--checkpoints",
+        &cps_file,
+        "--trust",
+        &trust_file,
+        "--json",
+    ]);
+    let from_stdin = cr_stdin(
+        &[
+            "log",
+            "--entries",
+            "-",
+            "--checkpoints",
+            &cps_file,
+            "--trust",
+            &trust_file,
+            "--json",
+        ],
+        entries_json.as_bytes(),
+    );
+    assert_eq!(from_file.code, Some(0));
+    assert_eq!((from_stdin.code, from_stdin.out), (Some(0), from_file.out));
+
+    let consistent = cr_stdin(&["log", "--entries", "-"], entries_json.as_bytes());
+    assert_eq!(consistent.code, Some(3));
+
+    assert_usage(
+        &cr_stdin(&["log", "--entries", "-", "--checkpoints", "-"], b"[]"),
+        "standard input",
+    );
+    assert_usage(
+        &cr_stdin(&["log", "--entries", "-", "--trust", "-"], b"[]"),
+        "standard input",
+    );
+    assert_usage(
+        &cr_stdin(&["log", "--entries", "-", "--held", "-"], b"[]"),
+        "standard input",
+    );
+    assert_usage(
+        &cr_stdin(&["evidence", "-", "--trust", "-"], b""),
+        "standard input",
+    );
+    assert_usage(
+        &cr_stdin(&["evidence", "-", "--held", "-"], b""),
+        "standard input",
+    );
 }

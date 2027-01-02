@@ -644,7 +644,7 @@ describe('F16.S02.M03 Domain-Separated Signature Envelopes & Prefix Inventory (P
     const prefixesInSpecs = new Set<string>();
     const walkSpecs = (dir: string): void => {
       for (const ent of readdirSync(dir, { withFileTypes: true })) {
-        if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'dist') continue;
+        if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'dist' || ent.name === 'target') continue;
         const p = join(dir, ent.name);
         if (ent.isDirectory()) walkSpecs(p);
         else if (ent.name === 'module.spec.yaml') {

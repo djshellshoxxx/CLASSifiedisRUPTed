@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   didKeyEncode,
   ed25519GetPublicKey,
+  ed25519Sign,
+  encodeBase64url,
   signProtocolEnvelope,
   signRequest,
   type InboxRecord,
@@ -572,6 +574,7 @@ describe('relay operations', () => {
       'relay:0002_directory',
       'relay:0003_content_expiry_index',
       'relay:0004_pending_tombstone_index',
+      'relay:0005_auth_and_outbound',
     ]);
   });
 
@@ -741,6 +744,333 @@ describe('relay operations', () => {
       });
     } finally {
       await relay.close();
+    }
+  });
+});
+
+describe('relay CAP-10 auth, per-user submit, outbox pull, and outbound peer push', () => {
+  const toHex = (bytes: Uint8Array): string => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+  async function loginBearer(relay: RunningRelay, user: { sk: Uint8Array; did: string }) {
+    const chRes = await fetch(url(relay, '/api/v1/auth/challenge'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ did: user.did }),
+    });
+    expect(chRes.status).toBe(200);
+    const challenge = (await chRes.json()) as { did: string; nonce: string; payload: string; expiresAt: string };
+    const sig = encodeBase64url(ed25519Sign(new TextEncoder().encode(challenge.payload), user.sk));
+    const vRes = await fetch(url(relay, '/api/v1/auth/verify'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ did: user.did, nonce: challenge.nonce, signature: sig }),
+    });
+    return { challenge, sig, status: vRes.status, body: (await vRes.json()) as Record<string, unknown> };
+  }
+
+  it('CTR-CAP-001:CAP-10 issues single-use auth challenges, verifies strict Ed25519 signatures, refuses replay/suspended, and supports logout', async () => {
+    const own = configFor('auth-session.sqlite');
+    const clock = createFakeClock(NOW);
+    const relay = await startRelay({ config: own, clock });
+    try {
+      // Challenge -> verify succeeds and issues bearer token.
+      const login = await loginBearer(relay, alice);
+      expect(login.status).toBe(200);
+      const token = String(login.body['token']);
+      expect(token.length).toBe(43);
+      expect(login.body['did']).toBe(alice.did);
+
+      // Single-use nonce: replaying the same challenge/signature fails 401.
+      const replay = await fetch(url(relay, '/api/v1/auth/verify'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ did: alice.did, nonce: login.challenge.nonce, signature: login.sig }),
+      });
+      expect(replay.status).toBe(401);
+
+      // Wrong key signature fails 401 and still burns the challenge.
+      const ch2Res = await fetch(url(relay, '/api/v1/auth/challenge'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ did: alice.did }),
+      });
+      const ch2 = (await ch2Res.json()) as { nonce: string; payload: string };
+      const wrongSig = encodeBase64url(ed25519Sign(new TextEncoder().encode(ch2.payload), bob.sk));
+      const badVerify = await fetch(url(relay, '/api/v1/auth/verify'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ did: alice.did, nonce: ch2.nonce, signature: wrongSig }),
+      });
+      expect(badVerify.status).toBe(401);
+
+      // Logout revokes the bearer token immediately.
+      const logoutRes = await fetch(url(relay, '/api/v1/auth/logout'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(logoutRes.status).toBe(200);
+      expect(await logoutRes.json()).toEqual({ revoked: true });
+
+      // Revoked bearer token can no longer submit.
+      const a1 = listing(1, null, alice);
+      const afterLogout = await fetch(url(relay, '/api/v1/submit'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(a1),
+      });
+      expect(afterLogout.status).toBe(401);
+
+      // Suspended account is refused during /api/v1/auth/verify with 403.
+      await runAdminCommand(own, ['suspend', bob.did], clock);
+      const bobLogin = await loginBearer(relay, bob);
+      expect(bobLogin.status).toBe(403);
+      expect(bobLogin.body['code']).toBe('FORBIDDEN');
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('POST /api/v1/submit accepts Bearer and RFC 9421 device-key auth, enforces author ownership, evicts foreign pending tombstones, and serves GET /fed/v1/outbox', async () => {
+    const own = configFor('submit-outbox.sqlite');
+    const clock = createFakeClock(NOW);
+    const relay = await startRelay({ config: own, clock });
+    try {
+      // Unauthenticated submit is refused with 401.
+      const a1 = listing(1, null, alice);
+      const unauth = await fetch(url(relay, '/api/v1/submit'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(a1),
+      });
+      expect(unauth.status).toBe(401);
+
+      // Seed a foreign pending tombstone targeting a1.cid from bob via peer inbox.
+      const foreignStone = sign('classrup.federation.tombstone/v1', { target: a1.cid, reason: 'owner' }, 1, null, bob);
+      expect(await outcomes(relay, [foreignStone], 'so-ft-1')).toMatchObject([
+        { status: 'accepted', deletion: { pendingTarget: true } },
+      ]);
+
+      // Alice logs in and submits a1 via Bearer token.
+      const aliceLogin = await loginBearer(relay, alice);
+      const aliceToken = String(aliceLogin.body['token']);
+      const sub1Res = await fetch(url(relay, '/api/v1/submit'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${aliceToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify(a1),
+      });
+      expect(sub1Res.status).toBe(200);
+      const sub1 = (await sub1Res.json()) as Record<string, unknown>;
+      expect(sub1).toMatchObject({
+        cid: a1.cid,
+        status: 'accepted',
+        receipt: { relayId: own.tenantScope, cid: a1.cid },
+      });
+      expect(storedRecord(a1.cid, own.databasePath)).toMatchObject({ status: 'accepted' });
+
+      // Foreign pending tombstone must have been dropped when a1 arrived.
+      const checkDb = new DatabaseSync(own.databasePath, { readOnly: true });
+      const droppedStone = checkDb.prepare('SELECT cid FROM inbox_tombstone WHERE cid = ?').get(foreignStone.cid);
+      checkDb.close();
+      expect(droppedStone).toBeUndefined();
+
+      // Submitting another author's envelope returns 403 FEDERATION_AUTHOR_NOT_OWNED.
+      const b1 = listing(2, foreignStone.cid, bob, { listingId: 'bob-listing-1' });
+      const mismatchRes = await fetch(url(relay, '/api/v1/submit'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${aliceToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify(b1),
+      });
+      expect(mismatchRes.status).toBe(403);
+      expect((await mismatchRes.json()) as Record<string, unknown>).toMatchObject({ code: 'FEDERATION_AUTHOR_NOT_OWNED' });
+
+      // Duplicate submission returns status 'duplicate'.
+      const dupRes = await fetch(url(relay, '/api/v1/submit'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${aliceToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify(a1),
+      });
+      expect(dupRes.status).toBe(200);
+      expect((await dupRes.json()) as Record<string, unknown>).toMatchObject({ cid: a1.cid, status: 'duplicate' });
+
+      // Bob submits b1 via RFC 9421 device-profile request signature (no session token needed).
+      clock.advance(1000);
+      const b1Body = JSON.stringify(b1);
+      const devHeaders = unwrap(
+        signRequest({ method: 'POST', targetUri: 'https://relay.example/api/v1/submit', body: b1Body }, bob.sk, bob.did, 'dev-nonce-1', clock.now(), {
+          profile: 'device',
+        }),
+      );
+      const sub2Res = await fetch(url(relay, '/api/v1/submit'), {
+        method: 'POST',
+        headers: { ...devHeaders, 'content-type': 'application/json' },
+        body: b1Body,
+      });
+      expect(sub2Res.status).toBe(200);
+      expect((await sub2Res.json()) as Record<string, unknown>).toMatchObject({ cid: b1.cid, status: 'accepted' });
+
+      // GET /fed/v1/outbox paginates deterministically with limit=1 and cursor.
+      const page1Res = await fetch(url(relay, '/fed/v1/outbox?limit=1'));
+      expect(page1Res.status).toBe(200);
+      const page1 = (await page1Res.json()) as { envelopes: { cid: string }[]; nextCursor?: string };
+      expect(page1.envelopes.map((e) => e.cid)).toEqual([a1.cid]);
+      expect(page1.nextCursor).toBeTruthy();
+
+      const page2Res = await fetch(url(relay, `/fed/v1/outbox?limit=1&since=${encodeURIComponent(page1.nextCursor!)}`));
+      expect(page2Res.status).toBe(200);
+      const page2 = (await page2Res.json()) as { envelopes: { cid: string }[]; nextCursor?: string };
+      expect(page2.envelopes.map((e) => e.cid)).toEqual([b1.cid]);
+
+      // Author filter returns only alice's envelopes.
+      const aliceOnlyRes = await fetch(url(relay, `/fed/v1/outbox?author=${encodeURIComponent(alice.did)}`));
+      expect(aliceOnlyRes.status).toBe(200);
+      const aliceOnly = (await aliceOnlyRes.json()) as { envelopes: { cid: string }[] };
+      expect(aliceOnly.envelopes.map((e) => e.cid)).toEqual([a1.cid]);
+
+      // Invalid cursor returns 422.
+      expect((await fetch(url(relay, '/fed/v1/outbox?since=not-valid-base64!!!'))).status).toBe(422);
+
+      // Alice tombstones a1: outbox excludes tombstoned a1 and includes the applied author tombstone instead.
+      clock.advance(1000);
+      const aStone = sign('classrup.federation.tombstone/v1', { target: a1.cid, reason: 'owner' }, 2, a1.cid, alice);
+      const stoneRes = await fetch(url(relay, '/api/v1/submit'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${aliceToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify(aStone),
+      });
+      expect(stoneRes.status).toBe(200);
+      const afterStone = (await (await fetch(url(relay, `/fed/v1/outbox?author=${encodeURIComponent(alice.did)}`))).json()) as {
+        envelopes: { cid: string }[];
+      };
+      expect(afterStone.envelopes.map((e) => e.cid)).toEqual([aStone.cid]);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('pushes submitted public envelopes from relayA to relayB via RFC 9421 signed outbound sync and skips non-opted-in listings', async () => {
+    const relayAKey = keys(0x55);
+    const clock = createFakeClock(NOW);
+
+    // Start relayB on an ephemeral loopback port first, wait until we know its port to configure relayB's inboxUri?
+    // Start relayB on a fixed ephemeral port discovered by binding a temporary server or reusing config with loopback URI:
+    // Bind a loopback port for relayB by probing port 0 first, closing, or just starting relayB with a known unused port.
+    // Even simpler: start relayB with an initial loopback port chosen by binding a transient net.Server on 127.0.0.1:0.
+    const { createServer } = await import('node:net');
+    const portB = await new Promise<number>((resolvePort, rejectPort) => {
+      const srv = createServer();
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const p = typeof addr === 'object' && addr ? addr.port : 0;
+        srv.close((e) => (e ? rejectPort(e) : resolvePort(p)));
+      });
+      srv.on('error', rejectPort);
+    });
+    const relayBInboxUri = `http://127.0.0.1:${portB}/fed/v1/inbox`;
+
+    const configB = parseRelayConfig(
+      {
+        listen: { host: '127.0.0.1', port: portB },
+        inboxUri: relayBInboxUri,
+        tenantScope: 'tenant:relay-b.example',
+        databasePath: 'relay-b.sqlite',
+        maintenanceIntervalSeconds: 3600,
+        peers: [
+          {
+            keyId: 'relay-a#k1',
+            relayId: 'relay-a',
+            requestPublicKey: relayAKey.did,
+            statementKeys: [relayAKey.did],
+            quota: { windowSeconds: 3600, maxBatches: 100, maxEnvelopes: 1000 },
+          },
+        ],
+      },
+      dir,
+    );
+
+    const configA = parseRelayConfig(
+      {
+        listen: { host: '127.0.0.1', port: 0 },
+        inboxUri: 'https://relay-a.example/fed/v1/inbox',
+        tenantScope: 'tenant:relay-a.example',
+        databasePath: 'relay-a.sqlite',
+        maintenanceIntervalSeconds: 3600,
+        signingKey: {
+          keyId: 'relay-a#k1',
+          privateKeyHex: toHex(relayAKey.sk),
+        },
+        peers: [
+          {
+            keyId: 'relay-b#k1',
+            relayId: 'relay-b',
+            requestPublicKey: peer.did,
+            statementKeys: [peer.did],
+            quota: { windowSeconds: 3600, maxBatches: 100, maxEnvelopes: 1000 },
+            inboxUri: relayBInboxUri,
+          },
+        ],
+      },
+      dir,
+    );
+
+    const relayB = await startRelay({ config: configB, clock });
+    const relayA = await startRelay({ config: configA, clock });
+    try {
+      const login = await loginBearer(relayA, alice);
+      const token = String(login.body['token']);
+
+      // Submit an opted-in public listing -> queued for relay-b.
+      const optedIn = listing(1, null, alice, { listingId: 'pub-1', federationOptIn: true });
+      const res1 = await fetch(url(relayA, '/api/v1/submit'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(optedIn),
+      });
+      expect(res1.status).toBe(200);
+      expect((await res1.json()) as Record<string, unknown>).toMatchObject({ cid: optedIn.cid, status: 'accepted', queuedForPeers: 1 });
+
+      // Submit a local-only listing (federationOptIn: false) -> accepted locally, NOT queued for peers.
+      const localOnly = listing(2, optedIn.cid, alice, { listingId: 'local-1', federationOptIn: false });
+      const res2 = await fetch(url(relayA, '/api/v1/submit'), {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(localOnly),
+      });
+      expect(res2.status).toBe(200);
+      expect((await res2.json()) as Record<string, unknown>).toMatchObject({ cid: localOnly.cid, status: 'accepted', queuedForPeers: 0 });
+
+      // Trigger outbound sync on relayA -> delivers optedIn to relayB over live HTTP with RFC 9421 signature.
+      const syncSummary = await relayA.syncOutboundPeers();
+      expect(syncSummary).toEqual({
+        peersAttempted: 1,
+        batchesSent: 1,
+        delivered: 1,
+        retried: 0,
+        failed: 0,
+        skipped: 0,
+      });
+
+      // Verify relayB stored optedIn and did NOT receive localOnly.
+      expect(storedRecord(optedIn.cid, configB.databasePath)).toMatchObject({ status: 'accepted', cid: optedIn.cid });
+      expect(storedRecord(localOnly.cid, configB.databasePath)).toBeUndefined();
+
+      // Verify relayA's public outbox pull also excludes localOnly and includes optedIn.
+      const outboxRes = await fetch(url(relayA, '/fed/v1/outbox'));
+      expect(outboxRes.status).toBe(200);
+      const outboxPage = (await outboxRes.json()) as { envelopes: { cid: string }[] };
+      expect(outboxPage.envelopes.map((e) => e.cid)).toEqual([optedIn.cid]);
+
+      // Second sync pass is a no-op since the queue is drained.
+      expect(await relayA.syncOutboundPeers()).toEqual({
+        peersAttempted: 1,
+        batchesSent: 0,
+        delivered: 0,
+        retried: 0,
+        failed: 0,
+        skipped: 0,
+      });
+    } finally {
+      await relayA.close();
+      await relayB.close();
     }
   });
 });

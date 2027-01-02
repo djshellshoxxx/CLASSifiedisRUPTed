@@ -18,6 +18,8 @@ export interface RelayPeer {
   /** Pinned did:key values this peer may sign relay-role statements with. */
   readonly statementKeys: readonly string[];
   readonly quota: RelayPeerQuota;
+  /** Optional peer inbox URL (`.../fed/v1/inbox`) used for outbound relay-to-relay push sync. */
+  readonly inboxUri?: string;
 }
 
 export interface PeerRegistryPort {

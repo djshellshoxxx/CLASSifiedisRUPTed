@@ -4,20 +4,59 @@ export { archiveRecordRepo, archiveRecordSchema, RESTORE_WINDOW_MS, AUTO_ARCHIVE
 import { appError, canonicalJson, defineCommand, defineEvent, defineQuery, err, ok, timestamp, uuidv7, z, type AppError, type CommandContext, type QueryContext, type ReadScope, type Result, type SignedEnvelope, type StoredRecord } from '@classrup/kernel';
 import { publicListingSchema, tombstoneSchema, type PublicListingProjection, type VerifiedStatement } from '@classrup/discovery';
 
-import { fields, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
-export { listingSchema, listingRepo, publicationRepo, inventoryHoldRepo, type Listing } from './model.ts';
+import { fields, listingErrors, listingKindSchema, listingRepo, listingStatusSchema, mediaRefSchema, publicationRepo, inventoryHoldRepo, subtypeRefSchema, type Listing } from './model.ts';
+export { fields, listingErrors, listingKindSchema, listingStatusSchema, listingSchema, listingRepo, mediaRefSchema, publicationRepo, inventoryHoldRepo, subtypeRefSchema, type Listing, type MediaRef, type SubtypeRef } from './model.ts';
 
-import { listingHistoryDefinitions, recordListingRevision, changedPublicFields, unsentPublicFields } from './history.ts';
-export { unsentPublicFields } from './history.ts';
+import { listingHistoryDefinitions, recordListingRevision, changedPublicFields, unsentPublicFields, type ListingHistoryOptions } from './history.ts';
+export { unsentPublicFields, changedPublicFields, recordListingRevision, listingHistoryDefinitions, editErrors, publicEditFields, revisionFields, revisionSourceSchema, type ListingEditLockPort, type ListingEditLockResult, type ListingHistoryOptions } from './history.ts';
 export { listingRevisionRepo, listingRevisionSchema, listingRevisionId, validateListingRevision, type ListingRevision } from './history.ts';
 
 const holdChanged = defineEvent('bazaar.inventory.changed', 1, 'P2', z.strictObject({ listingId: z.string().max(512), state: z.enum(['active', 'released']) }));
 const changed = defineEvent('bazaar.listing.changed', 1, 'P3', z.strictObject({ listingId: z.string().max(512), action: z.string().max(256) }));
+export const listingDeletedEvent = defineEvent('bazaar.listing.deleted', 1, 'P1', z.strictObject({
+  listingId: uuidv7(), ownerId: z.string().max(512),
+  reason: z.enum(['owner', 'draft_purge', 'archive_purge']),
+  keepEvidence: z.boolean(),
+}));
+
+export const LISTING_STATUS_TRANSITIONS: Readonly<Record<Listing['status'], readonly Listing['status'][]>> = {
+  draft: ['published', 'deleted'],
+  published: ['unpublished', 'published', 'expired'],
+  unpublished: ['published', 'closed', 'archived'],
+  expired: ['published', 'closed', 'archived'],
+  closed: ['archived'],
+  archived: ['unpublished', 'deleted'],
+  deleted: [],
+};
+
+/** F08.S01.M02 ThreadContextPort implementation for context type `listing` (F01.S01.M01). */
+export function createListingThreadContextPort(tx: ReadScope) {
+  return {
+    exists(listingId: string): boolean {
+      const row = tx.repo(listingRepo).get(listingId);
+      return !!row && row.data.status !== 'deleted';
+    },
+    isParty(listingId: string, did: string): boolean {
+      const row = tx.repo(listingRepo).get(listingId);
+      return !!row && row.data.status !== 'deleted' && row.data.ownerId === did;
+    },
+    roster(listingId: string): readonly string[] {
+      const row = tx.repo(listingRepo).get(listingId);
+      return row && row.data.status !== 'deleted' ? [row.data.ownerId] : [];
+    },
+    isClosed(listingId: string): boolean {
+      const row = tx.repo(listingRepo).get(listingId);
+      return !row || row.data.status === 'closed' || row.data.status === 'archived' || row.data.status === 'deleted';
+    },
+  };
+}
+
 export interface BazaarOptions {
   /** Resolve a category against an explicit local policy pack; there is deliberately no allow-all default. */
   readonly categoryAllowed: (categoryId: string) => boolean;
   readonly signProjection: (type: string, payload: unknown, revision: number, previousCid: string | null) => Promise<SignedEnvelope>;
   readonly verifyProjection: (envelope: unknown) => Promise<VerifiedStatement & { readonly prev: string | null }>;
+  readonly history?: ListingHistoryOptions;
 }
 function owned(ctx: CommandContext | QueryContext, id: string) {
   const record = ctx.tx.repo(listingRepo).get(id);
@@ -48,16 +87,28 @@ function nextSeq(ctx: CommandContext, previousCid: string | undefined): Result<n
 }
 export function bazaarDefinitions(options: BazaarOptions) {
   const create = defineCommand({ name: 'bazaar.listing.create', module: 'F01.S01.M01', capability: 'bazaar.listing.create', idempotent: true,
-    input: z.strictObject({ ...fields, listingId: uuidv7(), kind: z.enum(['sell', 'wanted', 'giveaway']) }),
+    input: z.strictObject({
+      ...fields,
+      listingId: uuidv7().optional(),
+      id: uuidv7().optional(),
+      kind: listingKindSchema,
+      media: z.array(mediaRefSchema).max(10).optional(),
+      subtypeRef: subtypeRefSchema.optional(),
+    }).refine(d => !(d.listingId && d.id && d.listingId !== d.id), { path: ['id'], message: 'Conflicting listing ids.' })
+      .refine(d => !d.media || new Set(d.media.map(m => m.ref)).size === d.media.length, { path: ['media'], message: 'Duplicate media refs.' }),
     handler(ctx, input) {
       if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
       if (!options.categoryAllowed(input.categoryId)) return err(appError('PRECONDITION_FAILED'));
-      if (input.kind !== 'wanted' && !input.condition) return err(appError('VALIDATION_FAILED'));
+      const needsCondition = input.kind === 'sell' || input.kind === 'giveaway' || input.kind === 'rental';
+      if (needsCondition && !input.condition) return err(appError('VALIDATION_FAILED'));
+      const needsSubtype = input.kind === 'service' || input.kind === 'rental' || input.kind === 'auction';
+      if (needsSubtype !== (input.subtypeRef !== undefined)) return err(appError('VALIDATION_FAILED'));
       const repo = ctx.tx.repo(listingRepo);
       const drafts = repo.query({ where: { owner: ctx.actor.id, status: 'draft' }, limit: 50 });
       if (!drafts.ok) return drafts;
       if (drafts.value.items.length >= 50) return err(appError('PRECONDITION_FAILED'));
-      const { listingId, ...data } = input;
+      const { listingId: rawListingId, id: rawId, ...data } = input;
+      const listingId = rawListingId ?? rawId ?? ctx.ids.next();
       const saved = repo.put(listingId, { ...data, ownerId: ctx.actor.id, status: 'draft', onHand: 1 }, { expectedRevision: 0 });
       if (!saved.ok) return saved;
       emitChange(ctx, saved.value, 'created');
@@ -243,10 +294,141 @@ export function bazaarDefinitions(options: BazaarOptions) {
       const diff = unsentPublicFields(found.value.data, verified.payload);
       return ok({ hasUnsentChanges: diff.length > 0, unsentFields: diff, publishedCid: cid as string | null });
     } });
-  const history = listingHistoryDefinitions();
+  const deleteListing = defineCommand({ name: 'bazaar.listing.delete', module: 'F01.S01.M01', capability: 'bazaar.listing.delete', idempotent: true,
+    input: z.strictObject({ listingId: uuidv7(), expectedRevision: z.int().min(1) }),
+    handler(ctx, input) {
+      const found = owned(ctx, input.listingId); if (!found.ok) return found;
+      const record = found.value;
+      if (record.data.status !== 'draft') return err(appError('CONFLICT_STATE'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
+      const deletedAt = ctx.clock.iso();
+      const { expiresAt: _expiresAt, ...rest } = record.data;
+      const saved = ctx.tx.repo(listingRepo).put(record.id, { ...rest, status: 'deleted', deletedAt }, { expectedRevision: input.expectedRevision });
+      if (!saved.ok) return saved;
+      ctx.emit(listingDeletedEvent, { aggregate: { type: 'listing', id: record.id }, revision: saved.value.revision,
+        payload: { listingId: uuidv7().parse(record.id), ownerId: record.data.ownerId, reason: 'owner', keepEvidence: false } });
+      return ok({ listingId: record.id, deletedAt });
+    },
+  });
+  const applyStatus = defineCommand({ name: 'bazaar.listing.apply_status', module: 'F01.S01.M01', capability: 'bazaar.listing.apply_status', idempotent: true,
+    input: z.strictObject({
+      listingId: uuidv7(),
+      expectedRevision: z.int().min(1),
+      to: listingStatusSchema,
+      expiresAt: timestamp().optional(),
+      publicationId: uuidv7().optional(),
+      closeReason: z.enum(['sold', 'given', 'traded', 'fulfilled', 'sold_out', 'other']).optional(),
+      keepEvidence: z.boolean().optional(),
+      reason: z.enum(['owner', 'policy_changed', 'expiry', 'renew', 'deferral', 'close', 'archive', 'restore', 'purge']),
+    }),
+    handler(ctx, input) {
+      const record = ctx.tx.repo(listingRepo).get(input.listingId);
+      if (!record) return err(appError('NOT_FOUND'));
+      if (ctx.actor.kind === 'user' && record.data.ownerId !== ctx.actor.id) return err(appError('NOT_FOUND'));
+      if (ctx.actor.kind !== 'user' && ctx.actor.kind !== 'system') return err(appError('FORBIDDEN'));
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
+      const allowed = LISTING_STATUS_TRANSITIONS[record.data.status];
+      if (!allowed.includes(input.to)) return err(appError('CONFLICT_STATE'));
+      if (input.to === 'published' && !input.expiresAt) return err(appError('VALIDATION_FAILED'));
+      if (input.to === 'closed' && !input.closeReason) return err(appError('VALIDATION_FAILED'));
+      const next: Listing = { ...record.data, status: input.to };
+      if (input.to === 'published') {
+        next.expiresAt = input.expiresAt;
+        if (input.publicationId) next.currentPublicationId = input.publicationId;
+        if (!next.publishedAt) next.publishedAt = ctx.clock.iso();
+      } else if (input.to === 'unpublished' || input.to === 'expired' || input.to === 'closed' || input.to === 'archived' || input.to === 'deleted') {
+        delete next.expiresAt;
+      }
+      if (input.to === 'closed') next.closeReason = input.closeReason;
+      if (input.to === 'deleted') next.deletedAt = ctx.clock.iso();
+      const saved = ctx.tx.repo(listingRepo).put(record.id, next, { expectedRevision: input.expectedRevision });
+      if (!saved.ok) return saved;
+      if (input.to === 'deleted') {
+        ctx.emit(listingDeletedEvent, { aggregate: { type: 'listing', id: record.id }, revision: saved.value.revision,
+          payload: {
+            listingId: uuidv7().parse(record.id),
+            ownerId: record.data.ownerId,
+            reason: input.reason === 'purge' ? 'archive_purge' : input.reason === 'owner' ? 'owner' : 'draft_purge',
+            keepEvidence: input.keepEvidence ?? false,
+          } });
+      }
+      return ok({ listingId: saved.value.id, revision: saved.value.revision, status: saved.value.data.status });
+    },
+  });
+  const applyEdit = defineCommand({ name: 'bazaar.listing.apply_edit', module: 'F01.S01.M01', capability: 'bazaar.listing.apply_edit', idempotent: true,
+    input: z.strictObject({
+      listingId: uuidv7(),
+      expectedRevision: z.int().min(1),
+      patch: z.strictObject({
+        title: fields.title.optional(),
+        description: fields.description.optional(),
+        categoryId: fields.categoryId.optional(),
+        condition: fields.condition,
+        media: z.array(mediaRefSchema).max(10).optional(),
+        tags: fields.tags.optional(),
+        regionCell: fields.regionCell,
+        value: fields.value,
+      }),
+    }),
+    handler(ctx, input) {
+      const record = ctx.tx.repo(listingRepo).get(input.listingId);
+      if (!record) return err(appError('NOT_FOUND'));
+      if (ctx.actor.kind === 'user' && record.data.ownerId !== ctx.actor.id) return err(appError('NOT_FOUND'));
+      if (ctx.actor.kind !== 'user' && ctx.actor.kind !== 'system') return err(appError('FORBIDDEN'));
+      if (record.data.status !== 'draft' && record.data.status !== 'published' && record.data.status !== 'unpublished') {
+        return err(appError('CONFLICT_STATE'));
+      }
+      if (record.revision !== input.expectedRevision) return err(appError('CONFLICT_REVISION', { params: { currentRevision: record.revision } }));
+      if (input.patch.categoryId !== undefined && !options.categoryAllowed(input.patch.categoryId)) {
+        return err(listingErrors.make('BAZAAR_LISTING_CATEGORY_INVALID'));
+      }
+      if (input.patch.media && new Set(input.patch.media.map(m => m.ref)).size !== input.patch.media.length) {
+        return err(listingErrors.make('BAZAAR_LISTING_MEDIA_INVALID'));
+      }
+      const next: Listing = { ...record.data };
+      const changedKeys: string[] = [];
+      for (const [k, v] of Object.entries(input.patch) as [keyof typeof input.patch, unknown][]) {
+        if (v === undefined) continue;
+        if (canonicalJson(record.data[k]) !== canonicalJson(v)) {
+          (next as Record<string, unknown>)[k] = v;
+          changedKeys.push(k);
+        }
+      }
+      if (changedKeys.length === 0) return err(appError('VALIDATION_FAILED'));
+      const saved = ctx.tx.repo(listingRepo).put(record.id, next, { expectedRevision: input.expectedRevision });
+      if (!saved.ok) return saved;
+      return ok({ listingId: saved.value.id, revision: saved.value.revision, changedFields: changedKeys });
+    },
+  });
+  const listMine = defineQuery({ name: 'bazaar.listing.list_mine', module: 'F01.S01.M01', capability: 'bazaar.listing.read_own',
+    input: z.strictObject({
+      status: listingStatusSchema.optional(),
+      kind: listingKindSchema.optional(),
+      cursor: z.string().regex(/^\d{1,9}$/).optional(),
+      limit: z.int().min(1).max(50).default(50),
+    }),
+    handler(ctx, input) {
+      if (ctx.actor.kind !== 'user') return err(appError('FORBIDDEN'));
+      const where: Record<string, string> = { owner: ctx.actor.id };
+      if (input.status) where['status'] = input.status;
+      const rows: StoredRecord<Listing>[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = ctx.tx.repo(listingRepo).query({ where, dir: 'desc', limit: 500, ...(cursor ? { cursor } : {}) });
+        if (!page.ok) return page;
+        rows.push(...page.value.items);
+        cursor = page.value.nextCursor;
+      } while (cursor);
+      const filtered = input.kind ? rows.filter(r => r.data.kind === input.kind) : rows;
+      const from = Number(input.cursor ?? 0);
+      const items = filtered.slice(from, from + input.limit);
+      return ok({ items, ...(from + input.limit < filtered.length ? { nextCursor: String(from + input.limit) } : {}) });
+    },
+  });
+  const history = listingHistoryDefinitions(options.history);
   const lifecycle = archiveDefinitions();
-  return { create, edit, publish, unpublish, archive, close, expire, sweep, get, list, publication, unsentChanges, reserve, release, history, lifecycle,
-    all: [create, edit, publish, unpublish, get, list, publication, unsentChanges, reserve, release, ...endings.all, ...history.all, ...lifecycle.all] as const };
+  return { create, delete: deleteListing, applyStatus, applyEdit, edit, publish, unpublish, archive, close, expire, sweep, get, list, listMine, publication, unsentChanges, reserve, release, history, lifecycle,
+    all: [create, deleteListing, applyStatus, applyEdit, edit, publish, unpublish, get, list, listMine, publication, unsentChanges, reserve, release, ...endings.all, ...history.all, ...lifecycle.all] as const };
 }
 
 /**

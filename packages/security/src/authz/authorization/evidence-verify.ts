@@ -132,9 +132,10 @@ export interface AuditReport {
   readonly limitations: readonly AuditLimitation[];
 }
 
-/** Callers may lower the line limit, never raise it. */
+/** Callers may lower the container limits, never raise them. */
 export interface AuditEvidenceLimits {
   readonly maxLines?: number;
+  readonly maxLineBytes?: number;
 }
 
 const LF = 0x0a;
@@ -548,7 +549,7 @@ function hasOtherVersion(value: unknown): boolean {
   return typeof value['schema'] === 'string' && value['schema'] !== AUDIT_EVIDENCE_SCHEMA;
 }
 
-function readContainer(bytes: Uint8Array, maxLines: number): AuditEvidenceFailure | Segment {
+function readContainer(bytes: Uint8Array, maxLines: number, maxLineBytes: number): AuditEvidenceFailure | Segment {
   if (bytes.length === 0) return atLine('evidence_empty', null);
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   let manifest: AuditEvidenceManifest | undefined;
@@ -562,7 +563,7 @@ function readContainer(bytes: Uint8Array, maxLines: number): AuditEvidenceFailur
     const raw = bytes.subarray(start, end);
     const hasBom = line === 1 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf;
     if (hasBom || raw.includes(CR)) return atLine('line_framing_invalid', line);
-    if (raw.length > AUDIT_EVIDENCE_MAX_LINE_BYTES) return atLine('line_too_long', line);
+    if (raw.length > maxLineBytes) return atLine('line_too_long', line);
     if (line > maxLines) return atLine('line_limit_exceeded', line);
     start = end + 1;
 
@@ -633,6 +634,10 @@ function judgeEvidence(
   if (!Number.isSafeInteger(maxLines) || maxLines < 1 || maxLines > AUDIT_EVIDENCE_MAX_LINES) {
     return usageError('limits.maxLines', 'OUT_OF_RANGE');
   }
+  const maxLineBytes = limits.maxLineBytes ?? AUDIT_EVIDENCE_MAX_LINE_BYTES;
+  if (!Number.isSafeInteger(maxLineBytes) || maxLineBytes < 1 || maxLineBytes > AUDIT_EVIDENCE_MAX_LINE_BYTES) {
+    return usageError('limits.maxLineBytes', 'OUT_OF_RANGE');
+  }
   const policy = parseAuditTrustPolicy(policyInput);
   if (!policy.ok) return policy;
   // Encoding would silently replace a lone surrogate, and then other bytes than the caller's would be judged.
@@ -641,7 +646,7 @@ function judgeEvidence(
   if (!(bytes instanceof Uint8Array)) return usageError('evidence', 'INVALID_TEXT');
 
   const trust = prepareTrust(policy.value);
-  const read = readContainer(bytes, maxLines);
+  const read = readContainer(bytes, maxLines, maxLineBytes);
   if ('code' in read) return ok({ report: failedReport('audit_evidence/v1', read) });
   const untrusted = read.manifest && checkExporter(read.manifest, trust);
   if (untrusted) return ok({ report: failedReport('audit_evidence/v1', untrusted) });
@@ -667,10 +672,41 @@ export interface LegacyAuditLog {
   readonly checkpoints?: Uint8Array | string | null;
 }
 
+/** Checks UTF-8 byte length of a string without allocating a full encoded copy. */
+function exceedsUtf8Limit(text: string, maxBytes: number): boolean {
+  if (text.length > maxBytes) return true;
+  if (text.length * 3 <= maxBytes) return false;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    } else bytes += 3;
+    if (bytes > maxBytes) return true;
+  }
+  return false;
+}
+
 /** Text of a bare log part. Throws on anything that is not bounded, valid UTF-8. */
 function readText(part: Uint8Array | string): string {
-  if (part.length > AUDIT_LEGACY_MAX_BYTES) throw new Error('Legacy audit log exceeds the size limit');
-  return typeof part === 'string' ? part : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(part);
+  if (typeof part === 'string') {
+    if (exceedsUtf8Limit(part, AUDIT_LEGACY_MAX_BYTES)) throw new Error('Legacy audit log exceeds the size limit');
+    if (/\p{Surrogate}/u.test(part)) throw new Error('Legacy audit log contains invalid Unicode');
+    return part;
+  }
+  if (!(part instanceof Uint8Array)) throw new Error('Legacy audit log must be UTF-8 bytes or a string');
+  if (part.byteLength > AUDIT_LEGACY_MAX_BYTES) throw new Error('Legacy audit log exceeds the size limit');
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(part);
 }
 
 function parseLegacyJson(text: string): unknown {

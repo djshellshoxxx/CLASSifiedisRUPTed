@@ -1,4 +1,10 @@
 export * from './listings/index.ts';
+export * from './listings/publish/index.ts';
+export * from './listing_types/sell/index.ts';
+export * from './listing_types/wanted/index.ts';
+export * from './listing_types/giveaway/index.ts';
+export * from './inventory/availability/index.ts';
+export * from './inventory/variants/index.ts';
 export * from './pricing/offers/index.ts';
 export * from './pricing/negotiation/index.ts';
 export { bazaarExportSections } from './export.ts';

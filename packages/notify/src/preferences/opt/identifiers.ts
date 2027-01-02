@@ -6,8 +6,10 @@ import { classification, retention } from '@classrup/privacy';
 import { decodeBase64url } from '@classrup/security';
 
 export const CHANNEL_IDENTIFIERS_STATEMENT = 'classrup.notify.channel_identifiers/v1';
-/** Longest allowed gap between two runs of the identifier purge job. */
-export const CHANNEL_PURGE_MAX_INTERVAL_MS = retention.CHANNEL_WITHDRAWAL_PURGE_HOURS * 3_600_000;
+/** CTR-PRV-001:PRV-10 maximum retention window (24 hours) for channel identifiers after withdrawal or removal. */
+export const CHANNEL_WITHDRAWAL_PURGE_HOURS = retention.CHANNEL_WITHDRAWAL_PURGE_HOURS;
+/** Longest allowed gap between two runs of the identifier purge job (24 h). */
+export const CHANNEL_PURGE_MAX_INTERVAL_MS = CHANNEL_WITHDRAWAL_PURGE_HOURS * 3_600_000;
 
 /** Canonical unpadded text of exactly `length` bytes, checked by the security package codec. */
 const keyOfLength = (length: number) => z.string().max(128).refine((text) => {

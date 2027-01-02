@@ -639,3 +639,214 @@ test('tombstones, record time and supersession fail closed through the WASM boun
     { supersedes: true },
   );
 });
+
+test('buildSignatureBase and verifyRequest work end-to-end across replay, tamper, and resolver errors', () => {
+  const seed = new Uint8Array(32).fill(0x21);
+  const pkHex = sdk.ed25519PublicKey(seed).value.publicKeyHex;
+  const nowMs = 1_793_786_400_000;
+  const uri = 'https://relay.example/fed/v1/inbox';
+  const body = '{"hello":"wasm"}';
+  const digest = sdk.computeContentDigest(body).value.header;
+
+  const baseRes = sdk.buildSignatureBase({
+    method: 'POST',
+    targetUri: uri,
+    headers: [['Content-Digest', digest]],
+    covered: ['@method', '@target-uri', 'content-digest'],
+    paramsTail: '("@method" "@target-uri" "content-digest");created=1793786400;keyid="dev-1";alg="ed25519"',
+  });
+  assert.equal(baseRes.ok, true);
+  assert.ok(baseRes.value.base.includes('"@method": POST\n'));
+  assert.ok(baseRes.value.base.includes(`"content-digest": ${digest}\n`));
+  assert.ok(
+    baseRes.value.base.endsWith(
+      '"@signature-params": ("@method" "@target-uri" "content-digest");created=1793786400;keyid="dev-1";alg="ed25519"',
+    ),
+  );
+
+  const signed = sdk.signRequest(
+    {
+      method: 'POST',
+      targetUri: uri,
+      bodyUtf8: body,
+      keyid: 'dev-1',
+      nonce: 'wasm-nonce-1',
+      nowMs,
+      profile: 'device',
+      expiresInSec: 300,
+    },
+    seed,
+  );
+  assert.equal(signed.ok, true);
+  const headers = [
+    ['Signature-Input', signed.value.signatureInput],
+    ['Signature', signed.value.signature],
+    ['Content-Digest', signed.value.contentDigest],
+  ];
+
+  const verified = sdk.verifyRequest({
+    method: 'POST',
+    targetUri: uri,
+    headers,
+    bodyUtf8: body,
+    nowMs,
+    profile: 'device',
+    keys: { 'dev-1': { publicKeyHex: pkHex, kind: 'device' } },
+  });
+  assert.deepEqual(verified, {
+    ok: true,
+    value: {
+      keyid: 'dev-1',
+      kind: 'device',
+      tag: 'classrup/relay-request/v1',
+      nonce: 'wasm-nonce-1',
+      expiresAtMs: nowMs + 600_000,
+    },
+  });
+
+  const replay = sdk.verifyRequest({
+    method: 'POST',
+    targetUri: uri,
+    headers,
+    bodyUtf8: body,
+    nowMs: nowMs + 1000,
+    profile: 'device',
+    keys: { 'dev-1': { publicKeyHex: pkHex, kind: 'device' } },
+    seenNonces: [
+      { keyid: 'dev-1', nonce: 'wasm-nonce-1', expiresAtMs: verified.value.expiresAtMs },
+    ],
+  });
+  assert.equal(replay.ok, false);
+  assert.equal(replay.error.reason, 'replay');
+  assert.equal(replay.error.outcome, 'replayed');
+
+  const outage = sdk.verifyRequest({
+    method: 'POST',
+    targetUri: uri,
+    headers,
+    bodyUtf8: body,
+    nowMs,
+    profile: 'device',
+    keys: { 'dev-1': { publicKeyHex: pkHex, kind: 'device' } },
+    resolverThrows: ['dev-1'],
+  });
+  assert.equal(outage.ok, false);
+  assert.equal(outage.error.code, 'FEDERATION_REQUEST_SIGNATURE_INVALID');
+  assert.equal(outage.error.reason, 'key_resolution');
+  assert.equal(outage.error.outcome, 'invalid');
+});
+
+test('canonicalRing, cycleKey, rankRelevance, rerankFairness, rerankFairnessWindowed, and auditFairnessPage work through WASM', () => {
+  const legA = {
+    giverId: 'alice',
+    receiverId: 'bob',
+    inventoryItemId: 'item-a',
+    listingCid: 'cid-a',
+    wantCid: 'want-b',
+    valueMinor: '1000',
+    currency: 'CAD',
+    distanceBucket: 1,
+    wantCreatedAt: 1_699_900_000_000,
+  };
+  const legB = {
+    giverId: 'bob',
+    receiverId: 'alice',
+    inventoryItemId: 'item-b',
+    listingCid: 'cid-b',
+    wantCid: 'want-a',
+    valueMinor: '1000',
+    currency: 'CAD',
+    distanceBucket: 0,
+    wantCreatedAt: 1_699_900_000_000,
+  };
+
+  const ring = sdk.canonicalRing({ legs: [legB, legA] });
+  assert.equal(ring.ok, true);
+  assert.equal(ring.value.ring[0].giverId, 'alice');
+
+  const key1 = sdk.cycleKey({ legs: [legA, legB] });
+  const key2 = sdk.cycleKey({ legs: [legB, legA] });
+  assert.equal(key1.ok, true);
+  assert.deepEqual(key1, key2);
+  assert.equal(key1.value.key.length, 43);
+
+  const nowMs = 1_795_651_200_000;
+  const ranked = sdk.rankRelevance({
+    candidates: [
+      {
+        documentId: 'doc-old',
+        firstSeenAt: '2026-10-01T00:00:00.000Z',
+        bm25: -0.5,
+        distanceBucket: 'gt50',
+      },
+      {
+        documentId: 'doc-hot',
+        firstSeenAt: '2026-11-25T12:00:00.000Z',
+        bm25: -5.0,
+        distanceBucket: 'lt5',
+      },
+    ],
+    context: {
+      now: nowMs,
+      hasText: true,
+      hasDistance: true,
+      promotionEnabled: false,
+    },
+  });
+  assert.equal(ranked.ok, true);
+  assert.equal(ranked.value[0].documentId, 'doc-hot');
+  assert.equal(ranked.value[1].documentId, 'doc-old');
+
+  const comps = { text: 0.8, recency: 0.6, distance: null };
+  const candidates = [
+    { documentId: 'd1', authorDid: 'did:key:a', score: 0.99, promoted: false, authorFirstSeenAt: '2026-01-01T00:00:00.000Z', firstSeenAt: '2026-01-01T00:00:00.000Z', components: comps },
+    { documentId: 'd2', authorDid: 'did:key:a', score: 0.98, promoted: false, authorFirstSeenAt: '2026-01-01T00:00:00.000Z', firstSeenAt: '2026-01-01T00:00:00.000Z', components: comps },
+    { documentId: 'd3', authorDid: 'did:key:a', score: 0.97, promoted: false, authorFirstSeenAt: '2026-01-01T00:00:00.000Z', firstSeenAt: '2026-01-01T00:00:00.000Z', components: comps },
+    { documentId: 'd4', authorDid: 'did:key:a', score: 0.96, promoted: false, authorFirstSeenAt: '2026-01-01T00:00:00.000Z', firstSeenAt: '2026-01-01T00:00:00.000Z', components: comps },
+    { documentId: 'd5', authorDid: 'did:key:b', score: 0.80, promoted: false, authorFirstSeenAt: '2026-11-24T00:00:00.000Z', firstSeenAt: '2026-11-24T00:00:00.000Z', components: comps },
+    { documentId: 'd6', authorDid: 'did:key:c', score: 0.70, promoted: false, authorFirstSeenAt: '2026-06-01T00:00:00.000Z', firstSeenAt: '2026-06-01T00:00:00.000Z', components: comps },
+  ];
+
+  const reranked = sdk.rerankFairness({
+    candidates,
+    pageParams: { pageSize: 4, windowPosition: 0 },
+    options: { now: nowMs, promotionEnabled: true },
+  });
+  assert.equal(reranked.ok, true);
+  assert.equal(reranked.value.items.length, 4);
+  assert.ok(reranked.value.stats.authorCapped >= 1);
+
+  const audited = sdk.auditFairnessPage({
+    items: reranked.value.items,
+    options: { pageSize: 4, promotionEnabled: true },
+  });
+  assert.equal(audited.ok, true);
+  assert.equal(audited.value.ok, true);
+  assert.deepEqual(audited.value.violations, []);
+
+  const badOptAudit = sdk.auditFairnessPage({
+    items: reranked.value.items,
+    options: { pageSize: 0 },
+  });
+  assert.equal(badOptAudit.ok, true);
+  assert.equal(badOptAudit.value.ok, false);
+  assert.equal(badOptAudit.value.violations[0].code, 'INVALID_AUDIT_OPTION');
+
+  const p1 = sdk.rerankFairnessWindowed({
+    candidates,
+    pageParams: { pageSize: 3 },
+    options: { now: nowMs, promotionEnabled: true },
+  });
+  assert.equal(p1.ok, true);
+  const p2 = sdk.rerankFairnessWindowed({
+    candidates,
+    pageParams: { pageSize: 3, carry: p1.value.nextCarry },
+    options: { now: nowMs, promotionEnabled: true },
+  });
+  assert.equal(p2.ok, true);
+  const ids1 = new Set(p1.value.items.map((x) => x.documentId));
+  for (const item of p2.value.items) {
+    assert.equal(ids1.has(item.documentId), false, `duplicate item across windowed pages: ${item.documentId}`);
+  }
+});
+

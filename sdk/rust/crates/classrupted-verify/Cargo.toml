@@ -15,9 +15,9 @@ path = "src/main.rs"
 
 [dependencies]
 classrupted-audit = { path = "../classrupted-audit", version = "0.1.0" }
+classrupted-codec.workspace = true
 
 [dev-dependencies]
 # For the evidence builder shared with the tests of `classrupted-audit`.
-classrupted-codec.workspace = true
 classrupted-crypto = { workspace = true, features = ["ed25519"] }
 serde_json.workspace = true

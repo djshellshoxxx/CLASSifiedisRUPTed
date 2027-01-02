@@ -86,10 +86,10 @@ test('baseline prune-only: a pull_request-only step fetches the base with plain 
   for (const s of [fetchStep, pruneStep]) {
     assert.match(s, /if: github\.event_name == 'pull_request'/, 'must be pull_request only');
     assert.doesNotMatch(s, /\buses:/, 'no third-party or first-party action in the base-ref steps');
-    assert.match(s, /BASE_REF: \$\{\{ github\.base_ref \}\}/, 'base ref comes through env');
+    assert.match(s, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/, 'pinned base SHA comes through env');
   }
-  assert.match(fetchStep, /fetch --no-tags --depth=1 origin "\+refs\/heads\/\$\{BASE_REF\}:refs\/remotes\/origin\/\$\{BASE_REF\}"/);
-  assert.match(pruneStep, /node tools\/contracts\/(check|baseline-prune)\.mjs .*--baseline-base="refs\/remotes\/origin\/\$\{BASE_REF\}"/);
+  assert.match(fetchStep, /fetch --no-tags --depth=1 origin "\$\{BASE_SHA\}"/);
+  assert.match(pruneStep, /node tools\/contracts\/(check|baseline-prune)\.mjs .*--baseline-base="\$\{BASE_SHA\}"/);
   // The base ref reaches the shell only as an env variable, never interpolated into the script text.
   for (const s of [fetchStep, pruneStep]) {
     const run = s.slice(s.indexOf('run:'));

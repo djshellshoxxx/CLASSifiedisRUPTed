@@ -929,3 +929,386 @@ fn relay_batch_chain_and_record_rules_work_and_fail_closed() {
     let dur = huge_res["stats"]["durationMs"].as_f64().unwrap();
     assert!(dur > 1e19, "expected ~1e20, got {dur}");
 }
+
+#[test]
+fn build_signature_base_and_verify_request_handle_sign_replay_tamper_and_resolver_errors() {
+    let seed = [0x42u8; 32];
+    let pk_info = unwrap_ok(&api::ed25519_public_key(&seed));
+    let pk_hex = pk_info["publicKeyHex"].as_str().unwrap();
+    let now_ms = 1_793_786_400_000_i64;
+    let body = r#"{"event":"sync"}"#;
+    let uri = "https://relay.example/fed/v1/inbox";
+
+    let digest = unwrap_ok(&api::compute_content_digest(body.as_bytes()));
+    let content_digest = digest["header"].as_str().unwrap();
+
+    // 1. build_signature_base produces exact RFC 9421 base string.
+    let base_in = json!({
+        "method": "POST",
+        "targetUri": uri,
+        "headers": [["Content-Digest", content_digest]],
+        "covered": ["@method", "@target-uri", "content-digest"],
+        "paramsTail": "(\"@method\" \"@target-uri\" \"content-digest\");created=1793786400;keyid=\"dev-1\";alg=\"ed25519\""
+    })
+    .to_string();
+    let base = unwrap_ok(&api::build_signature_base(&base_in));
+    let base_str = base["base"].as_str().unwrap();
+    assert!(base_str.contains("\"@method\": POST\n"));
+    assert!(base_str.contains(&format!("\"@target-uri\": {uri}\n")));
+    assert!(base_str.contains(&format!("\"content-digest\": {content_digest}\n")));
+    assert!(base_str.ends_with(
+        "\"@signature-params\": (\"@method\" \"@target-uri\" \"content-digest\");created=1793786400;keyid=\"dev-1\";alg=\"ed25519\""
+    ));
+
+    // Missing covered header fails closed cleanly.
+    let bad_base = json!({
+        "method": "POST",
+        "targetUri": uri,
+        "headers": [],
+        "covered": ["@method", "x-missing"],
+        "paramsTail": ";created=1793786400"
+    })
+    .to_string();
+    assert_eq!(
+        unwrap_err(&api::build_signature_base(&bad_base))["code"],
+        json!("FEDERATION_REQUEST_SIGNATURE_INVALID")
+    );
+
+    // 2. Sign -> verify_request round-trip (device profile).
+    let sign_in = json!({
+        "method": "POST",
+        "targetUri": uri,
+        "headers": [["content-type", "application/json"]],
+        "bodyUtf8": body,
+        "keyid": "dev-1",
+        "nonce": "nonce-xyz-1",
+        "nowMs": now_ms,
+        "profile": "device",
+        "expiresInSec": 300
+    })
+    .to_string();
+    let signed = unwrap_ok(&api::sign_request(&sign_in, &seed));
+    let headers = json!([
+        ["content-type", "application/json"],
+        ["Signature-Input", signed["signatureInput"]],
+        ["Signature", signed["signature"]],
+        ["Content-Digest", signed["contentDigest"]]
+    ]);
+
+    let verify_in = json!({
+        "method": "POST",
+        "targetUri": uri,
+        "headers": headers,
+        "bodyUtf8": body,
+        "nowMs": now_ms,
+        "profile": "device",
+        "keys": {
+            "dev-1": { "publicKeyHex": pk_hex, "kind": "device" }
+        }
+    })
+    .to_string();
+    let verified = unwrap_ok(&api::verify_request(&verify_in));
+    assert_eq!(verified["keyid"], json!("dev-1"));
+    assert_eq!(verified["kind"], json!("device"));
+    assert_eq!(verified["tag"], json!("classrup/relay-request/v1"));
+    assert_eq!(verified["nonce"], json!("nonce-xyz-1"));
+    assert_eq!(verified["expiresAtMs"], json!(now_ms + 600_000));
+
+    // 3. Replay detection with caller-supplied seenNonces.
+    let replay_in = json!({
+        "method": "POST",
+        "targetUri": uri,
+        "headers": headers,
+        "bodyUtf8": body,
+        "nowMs": now_ms + 1_000,
+        "profile": "device",
+        "keys": {
+            "dev-1": { "publicKeyHex": pk_hex, "kind": "device" }
+        },
+        "seenNonces": [{
+            "keyid": verified["keyid"],
+            "nonce": verified["nonce"],
+            "expiresAtMs": verified["expiresAtMs"]
+        }]
+    })
+    .to_string();
+    let replay_err = unwrap_err(&api::verify_request(&replay_in));
+    assert_eq!(replay_err["reason"], json!("replay"));
+    assert_eq!(replay_err["outcome"], json!("replayed"));
+
+    // 4. Tampered body fails closed with bad_digest / invalid outcome.
+    let tampered_in = json!({
+        "method": "POST",
+        "targetUri": uri,
+        "headers": headers,
+        "bodyUtf8": r#"{"event":"tampered"}"#,
+        "nowMs": now_ms,
+        "profile": "device",
+        "keys": {
+            "dev-1": { "publicKeyHex": pk_hex, "kind": "device" }
+        }
+    })
+    .to_string();
+    let tampered_err = unwrap_err(&api::verify_request(&tampered_in));
+    assert_eq!(
+        tampered_err["code"],
+        json!("FEDERATION_REQUEST_SIGNATURE_INVALID")
+    );
+    assert_eq!(tampered_err["outcome"], json!("invalid"));
+
+    // 5. Resolver outage fails closed with DEPENDENCY_UNAVAILABLE / unavailable outcome.
+    let throws_in = json!({
+        "method": "POST",
+        "targetUri": uri,
+        "headers": headers,
+        "bodyUtf8": body,
+        "nowMs": now_ms,
+        "profile": "device",
+        "keys": {
+            "dev-1": { "publicKeyHex": pk_hex, "kind": "device" }
+        },
+        "resolverThrows": ["dev-1"]
+    })
+    .to_string();
+    let throws_err = unwrap_err(&api::verify_request(&throws_in));
+    assert_eq!(
+        throws_err["code"],
+        json!("FEDERATION_REQUEST_SIGNATURE_INVALID")
+    );
+    assert_eq!(throws_err["reason"], json!("key_resolution"));
+    assert_eq!(throws_err["outcome"], json!("invalid"));
+
+    // 6. Relay profile succeeds with peer_relay key and omits tag.
+    let relay_sign_in = json!({
+        "method": "POST",
+        "targetUri": uri,
+        "bodyUtf8": body,
+        "keyid": "relay:b#k1",
+        "nonce": "batch-1",
+        "nowMs": now_ms,
+        "profile": "relay",
+        "expiresInSec": 120
+    })
+    .to_string();
+    let relay_signed = unwrap_ok(&api::sign_request(&relay_sign_in, &seed));
+    let relay_verify_in = json!({
+        "method": "POST",
+        "targetUri": uri,
+        "headers": [
+            ["Signature-Input", relay_signed["signatureInput"]],
+            ["Signature", relay_signed["signature"]],
+            ["Content-Digest", relay_signed["contentDigest"]]
+        ],
+        "bodyUtf8": body,
+        "nowMs": now_ms,
+        "profile": "relay",
+        "keys": {
+            "relay:b#k1": { "publicKeyHex": pk_hex, "kind": "peer_relay" }
+        }
+    })
+    .to_string();
+    let relay_ok = unwrap_ok(&api::verify_request(&relay_verify_in));
+    assert_eq!(relay_ok["keyid"], json!("relay:b#k1"));
+    assert_eq!(relay_ok["kind"], json!("peer_relay"));
+    assert!(relay_ok.get("tag").is_none());
+}
+
+#[test]
+fn canonical_ring_and_cycle_key_match_discover_cycles() {
+    let leg_a = json!({
+        "giverId": "alice",
+        "receiverId": "bob",
+        "inventoryItemId": "item-a",
+        "listingCid": "cid-a",
+        "wantCid": "want-b",
+        "valueMinor": "1000",
+        "currency": "CAD",
+        "distanceBucket": 1,
+        "wantCreatedAt": 1_699_900_000_000_i64
+    });
+    let leg_b = json!({
+        "giverId": "bob",
+        "receiverId": "alice",
+        "inventoryItemId": "item-b",
+        "listingCid": "cid-b",
+        "wantCid": "want-a",
+        "valueMinor": "1000",
+        "currency": "CAD",
+        "distanceBucket": 0,
+        "wantCreatedAt": 1_699_900_000_000_i64
+    });
+
+    let ring = unwrap_ok(&api::canonical_ring(
+        &json!({ "legs": [leg_b, leg_a] }).to_string(),
+    ));
+    let ring_legs = ring["ring"].as_array().unwrap();
+    assert_eq!(ring_legs.len(), 2);
+    assert_eq!(ring_legs[0]["giverId"], json!("alice"));
+    assert_eq!(ring_legs[1]["giverId"], json!("bob"));
+
+    let key_ab = unwrap_ok(&api::cycle_key(
+        &json!({ "legs": [leg_a, leg_b] }).to_string(),
+    ));
+    let key_ba = unwrap_ok(&api::cycle_key(
+        &json!({ "legs": [leg_b, leg_a] }).to_string(),
+    ));
+    assert_eq!(key_ab["key"], key_ba["key"]);
+    assert_eq!(key_ab["key"].as_str().unwrap().len(), 43);
+
+    let discovered = unwrap_ok(&api::discover_cycles(
+        &json!({
+            "now": 1_700_000_000_000_i64,
+            "edges": [leg_b, leg_a],
+            "options": { "lmax": 5 },
+            "clock": { "kind": "zero" }
+        })
+        .to_string(),
+    ));
+    assert_eq!(discovered["suggestions"][0]["cycleKey"], key_ab["key"]);
+
+    // Non-cycle (1 leg) fails closed with a typed MUTINY error.
+    let bad = unwrap_err(&api::canonical_ring(
+        &json!({ "legs": [leg_a] }).to_string(),
+    ));
+    assert!(bad["code"].as_str().unwrap().starts_with("MUTINY_"));
+}
+
+#[test]
+fn relevance_and_fairness_ranking_exports_score_rerank_window_and_audit() {
+    let now_ms = 1_795_651_200_000_i64; // 2026-11-26T00:00:00Z
+
+    // 1. rank_relevance orders higher-relevance recent item ahead of older weak item.
+    let rank_in = json!({
+        "candidates": [
+            {
+                "documentId": "doc-old",
+                "firstSeenAt": "2026-10-01T00:00:00.000Z",
+                "bm25": -0.5,
+                "distanceBucket": "gt50"
+            },
+            {
+                "documentId": "doc-hot",
+                "firstSeenAt": "2026-11-25T12:00:00.000Z",
+                "bm25": -5.0,
+                "distanceBucket": "lt5"
+            }
+        ],
+        "context": {
+            "now": now_ms,
+            "hasText": true,
+            "hasDistance": true,
+            "promotionEnabled": false
+        }
+    })
+    .to_string();
+    let ranked = unwrap_ok(&api::rank_relevance(&rank_in));
+    let ranked_arr = ranked.as_array().unwrap();
+    assert_eq!(ranked_arr.len(), 2);
+    assert_eq!(ranked_arr[0]["documentId"], json!("doc-hot"));
+    assert_eq!(ranked_arr[1]["documentId"], json!("doc-old"));
+    assert!(ranked_arr[0]["score"].as_f64().unwrap() > ranked_arr[1]["score"].as_f64().unwrap());
+
+    // Unknown field rejected cleanly.
+    assert_eq!(
+        unwrap_err(&api::rank_relevance(
+            &json!({ "candidates": [], "context": {}, "bogus": true }).to_string()
+        ))["code"],
+        json!("VALIDATION_FAILED")
+    );
+
+    // 2. rerank_fairness caps dominant author and audit_fairness_page validates the output.
+    let make_fc = |id: &str, author: &str, score: f64, first_seen: &str| {
+        json!({
+            "documentId": id,
+            "authorDid": author,
+            "score": score,
+            "promoted": false,
+            "authorFirstSeenAt": first_seen,
+            "firstSeenAt": first_seen,
+            "components": { "text": 0.8, "recency": 0.6, "distance": null }
+        })
+    };
+    let candidates = json!([
+        make_fc("d1", "did:key:authorA", 0.99, "2026-01-01T00:00:00.000Z"),
+        make_fc("d2", "did:key:authorA", 0.98, "2026-01-01T00:00:00.000Z"),
+        make_fc("d3", "did:key:authorA", 0.97, "2026-01-01T00:00:00.000Z"),
+        make_fc("d4", "did:key:authorA", 0.96, "2026-01-01T00:00:00.000Z"),
+        make_fc("d5", "did:key:authorB", 0.80, "2026-11-24T00:00:00.000Z"),
+        make_fc("d6", "did:key:authorC", 0.70, "2026-06-01T00:00:00.000Z")
+    ]);
+    let rerank_in = json!({
+        "candidates": candidates,
+        "pageParams": { "pageSize": 4, "windowPosition": 0 },
+        "options": { "now": now_ms, "promotionEnabled": true }
+    })
+    .to_string();
+    let reranked = unwrap_ok(&api::rerank_fairness(&rerank_in));
+    let items = reranked["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    assert!(reranked["stats"]["authorCapped"].as_u64().unwrap() >= 1);
+
+    let audit_ok = unwrap_ok(&api::audit_fairness_page(
+        &json!({
+            "items": items,
+            "options": { "pageSize": 4, "promotionEnabled": true }
+        })
+        .to_string(),
+    ));
+    assert_eq!(audit_ok["ok"], json!(true));
+    assert_eq!(audit_ok["violations"], json!([]));
+    assert_eq!(audit_ok["summary"]["total"], json!(4));
+
+    // Invalid audit option (pageSize: 0) fails closed with INVALID_AUDIT_OPTION.
+    let audit_bad_opt = unwrap_ok(&api::audit_fairness_page(
+        &json!({
+            "items": items,
+            "options": { "pageSize": 0 }
+        })
+        .to_string(),
+    ));
+    assert_eq!(audit_bad_opt["ok"], json!(false));
+    assert_eq!(
+        audit_bad_opt["violations"][0]["code"],
+        json!("INVALID_AUDIT_OPTION")
+    );
+
+    // 3. rerank_fairness_windowed carries deferred candidates into page 2 without duplicates.
+    let page1 = unwrap_ok(&api::rerank_fairness_windowed(
+        &json!({
+            "candidates": candidates,
+            "pageParams": { "pageSize": 3 },
+            "options": { "now": now_ms, "promotionEnabled": true }
+        })
+        .to_string(),
+    ));
+    let page1_ids: Vec<&str> = page1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["documentId"].as_str().unwrap())
+        .collect();
+    assert_eq!(page1_ids.len(), 3);
+    assert_eq!(page1["windowStart"], json!(0));
+
+    let page2 = unwrap_ok(&api::rerank_fairness_windowed(
+        &json!({
+            "candidates": candidates,
+            "pageParams": { "pageSize": 3, "carry": page1["nextCarry"] },
+            "options": { "now": now_ms, "promotionEnabled": true }
+        })
+        .to_string(),
+    ));
+    let page2_ids: Vec<&str> = page2["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["documentId"].as_str().unwrap())
+        .collect();
+    assert_eq!(page2_ids.len(), 3);
+    for id in &page2_ids {
+        assert!(
+            !page1_ids.contains(id),
+            "windowed page 2 duplicated page 1 item {id}"
+        );
+    }
+}

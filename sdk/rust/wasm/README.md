@@ -49,6 +49,14 @@ Standalone, portable WebAssembly (`wasm-bindgen`) binding crate for [`classrupte
 | `tombstone_effect(input_json)` | `tombstoneEffect(input)` | Whether a verified tombstone or relay removal deletes, waits, or only advises (CRP-ENV-072). For an unseen target pass `issuerPending` and `tenantPending`; over 50 and 1000 it returns `RATE_LIMITED` |
 | `check_record_time(input_json)` | `checkRecordTime(input)` | `createdAt` at most 10 minutes ahead and within `maxAge` (CRP-ENV-073) |
 | `record_supersedes(input_json)` | `recordSupersedes(input)` | Supersession by registry version or per-chain `seq`, never `createdAt` |
+| `build_signature_base(input_json)` | `buildSignatureBase(input)` | Build RFC 9421 signature base string (CR-PROTO-0008) |
+| `verify_request(input_json)` | `verifyRequest(input)` | Stateless RFC 9421 HTTP request verification with caller-supplied `keys`, `resolverThrows`, and `seenNonces` (CR-PROTO-0008) |
+| `canonical_ring(input_json)` | `canonicalRing(input)` | Rotate an elementary barter cycle to its canonical ring order (CR-PROTO-0004) |
+| `cycle_key(input_json)` | `cycleKey(input)` | Compute deterministic SHA-256 base64url cycle key for an elementary ring (CR-PROTO-0004) |
+| `rank_relevance(input_json)` | `rankRelevance(input)` | Score and deterministically sort relevance candidates (`{candidates, config?, context}`) |
+| `rerank_fairness(input_json)` | `rerankFairness(input)` | Apply author-cap, new-author-slot, and promoted-share fairness reranking (`{candidates, pageParams, options}`) |
+| `rerank_fairness_windowed(input_json)` | `rerankFairnessWindowed(input)` | Apply cross-page windowed fairness reranking with carry state (`{candidates, pageParams, options}`) |
+| `audit_fairness_page(input_json)` | `auditFairnessPage(input)` | Audit a reranked page against fairness invariants (`{items, options?}`) |
 
 ## JavaScript package
 

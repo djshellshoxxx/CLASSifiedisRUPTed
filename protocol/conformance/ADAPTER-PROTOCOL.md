@@ -187,6 +187,7 @@ with non-ASCII input directly.
 | `ed25519.verify_strict` | `pk_hex`; `msg_hex`; `sig_hex` | `{}` when valid | valid: `ok:true`; invalid: code `FED_SIGNATURE_INVALID` |
 | `did.encode` | `pk_hex` | `{did}` | `did`; a key that is not 32 bytes: any `ok:false` |
 | `did.decode` | `did` | `{pk_hex}` | accept: `pk_hex`; reject: code `FEDERATION_DID_UNSUPPORTED` |
+| `did.decode_strict` | `did` | `{pk_hex}` | advisory (`did-key-strict`): rejects non-canonical, off-curve, small-order, or non-torsion-free keys with `FEDERATION_DID_UNSUPPORTED` |
 
 `ed25519.verify_strict` is the strict verification of CRP-SIG-003/004: `S < L`, canonical `R` and
 `A`, small-order and non-canonical public keys rejected, cofactorless equation. A lax RFC 8032

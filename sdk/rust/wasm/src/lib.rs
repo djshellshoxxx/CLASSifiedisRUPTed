@@ -192,3 +192,51 @@ pub fn check_record_time(input_json: &str) -> String {
 pub fn record_supersedes(input_json: &str) -> String {
     api::record_supersedes(input_json)
 }
+
+/// Builds the RFC 9421 signature base string for an HTTP request (CR-PROTO-0008).
+#[wasm_bindgen]
+pub fn build_signature_base(input_json: &str) -> String {
+    api::build_signature_base(input_json)
+}
+
+/// Verifies an RFC 9421 signed HTTP request statelessly over caller-supplied keys and seen nonces.
+#[wasm_bindgen]
+pub fn verify_request(input_json: &str) -> String {
+    api::verify_request(input_json)
+}
+
+/// Rotates an elementary barter cycle to its canonical ring order (CR-PROTO-0004).
+#[wasm_bindgen]
+pub fn canonical_ring(input_json: &str) -> String {
+    api::canonical_ring(input_json)
+}
+
+/// Computes the deterministic SHA-256 base64url cycle key for an elementary ring (CR-PROTO-0004).
+#[wasm_bindgen]
+pub fn cycle_key(input_json: &str) -> String {
+    api::cycle_key(input_json)
+}
+
+/// Scores and sorts relevance candidates (discovery relevance ranking).
+#[wasm_bindgen]
+pub fn rank_relevance(input_json: &str) -> String {
+    api::rank_relevance(input_json)
+}
+
+/// Applies fairness reranking to sorted candidates (discovery fairness ranking).
+#[wasm_bindgen]
+pub fn rerank_fairness(input_json: &str) -> String {
+    api::rerank_fairness(input_json)
+}
+
+/// Applies windowed fairness reranking across pages.
+#[wasm_bindgen]
+pub fn rerank_fairness_windowed(input_json: &str) -> String {
+    api::rerank_fairness_windowed(input_json)
+}
+
+/// Audits a reranked page against fairness invariants.
+#[wasm_bindgen]
+pub fn audit_fairness_page(input_json: &str) -> String {
+    api::audit_fairness_page(input_json)
+}

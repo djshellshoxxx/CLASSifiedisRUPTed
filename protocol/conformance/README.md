@@ -45,12 +45,13 @@ suites whose verdict differs and runs every other suite once, whatever `--profil
 | `federation/rfc8032.json` | `rfc8032` | 14 | CC-2 |
 | `crypto/ed25519-strict.json` | `ed25519-strict` | 354 | CC-2 |
 | `crypto/did-key.json` | `did-key` | 427 | CC-2 |
-| `crypto/did-key-strict.json` | strict `did:key` decode vectors (IR-010 / N1; cross-checked in Rust tests) | 59 | CC-2 |
+| `crypto/did-key-strict.json` | `did-key-strict` (advisory; IR-010 / N1) | 59 | CC-2 |
 | `crypto/ts-constants.json` | `ts-constants`, `ts-constants-request` | 73 | CC-3 / CC-5 |
 | `federation/created-at-differential.json` | `created-at-differential` | 3387 | CC-3 |
 | `federation/envelope-golden.json` | `envelope-golden`, `envelope-golden-sign` | 6 | CC-3 / CC-4 |
 | `federation/envelope-differential.json` | `envelope-differential` (`envelope-reasons`, advisory) | 3176 | CC-3 |
 | `federation/envelope-sign-differential.json` | `envelope-sign-differential` | 361 | CC-4 |
+| `federation/chain-order.json` | `chain-order` (advisory) | 47 | CC-3 |
 | `federation/rfc9421.json` | `rfc9421` | 3 | CC-5 |
 | `federation/rfc9421-differential.json` | `rfc9421-differential` | 2086 | CC-5 |
 | `matching/cycle-discovery.json` | `mutiny-cycle-discovery` | 806 | CC-6a |
@@ -59,7 +60,7 @@ suites whose verdict differs and runs every other suite once, whatever `--profil
 
 The runner reports the number of **checks it executed**, which can differ from the manifest's
 `caseCount`: a vector file can hold several kinds of entry that become one request each (for
-example `rfc8032` is 14 manifest cases and 24 checks), and profiled suites are run once per profile. One file can feed two suites: `crypto/ts-constants.json` is read by `ts-constants` (the envelope constants and the catalogue entries of CC-3, 29 checks) and by `ts-constants-request` (the request-signature constants of CC-5, 2 checks); the manifest counts the 73 leaf values of the file once. There are 18 suites: 16 that belong to a class and the advisory `envelope-reasons` and `chain-order` suites. CC-6c (intent lifecycle) is model-checked (`protocol/state-machines/`) and has no vectors.
+example `rfc8032` is 14 manifest cases and 24 checks), and profiled suites are run once per profile. One file can feed two suites: `crypto/ts-constants.json` is read by `ts-constants` (the envelope constants and the catalogue entries of CC-3, 29 checks) and by `ts-constants-request` (the request-signature constants of CC-5, 2 checks); the manifest counts the 73 leaf values of the file once. There are 19 suites: 16 that belong to a class and the advisory `envelope-reasons`, `chain-order`, and `did-key-strict` suites. CC-6c (intent lifecycle) is model-checked (`protocol/state-machines/`) and has no vectors.
 
 ## 2. Run the in-process Rust SDK
 

@@ -463,4 +463,14 @@ describe('relay tombstone ingest: PRV-6 relays honour signed tombstones', () => 
       spy.mockRestore();
     }
   });
+
+  it('DIV-06 rejects a tombstone payload whose ownerId is prefix-only and not a decodable Ed25519 did:key', async () => {
+    const original = await listing();
+    const relay = memoryRelay([original]);
+    const badStone = await tombstone(ALICE, original, { ownerId: 'did:key:not-decodable-placeholder' });
+    const outcome = await ingestRelayTombstone(badStone, deps(relay));
+    expect(outcome).toEqual({ kind: 'refused', reason: 'invalid_payload' });
+    expect(relay.records.size).toBe(0);
+    expect(relay.held.has(original.cid)).toBe(true);
+  });
 });

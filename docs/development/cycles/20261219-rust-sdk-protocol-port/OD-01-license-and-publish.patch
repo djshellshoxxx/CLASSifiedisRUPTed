@@ -11,6 +11,19 @@ index 09e930d7..3ee42212 100644
  
  [workspace.dependencies]
  classrupted-types = { path = "crates/classrupted-types", version = "0.1.0" }
+diff --git a/sdk/rust/crates/classrupted-audit/Cargo.toml b/sdk/rust/crates/classrupted-audit/Cargo.toml
+index 00000000..11111111 100644
+--- a/sdk/rust/crates/classrupted-audit/Cargo.toml
++++ b/sdk/rust/crates/classrupted-audit/Cargo.toml
+@@ -3,7 +3,7 @@ name = "classrupted-audit"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
+ description = "Offline verifier for hash-chained audit logs, signed checkpoints and portable evidence files. no_std, no network, no clock."
+ 
+ [lints]
 diff --git a/sdk/rust/crates/classrupted-bench/Cargo.toml b/sdk/rust/crates/classrupted-bench/Cargo.toml
 index 8117dc16..598ce6b4 100644
 --- a/sdk/rust/crates/classrupted-bench/Cargo.toml
@@ -128,6 +141,19 @@ index 974486ca..b4238313 100644
 -publish.workspace = true
 +license.workspace = true
  description = "Protocol constants, limits, error-code catalog, version types. Zero dependencies."
+ 
+ [lints]
+diff --git a/sdk/rust/crates/classrupted-verify/Cargo.toml b/sdk/rust/crates/classrupted-verify/Cargo.toml
+index 00000000..11111111 100644
+--- a/sdk/rust/crates/classrupted-verify/Cargo.toml
++++ b/sdk/rust/crates/classrupted-verify/Cargo.toml
+@@ -3,7 +3,7 @@ name = "classrupted-verify"
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+-publish.workspace = true
++license.workspace = true
+ description = "cr-verify: offline command-line verifier for audit evidence files and bare audit logs."
  
  [lints]
 diff --git a/sdk/rust/wasm/Cargo.toml b/sdk/rust/wasm/Cargo.toml

@@ -13,10 +13,12 @@ use classrupted_sdk::codec::{
 use classrupted_sdk::crypto::ed25519::{self, Ed25519Signer, Ed25519Verifier};
 use classrupted_sdk::crypto::{
     did_from_public_key, public_key_from_did, public_key_from_did_strict,
-    sha256_base64url as sdk_sha256_base64url, CryptoError, PublicKey, SecretSeed,
+    sha256_base64url as sdk_sha256_base64url, CryptoError, PublicKey, SecretSeed, Sha256Hasher,
 };
 use classrupted_sdk::envelope::request::{
-    self, RelayBatch, RelayBatchError, Request, RequestError, RequestProfile, SignRequestOptions,
+    self, KeyKind, KeyResolver, NonceStore, NonceStoreError, RelayBatch, RelayBatchError, Request,
+    RequestError, RequestProfile, ResolveError, ResolvedKey, SignRequestOptions,
+    VerifyRequestOptions,
 };
 use classrupted_sdk::envelope::{
     cid_of, sign_envelope as sdk_sign_envelope, verify_envelope as sdk_verify_envelope,
@@ -24,15 +26,19 @@ use classrupted_sdk::envelope::{
     PayloadPresence, Profile, SignOptions, VerifiedEnvelope, VerifyOptions,
 };
 use classrupted_sdk::matching::cycle::{
+    canonical_ring as sdk_canonical_ring, cycle_key as sdk_cycle_key,
     discover_cycles as sdk_discover_cycles, MatchEdge, MatchError, MatchLimits, MatchOptions,
     MatchResult, MonotonicClock,
 };
 use classrupted_sdk::matching::local::{
     match_local_candidates_value, LocalMatchError, UnicodeNfc, UNICODE_VERSION,
 };
+use classrupted_sdk::matching::ranking::wire as ranking_wire;
+use classrupted_sdk::matching::ranking::{FairnessError, RankingError};
 use classrupted_sdk::types::{ErrorCode, Limits};
 use classrupted_sdk::PROTOCOL_VERSION;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 const SERIALIZE_FALLBACK: &str = r#"{"ok":false,"error":{"code":"INTERNAL","reason":"serialize_failed","message":"failed to encode response"}}"#;
 const CODEC_REJECTED: &str = "CODEC_REJECTED";
@@ -151,6 +157,14 @@ fn err_local_match(e: LocalMatchError) -> String {
     err_simple(e.code(), None, e.to_string())
 }
 
+fn err_ranking(e: RankingError) -> String {
+    err_simple(e.code(), None, e.to_string())
+}
+
+fn err_fairness(e: FairnessError) -> String {
+    err_simple(e.code(), None, e.to_string())
+}
+
 fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len().saturating_mul(2));
@@ -165,6 +179,27 @@ fn hex_encode(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn hex_decode_opt(hex: &str) -> Option<Vec<u8>> {
+    if (hex.len() & 1) != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    let mut it = hex.as_bytes().iter().copied();
+    while let (Some(hi), Some(lo)) = (it.next(), it.next()) {
+        out.push((hex_nibble(hi)? << 4) | hex_nibble(lo)?);
+    }
+    Some(out)
 }
 
 fn parse_optional_json<T: for<'de> Deserialize<'de> + Default>(raw: &str) -> Result<T, String> {
@@ -474,13 +509,12 @@ struct SignedEnvelopeValue {
     sig: String,
 }
 
-fn safe_u64(v: &Value) -> Option<u64> {
+fn exact_u64(v: &Value) -> Option<u64> {
     let n = v.as_f64()?;
-    if !n.is_finite() || !(0.0..=9_007_199_254_740_991.0).contains(&n) {
+    if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n >= 18_446_744_073_709_551_616.0 {
         return None;
     }
-    let u = n as u64;
-    (u as f64 == n).then_some(u)
+    Some(n as u64)
 }
 
 /// Builds and signs a protocol envelope from a JSON draft, 32-byte seed, and options JSON.
@@ -529,8 +563,8 @@ pub fn sign_envelope(draft_json: &str, seed: &[u8], options_json: &str) -> Strin
     let Some(created_at) = obj.get("createdAt").and_then(Value::as_str) else {
         return err_invalid_input("missing_created_at", "draft.createdAt must be a string");
     };
-    let Some(seq) = obj.get("seq").and_then(safe_u64) else {
-        return err_invalid_input("invalid_seq", "draft.seq must be a safe integer");
+    let Some(seq) = obj.get("seq").and_then(exact_u64) else {
+        return err_invalid_input("invalid_seq", "draft.seq must be a non-negative integer");
     };
     let Some(payload) = obj.get("payload").cloned() else {
         return err_invalid_input("missing_payload", "draft.payload is required");
@@ -1312,4 +1346,449 @@ pub fn check_record_time(input_json: &str) -> String {
 /// Whether one version of a record supersedes another.
 pub fn record_supersedes(input_json: &str) -> String {
     chain_call(input_json, chain_json::supersedes_value)
+}
+
+// ------------------------------------------------------------------------------------------------
+// RFC 9421 Signature Base & Stateless Request Verification (CR-PROTO-0008 / CC-5)
+// ------------------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct BuildSignatureBaseInputJson {
+    method: String,
+    target_uri: String,
+    #[serde(default)]
+    headers: Vec<(String, String)>,
+    covered: Vec<String>,
+    params_tail: String,
+}
+
+#[derive(Serialize)]
+struct SignatureBaseValue {
+    base: String,
+}
+
+/// Builds the RFC 9421 signature base string for a request (CR-PROTO-0008).
+pub fn build_signature_base(input_json: &str) -> String {
+    let input: BuildSignatureBaseInputJson = match serde_json::from_str(input_json) {
+        Ok(i) => i,
+        Err(_) => {
+            return err_invalid_input(
+                "invalid_signature_base_input",
+                "invalid build_signature_base JSON",
+            );
+        }
+    };
+    let header_refs: Vec<(&str, &str)> = input
+        .headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let covered_refs: Vec<&str> = input.covered.iter().map(String::as_str).collect();
+    let req = Request::new(&input.method, &input.target_uri).headers(&header_refs);
+    match request::build_signature_base(&req, &covered_refs, &input.params_tail) {
+        Ok(base) => ok_json(SignatureBaseValue { base }),
+        Err(e) => err_request(&e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct KeyEntryInputJson {
+    public_key_hex: String,
+    kind: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SeenNonceInputJson {
+    keyid: String,
+    nonce: String,
+    expires_at_ms: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct VerifyRequestInputJson {
+    method: String,
+    target_uri: String,
+    #[serde(default)]
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    body_utf8: Option<String>,
+    body_base64url: Option<String>,
+    now_ms: i64,
+    profile: Option<String>,
+    #[serde(default)]
+    keys: BTreeMap<String, KeyEntryInputJson>,
+    #[serde(default)]
+    resolver_throws: Vec<String>,
+    #[serde(default)]
+    seen_nonces: Vec<SeenNonceInputJson>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifiedRequestValue {
+    keyid: String,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nonce: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at_ms: Option<i64>,
+}
+
+struct TableKeyResolver {
+    keys: BTreeMap<String, ResolvedKey>,
+    throws: BTreeSet<String>,
+}
+
+impl KeyResolver for TableKeyResolver {
+    fn resolve(&self, keyid: &str) -> Result<Option<ResolvedKey>, ResolveError> {
+        if self.throws.contains(keyid) {
+            return Err(ResolveError);
+        }
+        Ok(self.keys.get(keyid).cloned())
+    }
+}
+
+struct RecordingNonceStore {
+    entries: BTreeMap<(String, String), i64>,
+    recorded: Option<(String, i64)>,
+}
+
+impl NonceStore for RecordingNonceStore {
+    fn check_and_insert(
+        &mut self,
+        keyid: &str,
+        nonce: &str,
+        now_ms: i64,
+        expires_at_ms: i64,
+    ) -> Result<bool, NonceStoreError> {
+        let key = (String::from(keyid), String::from(nonce));
+        if self.entries.get(&key).is_some_and(|exp| *exp > now_ms) {
+            return Ok(false);
+        }
+        self.entries.insert(key, expires_at_ms);
+        self.recorded = Some((String::from(nonce), expires_at_ms));
+        Ok(true)
+    }
+}
+
+/// Verifies an RFC 9421 signed HTTP request statelessly over caller-supplied keys and seen nonces.
+pub fn verify_request(input_json: &str) -> String {
+    let input: VerifyRequestInputJson = match serde_json::from_str(input_json) {
+        Ok(i) => i,
+        Err(_) => {
+            return err_invalid_input(
+                "invalid_verify_request_input",
+                "invalid verify_request JSON",
+            );
+        }
+    };
+
+    let body_sources = usize::from(input.body.is_some())
+        + usize::from(input.body_utf8.is_some())
+        + usize::from(input.body_base64url.is_some());
+    if body_sources > 1 {
+        return err_invalid_input(
+            "ambiguous_body",
+            "provide at most one of body, bodyUtf8, or bodyBase64url",
+        );
+    }
+    let body_bytes: Vec<u8> = if let Some(b) = input.body {
+        b
+    } else if let Some(s) = input.body_utf8 {
+        s.into_bytes()
+    } else if let Some(b64) = input.body_base64url {
+        match base64url::decode(&b64, Limits::PROTOCOL_DEFAULT.max_raw_bytes) {
+            Ok(b) => b,
+            Err(e) => return err_codec(e),
+        }
+    } else {
+        Vec::new()
+    };
+
+    let mut opts = VerifyRequestOptions::new();
+    match input.profile.as_deref() {
+        None => {}
+        Some("device") => opts = opts.profile(RequestProfile::Device),
+        Some("relay") => opts = opts.profile(RequestProfile::Relay),
+        Some(_) => {
+            return err_invalid_input(
+                "invalid_request_profile",
+                "profile must be \"device\" or \"relay\"",
+            );
+        }
+    }
+
+    let mut keys = BTreeMap::new();
+    for (keyid, entry) in input.keys {
+        let kind = match entry.kind.as_str() {
+            "device" => KeyKind::Device,
+            "peer_relay" => KeyKind::PeerRelay,
+            _ => {
+                return err_invalid_input(
+                    "invalid_key_kind",
+                    "key kind must be \"device\" or \"peer_relay\"",
+                );
+            }
+        };
+        let Some(raw_pk) = hex_decode_opt(&entry.public_key_hex) else {
+            return err_invalid_input("invalid_public_key_hex", "publicKeyHex must be valid hex");
+        };
+        if let Ok(pk) = PublicKey::from_slice(&raw_pk) {
+            keys.insert(keyid, ResolvedKey::new(pk, kind));
+        }
+    }
+    let throws: BTreeSet<String> = input.resolver_throws.into_iter().collect();
+    let resolver = TableKeyResolver { keys, throws };
+
+    let mut entries = BTreeMap::new();
+    for seen in input.seen_nonces {
+        entries.insert((seen.keyid, seen.nonce), seen.expires_at_ms);
+    }
+    let mut store = RecordingNonceStore {
+        entries,
+        recorded: None,
+    };
+
+    let header_refs: Vec<(&str, &str)> = input
+        .headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let req = Request::new(&input.method, &input.target_uri)
+        .headers(&header_refs)
+        .body(&body_bytes);
+
+    match request::verify_request(
+        &req,
+        &resolver,
+        &mut store,
+        input.now_ms,
+        &opts,
+        &Ed25519Verifier,
+    ) {
+        Ok(v) => {
+            let (nonce, expires_at_ms) = match store.recorded {
+                Some((n, exp)) => (Some(n), Some(exp)),
+                None => (None, None),
+            };
+            ok_json(VerifiedRequestValue {
+                keyid: v.keyid,
+                kind: v.kind.as_str(),
+                tag: v.tag,
+                nonce,
+                expires_at_ms,
+            })
+        }
+        Err(e) => err_request(&e),
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Cycle helpers (CR-PROTO-0004 / CC-6a) & Relevance/Fairness Ranking
+// ------------------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct CycleLegsInputJson {
+    legs: Vec<EdgeInputJson>,
+}
+
+#[derive(Serialize)]
+struct CanonicalRingValue<'a> {
+    ring: Vec<EdgeOutputJson<'a>>,
+}
+
+#[derive(Serialize)]
+struct CycleKeyValue {
+    key: String,
+}
+
+fn to_match_edges(edges: Vec<EdgeInputJson>) -> Vec<MatchEdge> {
+    edges
+        .into_iter()
+        .map(|e| MatchEdge {
+            giver_id: e.giver_id,
+            receiver_id: e.receiver_id,
+            inventory_item_id: e.inventory_item_id,
+            listing_cid: e.listing_cid,
+            want_cid: e.want_cid,
+            receiver_offering_listing_cid: e.receiver_offering_listing_cid,
+            value_minor: e.value_minor,
+            currency: e.currency,
+            distance_bucket: e.distance_bucket,
+            want_created_at: e.want_created_at,
+        })
+        .collect()
+}
+
+/// Rotates an elementary barter cycle to its canonical ring order (CR-PROTO-0004).
+pub fn canonical_ring(input_json: &str) -> String {
+    let input: CycleLegsInputJson = match serde_json::from_str(input_json) {
+        Ok(i) => i,
+        Err(_) => return err_invalid_input("invalid_legs_input", "invalid canonical_ring JSON"),
+    };
+    let legs = to_match_edges(input.legs);
+    match sdk_canonical_ring(&legs, &MatchLimits::PROTOCOL_DEFAULT) {
+        Ok(ring) => {
+            let out: Vec<EdgeOutputJson<'_>> = ring
+                .iter()
+                .map(|e| EdgeOutputJson {
+                    giver_id: &e.giver_id,
+                    receiver_id: &e.receiver_id,
+                    inventory_item_id: &e.inventory_item_id,
+                    listing_cid: &e.listing_cid,
+                    want_cid: &e.want_cid,
+                    receiver_offering_listing_cid: e.receiver_offering_listing_cid.as_deref(),
+                    value_minor: &e.value_minor,
+                    currency: &e.currency,
+                    distance_bucket: e.distance_bucket,
+                    want_created_at: e.want_created_at,
+                })
+                .collect();
+            ok_json(CanonicalRingValue { ring: out })
+        }
+        Err(e) => err_match(e),
+    }
+}
+
+/// Computes the deterministic SHA-256 base64url cycle key for an elementary ring (CR-PROTO-0004).
+pub fn cycle_key(input_json: &str) -> String {
+    let input: CycleLegsInputJson = match serde_json::from_str(input_json) {
+        Ok(i) => i,
+        Err(_) => return err_invalid_input("invalid_legs_input", "invalid cycle_key JSON"),
+    };
+    let legs = to_match_edges(input.legs);
+    match sdk_cycle_key(&legs, &MatchLimits::PROTOCOL_DEFAULT, &Sha256Hasher) {
+        Ok(key) => ok_json(CycleKeyValue { key }),
+        Err(e) => err_match(e),
+    }
+}
+
+fn value_ok_json(v: &Value) -> String {
+    match canonicalize(v, &CanonOptions::default()) {
+        Ok(value) => format!(r#"{{"ok":true,"value":{value}}}"#),
+        Err(e) => err_codec(e),
+    }
+}
+
+/// Scores and sorts relevance candidates (`{candidates, config?, context}`).
+pub fn rank_relevance(input_json: &str) -> String {
+    let parsed = match parse_strict(input_json, &ParseOptions::default()) {
+        Ok(v) => v,
+        Err(e) => return err_codec(e),
+    };
+    let Value::Object(obj) = parsed else {
+        return err_invalid_input(
+            "invalid_rank_relevance_input",
+            "rank_relevance input must be a JSON object",
+        );
+    };
+    const ALLOWED_KEYS: &[&str] = &["candidates", "config", "context"];
+    if !obj.keys().all(|k| ALLOWED_KEYS.contains(&k)) {
+        return err_invalid_input(
+            "unknown_rank_relevance_field",
+            "rank_relevance input has an unknown field",
+        );
+    }
+    let Some(candidates) = obj.get("candidates") else {
+        return err_invalid_input("missing_candidates", "candidates is required");
+    };
+    let Some(context) = obj.get("context") else {
+        return err_invalid_input("missing_context", "context is required");
+    };
+    let config = match obj.get("config") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v),
+    };
+    match ranking_wire::rank_candidates_value(candidates, config, context) {
+        Ok(v) => value_ok_json(&v),
+        Err(e) => err_ranking(e),
+    }
+}
+
+fn run_fairness_rerank(
+    input_json: &str,
+    label: &str,
+    f: fn(&Value, &Value, &Value) -> Result<Value, FairnessError>,
+) -> String {
+    let parsed = match parse_strict(input_json, &ParseOptions::default()) {
+        Ok(v) => v,
+        Err(e) => return err_codec(e),
+    };
+    let Value::Object(obj) = parsed else {
+        return err_invalid_input("invalid_fairness_input", label);
+    };
+    const ALLOWED_KEYS: &[&str] = &["candidates", "pageParams", "options"];
+    if !obj.keys().all(|k| ALLOWED_KEYS.contains(&k)) {
+        return err_invalid_input("unknown_fairness_field", label);
+    }
+    let Some(candidates) = obj.get("candidates") else {
+        return err_invalid_input("missing_candidates", "candidates is required");
+    };
+    let Some(page_params) = obj.get("pageParams") else {
+        return err_invalid_input("missing_page_params", "pageParams is required");
+    };
+    let Some(options) = obj.get("options") else {
+        return err_invalid_input("missing_options", "options is required");
+    };
+    match f(candidates, page_params, options) {
+        Ok(v) => value_ok_json(&v),
+        Err(e) => err_fairness(e),
+    }
+}
+
+/// Applies fairness reranking to sorted candidates (`{candidates, pageParams, options}`).
+pub fn rerank_fairness(input_json: &str) -> String {
+    run_fairness_rerank(
+        input_json,
+        "rerank_fairness input must be {candidates, pageParams, options}",
+        ranking_wire::rerank_value,
+    )
+}
+
+/// Applies windowed fairness reranking across pages (`{candidates, pageParams, options}`).
+pub fn rerank_fairness_windowed(input_json: &str) -> String {
+    run_fairness_rerank(
+        input_json,
+        "rerank_fairness_windowed input must be {candidates, pageParams, options}",
+        ranking_wire::rerank_windowed_value,
+    )
+}
+
+/// Audits a reranked page against fairness invariants (`{items, options?}`).
+pub fn audit_fairness_page(input_json: &str) -> String {
+    let parsed = match parse_strict(input_json, &ParseOptions::default()) {
+        Ok(v) => v,
+        Err(e) => return err_codec(e),
+    };
+    let Value::Object(obj) = parsed else {
+        return err_invalid_input(
+            "invalid_audit_page_input",
+            "audit_fairness_page input must be a JSON object",
+        );
+    };
+    const ALLOWED_KEYS: &[&str] = &["items", "options"];
+    if !obj.keys().all(|k| ALLOWED_KEYS.contains(&k)) {
+        return err_invalid_input(
+            "unknown_audit_page_field",
+            "audit_fairness_page input has an unknown field",
+        );
+    }
+    let Some(items) = obj.get("items") else {
+        return err_invalid_input("missing_items", "items is required");
+    };
+    let options = match obj.get("options") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v),
+    };
+    match ranking_wire::audit_page_value(items, options) {
+        Ok(v) => value_ok_json(&v),
+        Err(e) => err_fairness(e),
+    }
 }

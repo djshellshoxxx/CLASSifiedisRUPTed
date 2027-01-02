@@ -5,7 +5,8 @@ use crate::protocol::Answer;
 use crate::util::hex_encode;
 use classrupted_crypto::ed25519;
 use classrupted_crypto::{
-    did_from_public_key, public_key_from_did, CryptoError, PublicKey, SecretSeed,
+    did_from_public_key, public_key_from_did, public_key_from_did_strict, CryptoError, PublicKey,
+    SecretSeed,
 };
 use serde_json::{json, Map};
 
@@ -52,6 +53,13 @@ pub(super) fn did_encode(i: In<'_>) -> R<Answer> {
 
 pub(super) fn did_decode(i: In<'_>) -> R<Answer> {
     Ok(match public_key_from_did(i.str("did")?) {
+        Ok(pk) => Answer::ok(json!({ "pk_hex": hex_encode(pk.as_bytes()) })),
+        Err(e) => crypto_err(e),
+    })
+}
+
+pub(super) fn did_decode_strict(i: In<'_>) -> R<Answer> {
+    Ok(match public_key_from_did_strict(i.str("did")?) {
         Ok(pk) => Answer::ok(json!({ "pk_hex": hex_encode(pk.as_bytes()) })),
         Err(e) => crypto_err(e),
     })

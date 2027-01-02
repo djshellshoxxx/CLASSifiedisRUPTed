@@ -215,6 +215,29 @@ fn limits_can_be_tightened_but_not_raised() {
         run(usize::MAX, u64::MAX, &long),
         Some((F::LineTooLong, Some(4)))
     );
+
+    let one_shot = |max_line_bytes, max_lines, bytes: &[u8]| {
+        classrupted_audit::verify_evidence_with_limits(
+            bytes,
+            &full_trust(),
+            EvidenceLimits {
+                max_line_bytes,
+                max_lines,
+            },
+        )
+        .failure
+        .map(|f| (f.code, f.line))
+    };
+    assert_eq!(one_shot(65_536, 13, &bytes), None);
+    assert_eq!(
+        one_shot(65_536, 12, &bytes),
+        Some((F::LineLimitExceeded, Some(13)))
+    );
+    assert_eq!(one_shot(100, 13, &bytes), Some((F::LineTooLong, Some(1))));
+    assert_eq!(
+        one_shot(usize::MAX, u64::MAX, &long),
+        Some((F::LineTooLong, Some(4)))
+    );
 }
 
 #[test]

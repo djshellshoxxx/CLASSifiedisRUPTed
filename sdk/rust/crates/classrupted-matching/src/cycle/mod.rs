@@ -48,6 +48,12 @@ pub use ring::{canonical_ring, cycle_key};
 pub use search::Truncation;
 pub use select::CycleSuggestion;
 pub use wire::{
-    edge_from_value, edge_to_value, error_to_wire_value, result_to_canonical_json, result_to_value,
-    score_to_value, suggestion_to_value,
+    cycle_explanation_from_value, cycle_explanation_to_canonical_json, cycle_explanation_to_value,
+    cycle_filter_policy_from_value, cycle_filter_policy_to_canonical_json,
+    cycle_filter_policy_to_value, edge_from_value, edge_from_value_with_limits, edge_to_value,
+    error_to_wire_value, leg_explanation_from_value, leg_explanation_to_value,
+    match_options_from_value, match_options_from_value_with_limits,
+    match_options_to_canonical_json, match_options_to_value, result_to_canonical_json,
+    result_to_value, score_from_value, score_to_value, suggestion_to_value,
+    weighted_policy_from_value, weighted_policy_to_canonical_json, weighted_policy_to_value,
 };

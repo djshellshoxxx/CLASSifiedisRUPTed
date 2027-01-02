@@ -12,7 +12,18 @@ use core::fmt;
 /// Verifies one evidence file held in memory. Never fails: a bad file is a [`Report`] with
 /// [`crate::Verdict::Failed`].
 pub fn verify_evidence(evidence: &[u8], policy: &TrustPolicy) -> Report {
-    let result = Container::read(evidence, EvidenceLimits::FORMAT_DEFAULT).and_then(|container| {
+    verify_evidence_with_limits(evidence, policy, EvidenceLimits::FORMAT_DEFAULT)
+}
+
+/// Verifies one evidence file held in memory with tighter container limits. Values above
+/// [`EvidenceLimits::FORMAT_DEFAULT`] are clamped to the format default. Never fails: a bad file
+/// is a [`Report`] with [`crate::Verdict::Failed`].
+pub fn verify_evidence_with_limits(
+    evidence: &[u8],
+    policy: &TrustPolicy,
+    limits: EvidenceLimits,
+) -> Report {
+    let result = Container::read(evidence, limits).and_then(|container| {
         let body = split_line(evidence).map_or(&[] as &[u8], |(_, body)| body);
         verify_container(&container, body, policy)
     });

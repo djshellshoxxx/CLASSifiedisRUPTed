@@ -1,5 +1,6 @@
 //! Command-line arguments. Every option may be given once, except `--held`.
 
+use classrupted_audit::EvidenceLimits;
 use std::ffi::{OsStr, OsString};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -10,16 +11,18 @@ pub(crate) enum Flag {
     Checkpoints,
     Json,
     MaxBytes,
+    MaxLines,
 }
 
 impl Flag {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Trust,
         Self::Held,
         Self::Entries,
         Self::Checkpoints,
         Self::Json,
         Self::MaxBytes,
+        Self::MaxLines,
     ];
 
     const fn name(self) -> &'static str {
@@ -30,6 +33,7 @@ impl Flag {
             Self::Checkpoints => "--checkpoints",
             Self::Json => "--json",
             Self::MaxBytes => "--max-bytes",
+            Self::MaxLines => "--max-lines",
         }
     }
 }
@@ -42,6 +46,7 @@ pub(crate) struct Args {
     pub(crate) checkpoints: Option<OsString>,
     pub(crate) json: bool,
     pub(crate) max_bytes: u64,
+    pub(crate) max_lines: u64,
 }
 
 impl Args {
@@ -57,6 +62,7 @@ impl Args {
             checkpoints: None,
             json: false,
             max_bytes: crate::DEFAULT_MAX_BYTES,
+            max_lines: EvidenceLimits::FORMAT_DEFAULT.max_lines,
         };
         let mut seen: Vec<Flag> = Vec::new();
         while let Some(arg) = args.next() {
@@ -91,6 +97,20 @@ impl Args {
                         .filter(|n| *n > 0)
                         .ok_or_else(|| {
                             format!("{name} `{}` is not a positive number", shown(&value))
+                        })?;
+                }
+                Flag::MaxLines => {
+                    let value = value()?;
+                    let ceiling = EvidenceLimits::FORMAT_DEFAULT.max_lines;
+                    parsed.max_lines = value
+                        .to_str()
+                        .and_then(|v| v.parse().ok())
+                        .filter(|n| *n > 0 && *n <= ceiling)
+                        .ok_or_else(|| {
+                            format!(
+                                "{name} `{}` must be an integer between 1 and {ceiling}",
+                                shown(&value)
+                            )
                         })?;
                 }
             }

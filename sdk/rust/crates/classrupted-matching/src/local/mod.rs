@@ -31,6 +31,7 @@ pub use schema::{
     Condition, Criteria, Kind, LocalMatchOptions, PriceFilter, MAX_BLOCKED_OWNERS,
     MAX_LOCAL_MATCH_CANDIDATES, MAX_NOW_MS, MAX_QUERY_UNITS,
 };
+pub(crate) use text::lowercase;
 pub use text::TextNormalizer;
 #[cfg(feature = "nfc")]
 pub use text::UnicodeNfc;

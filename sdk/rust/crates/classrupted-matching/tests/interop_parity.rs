@@ -938,6 +938,214 @@ fn cycle_wire_error_and_strict_rejection_semantics() {
     );
 }
 
+#[test]
+fn cycle_wire_extended_codecs_roundtrip_and_reject_invalid_inputs() {
+    use classrupted_matching::cycle::weighted::{
+        explain_cycle, CycleFilterPolicy, WeightedRankingPolicy,
+    };
+    use classrupted_matching::cycle::{
+        cycle_explanation_from_value, cycle_explanation_to_canonical_json,
+        cycle_explanation_to_value, cycle_filter_policy_from_value,
+        cycle_filter_policy_to_canonical_json, cycle_filter_policy_to_value,
+        edge_from_value_with_limits, match_options_from_value,
+        match_options_from_value_with_limits, match_options_to_canonical_json,
+        match_options_to_value, score_from_value, weighted_policy_from_value,
+        weighted_policy_to_canonical_json, weighted_policy_to_value, RankingPolicy,
+    };
+
+    // 1. edge_from_value_with_limits enforces custom `now` and tightened `MatchLimits`.
+    let edge = MatchEdge {
+        giver_id: "alice12345".into(),
+        receiver_id: "bob".into(),
+        inventory_item_id: "item-1".into(),
+        listing_cid: "lc1".into(),
+        want_cid: "wc1".into(),
+        receiver_offering_listing_cid: None,
+        value_minor: "500".into(),
+        currency: "CAD".into(),
+        distance_bucket: 1,
+        want_created_at: 2_000,
+    };
+    let edge_val = edge_to_value(&edge).unwrap();
+    assert_eq!(
+        edge_from_value_with_limits(&edge_val, 2_000, &MatchLimits::PROTOCOL_DEFAULT).unwrap(),
+        edge
+    );
+    assert_eq!(
+        edge_from_value_with_limits(&edge_val, 1_999, &MatchLimits::PROTOCOL_DEFAULT).unwrap_err(),
+        MatchError::InvalidWantTimestamp
+    );
+    assert_eq!(
+        edge_from_value_with_limits(&edge_val, -1, &MatchLimits::PROTOCOL_DEFAULT).unwrap_err(),
+        MatchError::InvalidNow
+    );
+    let tight_id_limits = MatchLimits {
+        max_id_units: 5,
+        ..MatchLimits::PROTOCOL_DEFAULT
+    };
+    assert_eq!(
+        edge_from_value_with_limits(&edge_val, 2_000, &tight_id_limits).unwrap_err(),
+        MatchError::InvalidEdgeIdentity
+    );
+
+    // 2. MatchOptions wire codec roundtrip, canonical JSON, tightened limits, and strict rejection.
+    let opts = MatchOptions {
+        now: 123_456,
+        local_principal: Some("did:key:z6MkAlice"),
+        lmax: Some(4),
+        expansion_budget: Some(500),
+        time_budget_ms: Some(100),
+        max_suggestions: Some(25),
+    };
+    let opts_val = match_options_to_value(&opts).unwrap();
+    assert_eq!(match_options_from_value(&opts_val).unwrap(), opts);
+    let opts_json = match_options_to_canonical_json(&opts).unwrap();
+    let opts_reparsed = parse_strict(&opts_json, &ParseOptions::default()).unwrap();
+    assert_eq!(match_options_from_value(&opts_reparsed).unwrap(), opts);
+
+    let minimal_opts = MatchOptions::new(0);
+    let minimal_val = match_options_to_value(&minimal_opts).unwrap();
+    assert_eq!(
+        match_options_from_value(&minimal_val).unwrap(),
+        minimal_opts
+    );
+
+    let tight_lmax = MatchLimits {
+        max_lmax: 3,
+        ..MatchLimits::PROTOCOL_DEFAULT
+    };
+    assert_eq!(
+        match_options_from_value_with_limits(&opts_val, &tight_lmax).unwrap_err(),
+        MatchError::InvalidLmax
+    );
+    let mut bad_opts_obj = opts_val.as_object().unwrap().clone();
+    bad_opts_obj.insert("unknownKey".into(), Value::Bool(true));
+    assert!(match_options_from_value(&Value::Object(bad_opts_obj)).is_err());
+
+    // 3. WeightedRankingPolicy wire codec roundtrip, defaults, and strict rejection.
+    let wpolicy = WeightedRankingPolicy {
+        participants_weight: 2_500,
+        imbalance_weight: 150,
+        distance_weight: 40,
+        age_weight: 5,
+        imbalance_quantum: 20,
+    };
+    let wp_val = weighted_policy_to_value(&wpolicy).unwrap();
+    assert_eq!(weighted_policy_from_value(&wp_val).unwrap(), wpolicy);
+    let wp_json = weighted_policy_to_canonical_json(&wpolicy).unwrap();
+    let wp_reparsed = parse_strict(&wp_json, &ParseOptions::default()).unwrap();
+    assert_eq!(weighted_policy_from_value(&wp_reparsed).unwrap(), wpolicy);
+    assert_eq!(
+        weighted_policy_from_value(&Value::Object(Object::new())).unwrap(),
+        WeightedRankingPolicy::DEFAULT
+    );
+    let mut bad_wp = wp_val.as_object().unwrap().clone();
+    bad_wp.insert("extra".into(), Value::Null);
+    assert!(weighted_policy_from_value(&Value::Object(bad_wp)).is_err());
+
+    // 4. CycleFilterPolicy wire codec roundtrip, empty default, and strict rejection.
+    let fpolicy = CycleFilterPolicy {
+        max_imbalance_permille: Some(250),
+        max_distance_bucket: Some(2),
+        min_participants: Some(2),
+        max_participants: Some(5),
+        required_currency: Some(*b"CAD"),
+    };
+    let fp_val = cycle_filter_policy_to_value(&fpolicy).unwrap();
+    assert_eq!(cycle_filter_policy_from_value(&fp_val).unwrap(), fpolicy);
+    let fp_json = cycle_filter_policy_to_canonical_json(&fpolicy).unwrap();
+    let fp_reparsed = parse_strict(&fp_json, &ParseOptions::default()).unwrap();
+    assert_eq!(
+        cycle_filter_policy_from_value(&fp_reparsed).unwrap(),
+        fpolicy
+    );
+    assert_eq!(
+        cycle_filter_policy_from_value(&Value::Object(Object::new())).unwrap(),
+        CycleFilterPolicy::default()
+    );
+    let mut bad_fp = fp_val.as_object().unwrap().clone();
+    bad_fp.insert("requiredCurrency".into(), Value::String("cad".into()));
+    assert_eq!(
+        cycle_filter_policy_from_value(&Value::Object(bad_fp)).unwrap_err(),
+        MatchError::InvalidEdgeMoney
+    );
+
+    // 5. CycleExplanation wire codec lossless 30-digit u128 roundtrip + score_from_value.
+    let now = 20 * 86_400_000i64;
+    let big = "100000000000000000000000000000"; // 10^29 (30 digits)
+    let legs = vec![
+        MatchEdge {
+            giver_id: "a".into(),
+            receiver_id: "b".into(),
+            inventory_item_id: "ia".into(),
+            listing_cid: "la".into(),
+            want_cid: "wb".into(),
+            receiver_offering_listing_cid: None,
+            value_minor: big.into(),
+            currency: "CAD".into(),
+            distance_bucket: 0,
+            want_created_at: 18 * 86_400_000,
+        },
+        MatchEdge {
+            giver_id: "b".into(),
+            receiver_id: "c".into(),
+            inventory_item_id: "ib".into(),
+            listing_cid: "lb".into(),
+            want_cid: "wc".into(),
+            receiver_offering_listing_cid: None,
+            value_minor: "50000000000000000000000000000".into(),
+            currency: "CAD".into(),
+            distance_bucket: 4,
+            want_created_at: 10 * 86_400_000,
+        },
+        MatchEdge {
+            giver_id: "c".into(),
+            receiver_id: "a".into(),
+            inventory_item_id: "ic".into(),
+            listing_cid: "lc".into(),
+            want_cid: "wa".into(),
+            receiver_offering_listing_cid: None,
+            value_minor: big.into(),
+            currency: "CAD".into(),
+            distance_bucket: 1,
+            want_created_at: 19 * 86_400_000,
+        },
+    ];
+    let leg_refs: Vec<&MatchEdge> = legs.iter().collect();
+    let score = ProtocolRanking.score(&leg_refs, now).unwrap();
+    let score_val = score_to_value(&score).unwrap();
+    assert_eq!(score_from_value(&score_val).unwrap(), score);
+
+    let expl = explain_cycle(&legs, &score, now).unwrap();
+    let expl_val = cycle_explanation_to_value(&expl).unwrap();
+    assert_eq!(
+        expl_val
+            .as_object()
+            .unwrap()
+            .get("totalValueMinor")
+            .and_then(Value::as_str),
+        Some("250000000000000000000000000000")
+    );
+    assert_eq!(cycle_explanation_from_value(&expl_val).unwrap(), expl);
+    let expl_json = cycle_explanation_to_canonical_json(&expl).unwrap();
+    let expl_reparsed = parse_strict(&expl_json, &ParseOptions::default()).unwrap();
+    assert_eq!(cycle_explanation_from_value(&expl_reparsed).unwrap(), expl);
+
+    // Reject leading zero in u128 decimal string and out-of-bounds leg index.
+    let mut bad_expl = expl_val.as_object().unwrap().clone();
+    bad_expl.insert("totalValueMinor".into(), Value::String("0100".into()));
+    assert_eq!(
+        cycle_explanation_from_value(&Value::Object(bad_expl)).unwrap_err(),
+        MatchError::InvalidEdgeMoney
+    );
+    let mut bad_idx = expl_val.as_object().unwrap().clone();
+    bad_idx.insert("worstImbalanceLegIndex".into(), Value::Number(99.0));
+    assert_eq!(
+        cycle_explanation_from_value(&Value::Object(bad_idx)).unwrap_err(),
+        MatchError::InvalidRingLength
+    );
+}
+
 fn arb_id() -> impl Strategy<Value = String> {
     prop_oneof![
         "[a-zA-Z0-9_-]{1,12}",

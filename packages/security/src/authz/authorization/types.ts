@@ -1,7 +1,7 @@
 // Domain schemas, DDL migrations, statement schemas, classification maps, and cross-module ports
 // for F16.S01.M01 (PS-126) authorization policy and tamper-evident audit log.
 // Isomorphic: zero node: imports and zero @classrup/privacy imports (both are Layer 1).
-import { z, type AppError, type Result, type WriteScope } from '@classrup/kernel';
+import { decodableDid, z, type AppError, type Result, type WriteScope } from '@classrup/kernel';
 
 export interface SecuritySqlMigration {
   readonly id: string;
@@ -147,13 +147,13 @@ export const roleStatementPayloadSchema = z.strictObject({
   schema: z.literal('classrup.security.role_statement/v1'),
   id: z.string().min(8).max(128),
   statementType: z.enum(['grant', 'revoke']),
-  issuerDid: z.string().regex(DID_KEY_RE),
-  subjectDid: z.string().regex(DID_KEY_RE),
+  issuerDid: decodableDid(),
+  subjectDid: decodableDid(),
   tenantScope: z.string().max(512).regex(TENANT_SCOPE_RE),
   role: z.enum(ROLES),
   issuedAt: z.string().min(20).max(40),
   expiresAt: z.string().min(20).max(40).optional(),
-  approvedBy: z.string().regex(DID_KEY_RE).optional(),
+  approvedBy: decodableDid().optional(),
   reason: z.string().min(1).max(200).optional(),
   signature: z.string().min(32).max(256),
 });
@@ -163,8 +163,8 @@ export const roleApprovalPayloadSchema = z.strictObject({
   schema: z.literal('classrup.security.role_approval/v1'),
   id: z.string().min(8).max(128),
   assignmentId: z.string().min(1).max(128),
-  approverDid: z.string().regex(DID_KEY_RE),
-  subjectDid: z.string().regex(DID_KEY_RE),
+  approverDid: decodableDid(),
+  subjectDid: decodableDid(),
   tenantScope: z.string().max(512).regex(TENANT_SCOPE_RE),
   role: z.enum(ROLES),
   approvedAt: z.string().min(20).max(40),
@@ -181,7 +181,7 @@ export const auditAnchorStatementSchema = z.strictObject({
   prevAnchorHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   purgeBoundary: auditPurgeBoundarySchema.optional(),
   publishedAt: z.string().min(20).max(40),
-  signerDid: z.string().regex(DID_KEY_RE),
+  signerDid: decodableDid(),
   signature: z.string().min(32).max(256),
 });
 export type AuditAnchorStatement = z.infer<typeof auditAnchorStatementSchema>;

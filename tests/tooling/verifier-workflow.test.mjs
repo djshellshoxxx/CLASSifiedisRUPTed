@@ -21,8 +21,10 @@ test('pull requests and pushes to main are limited to the verifier inputs', () =
   assert.deepEqual(Object.keys(workflow.on).sort(), ['pull_request', 'push', 'workflow_dispatch']);
   assert.deepEqual(workflow.on.pull_request.paths, [
     ...['audit', 'verify', 'types', 'codec', 'crypto'].map((c) => `sdk/rust/crates/classrupted-${c}/**`),
-    'sdk/rust/Cargo.lock', 'packages/security/src/authz/authorization/**', 'packages/security/scripts/**',
-    'tools/toolchain/**', 'tools/supply/**', 'tools/boundary/**', '.github/workflows/verifier.yml',
+    'sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock', 'sdk/rust/rust-toolchain.toml',
+    'packages/security/src/authz/authorization/**', 'packages/security/scripts/**',
+    'tools/toolchain/**', 'tools/supply/**', 'tools/boundary/**',
+    'package.json', 'pnpm-lock.yaml', '.github/workflows/verifier.yml',
   ]);
   assert.deepEqual(workflow.on.push, { branches: ['main'], paths: workflow.on.pull_request.paths });
 });

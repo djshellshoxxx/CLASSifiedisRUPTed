@@ -12,7 +12,7 @@ import { KEY_REVOCATION_TYPES, SUSPENSION_EXEMPT_TYPES, parseKeyRevocation } fro
 
 const TOMBSTONE_TYPE = 'classrup.federation.tombstone/v1';
 const REMOVAL_TYPE = 'classrup.federation.relay_removal/v1';
-const MAX_CLOCK_SKEW_MS = 5 * 60_000;
+const MAX_CLOCK_SKEW_MS = 10 * 60_000;
 const LISTING_TYPE = 'classrup.bazaar.listing/v1';
 /** L2, the finest location a federated payload may carry, is a 5 character geohash (CTR-PRV-001). */
 const L2_CELL_LENGTH = 5;

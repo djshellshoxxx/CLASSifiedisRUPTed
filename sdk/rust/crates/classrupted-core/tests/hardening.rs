@@ -921,3 +921,68 @@ fn content_digest_algorithm_name_needs_no_unicode_fold() {
         );
     }
 }
+
+// ---- Phase 6 follow-up regression pins (HANDOFF.md §8) -----------------------------------------
+
+#[test]
+fn generate_nonce_accepts_all_zero_draw_by_design() {
+    struct ZeroRng;
+    impl classrupted_crypto::Rng for ZeroRng {
+        fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), classrupted_crypto::CryptoError> {
+            dest.fill(0);
+            Ok(())
+        }
+    }
+
+    let nonce = classrupted_core::request::generate_nonce(&mut ZeroRng).unwrap();
+    // 16 zero bytes in canonical unpadded base64url is 22 'A' characters.
+    assert_eq!(nonce, "AAAAAAAAAAAAAAAAAAAAAA");
+    assert_eq!(nonce.len(), 22);
+}
+
+#[test]
+fn od36_sign_envelope_invalid_max_depth_with_ext_is_pinned() {
+    let mut ext = Object::new();
+    ext.insert("x".into(), Value::String("ok".into()));
+    let with_ext = draft(Value::Null).ext(ext);
+    let without_ext = draft(Value::Null);
+
+    for bad_depth in [0usize, 257usize] {
+        let mut opts = SignOptions::new();
+        opts.limits.max_depth = bad_depth;
+        // Without ext: invalid Limits always report INTERNAL before payload inspection.
+        let err_no_ext = sign_envelope(&without_ext, &signer(), None, &opts).unwrap_err();
+        assert_eq!(err_no_ext.code(), ErrorCode::Internal);
+
+        // With ext: currently mapped by validate_ext to VALIDATION_FAILED / ext (OD-36).
+        let err_with_ext = sign_envelope(&with_ext, &signer(), None, &opts).unwrap_err();
+        assert_eq!(err_with_ext.code(), ErrorCode::ValidationFailed);
+        assert_eq!(err_with_ext.fields()[0].path, "ext");
+        assert_eq!(
+            err_with_ext.fields()[0].code,
+            FieldErrorCode::NotCanonicalizable
+        );
+    }
+
+    // max_envelope_bytes == 0 still reports INTERNAL even when ext is present.
+    let mut zero_bytes = SignOptions::new();
+    zero_bytes.limits.max_envelope_bytes = 0;
+    let err_zero = sign_envelope(&with_ext, &signer(), None, &zero_bytes).unwrap_err();
+    assert_eq!(err_zero.code(), ErrorCode::Internal);
+}
+
+#[test]
+fn kd65_request_method_and_header_case_folding_behavior_is_pinned() {
+    // Pins the current full-Unicode case folding behaviour documented in KD-65 / OD-35:
+    // Kelvin sign U+212A lower-cases to ASCII 'k' across all Unicode versions and TS.
+    let hdrs = [("x-api-\u{212a}ey", "secret")];
+    let req = Request::new("post", "https://relay.example/fed/v1/inbox").headers(&hdrs);
+    let base = build_signature_base(
+        &req,
+        &["@method", "@target-uri", "x-api-key"],
+        r#"("@method" "@target-uri" "x-api-key");created=1793786400"#,
+    )
+    .expect("KD-65 full-Unicode header fold currently matches U+212A to 'k'");
+    assert!(base.contains("\"x-api-key\": secret\n"));
+    assert!(base.contains("\"@method\": POST\n"));
+}

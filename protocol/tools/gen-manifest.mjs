@@ -96,7 +96,7 @@ function definedRules() {
   for (const name of readdirSync(SPECS).sort()) {
     if (!/^CR-PROTO-\d{4}.*\.md$/.test(name)) continue;
     const text = readFileSync(join(SPECS, name), 'utf8');
-    for (const m of text.matchAll(/\*\*(CRP-[A-Z]+-\d{3})\*\*/g)) ids.add(m[1]);
+    for (const m of text.matchAll(/\*\*(CRP-[A-Z]+-\d{3}[a-z]?)\*\*/g)) ids.add(m[1]);
   }
   return ids;
 }
@@ -110,7 +110,9 @@ function expandRef(ref, defined) {
     const hi = Number(range[3]);
     return [...defined].filter((id) => {
       if (!id.startsWith(`${range[1]}-`)) return false;
-      const n = Number(id.slice(-3));
+      const numMatch = /(\d{3})[a-z]?$/.exec(id);
+      if (!numMatch) return false;
+      const n = Number(numMatch[1]);
       return n >= lo && n <= hi;
     });
   }
@@ -166,7 +168,7 @@ function coverIds(doc) {
     else if (v !== null && typeof v === 'object') {
       if ('covers' in v) {
         for (const c of Array.isArray(v.covers) ? v.covers : [v.covers]) {
-          if (typeof c === 'string' && /^CRP-[A-Z]+-\d{3}$/.test(c)) ids.add(c);
+          if (typeof c === 'string' && /^CRP-[A-Z]+-\d{3}[a-z]?$/.test(c)) ids.add(c);
         }
       }
       Object.values(v).forEach(visit);
